@@ -43,6 +43,7 @@ _LAZY_SUBMODULES = {
     "models",
     "estimators",
     "joint",
+    "latent",
 }
 
 
@@ -78,6 +79,7 @@ __all__ = [
     "models",
     "estimators",
     "joint",
+    "latent",
     # Core classes
     "BaseLoss",
     "RegressionLoss",

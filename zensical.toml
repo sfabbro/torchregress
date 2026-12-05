@@ -266,6 +266,7 @@ nav = [
     { "Causal Inference" = "methods/causal.md" },
     { "Prediction-Powered Inference" = "methods/inference.md" },
     { "Semi-Supervised Regression" = "methods/semi_supervised.md" },
+    { "Latent-Label Regression" = "methods/latent_label.md" },
     { "Visualization & Diagnostics" = "methods/visualization.md" },
   ] },
   { "Metrics" = [
@@ -343,6 +344,7 @@ nav = [
     { "Models" = "api/models.md" },
     { "Estimators" = "api/estimators.md" },
     { "Joint" = "api/joint.md" },
+    { "Latent" = "api/latent.md" },
     { "Ensemble" = "api/ensemble.md" },
     { "Conformal" = "api/conformal.md" },
     { "Algorithms" = "api/algorithms.md" },
