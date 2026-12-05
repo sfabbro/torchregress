@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
@@ -48,14 +49,14 @@ class MeasurementHead(nn.Module):
 
     def log_prob(
         self,
-        observed: Tensor,
+        observed: Any,
         latent: Tensor,
         *,
         mask: Tensor,
         noise_std: Tensor | None = None,
         context: Tensor | None = None,
     ) -> Tensor:
-        """Return ``[B, Q]`` log-densities of ``observed [B, K]`` at ``latent [B, Q, D]``."""
+        """``[B, Q]`` log-densities of ``observed`` (``[B, K]`` or a report) at ``latent``."""
         raise NotImplementedError
 
 
@@ -70,6 +71,7 @@ class _LocationScaleMeasurement(MeasurementHead):
         learn_scatter: bool = True,
         scatter_init: float = 0.1,
         bias_net: nn.Module | None = None,
+        latent_net: nn.Module | None = None,
     ) -> None:
         super().__init__()
         self.observed_dims = list(range(dim)) if observed_dims is None else list(observed_dims)
@@ -80,11 +82,17 @@ class _LocationScaleMeasurement(MeasurementHead):
         raw = _inv_softplus(scatter_init) if scatter_init > 0 else -30.0
         self.raw_scatter = nn.Parameter(torch.full((k,), raw), requires_grad=learn_scatter)
         self.bias_net = bias_net
+        self.latent_net = latent_net
         self._learn_bias, self._learn_slope = learn_bias, learn_slope
 
     @property
     def is_anchored(self) -> bool:
-        return not (self._learn_bias or self._learn_slope or self.bias_net is not None)
+        return not (
+            self._learn_bias
+            or self._learn_slope
+            or self.bias_net is not None
+            or self.latent_net is not None
+        )
 
     @property
     def scatter(self) -> Tensor:
@@ -94,26 +102,39 @@ class _LocationScaleMeasurement(MeasurementHead):
     def _standardise(
         self, observed: Tensor, latent: Tensor, noise_std: Tensor | None, context: Tensor | None
     ) -> tuple[Tensor, Tensor]:
+        loc, tau2 = self.location_and_scatter(latent, context)  # [B,Q,K] each
+        var = tau2
+        if noise_std is not None:
+            var = var + noise_std.square().unsqueeze(1)
+        var = var.clamp_min(1e-24)
+        obs = torch.nan_to_num(observed).unsqueeze(1)
+        return (obs - loc) / var.sqrt(), 0.5 * var.log()
+
+    def location_and_scatter(self, latent: Tensor, context: Tensor | None) -> tuple[Tensor, Tensor]:
+        """Expected observation ``a y + b (+ b(c) + b(y))`` and extra variance, ``[B, Q, K]``."""
         y = latent[..., self.observed_dims]  # [B,Q,K]
         loc = self.log_slope.exp() * y + self.bias
+        tau2 = self.scatter.square().expand_as(y)
         if self.bias_net is not None:
             if context is None:
                 raise ValueError("bias_net needs context")
             loc = loc + self.bias_net(context).unsqueeze(1)
-        var = self.scatter.square().expand_as(observed)
-        if noise_std is not None:
-            var = var + noise_std.square()
-        var = var.clamp_min(1e-12).unsqueeze(1)
-        obs = torch.nan_to_num(observed).unsqueeze(1)
-        return (obs - loc) / var.sqrt(), 0.5 * var.log()
+        if self.latent_net is not None:
+            out = self.latent_net(y)
+            k = y.shape[-1]
+            loc = loc + out[..., :k]
+            tau2 = tau2 * torch.exp(2 * out[..., k : 2 * k])
+        return loc, tau2
 
     def _elementwise(self, z: Tensor, half_log_var: Tensor) -> Tensor:
         raise NotImplementedError
 
     def log_prob(self, observed, latent, *, mask, noise_std=None, context=None):
+        if noise_std is not None:
+            noise_std = torch.where(mask, noise_std, torch.ones_like(noise_std))
         z, half_log_var = self._standardise(observed, latent, noise_std, context)
         lp = self._elementwise(z, half_log_var)
-        return (lp * mask.unsqueeze(1).to(lp.dtype)).sum(-1)
+        return torch.where(mask.unsqueeze(1), lp, torch.zeros_like(lp)).sum(-1)
 
 
 class GaussianMeasurement(_LocationScaleMeasurement):
@@ -130,6 +151,13 @@ class GaussianMeasurement(_LocationScaleMeasurement):
             the reported errors exactly.
         bias_net: Optional module ``context [B, F] -> [B, K]`` for a
             context-dependent bias (for example, a colour- or S/N-dependent offset).
+        latent_net: Optional module ``y [B, Q, K] -> [B, Q, 2K]`` giving a
+            label-dependent bias (first ``K`` outputs) and log-multiplier of the
+            extra scatter (last ``K``), for example scatter growing with redshift.
+            It is identified only where an anchored source overlaps in ``y``.
+
+    Masked components never enter the density, so ``nan`` observations and
+    ``nan`` errors at masked components are allowed.
     """
 
     def _elementwise(self, z, half_log_var):
@@ -182,7 +210,7 @@ class OutlierMixtureMeasurement(MeasurementHead):
 
     def __init__(
         self,
-        base: _LocationScaleMeasurement,
+        base: "_LocationScaleMeasurement",
         *,
         rate: float = 0.02,
         learn_rate: bool = True,
@@ -232,20 +260,26 @@ class OutlierMixtureMeasurement(MeasurementHead):
         obs = torch.nan_to_num(observed)
         if self.uniform:
             low, high = self.get_buffer("low"), self.get_buffer("high")
-            inside = (obs >= low) & (obs <= high)
-            lp = torch.where(inside, -(high - low).log(), torch.full_like(obs, -1e4))
+            outside = mask & ((obs < low) | (obs > high))
+            if bool(outside.any()):
+                raise ValueError(
+                    "observations outside the uniform outlier range [low, high] cannot be "
+                    "outliers; widen the range or use the Gaussian outlier density"
+                )
+            lp = -(high - low).log().expand_as(obs)
         else:
             z = (obs - self.out_loc) / self.out_log_scale.exp()
             lp = -0.5 * z.square() - self.out_log_scale - 0.5 * _LOG_2PI
-        return (lp * mask.to(lp.dtype)).sum(-1)  # [B]
+        return torch.where(mask, lp, torch.zeros_like(lp)).sum(-1)  # [B]
 
     def components(
         self, observed, latent, *, mask, noise_std=None, context=None
     ) -> tuple[Tensor, Tensor]:
         """Return ``(log((1-eta) p_base), log(eta p_out))``, each ``[B, Q]``."""
         good = self.base.log_prob(observed, latent, mask=mask, noise_std=noise_std, context=context)
-        log_eta, log_keep = self._log_rate(observed.shape[0], context, good)
-        bad = (log_eta + self._outlier_log_prob(observed, mask)).unsqueeze(1).expand_as(good)
+        log_eta, log_keep = self._log_rate(good.shape[0], context, good)
+        point = observed.mean_value() if hasattr(observed, "mean_value") else observed
+        bad = (log_eta + self._outlier_log_prob(point, mask)).unsqueeze(1).expand_as(good)
         return log_keep.unsqueeze(1) + good, bad
 
     def log_prob(self, observed, latent, *, mask, noise_std=None, context=None):
@@ -264,6 +298,11 @@ class ForwardModelMeasurement(MeasurementHead):
     :class:`~torchregress.latent.OrthogonalResidualForward`. The forward model is
     evaluated at every latent node (``B * Q`` rows).
 
+    With ``pass_noise`` (default: on for
+    :class:`~torchregress.latent.OrthogonalResidualForward`), the per-row
+    ``noise_std`` is passed as ``noise_std=`` to the forward model, so the
+    residual is projected in the same metric the likelihood uses.
+
     !!! warning
         If the predictive ``p(y | x)`` was computed from the same ``x_obs``, its
         information is counted twice. Use this head with a predictive that
@@ -277,9 +316,13 @@ class ForwardModelMeasurement(MeasurementHead):
         scatter_init: float = 0.0,
         learn_scatter: bool = False,
         out_dim: int | None = None,
+        pass_noise: bool | None = None,
     ) -> None:
         super().__init__()
         self.forward_model = forward_model
+        if pass_noise is None:
+            pass_noise = hasattr(forward_model, "parallel_fraction")
+        self.pass_noise = pass_noise
         k = 1 if out_dim is None else out_dim
         raw = _inv_softplus(scatter_init) if scatter_init > 0 else -30.0
         self.raw_scatter = nn.Parameter(torch.full((k,), raw), requires_grad=learn_scatter)
@@ -287,11 +330,19 @@ class ForwardModelMeasurement(MeasurementHead):
     def log_prob(self, observed, latent, *, mask, noise_std=None, context=None):
         b, q, d = latent.shape
         ctx = None if context is None else context.repeat_interleave(q, dim=0)
-        pred = self.forward_model(latent.reshape(b * q, d), ctx).reshape(b, q, -1)
+        if noise_std is not None:
+            noise_std = torch.where(mask, noise_std, torch.ones_like(noise_std))
+        flat = latent.reshape(b * q, d)
+        if self.pass_noise and noise_std is not None:
+            metric = noise_std.repeat_interleave(q, dim=0)
+            pred = cast(Any, self.forward_model)(flat, ctx, noise_std=metric)
+        else:
+            pred = self.forward_model(flat, ctx)
+        pred = pred.reshape(b, q, -1)
         var = F.softplus(self.raw_scatter).square().expand_as(observed)
         if noise_std is not None:
             var = var + noise_std.square()
-        var = var.clamp_min(1e-12).unsqueeze(1)
+        var = var.clamp_min(1e-24).unsqueeze(1)
         resid = torch.nan_to_num(observed).unsqueeze(1) - pred
         lp = -0.5 * resid.square() / var - 0.5 * var.log() - 0.5 * _LOG_2PI
-        return (lp * mask.unsqueeze(1).to(lp.dtype)).sum(-1)
+        return torch.where(mask.unsqueeze(1), lp, torch.zeros_like(lp)).sum(-1)

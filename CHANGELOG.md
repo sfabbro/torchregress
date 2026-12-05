@@ -23,8 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a learned residual projected orthogonal to its Jacobian in the noise metric;
   `parallel_fraction` reports the part of a discrepancy that is degenerate with the
   parameters. `leave_one_source_out` and `source_holdout_scores` evaluate on held-out
-  sources. Docs: `docs/methods/latent_label.md`; example:
-  `examples/latent_label_selection.py`.
+  sources. Sources may report distributions instead of values (`ReportedMeasurement`,
+  `ReportedDistribution`, from grid PDFs, samples, quantiles or mixtures), with a Gaussian
+  interim prior divided out exactly and the report's bias and missing width learned.
+  Distribution measurements: `label_scores` (log score, PIT, CRPS, z of a source's
+  labels), `distribution_distances` (Wasserstein-1/2, Hellinger, KL, energy, moment
+  differences), `mixture_moments`, `node_moments`, `stacked_moments`,
+  `gaussian_mixture_crps`. `adaptive_nodes` splits the integral by failure pattern of
+  outlier-prone sources and adds a focus per mode of a reported distribution, which keeps
+  two disagreeing precise labels and multimodal reports exact. Docs:
+  `docs/methods/latent_label.md`; examples: `examples/latent_label_selection.py`,
+  `examples/latent_label_distributional.py`.
 - `metrics.block_bootstrap_indices` and `metrics.block_bootstrap_ci`: block (cluster)
   bootstrap for rows that share a sky patch, field or subject. Whole blocks are drawn
   with replacement; `block_bootstrap_ci` takes any scalar or vector statistic of the row

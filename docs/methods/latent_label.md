@@ -32,6 +32,7 @@ This is the selection-model factorisation of Heckman (1979) and Little & Rubin (
 | `StudentTMeasurement` | Same location and scale, Student-$t$ errors | Heavy-tailed but informative errors |
 | `OutlierMixtureMeasurement` | $(1-\eta_s)\,p_\text{base} + \eta_s\,p_\text{out}(\tilde y)$, $\eta_s$ optionally a function of context | Catastrophic failures (wrong redshift, failed fit) |
 | `ForwardModelMeasurement` | $x_\text{obs} \sim \mathcal N(m(y, c), \sigma^2 + \tau^2)$ | A spectrum or image seen through a forward model |
+| `ReportedMeasurement` | the source reports a distribution (PDF, samples, quantiles, mixture) for $y$; see below | Photometric-redshift PDFs, MCMC chains, ensemble or quantile forecasts |
 
 ### Selection heads
 
@@ -41,6 +42,48 @@ This is the selection-model factorisation of Heckman (1979) and Little & Rubin (
 | `LogisticSelection(depends_on_latent=False)` | $\sigma(g(c))$ | MAR given the selection context $c$: ignorable for $p(y\mid x)$ (Rubin 1976) |
 | `LogisticSelection` | $\sigma(\alpha + \beta^\top y + g(c))$ | MNAR, identified by the logistic form and the parent sample |
 | `KnownSelection` | given function of $(y, c)$ | MNAR with an anchored (externally known) completeness |
+
+---
+
+## Noisy and distributional labels
+
+A **noisy label** is a point value with an error: give it as an observation tensor with `noise_std` (Gaussian or Student-$t$ head), with an outlier mixture for catastrophic failures. Masked entries may hold `nan` in both the label and its error. Errors at observed entries must be finite and positive (checked).
+
+A **distributional label** is a source that reports a whole distribution for $y$: a PDF on a grid, posterior samples, a few quantiles or a mixture. Every format becomes a Gaussian mixture `ReportedDistribution` (weights, means, standard deviations per row):
+
+| Constructor | Input | Conversion |
+|:--|:--|:--|
+| `report_from_gaussian` | mean, std | one component |
+| `report_from_mixture` | weights, means, stds | as given |
+| `report_from_grid` | bin centres, density | one component per bin, width $0.7\times$ bin (ripple $10^{-4}$); empty bins pruned |
+| `report_from_samples` | samples (`nan` padded) | Gaussian kernels (Silverman bandwidth); more than 128 samples are pooled into equal-count blocks that keep each block's mean and variance |
+| `report_from_quantiles` | levels, values | uniform mass between quantiles, moment matched |
+
+A reported posterior is not a likelihood: it is the source's likelihood times the **interim prior** the source used. Multiplying reported PDFs, or stacking them, counts that prior again (Hogg, Myers & Bovy 2010; Malz 2021; Malz & Hogg 2022). `ReportedMeasurement` therefore uses
+
+$$
+p_s(\text{report} \mid y) \propto \frac{q_s(a_s y + b_s)}{\pi_s^\text{int}(a_s y + b_s)} \;\text{convolved with}\; \mathcal N(0, \tau_s^2),
+$$
+
+with the division exact per component when the interim prior is Gaussian (`interim_prior=(mean, std)`, `divide_gaussian_prior`; a component must be narrower than the prior) and by subtraction of a log-density when it is a callable. The report then carries its own width, the bias $b_s$, slope $a_s$ and extra width $\tau_s$ are learned exactly as for point labels, and a report that is **too narrow** shows up as $\tau_s > 0$. A report with an aliased secondary peak keeps it: the likelihood is the whole mixture, so a mode that the anchor contradicts is down-weighted per row.
+
+!!! note "Two different meanings of \"distributional label\""
+    Here the *label* is uncertain (a distribution about one true value). When the true response of an object is itself a distribution (a size distribution, a spectrum of ages), the target is distribution-valued; that is distributional regression of a different kind (for example Wasserstein or Kantorovich regression, Kim & Zhu 2026) and is not handled here.
+
+---
+
+## Distribution measurements
+
+Two kinds, for two purposes:
+
+**Proper scores of a source's labels** (`label_scores`): the predictive pushed through a source's head, scored on that source's labels; use it on a held-out source. It returns per-row log score (exact, the marginal likelihood of the label or report), PIT, CRPS (closed form for Gaussian mixtures, Grimit et al. 2006) and the standardised residual $z$. With a Gaussian predictive and a head that is affine in $y$, PIT, CRPS and $z$ use the exact Gaussian predicted label $\mathcal N(a m + b, a^2 s^2 + \tau^2 + \sigma^2)$; otherwise a 64-node rule on the predictive.
+
+!!! warning "For reported distributions, trust the log score"
+    A report is not a number, so PIT, CRPS and $z$ score the report's mean against a Gaussian with the report's moment-matched width. Two moments are right under a correct model, the shape need not be: in the example below, aliased (bimodal) reports give a PIT Kolmogorov–Smirnov statistic of about 0.1 even in sample. Compare models on the exact log score; use $z$ only as a check of the width.
+
+**Descriptive distances between two distributions per row** (`distribution_distances`, both arguments `ReportedDistribution`): Wasserstein-1 and -2 (through the quantile functions), Hellinger, KL both ways, energy distance (closed form for Gaussian mixtures), and differences in mean, standard deviation, skewness and excess kurtosis. Use them against a known truth (simulations) or to compare two sources' reports for the same objects; they are not proper scores of a label.
+
+Moments: `mixture_moments` (mean, variance, skewness, excess kurtosis of a mixture), `node_moments` (of the predictive or the posterior from its nodes) and `stacked_moments` (moments of the stacked distribution $n(y) = \frac1N\sum_i p_i(y)$ over rows, for nodes or reports). A stacked population built from reported posteriors inherits their interim prior; stack the model's posterior (`LatentLabelNLL.posterior(...).nodes`) or the predictive instead.
 
 ---
 
@@ -78,13 +121,19 @@ The projection is local (first order in $\theta$) and per row. Wrapped in `Forwa
 The predictive is passed as weighted nodes ([`LatentNodes`](../api/latent.md)): Gauss–Hermite for Gaussian heads, per-component rules for mixtures (`mixture_nodes`), bins for binned heads (`grid_nodes`, exact for the discretised model) and reparametrised samples for flows (`sample_nodes`).
 
 !!! tip "Use `adaptive_nodes` when a source is much more precise than the predictive"
-    Prior-centred nodes miss a measurement factor narrower than their spacing (error of 0.1 nats or more once $\sigma/s < 10^{-2}$ at order 12). `LatentLabelNLL.adaptive_nodes` adds a narrow rule centred on a Gaussian guess of the posterior and splits the integral between the two rules with a flat-topped partition of unity (`focused_nodes`), in the spirit of adaptive Gauss–Hermite quadrature (Liu & Pierce 1994). The Gaussian part is then exact to about $10^{-8}$ for $\sigma/s$ from 1 down to $10^{-5}$; broad factors (outlier components, selection terms) carry a relative error of order $7\,\sigma_\text{post}/s$.
+    Prior-centred nodes miss a measurement factor narrower than their spacing (error of 0.1 nats or more once $\sigma/s < 10^{-2}$ at order 12). `LatentLabelNLL.adaptive_nodes` adds narrow rules centred on Gaussian guesses of the posterior (**foci**) and splits the integral between the rules with a flat-topped partition of unity (`focused_nodes`), in the spirit of adaptive Gauss–Hermite quadrature (Liu & Pierce 1994). Three refinements make it exact in the hard cases:
+
+    * **Failure patterns.** With outlier-mixture sources the integrand is a sum over which sources failed; each pattern ($2^S$, up to `max_branch_sources=4`) gets its own foci (the guess that combines only the sources that did not fail), so two precise labels that disagree are integrated exactly. Patterns where an unlabelled source "failed" are skipped.
+    * **Stick-breaking partition.** Foci are ordered narrowest first and each takes the share $w_k \prod_{j<k}(1-w_j)$ of its flat-topped window, so overlapping foci never double count.
+    * **Report pieces.** A reported distribution is a sum over its components, so its integral splits exactly into pieces: the `report_components` heaviest modes (default 2, found by cutting the mixture at density minima) and one piece for the rest. Each combination of pieces gets one focus centred on it. Without the split, a focus centred on one peak claimed a second peak inside its window that its nodes could not reach; aliased grid PDFs then lost 0.1 to 0.4 nats per row at order 12 and the fitted extra width of that source came out 60 % too large. A report with more modes than `report_components + 1` keeps several in the last piece.
+
+    Measured errors (order 12): about $10^{-8}$ nats for Gaussian sources with $\sigma/s$ from 1 to $10^{-5}$, for two disagreeing precise outlier-prone sources, for narrow bimodal and trimodal mixture reports, and $4\times10^{-9}$ for aliased grid PDFs against a fine-grid integral.
 
 ---
 
 ## Example
 
-The synthetic problem in [`examples/latent_label_selection.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_selection.py) has an anchor source `spec` (precise, 5 % catastrophic failures, preferentially labels low-$y$ objects) and a source `phot` (random 60 %, bias $+0.4$, extra scatter $0.15$). On 4,000 objects (100 epochs, one seed), the RMSE of the predictive mean against the true $\mathbb E[y \mid x]$ over the parent sample was 0.19 for a Gaussian NLL on `spec` labels, 0.23 on pooled labels and 0.027 for the latent-label fit, which recovered the `phot` bias (0.39) and scatter (0.146), the outlier rate (0.048) and the sign of the selection slope ($-2.1$ for a true $-2.5$; $-2.4$ after 150 epochs).
+The synthetic problem in [`examples/latent_label_selection.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_selection.py) has an anchor source `spec` (precise, 5 % catastrophic failures, preferentially labels low-$y$ objects) and a source `phot` (random 60 %, bias $+0.4$, extra scatter $0.15$). On 4,000 objects (100 epochs, one seed), the RMSE of the predictive mean against the true $\mathbb E[y \mid x]$ over the parent sample was 0.19 for a Gaussian NLL on `spec` labels, 0.23 on pooled labels and 0.027 for the latent-label fit, which recovered the `phot` bias (0.39) and scatter (0.146), the outlier rate (0.049) and the sign of the selection slope ($-2.1$ for a true $-2.5$; $-2.4$ after 150 epochs).
 
 ```python
 import math
@@ -132,6 +181,20 @@ for epoch in range(5):
 print(float(loss_fn.measurement["phot"].bias.detach()[0]))
 ```
 
+### Noisy and distributional labels
+
+[`examples/latent_label_distributional.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_distributional.py) has 3,000 objects with $y \mid x \sim \mathcal N(\sin 1.5x + 0.5x,\ 0.25^2)$ and three sources: `spec` (anchor, $\sigma = 0.01$, 3 % failures, about 15 % of objects chosen by $\operatorname{logit}\pi = -1.5 - 1.5y$); `pdf` (grid PDFs for 70 %, aliased with probability 0.2 at $+1.0$, bias $+0.2$, true noise 0.15 but claimed 0.10, interim prior $\mathcal N(0.3, 1.2^2)$ multiplied in); `mcmc` (64 posterior samples for 40 %, noise 0.3, flat prior). Same Gaussian MLP, 40 epochs, seed 0, scored against the true conditional:
+
+| Fit | RMSE of mean | $W_1$ | Hellinger | KL(true‖pred) | log score of true $y$ | std ratio |
+|:--|--:|--:|--:|--:|--:|--:|
+| Gaussian NLL on `spec` | 0.112 | 0.224 | 0.334 | 0.348 | 0.378 | 2.15 |
+| Pooled report means, widths in quadrature | 0.049 | 0.113 | 0.221 | 0.239 | 0.255 | 1.58 |
+| Latent, interim prior ignored | 0.045 | 0.043 | 0.067 | 0.019 | 0.036 | 1.07 |
+| **Latent** | **0.041** | **0.038** | **0.063** | **0.017** | **0.036** | 1.08 |
+| Latent without `pdf` | 0.080 | 0.078 | 0.122 | 0.061 | 0.072 | 1.11 |
+
+The latent fit recovers the `pdf` bias (0.201 for 0.200), its missing width (0.109 for 0.110) and the `spec` failure rate (0.030 for 0.030); the posterior mean of each object's label is within 0.154 (RMS) of the truth, against 0.25 for the predictive alone. The naive fits are too wide because failures and aliases inflate the scatter they see. In this setting, ignoring the interim prior costs little, because the prior is broad (1.2 against a likelihood width of 0.1); it matters when the prior is comparable to the likelihood. Not perfect: the latent predictive is 8 % too wide and its PIT Kolmogorov–Smirnov statistic for the true $y$ is 0.066, where 0.025 would be the 5 % level for 3,000 objects. Held out, `pdf` reports score 0.626 nats against 0.597 in sample (calibrated bias 0.198).
+
 ---
 
 ## When to use which
@@ -164,9 +227,10 @@ Read depth: **A** = method and identifiability sections read; **B** = abstract a
 
 * **Selection models and MNAR.** The likelihood is the classical selection model (Heckman 1979; Little & Rubin 2019). Deep MNAR models identify the missingness mechanism under extra assumptions (no self-censoring given latents, Xie et al. 2026, **A**), and semi-supervised learning with informative labels was framed as MNAR by Sportisse et al. (2023, **C**). These treat one source; none combines per-source measurement heads, catastrophic failures and per-source selection around one latent label.
 * **Orthogonal discrepancies.** Keeping a learned discrepancy orthogonal to a physics model is established: orthogonal Gaussian processes (Plumlee 2017), weight-space orthogonal GPs orthogonal to the parameter gradient at the best fit (Kuppa et al. 2026, **B**), orthogonal discrepancy kernels for linear-in-parameter dictionaries (Manna et al. 2026, **B**), orthogonal-by-construction neural augmentation of linear-in-parameter models (Györök et al. 2025, **A**), per-segment sensitivity-orthogonal residuals for vehicle state estimation (Ji et al. 2026, **B**), and gradient-free decompositions (Li & Xiong 2026, **B**). Amortised calibration with neural processes regularises the discrepancy without orthogonality (APIC, Venkataramanan et al. 2026, **B**).
+* **Distributional labels.** Using reported posteriors as data requires dividing out the interim prior, established for hierarchical inference from catalogue posteriors (Hogg, Myers & Bovy 2010) and for redshift distributions from photometric-redshift PDFs, where stacking the PDFs is shown to be inconsistent (Malz 2021; Malz & Hogg 2022, **A**). Label uncertainty as a distribution over the label also appears in implicit posterior models for weak labels (Rolf et al. 2022, **C**). Kantorovich regression (Kim & Zhu 2026, **C**) concerns distribution-valued *responses*, a different problem. None of these combines reported distributions with per-source bias, extra width, failures and selection in one amortised likelihood.
 * **Multi-source labels in practice.** Photometric-redshift work combines spectroscopic and photometric labels by pooled training and transfer (Soriano et al. 2026, **B**) without a selection or measurement model.
 
-**What is new here** (research novelty, to be tested on real data): (1) one marginal likelihood that combines per-source measurement heads (bias, scale, scatter, catastrophic failure) with per-source, possibly $y$-dependent, selection heads, trained amortised over objects with unlabelled parent rows; (2) an orthogonal residual that is per object (each row has its own $\theta$), in the noise (Fisher) metric, for any differentiable nonlinear simulator, and amortised by a neural network rather than a GP over one calibration parameter; (3) the reduction of the Jacobian-parallel discrepancy to a label-space source bias, so the same anchors identify both. **Library currency** (implementing published ideas): selection-model likelihood, Gauss–Hermite and adaptive quadrature, orthogonal projection of a discrepancy.
+**What is new here** (research novelty, to be tested on real data): (1) one marginal likelihood that combines per-source measurement heads (bias, scale, scatter, catastrophic failure) with per-source, possibly $y$-dependent, selection heads, trained amortised over objects with unlabelled parent rows; (2) an orthogonal residual that is per object (each row has its own $\theta$), in the noise (Fisher) metric, for any differentiable nonlinear simulator, and amortised by a neural network rather than a GP over one calibration parameter; (3) the reduction of the Jacobian-parallel discrepancy to a label-space source bias, so the same anchors identify both; (4) reported distributions (grid PDFs, samples, quantiles, mixtures) as one more measurement head, with the interim prior divided out exactly per component and the report's own bias and missing width learned against the anchor. **Library currency** (implementing published ideas): selection-model likelihood, Gauss–Hermite and adaptive quadrature, orthogonal projection of a discrepancy, interim-prior division, closed-form mixture CRPS and distances.
 
 ---
 
@@ -191,3 +255,10 @@ Read depth: **A** = method and identifiability sections read; **B** = abstract a
 | 15 | Xie, H., Xue, F., & Wang, X. (2026). Identifiable deep latent variable models for MNAR data. arXiv:2603.24771. | MNAR identification |
 | 16 | Sportisse, A., Schmutz, H., Humbert, O., Bouveyron, C., & Mattei, P.-A. (2023). Are labels informative in semi-supervised learning? Estimating and leveraging the missing-data mechanism. *ICML*. | Labels as MNAR |
 | 17 | Soriano, J., et al. (2026). Improving generalization and uncertainty quantification of photometric redshift models. arXiv:2601.17222. | Multi-source labels without a selection model |
+| 18 | Hogg, D. W., Myers, A. D., & Bovy, J. (2010). Inferring the eccentricity distribution. *ApJ*, 725(2), 2166–2175. | Dividing out interim priors |
+| 19 | Malz, A. I. (2021). How not to obtain the redshift distribution from probabilistic redshift estimates. *Phys. Rev. D*, 103, 083502. arXiv:2101.04675. | Why stacked reported posteriors are biased |
+| 20 | Malz, A. I., & Hogg, D. W. (2022). How to obtain the redshift distribution from probabilistic redshift estimates. *ApJ*, 928, 127. arXiv:2007.12178. | Interim priors of reported PDFs |
+| 21 | Rolf, E., Malkin, N., Graikos, A., Jojic, A., Robinson, C., & Jojic, N. (2022). Resolving label uncertainty with implicit posterior models. *UAI*. | Distributions over labels |
+| 22 | Kim, K., & Zhu, C. (2026). Kantorovich regression analysis of random distributions with mixed predictors. arXiv:2603.08511. | Distribution-valued responses (not covered) |
+| 23 | Grimit, E. P., Gneiting, T., Berrocal, V. J., & Johnson, N. A. (2006). The continuous ranked probability score for circular variables and its application to mesoscale forecast ensemble verification. *QJRMS*, 132, 2925–2942. | Closed-form CRPS of Gaussian mixtures |
+| 24 | Gneiting, T., & Raftery, A. E. (2007). Strictly proper scoring rules, prediction, and estimation. *JASA*, 102(477), 359–378. | Proper scores |

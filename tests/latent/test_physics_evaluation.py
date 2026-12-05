@@ -181,3 +181,19 @@ def test_synthetic_example_recovers_ground_truth():
     assert abs(out["phot_bias"] - ex.TRUE["phot_bias"]) < 0.08
     assert out["spec_slope"] < -0.5  # the y-dependent selection is detected with the right sign
     assert out["outlier_auc"] > 0.85
+
+
+def test_distributional_example_runs_end_to_end():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
+    try:
+        import latent_label_distributional as ex
+    finally:
+        sys.path.pop(0)
+    torch.set_default_dtype(torch.float32)
+    out = ex.main(n=400, epochs=3)
+    expected = {"naive_spec", "naive_pooled", "latent_no_prior", "latent", "latent_without_pdf"}
+    assert expected | {"pdf_scores_held_out", "pdf_scores_in_sample"} == set(out)
+    for name in expected:
+        assert all(math.isfinite(v) for v in out[name].values()), name
+    assert {"pdf_bias", "pdf_extra_scatter", "spec_outlier_rate"} <= set(out["latent"])
+    assert math.isfinite(out["pdf_scores_held_out"]["log_score"])
