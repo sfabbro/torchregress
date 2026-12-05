@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
 ### Added
 
 - `torchregress.calibration.environment_threshold`, `EnvironmentThreshold` and
@@ -1472,7 +1474,8 @@ API cut. One public name per behavior.
 - Initial PyPI release candidate (unreleased). Pre-1.0 blockers TR-COR-01…09 (all fixed in `6ce4b9e`).
 - Features: 19 loss families, `PredictiveBatch`, `torchmetrics` metrics, conformal (split/CQR/CTI/weighted/Mondrian/CV+), `SemiConformalCalibrator`, ensembles (DeepEnsemble/BatchEnsemble/SWAG/Laplace/BNN/MC-Dropout), algorithms (IRLS/SIMEX/RC/LatentNN/TICTAC/VIDS), causal `dr_*`, PPI, test-time (BLR/OT/COSA/subspace/transport).
 
-[Unreleased]: https://github.com/astroai/torchregress/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/astroai/torchregress/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/astroai/torchregress/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/astroai/torchregress/compare/v0.3.0b1...v0.3.0
 [0.3.0b1]: https://github.com/astroai/torchregress/compare/v0.2.0...v0.3.0b1
 [0.2.0]: https://github.com/astroai/torchregress/compare/v0.1.0...v0.2.0
