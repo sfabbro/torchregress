@@ -535,6 +535,11 @@ def test_teacher_student_trainer_modular_runs() -> None:
         )
         assert len(history["total_loss"]) == 2 * expected_steps
         assert history["unlabeled_rows"] == [expected_rows, expected_rows]
+    # Default mode accepts loaders without len() (generators, IterableDataset).
+    history = trainer.fit(model, (b for b in labeled_loader), unlabeled_loader, epochs=1)
+    assert len(history["total_loss"]) == len(labeled_loader)
+    with pytest.raises(TypeError, match="len"):
+        trainer.fit(model, (b for b in labeled_loader), unlabeled_loader, steps_per_epoch="max")
     with pytest.raises(ValueError):
         trainer.fit(model, labeled_loader, unlabeled_loader, steps_per_epoch="both")
     with pytest.raises(ValueError):

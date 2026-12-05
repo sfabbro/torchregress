@@ -53,6 +53,23 @@ __all__ = [
 _LOG_2PI = math.log(2 * math.pi)
 
 
+def _device_of(args: tuple, kwargs: dict, default: torch.device) -> torch.device:
+    """Device named by ``Tensor.to``-style arguments (positional or keyword), else ``default``."""
+    if "device" in kwargs and kwargs["device"] is not None:
+        return torch.device(kwargs["device"])
+    for a in args:
+        if isinstance(a, Tensor):
+            return a.device
+        if isinstance(a, (str, torch.device)):
+            return torch.device(a)
+    return default
+
+
+def _floor(t: Tensor) -> Tensor:
+    """Clamp at the smallest normal number of ``t``'s dtype (1e-300 is 0 in float32)."""
+    return t.clamp_min(torch.finfo(t.dtype).tiny)
+
+
 @dataclass(frozen=True)
 class ReportedDistribution:
     """Per-row Gaussian mixtures: ``weights``, ``means``, ``stds`` ``[B, K]``; ``observed`` ``[B]``.
@@ -89,7 +106,7 @@ class ReportedDistribution:
             self.weights.to(*args, **kwargs),
             self.means.to(*args, **kwargs),
             self.stds.to(*args, **kwargs),
-            self.observed.to(kwargs.get("device", self.observed.device)),
+            self.observed.to(device=_device_of(args, kwargs, self.observed.device)),
         )
 
     def mean_value(self) -> Tensor:
@@ -152,7 +169,7 @@ class ReportedDistribution:
         m2 = torch.zeros_like(w).scatter_add_(-1, basin, w * (mu.square() + sd.square()))
         top = mass.topk(min(count, k), dim=-1)
         sel_mass = top.values
-        safe = sel_mass.clamp_min(1e-300)
+        safe = _floor(sel_mass)
         mean = m1.gather(-1, top.indices) / safe
         var = (m2.gather(-1, top.indices) / safe - mean.square()).clamp_min(1e-30)
         empty = sel_mass <= 0
@@ -189,7 +206,7 @@ class ReportedDistribution:
         keep = max(int(need.max()) if need.numel() else 1, 1)
         idx = order[:, :keep]
         w = w[:, :keep]
-        w = w / w.sum(-1, keepdim=True).clamp_min(1e-300)
+        w = w / _floor(w.sum(-1, keepdim=True))
         return ReportedDistribution(
             w, self.means.gather(-1, idx), self.stds.gather(-1, idx), self.observed
         )
@@ -204,7 +221,7 @@ _EMPTY = -1e30  # log-likelihood of a node whose report piece is empty
 
 
 def _log(w: Tensor) -> Tensor:
-    return torch.where(w > 0, w.clamp_min(1e-300).log(), torch.full_like(w, -math.inf))
+    return torch.where(w > 0, _floor(w).log(), torch.full_like(w, -math.inf))
 
 
 def _finish(
@@ -217,7 +234,7 @@ def _finish(
     observed = observed.to(torch.bool)
     ok = observed.unsqueeze(-1)
     weights = torch.where(ok, torch.nan_to_num(weights).clamp_min(0), torch.ones_like(weights))
-    weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-300)
+    weights = weights / _floor(weights.sum(-1, keepdim=True))
     means = torch.where(ok, torch.nan_to_num(means), torch.zeros_like(means))
     stds = torch.where(ok, torch.nan_to_num(stds, nan=1.0), torch.ones_like(stds)).clamp_min(1e-12)
     return ReportedDistribution(weights, means, stds, observed)
@@ -289,7 +306,7 @@ def report_from_samples(
         shape = (samples.shape[0], max_components, size)
         v, wt, vk = values.reshape(shape), weights.reshape(shape), var_k.reshape(shape)
         mass = wt.sum(-1)
-        safe = mass.clamp_min(1e-300)
+        safe = _floor(mass)
         mean = (wt * v).sum(-1) / safe
         var = (wt * (vk + (v - mean.unsqueeze(-1)).square())).sum(-1) / safe
         return _finish(mass, mean, var.sqrt(), observed)
@@ -369,12 +386,18 @@ def divide_gaussian_prior(
             "a reported component is at least as wide as the interim prior; "
             "it cannot be divided out"
         )
+    # Unobserved rows carry placeholder components (often std 1) that may be wider than
+    # the prior; give them a safe finite division so no NaN reaches a backward pass
+    # through the masked log-probabilities.
+    obs = report.observed.unsqueeze(-1)
+    v = torch.where(obs, v, 0.5 * v0.expand_as(v))
+    means = torch.where(obs, report.means, m0.expand_as(report.means))
     prec = 1 / v - 1 / v0
     v_new = 1 / prec
-    m_new = v_new * (report.means / v - m0 / v0)
+    m_new = v_new * (means / v - m0 / v0)
     # log of N(y;m,v)/N(y;m0,v0) / N(y;m_new,v_new), evaluated at y = m_new
     log_k = (
-        -0.5 * (m_new - report.means).square() / v
+        -0.5 * (m_new - means).square() / v
         - 0.5 * v.log()
         + 0.5 * (m_new - m0).square() / v0
         + 0.5 * v0.log()
@@ -503,7 +526,7 @@ class ReportedMeasurement(_LocationScaleMeasurement):
         mass.scatter_add_(-1, assign, w)
         m1.scatter_add_(-1, assign, w * rep.means)
         m2.scatter_add_(-1, assign, w * (rep.means.square() + rep.stds.square()))
-        safe = mass.clamp_min(1e-300)
+        safe = _floor(mass)
         mean = m1 / safe
         var = (m2 / safe - mean.square()).clamp_min(1e-30) + self.scatter.square().to(w)
         empty = mass <= 0

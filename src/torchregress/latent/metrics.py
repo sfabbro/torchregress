@@ -41,24 +41,33 @@ __all__ = [
 _SQRT_2PI = math.sqrt(2 * math.pi)
 
 
+def _floor(t: Tensor) -> Tensor:
+    """Clamp at the smallest normal number of ``t``'s dtype (1e-300 is 0 in float32)."""
+    return t.clamp_min(torch.finfo(t.dtype).tiny)
+
+
 def mixture_moments(weights: Tensor, means: Tensor, variances: Tensor) -> dict[str, Tensor]:
     """Mean, variance, skewness and excess kurtosis of Gaussian mixtures over the last axis.
 
     Point masses are components with zero variance. Weights are renormalised.
+    Skewness and excess kurtosis are ``nan`` for a row with zero total variance
+    (undefined for a point mass), in every dtype.
     """
-    w = weights / weights.sum(-1, keepdim=True).clamp_min(1e-300)
+    w = weights / _floor(weights.sum(-1, keepdim=True))
     m1 = (w * means).sum(-1)
     d = means - m1.unsqueeze(-1)
     v = variances
     c2 = (w * (d.square() + v)).sum(-1)
     c3 = (w * (d.pow(3) + 3 * d * v)).sum(-1)
     c4 = (w * (d.pow(4) + 6 * d.square() * v + 3 * v.square())).sum(-1)
-    sd = c2.clamp_min(1e-300).sqrt()
+    degenerate = c2 <= torch.finfo(c2.dtype).tiny
+    safe = torch.where(degenerate, torch.ones_like(c2), c2)
+    nan = torch.full_like(c2, math.nan)
     return {
         "mean": m1,
         "variance": c2,
-        "skewness": c3 / sd.pow(3),
-        "excess_kurtosis": c4 / c2.clamp_min(1e-300).square() - 3,
+        "skewness": torch.where(degenerate, nan, c3 / safe.pow(1.5)),
+        "excess_kurtosis": torch.where(degenerate, nan, c4 / safe.square() - 3),
     }
 
 
@@ -99,7 +108,7 @@ def stacked_moments(
 
 def _abs_moment(mu: Tensor, var: Tensor) -> Tensor:
     """``E|X|`` for ``X ~ N(mu, var)``."""
-    sd = var.clamp_min(1e-300).sqrt()
+    sd = _floor(var).sqrt()
     z = mu / sd
     return 2 * sd * torch.exp(-0.5 * z.square()) / _SQRT_2PI + mu * (2 * torch.special.ndtr(z) - 1)
 
@@ -109,7 +118,7 @@ def gaussian_mixture_crps(weights: Tensor, means: Tensor, stds: Tensor, y: Tenso
 
     ``CRPS = E|X - y| - E|X - X'| / 2``; cost ``O(K**2)`` per row.
     """
-    w = weights / weights.sum(-1, keepdim=True).clamp_min(1e-300)
+    w = weights / _floor(weights.sum(-1, keepdim=True))
     v = stds.square()
     term1 = (w * _abs_moment(y.unsqueeze(-1) - means, v)).sum(-1)
     pair = _abs_moment(means.unsqueeze(-1) - means.unsqueeze(-2), v.unsqueeze(-1) + v.unsqueeze(-2))
@@ -207,12 +216,13 @@ def label_scores(
         if spread is not None:
             comp_var = comp_var + spread.unsqueeze(1)
         w = log_w.exp()
-        sd = comp_var.clamp_min(1e-300).sqrt()
+        sd = _floor(comp_var).sqrt()
         cdf = (w * torch.special.ndtr((label.unsqueeze(1) - comp_mean) / sd)).sum(1)
         crps = gaussian_mixture_crps(w, comp_mean, sd, label)
         mom = mixture_moments(w, comp_mean, comp_var)
         if isinstance(head, OutlierMixtureMeasurement):
-            eta = torch.sigmoid(head.rate_logit.detach()).to(label)
+            # Per-row failure rate, including the context-dependent part of rate_net.
+            eta = head._log_rate(label.shape[0], context, label)[0].exp().detach()
             if head.uniform:
                 lo, hi = head.get_buffer("low")[0].to(label), head.get_buffer("high")[0].to(label)
                 out_cdf = ((label - lo) / (hi - lo)).clamp(0, 1)
@@ -224,7 +234,7 @@ def label_scores(
                     head.out_log_scale.detach()[0].exp().to(label),
                 )
                 out_cdf = torch.special.ndtr((label - loc_o) / sc_o)
-                ws = torch.cat([(1 - eta) * w, eta.expand(w.shape[0], 1)], 1)
+                ws = torch.cat([(1 - eta.unsqueeze(1)) * w, eta.unsqueeze(1)], 1)
                 crps = gaussian_mixture_crps(
                     ws,
                     torch.cat([comp_mean, loc_o.expand(w.shape[0], 1)], 1),
@@ -240,7 +250,7 @@ def label_scores(
                 - m_all.square()
             )
             mom = {"mean": m_all, "variance": v_all}
-        z = (label - mom["mean"]) / mom["variance"].clamp_min(1e-300).sqrt()
+        z = (label - mom["mean"]) / _floor(mom["variance"]).sqrt()
     keep = labelled.to(torch.bool)
     out = {"log_score": log_score, "pit": cdf, "crps": crps, "z": z}
     return {k: torch.where(keep, v, nan) for k, v in out.items()}
@@ -305,7 +315,7 @@ def distribution_distances(
         idx = torch.searchsorted(c.contiguous(), levels).clamp(1, y.shape[-1] - 1)
         c0, c1 = c.gather(-1, idx - 1), c.gather(-1, idx)
         y0, y1 = y.gather(-1, idx - 1), y.gather(-1, idx)
-        t = ((levels - c0) / (c1 - c0).clamp_min(1e-300)).clamp(0, 1)
+        t = ((levels - c0) / _floor(c1 - c0)).clamp(0, 1)
         return y0 + t * (y1 - y0)
 
     w2 = (quantile(cp) - quantile(cq)).square().mean(-1).sqrt()

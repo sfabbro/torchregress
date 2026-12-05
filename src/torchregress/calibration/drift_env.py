@@ -105,13 +105,18 @@ def ratios_from_class_probs(probs: Tensor, counts: Sequence[int]) -> Tensor:
         counts: Rows per class used to fit it (``K + 1`` entries).
 
     Returns:
-        ``[n, K]`` ratios ``P(T | x) / P(k | x) * n_k / n_T``.
+        ``[n, K]`` ratios ``P(T | x) / P(k | x) * n_k / n_T``, in the dtype of ``probs``.
+        Probabilities are clipped to ``[1e-12, 1]`` first (tree, kNN and histogram
+        classifiers return exact zeros), so every ratio is positive and finite, as
+        :func:`environment_threshold` requires.
     """
     if probs.dim() != 2 or probs.shape[1] != len(counts):
         raise ValueError("probs must be [n, K + 1] with one count per class")
-    c = torch.as_tensor(list(counts), dtype=probs.dtype, device=probs.device)
-    tiny = torch.finfo(probs.dtype).tiny
-    return probs[:, -1:] / probs[:, :-1].clamp_min(tiny) * (c[:-1] / c[-1])[None, :]
+    p = probs.to(torch.float64).clamp(1e-12, 1.0)
+    c = torch.as_tensor(list(counts), dtype=torch.float64, device=probs.device)
+    ratio = p[:, -1:] / p[:, :-1] * (c[:-1] / c[-1])[None, :]
+    info = torch.finfo(probs.dtype)
+    return ratio.clamp(info.tiny, info.max).to(probs.dtype)
 
 
 def _tau(inv_min: Tensor, cap: float) -> float:

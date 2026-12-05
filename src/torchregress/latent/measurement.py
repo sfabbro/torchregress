@@ -229,6 +229,8 @@ class OutlierMixtureMeasurement(MeasurementHead):
         )
         self.rate_net = rate_net
         k = len(base.observed_dims)
+        if (low is None) != (high is None):
+            raise ValueError("give both low and high for a uniform outlier density, or neither")
         self.uniform = low is not None and high is not None
         if self.uniform:
             lo = torch.as_tensor(low, dtype=torch.float32).expand(k).clone()

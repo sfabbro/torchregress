@@ -197,3 +197,13 @@ def test_distributional_example_runs_end_to_end():
         assert all(math.isfinite(v) for v in out[name].values()), name
     assert {"pdf_bias", "pdf_extra_scatter", "spec_outlier_rate"} <= set(out["latent"])
     assert math.isfinite(out["pdf_scores_held_out"]["log_score"])
+
+
+def test_source_holdout_scores_broadcast_a_per_row_predictive_over_label_dims():
+    from torchregress.latent import source_holdout_scores
+
+    torch.manual_seed(0)
+    mu, sd = torch.randn(50), torch.full((50,), 0.3)
+    obs = mu.unsqueeze(-1) + 0.3 * torch.randn(50, 2)
+    out = source_holdout_scores(mu, sd, obs, noise_std=torch.full((50,), 0.01))
+    assert out["n"] == 100.0 and math.isfinite(out["nll"])
