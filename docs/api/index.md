@@ -14,6 +14,7 @@ For conceptual guides, derivations, and worked examples, see
 | `torchregress.models` | Strong-default tabular MLP, robust preprocessing, `fit_tabular` trainer | [Models API](models.md) |
 | `torchregress.estimators` | Experimental model-agnostic `ConformalRegressor`, `CalibratedRegressor` and `calibrated_deep_ensemble` | [Estimators API](estimators.md) |
 | `torchregress.joint` | Joint multi-target predictives (`JointRegressor`), Sklar marginals and dependence ladder, joint conformal regions, recalibration, multivariate calibration diagnostics | [Joint API](joint.md) |
+| `torchregress.latent` | Latent-label regression: measurement and selection heads per label source, adaptive quadrature, physics model with a Jacobian-orthogonal residual, leave-one-source-out evaluation (research track) | [Latent API](latent.md) |
 | `torchregress.ensemble` | Deep ensembles, heteroscedastic ensembles, batch ensembles, SWAG, MC-dropout, BNN | [Ensemble API](ensemble.md) |
 | `torchregress.losses.conformal` | Conformal predictors & `ConformalLoss` | [Conformal API](conformal.md) |
 | `torchregress.algorithms` | IRLS (single and batched), batched normal equations / NNLS, SIMEX, RC, LatentNN, TicTac, heteroscedastic Laplace, IVON | [Algorithms API](algorithms.md) |
@@ -41,6 +42,7 @@ For conceptual guides, derivations, and worked examples, see
 | `models` | Lazy submodule of the tabular MLP, its preprocessor and trainer. |
 | `estimators` | Lazy submodule of experimental model-agnostic conformal / calibration wrappers and the calibrated deep-ensemble recipe. |
 | `joint` | Lazy submodule of joint multi-target predictive distributions, dependence models, joint conformal regions, recalibrators and diagnostics. |
+| `latent` | Lazy submodule of latent-label likelihoods with per-source measurement and selection heads, the orthogonal physics residual and leave-one-source-out evaluation. |
 | `ensemble` | Lazy submodule of deep ensembles, MC-dropout, SWAG, snapshot and Bayesian model building blocks. |
 | `semi_supervised` | Lazy submodule of teacher–student semi-supervised training. |
 | `test_time` | Lazy submodule of test-time adaptation (Bayesian heads, label shift, OT conformal reweighting, alignment). |
@@ -102,6 +104,7 @@ torchregress/
 ├── test_time/             # Bayesian linear heads, OT shift, BLR adapters
 ├── inference/             # PPI, ratio reweighting, Neyman confidence sets
 ├── joint/                 # JointRegressor, JointPredictive, dependence ladder, regions, recalibration, diagnostics
+├── latent/                # LatentLabelNLL, measurement/selection heads, OrthogonalResidualForward, LOSO
 ├── constraints/           # Output-head constraints
 ├── comparison.py          # Comparison-example helpers (seeds, JSON summary)
 ├── prediction.py          # Predictive batch containers
@@ -132,6 +135,7 @@ constraints = tr.constraints
 causal = tr.causal
 inference = tr.inference
 joint = tr.joint              # tr.joint.JointRegressor().fit(X, Y)
+latent = tr.latent            # tr.latent.LatentLabelNLL({...})
 algorithms = tr.algorithms
 test_time = tr.test_time
 utils = tr.utils

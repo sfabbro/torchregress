@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `torchregress.latent` (research track): latent-label regression. `LatentLabelNLL` is the
+  marginal likelihood of a latent true label seen through several label sources, each
+  with a measurement head (`GaussianMeasurement`, `StudentTMeasurement`,
+  `OutlierMixtureMeasurement`, `ForwardModelMeasurement`: bias, slope, extra scatter,
+  catastrophic failures) and an optional selection head (`ConstantSelection`,
+  `LogisticSelection`, `KnownSelection`; MAR or y-dependent), with unlabelled parent-sample
+  rows entering through `∫ p(y|x)(1 − π) dy`. It refuses configurations with no anchored
+  source. `posterior` gives denoised labels, EM weights and outlier probabilities.
+  Predictives enter as `LatentNodes` (Gauss–Hermite, mixture, grid or sample nodes);
+  `adaptive_nodes` / `focused_nodes` keep the quadrature exact for labels far more precise
+  than the predictive. `OrthogonalResidualForward` wraps any differentiable cheap model with
+  a learned residual projected orthogonal to its Jacobian in the noise metric;
+  `parallel_fraction` reports the part of a discrepancy that is degenerate with the
+  parameters. `leave_one_source_out` and `source_holdout_scores` evaluate on held-out
+  sources. Sources may report distributions instead of values (`ReportedMeasurement`,
+  `ReportedDistribution`, from grid PDFs, samples, quantiles or mixtures), with a Gaussian
+  interim prior divided out exactly and the report's bias and missing width learned.
+  Distribution measurements: `label_scores` (log score, PIT, CRPS, z of a source's
+  labels), `distribution_distances` (Wasserstein-1/2, Hellinger, KL, energy, moment
+  differences), `mixture_moments`, `node_moments`, `stacked_moments`,
+  `gaussian_mixture_crps`. `adaptive_nodes` splits the integral by failure pattern of
+  outlier-prone sources and adds a focus per mode of a reported distribution, which keeps
+  two disagreeing precise labels and multimodal reports exact. Docs:
+  `docs/methods/latent_label.md`; examples: `examples/latent_label_selection.py`,
+  `examples/latent_label_distributional.py`.
 - `metrics.block_bootstrap_indices` and `metrics.block_bootstrap_ci`: block (cluster)
   bootstrap for rows that share a sky patch, field or subject. Whole blocks are drawn
   with replacement; `block_bootstrap_ci` takes any scalar or vector statistic of the row
