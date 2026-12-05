@@ -265,3 +265,76 @@ def test_report_pieces_do_not_double_count_rows_without_a_report():
     )
     nll = loss(loss.adaptive_nodes(torch.zeros(2), torch.ones(2), {"r": rep}), {"r": rep})
     assert abs(float(nll[1])) < 1e-9
+
+
+def test_interim_prior_narrower_than_placeholders_keeps_gradients_finite():
+    # Rows without a report carry std-1 placeholders, wider than this interim prior.
+    rep = report_from_gaussian(torch.tensor([0.3, math.nan, -0.1]), torch.tensor([0.1, 1.0, 0.2]))
+    head = ReportedMeasurement(interim_prior=(0.0, 0.5), learn_bias=False, scatter_init=0.05)
+    loss = LatentLabelNLL({"r": head})
+    mu = torch.zeros(3, requires_grad=True)
+    nodes = loss.adaptive_nodes(mu, torch.ones(3), {"r": rep}, order=12)
+    value = loss(nodes, {"r": rep})
+    value.backward()
+    assert torch.isfinite(value)
+    assert all(torch.isfinite(p.grad).all() for p in head.parameters() if p.grad is not None)
+    assert mu.grad is not None and torch.isfinite(mu.grad).all()
+
+
+class _ConstLogit(torch.nn.Module):
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
+    def forward(self, ctx):
+        return torch.full((ctx.shape[0],), self.value, dtype=ctx.dtype)
+
+
+def test_label_scores_use_the_context_dependent_outlier_rate():
+    from torchregress.latent import OutlierMixtureMeasurement
+
+    torch.manual_seed(1)
+    n = 200
+    mu, sd = torch.randn(n), torch.full((n,), 0.5)
+    lab = mu + 0.5 * torch.randn(n)
+    lab[::10] += 8.0
+    ctx = torch.zeros(n, 1)
+
+    def head(rate, net=None):
+        base = GaussianMeasurement(1, learn_bias=False, learn_scatter=False, scatter_init=0.1)
+        return OutlierMixtureMeasurement(base, rate=rate, rate_net=net)
+
+    with_net = label_scores(head(0.02, _ConstLogit(3.0)), lab, mean=mu, std=sd, context=ctx)
+    logit = math.log(0.02 / 0.98) + 3.0
+    plain = label_scores(head(1 / (1 + math.exp(-logit))), lab, mean=mu, std=sd)
+    for key in ("pit", "crps", "z"):
+        torch.testing.assert_close(with_net[key], plain[key], rtol=1e-6, atol=1e-6)
+
+
+def test_half_given_uniform_outlier_range_is_refused():
+    from torchregress.latent import OutlierMixtureMeasurement
+
+    with pytest.raises(ValueError, match="both low and high"):
+        OutlierMixtureMeasurement(GaussianMeasurement(1), low=0.0)
+
+
+def test_reported_distribution_to_moves_the_mask_with_a_positional_device():
+    rep = report_from_gaussian(torch.tensor([0.1, math.nan]), torch.tensor([0.2, 1.0]))
+    moved = rep.to("cpu", torch.float32)
+    assert moved.observed.device == moved.means.device
+    assert moved.observed.dtype == torch.bool and moved.means.dtype == torch.float32
+
+
+def test_point_masses_stay_finite_in_float32():
+    from torchregress.latent import mixture_moments
+
+    w = torch.ones(2, 1, dtype=torch.float32)
+    m = torch.tensor([[0.5], [1.0]], dtype=torch.float32)
+    zero = torch.zeros(2, 1, dtype=torch.float32)
+    crps = gaussian_mixture_crps(w, m, zero, torch.tensor([0.5, 1.0]))
+    assert torch.isfinite(crps).all() and float(crps.abs().max()) < 1e-6
+    mom = mixture_moments(w, m, zero)
+    assert torch.isfinite(mom["mean"]).all() and bool((mom["variance"] == 0).all())
+    assert torch.isnan(mom["skewness"]).all()  # undefined for a point mass, documented
+    spread = mixture_moments(w, m, torch.full_like(zero, 1e-12))  # small but positive
+    assert torch.isfinite(spread["excess_kurtosis"]).all()

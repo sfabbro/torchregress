@@ -729,6 +729,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pre-release review of the unreleased code (no released behaviour changes):
+  `ReportedMeasurement` with an interim prior narrower than the placeholder width of rows
+  without a report no longer sends NaN gradients through the masked rows;
+  `label_scores` includes a `rate_net`'s context-dependent failure rate in PIT, CRPS and
+  `z`; `ratios_from_class_probs` clips probabilities to `[1e-12, 1]` so exact zeros give
+  positive, finite ratios; `TeacherStudentTrainer.fit` accepts loaders without `len()` in
+  its default mode again; `JointDistributionalTTA` with `X_align_src` maps the calibration
+  features into the same aligned frame as the target (weight ESS 8.6 → 200 of 400 on a
+  no-shift check) and checks `y_align_src` rows; `OutlierMixtureMeasurement` refuses a
+  half-given uniform range; latent float floors use the dtype's smallest normal number
+  (`1e-300` was 0 in float32), and `mixture_moments` returns `nan` skewness and kurtosis
+  for zero-variance rows; `source_holdout_scores` broadcasts a per-row predictive over
+  `[N, D]` labels; `ReportedDistribution.to(device)` moves its mask.
 - Training in `torchregress.joint` raises when the validation loss is not finite in any
   epoch, instead of silently restoring the untrained weights.
 - The joint recalibrators (`MarginalRecalibrator`, `LatentRecalibrator`,
