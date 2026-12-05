@@ -523,6 +523,22 @@ def test_teacher_student_trainer_modular_runs() -> None:
     assert "total_loss" in history
     assert "mean_weight" in history
     assert len(history["total_loss"]) == len(labeled_loader)
+    assert history["unlabeled_rows"] == [8.0]  # 2 labelled batches -> 2 of 3 unlabelled
+
+    for steps, expected_steps, expected_rows in (
+        ("unlabeled", 3, 12.0),
+        ("max", 3, 12.0),
+        (5, 5, 20.0),
+    ):
+        history = trainer.fit(
+            model, labeled_loader, unlabeled_loader, epochs=2, steps_per_epoch=steps
+        )
+        assert len(history["total_loss"]) == 2 * expected_steps
+        assert history["unlabeled_rows"] == [expected_rows, expected_rows]
+    with pytest.raises(ValueError):
+        trainer.fit(model, labeled_loader, unlabeled_loader, steps_per_epoch="both")
+    with pytest.raises(ValueError):
+        trainer.fit(model, labeled_loader, unlabeled_loader, steps_per_epoch=0)
 
 
 def test_uncertainty_to_weight_values() -> None:

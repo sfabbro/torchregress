@@ -101,7 +101,12 @@ def test_adapt_and_calibrate_all_estimator_paths_run() -> None:
     model, xs, ys = _train_source_model(0)
     xt = torch.randn(500, 3) + 0.8
     for we in ("domain_clf", "ot", "label_shift_em"):
-        tta = JointDistributionalTTA(alpha=0.1, weight_estimator=we, pseudo_label_rounds=1)
+        tta = JointDistributionalTTA(
+            alpha=0.1,
+            weight_estimator=we,
+            pseudo_label_rounds=1,
+            augment_fn=lambda x: x + 0.1 * torch.randn_like(x),
+        )
         res = tta.adapt_and_calibrate(model, xs[:320], ys[:320], xt)
         assert isinstance(res, JointTTAResult)
         r = res.conformal.region_radius()
@@ -236,3 +241,63 @@ def test_teacher_gaussian_uncertainty_sets_variance_target(initial_variance, dir
         model, x, frozen_mean, frozen_variance, list(model.parameters()), {}
     )
     assert ((model.head["log_var"] - before) * direction > 0).all()
+
+
+def test_pseudo_label_rounds_need_a_second_view():
+    with pytest.raises(ValueError, match="augment_fn"):
+        JointDistributionalTTA(pseudo_label_rounds=1)
+    with pytest.raises(ValueError):
+        JointDistributionalTTA(pseudo_label_rounds=-1)
+    assert JointDistributionalTTA().pseudo_label_rounds == 0
+
+
+def test_augmented_round_moves_the_head():
+    model, xs, ys = _train_source_model(2)
+    before = [p.detach().clone() for p in model.head.parameters()]
+    tta = JointDistributionalTTA(
+        pseudo_label_rounds=1,
+        pseudo_label_quantile=1.0,
+        align_features=False,
+        augment_fn=lambda x: x + 0.3 * torch.randn_like(x),
+    )
+    res = tta.adapt_and_calibrate(model, xs[:320], ys[:320], torch.randn(200, 3) + 0.5)
+    assert res.diagnostics["head_finetune_steps"] > 0
+    assert any(not torch.equal(b, a) for b, a in zip(before, model.head.parameters()))
+
+
+class _WithFeatures(_DiagGaussianMLP):
+    @property
+    def feature_extractor(self):
+        return self.body
+
+
+def test_alignment_and_weights_ignore_calibration_labels():
+    """Permuting y_cal must leave the weights unchanged (labels used only for scores)."""
+    torch.manual_seed(3)
+    model = _WithFeatures(3, 2).eval()
+    xs = torch.randn(300, 3)
+    ys = torch.randn(300, 2)
+    xt = torch.randn(200, 3) + 0.7
+    ess = []
+    for y in (ys, ys[torch.randperm(300)]):
+        torch.manual_seed(11)
+        tta = JointDistributionalTTA(weight_estimator="domain_clf", align_features=True)
+        res = tta.adapt_and_calibrate(model, xs, y, xt)
+        assert res.diagnostics["feature_alignment"] == "ssa"
+        assert res.diagnostics["feature_alignment_labels"].startswith("none")
+        ess.append(res.diagnostics["weight_ess"])
+    assert ess[0] == ess[1]
+
+
+def test_alignment_uses_a_separate_labelled_split():
+    torch.manual_seed(4)
+    model = _WithFeatures(3, 2).eval()
+    xs, ys = torch.randn(300, 3), torch.randn(300, 2)
+    xa, ya = torch.randn(200, 3), torch.randn(200, 2)
+    tta = JointDistributionalTTA(align_features=True)
+    res = tta.adapt_and_calibrate(
+        model, xs, ys, torch.randn(200, 3), X_align_src=xa, y_align_src=ya
+    )
+    assert res.diagnostics["feature_alignment_labels"] == "y_align_src"
+    with pytest.raises(ValueError, match="X_align_src"):
+        tta.adapt_and_calibrate(model, xs, ys, torch.randn(200, 3), y_align_src=ya)

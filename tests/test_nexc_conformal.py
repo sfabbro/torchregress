@@ -107,3 +107,17 @@ def test_invalid_inputs_rejected() -> None:
     model = torch.nn.Linear(2, 1)
     with pytest.raises(ValueError):
         nexc.interval_from_model(model, torch.randn(5, 2), torch.randn(7, 1), torch.randn(3, 2))
+
+
+def test_deprecated_in_favour_of_zero_budget_drift_conformal() -> None:
+    from torchregress.calibration import DriftRobustConformal
+
+    torch.manual_seed(5)
+    scores = torch.rand(400, dtype=torch.float64)
+    w = torch.rand(400, dtype=torch.float64) + 0.2
+    w_test = torch.rand(30, dtype=torch.float64) + 0.2
+    with pytest.warns(DeprecationWarning, match="DriftRobustConformal"):
+        nexc = NonExchangeableConformalRegressor(0.1).calibrate(scores, w)
+    drc = DriftRobustConformal(0.1).calibrate(scores, w)
+    assert torch.equal(nexc.threshold_, drc.threshold_)
+    assert torch.equal(nexc.thresholds(w_test), drc.thresholds(w_test))

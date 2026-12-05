@@ -35,6 +35,7 @@ Loss wrappers:
 
 import logging
 import math
+import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 import torch
@@ -313,6 +314,10 @@ class NonExchangeableConformalRegressor:
     of such drift use :class:`torchregress.calibration.DriftRobustConformal`,
     which at zero budget gives the same thresholds as this class.
 
+    .. deprecated:: 0.4
+        Use :class:`torchregress.calibration.DriftRobustConformal` (zero
+        budget for the same thresholds). This class is removed in 0.5.
+
     Args:
         alpha: Miscoverage level in (0, 1).
         normalize_weights: If ``True`` (default), ``weights_normalized_``
@@ -323,6 +328,13 @@ class NonExchangeableConformalRegressor:
     """
 
     def __init__(self, alpha: float, *, normalize_weights: bool = True) -> None:
+        warnings.warn(
+            "NonExchangeableConformalRegressor is deprecated and will be removed in 0.5; "
+            "use torchregress.calibration.DriftRobustConformal(alpha), which at zero "
+            "budget gives the same weighted thresholds",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if not 0.0 < alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
         self.alpha = float(alpha)
