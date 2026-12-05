@@ -1139,9 +1139,13 @@ class TeacherStudentTrainer:
                     f"unknown lr_schedule: {lr_schedule!r} (expected 'constant' or 'cosine')"
                 )
             unlabeled_rows = 0
-            for labeled_batch, unlabeled_batch in islice(
-                zip(_restarting(labeled_loader), _restarting(unlabeled_loader)), n_steps
-            ):
+            if n_steps is None:  # "labeled": one pass, any iterable (no len needed)
+                pairs = zip(labeled_loader, _restarting(unlabeled_loader))
+            else:
+                pairs = islice(
+                    zip(_restarting(labeled_loader), _restarting(unlabeled_loader)), n_steps
+                )
+            for labeled_batch, unlabeled_batch in pairs:
                 model.train()
                 x_labeled, y_labeled = _split_labeled_batch(labeled_batch)
                 x_unlabeled = _split_unlabeled_batch(unlabeled_batch)
@@ -1194,7 +1198,8 @@ def _restarting(loader: Any) -> Any:
             raise ValueError("loaders passed to TeacherStudentTrainer.fit must not be empty")
 
 
-def _resolve_steps_per_epoch(steps: str | int, labeled: Any, unlabeled: Any) -> int:
+def _resolve_steps_per_epoch(steps: str | int, labeled: Any, unlabeled: Any) -> int | None:
+    """Steps per epoch, or ``None`` for one pass over the labelled loader."""
     if isinstance(steps, bool):
         raise TypeError("steps_per_epoch must be 'labeled', 'unlabeled', 'max' or an int")
     if isinstance(steps, int):
@@ -1205,10 +1210,17 @@ def _resolve_steps_per_epoch(steps: str | int, labeled: Any, unlabeled: Any) -> 
         raise ValueError(
             f"unknown steps_per_epoch {steps!r} (expected 'labeled', 'unlabeled', 'max' or an int)"
         )
-    n_lab, n_unl = len(labeled), len(unlabeled)
+    if steps == "labeled":
+        return None
+    try:
+        n_lab, n_unl = len(labeled), len(unlabeled)
+    except TypeError as exc:
+        raise TypeError(
+            f"steps_per_epoch={steps!r} needs loaders with len(); pass an int instead"
+        ) from exc
     if n_lab == 0 or n_unl == 0:
         raise ValueError("loaders passed to TeacherStudentTrainer.fit must not be empty")
-    return {"labeled": n_lab, "unlabeled": n_unl, "max": max(n_lab, n_unl)}[steps]
+    return n_unl if steps == "unlabeled" else max(n_lab, n_unl)
 
 
 def _split_labeled_batch(batch: Any) -> tuple[Tensor, Tensor]:

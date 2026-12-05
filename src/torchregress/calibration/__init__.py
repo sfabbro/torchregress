@@ -41,6 +41,7 @@ from .multisource import (
     bspline_basis_with_derivative,
 )
 from .posthoc import (
+    BinnedPITCalibrator,
     IsotonicMeanCalibrator,
     PITCalibrator,
     VarianceRestoringCalibrator,
@@ -58,6 +59,7 @@ __all__ = [
     "VarianceTemperatureScaler",
     "IsotonicMeanCalibrator",
     "PITCalibrator",
+    "BinnedPITCalibrator",
     "VarianceRestoringCalibrator",
     # conformal calibration under shift
     "SemiConformalCalibrator",

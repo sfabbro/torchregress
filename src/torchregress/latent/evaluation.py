@@ -47,11 +47,19 @@ def source_holdout_scores(
     * ``z_std``: robust scale of ``z`` (``1`` when errors are calibrated);
     * ``n``: number of labels scored.
     """
+
+    def _like(t: Tensor) -> Tensor:
+        # [N] against [N, D] labels means one value per row, shared across D.
+        t = t.double()
+        if observed.dim() == 2 and t.dim() == 1 and t.shape[0] == observed.shape[0]:
+            t = t.unsqueeze(-1)
+        return t.expand_as(observed).reshape(-1)
+
     obs = observed.reshape(-1).double()
-    mean = pred_mean.reshape(-1).double().expand_as(obs)
-    var = pred_std.reshape(-1).double().square().expand_as(obs)
+    mean = _like(pred_mean)
+    var = _like(pred_std).square()
     if noise_std is not None:
-        var = var + noise_std.reshape(-1).double().square()
+        var = var + _like(noise_std).square()
     keep = torch.isfinite(obs)
     if not bool(keep.any()):
         return {

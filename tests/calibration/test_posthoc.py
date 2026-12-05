@@ -14,6 +14,7 @@ import pytest
 import torch
 
 from torchregress.calibration.posthoc import (
+    BinnedPITCalibrator,
     IsotonicMeanCalibrator,
     PITCalibrator,
     VarianceTemperatureScaler,
@@ -358,3 +359,57 @@ def test_vts_scale_invariance_of_temperature():
     unit = VarianceTemperatureScaler().fit(mean, var, target, max_iter=400)
     tiny = VarianceTemperatureScaler().fit(mean * 1e-5, var * 1e-10, target * 1e-5, max_iter=400)
     assert tiny.temperature == pytest.approx(unit.temperature, rel=1e-3)
+
+
+# ── BinnedPITCalibrator ──────────────────────────────────────────────
+
+
+def _heteroscedastic_pit(n: int, seed: int):
+    """Truth N(0, 1); predictive sd 0.6 + 1.2 c: too narrow at small c, too wide at large c."""
+    g = torch.Generator().manual_seed(seed)
+    c = torch.rand(n, generator=g, dtype=torch.float64)
+    y = torch.randn(n, generator=g, dtype=torch.float64)
+    sd = 0.6 + 1.2 * c
+    return PITCalibrator.pit_from_gaussian(torch.zeros_like(y), sd, y), c
+
+
+def _cov68(u: torch.Tensor) -> float:
+    return float(((u >= 0.16) & (u <= 0.84)).double().mean())
+
+
+class TestBinnedPITCalibrator:
+    def test_binned_map_restores_coverage_where_a_global_map_cannot(self):
+        pit_cal, c_cal = _heteroscedastic_pit(20000, 0)
+        pit, c = _heteroscedastic_pit(20000, 1)
+        glob = PITCalibrator().fit(pit_cal).transform(pit)
+        binned = BinnedPITCalibrator(n_bins=8).fit(pit_cal, c_cal).transform(pit, c)
+        low, high = c < 0.25, c > 0.75
+        assert _cov68(glob) == pytest.approx(0.68, abs=0.02)  # marginally fine ...
+        assert _cov68(glob[low]) < 0.6 and _cov68(glob[high]) > 0.75  # ... not by c
+        for m in (low, high):
+            assert _cov68(binned[m]) == pytest.approx(0.68, abs=0.03)
+        assert binned.dtype == pit.dtype and binned.shape == pit.shape
+
+    def test_levels_invert_the_cell_maps(self):
+        pit_cal, c_cal = _heteroscedastic_pit(5000, 2)
+        cal = BinnedPITCalibrator(n_bins=(2,), min_count=50).fit(pit_cal, c_cal[:, None])
+        lv = cal.levels(torch.tensor([0.16, 0.84]))
+        assert lv.shape == (2, 2)
+        assert (lv[1, 1] - lv[1, 0]) < (lv[0, 1] - lv[0, 0])  # wide PDFs: narrower levels
+        cell = cal.cells(c_cal)
+        mapped = cal.transform(lv[cell, 0], c_cal)
+        torch.testing.assert_close(mapped, torch.full_like(mapped, 0.16), atol=1e-3, rtol=0)
+
+    def test_fails_closed(self):
+        pit_cal, c_cal = _heteroscedastic_pit(300, 3)
+        with pytest.raises(ValueError, match="min_count"):
+            BinnedPITCalibrator(n_bins=10, min_count=100).fit(pit_cal, c_cal)
+        with pytest.raises(ValueError, match="fitted"):
+            BinnedPITCalibrator().transform(pit_cal, c_cal)
+        cal = BinnedPITCalibrator(n_bins=2, min_count=10).fit(pit_cal, c_cal)
+        with pytest.raises(ValueError, match="covariate columns"):
+            cal.transform(pit_cal, torch.stack([c_cal, c_cal], 1))
+        with pytest.raises(ValueError, match="finite"):
+            cal.transform(pit_cal, torch.full_like(c_cal, float("nan")))
+        with pytest.raises(ValueError, match="n_bins"):
+            BinnedPITCalibrator(n_bins=(2, 2)).fit(pit_cal, c_cal)

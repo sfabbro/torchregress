@@ -195,3 +195,10 @@ def test_subset_and_cap_do_not_depend_on_the_rejection_draws():
         for seed in (0, 1, 2)
     ]
     assert len({(r.n_envs, r.cap, r.tau) for r in runs}) == 1
+
+
+def test_ratios_from_class_probs_with_exact_zeros_stay_positive_and_finite():
+    probs = torch.tensor([[0.5, 0.5, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype=torch.float32)
+    r = ratios_from_class_probs(probs, [100, 200, 50])
+    assert r.dtype == torch.float32
+    assert bool((r > 0).all()) and bool(torch.isfinite(r).all())

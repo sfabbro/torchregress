@@ -2,13 +2,13 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-01`
+_Generated date_: `2026-12-05`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `180`
+- Total methods: `181`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -16,7 +16,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | Family | Count |
 |---|---:|
 | `bnn` | 7 |
-| `calibration_transform` | 13 |
+| `calibration_transform` | 14 |
 | `causal` | 2 |
 | `censored` | 3 |
 | `conformal` | 19 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 153 |
+| `Available` | 154 |
 
 ## Method Rows
 
@@ -79,6 +79,7 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `NaturalReparamHead` | `bnn` | `Available` | `natural_parameterization`, `optimization_stability` | `aleatoric`, `calibration*`, `ood*` | `torchregress.algorithms.NaturalReparamHead` |
 | `VIDSRegressor` | `bnn` | `Available` | `distribution_shift`, `variational_inference`, `adaptive_prior` | `epistemic`, `aleatoric`, `calibration*`, `ood*` | `torchregress.algorithms.VIDSRegressor` |
 | `BinnedLabelShiftEstimator` | `calibration_transform` | `Strong` | `calibration`, `shift_adaptation`, `label_shift` | `calibration`, `ood*` | `torchregress.calibration.BinnedLabelShiftEstimator` |
+| `BinnedPITCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `distribution_calibration` | `calibration`, `ood*` | `torchregress.calibration.BinnedPITCalibrator` |
 | `CalibratedRegressor` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `prediction_intervals` | `calibration`, `ood*` | `torchregress.estimators.CalibratedRegressor` |
 | `DriftRobustConformal` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood`, `sensitivity_analysis` | `calibration`, `ood*` | `torchregress.calibration.DriftRobustConformal` |
 | `IsotonicMeanCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration` | `calibration`, `ood*` | `torchregress.calibration.IsotonicMeanCalibrator` |
