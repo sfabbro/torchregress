@@ -301,3 +301,25 @@ def test_alignment_uses_a_separate_labelled_split():
     assert res.diagnostics["feature_alignment_labels"] == "y_align_src"
     with pytest.raises(ValueError, match="X_align_src"):
         tta.adapt_and_calibrate(model, xs, ys, torch.randn(200, 3), y_align_src=ya)
+    with pytest.raises(ValueError, match="rows"):
+        tta.adapt_and_calibrate(
+            model, xs, ys, torch.randn(200, 3), X_align_src=xa, y_align_src=ya[:-1]
+        )
+    off = JointDistributionalTTA(align_features=False).adapt_and_calibrate(
+        model, xs, ys, torch.randn(200, 3), X_align_src=xa
+    )
+    assert off.diagnostics["feature_alignment_inputs"].startswith("ignored")
+
+
+def test_alignment_split_does_not_turn_train_calibration_differences_into_shift():
+    """Target drawn like calibration: weights stay near uniform with a narrower align split."""
+    torch.manual_seed(6)
+    model = _WithFeatures(3, 2).eval()
+    xs, ys = torch.randn(400, 3), torch.randn(400, 2)
+    xt = torch.randn(400, 3)
+    xa = 0.4 * torch.randn(400, 3)  # training-like rows with a much smaller spread
+    torch.manual_seed(12)
+    res = JointDistributionalTTA(align_features=True).adapt_and_calibrate(
+        model, xs, ys, xt, X_align_src=xa
+    )
+    assert res.diagnostics["weight_ess"] > 0.4 * 400  # 8.6 before the fix

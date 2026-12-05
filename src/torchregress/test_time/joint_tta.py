@@ -323,6 +323,15 @@ class JointDistributionalTTA:
                 y_align_src = y_align_src.to(_dev)
         if y_align_src is not None and X_align_src is None:
             raise ValueError("y_align_src needs X_align_src (rows disjoint from calibration)")
+        if (
+            y_align_src is not None
+            and X_align_src is not None
+            and y_align_src.shape[0] != X_align_src.shape[0]
+        ):
+            raise ValueError(
+                f"X_align_src has {X_align_src.shape[0]} rows but y_align_src has "
+                f"{y_align_src.shape[0]}"
+            )
         diagnostics: Dict[str, Any] = {}
         was_training = getattr(model, "training", False)
         if was_training:
@@ -333,6 +342,7 @@ class JointDistributionalTTA:
         feats_tgt = self._features(model, X_target_unlabeled)
         F_tgt_raw = X_target_unlabeled if feats_tgt is None else feats_tgt
         F_tgt = F_tgt_raw
+        F_src_w = F_src  # calibration features as the weight estimator sees them
         if self.align_features and hasattr(model, "feature_extractor"):
             try:
                 if X_align_src is None:
@@ -358,13 +368,25 @@ class JointDistributionalTTA:
                 )
                 aligned = aligner.transform(F_tgt_raw.detach().cpu().numpy())
                 F_tgt = torch.as_tensor(aligned, device=F_src.device, dtype=F_src.dtype)
+                if X_align_src is not None:
+                    # The target now has the alignment rows' moments; map the calibration
+                    # rows into the same frame, or the weights would read the difference
+                    # between training and calibration features as a domain shift.
+                    aligned_src = aligner.transform(F_src.detach().cpu().numpy())
+                    F_src_w = torch.as_tensor(aligned_src, device=F_src.device, dtype=F_src.dtype)
                 diagnostics["feature_alignment"] = "ssa"
             except Exception as exc:  # alignment must never block calibration
                 diagnostics["feature_alignment"] = f"skipped: {exc}"
         else:
-            diagnostics["feature_alignment"] = "skipped: no feature_extractor"
+            diagnostics["feature_alignment"] = (
+                "skipped: align_features=False"
+                if not self.align_features
+                else "skipped: no feature_extractor"
+            )
+            if X_align_src is not None:
+                diagnostics["feature_alignment_inputs"] = "ignored: no alignment ran"
 
-        w_cal, w_note = self._fit_weights(F_src, F_tgt, X_target_unlabeled, model, X_cal_src)
+        w_cal, w_note = self._fit_weights(F_src_w, F_tgt, X_target_unlabeled, model, X_cal_src)
         diagnostics["weights"] = w_note
         w_norm = w_cal / w_cal.sum().clamp_min(torch.finfo(w_cal.dtype).tiny)
         ess = float(1.0 / (w_norm * w_norm).sum())
