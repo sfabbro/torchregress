@@ -422,6 +422,7 @@ EXPECTED_EXPORTS = {
         "VarianceTemperatureScaler",
         "IsotonicMeanCalibrator",
         "PITCalibrator",
+        "BinnedPITCalibrator",
         "VarianceRestoringCalibrator",
         "SemiConformalCalibrator",
         "DriftBudget",
