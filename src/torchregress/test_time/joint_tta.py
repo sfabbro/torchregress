@@ -12,7 +12,7 @@ approximately, and no guarantee covers a change in ``p(y | x)``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
 import numpy as np
 import torch
@@ -69,11 +69,14 @@ class JointDistributionalTTA:
 
     Pipeline (ordered, so that the weights never depend on the adapted
     model's calibration scores):
-      1. optional SSA feature alignment (source features only);
+      1. optional SSA feature alignment, fitted on source features without
+         the calibration labels (labels only from a separate ``X_align_src``,
+         ``y_align_src`` split);
       2. fit the density-ratio weight estimator on frozen source/target
          features -> ``w_cal`` fixed from now on;
-      3. ``pseudo_label_rounds`` rounds of head-only fine-tuning on
-         uncertainty-filtered target pseudo-labels;
+      3. ``pseudo_label_rounds`` rounds of head-only fine-tuning: the frozen
+         model on the target rows is the teacher, the model on
+         ``augment_fn(target rows)`` is the student;
       4. freeze the model, recompute source-calibration scores with it, and
          calibrate :class:`MultivariateScoreConformal` with the fixed weights.
 
@@ -84,9 +87,15 @@ class JointDistributionalTTA:
             model exposes a ``feature_extractor`` attribute; skipped silently
             (with a diagnostics note) otherwise — architectures are never guessed.
         pseudo_label_rounds: Number of pseudo-label fine-tuning rounds
-            (0 = calibrator-only adaptation, the weighted conformal baseline).
+            (0, the default, = calibrator-only adaptation, the weighted
+            conformal baseline). Rounds above 0 need ``augment_fn``: a
+            model matched to its own unperturbed predictions has zero
+            gradient, so rounds without a second view change nothing.
         pseudo_label_quantile: Fraction of tightest-predictive target points
             kept as pseudo-labeled training data each round.
+        augment_fn: Input perturbation that gives the student its view of
+            the target rows (for example, noise at the measurement errors).
+            Required when ``pseudo_label_rounds > 0``.
     """
 
     def __init__(
@@ -94,8 +103,9 @@ class JointDistributionalTTA:
         alpha: float = 0.1,
         weight_estimator: Literal["domain_clf", "ot", "label_shift_em"] = "domain_clf",
         align_features: bool = True,
-        pseudo_label_rounds: int = 1,
+        pseudo_label_rounds: int = 0,
         pseudo_label_quantile: float = 0.8,
+        augment_fn: Optional[Callable[[Tensor], Tensor]] = None,
     ) -> None:
         if not 0.0 < alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
@@ -103,11 +113,20 @@ class JointDistributionalTTA:
             raise ValueError(f"unknown weight_estimator {weight_estimator!r}")
         if not 0.0 < pseudo_label_quantile <= 1.0:
             raise ValueError("pseudo_label_quantile must be in (0, 1]")
+        if int(pseudo_label_rounds) < 0:
+            raise ValueError("pseudo_label_rounds must be >= 0")
+        if int(pseudo_label_rounds) > 0 and augment_fn is None:
+            raise ValueError(
+                "pseudo_label_rounds > 0 needs augment_fn: the student must see a "
+                "different view of the target rows than the teacher, otherwise the "
+                "teacher-student KL has zero gradient and the rounds are a no-op"
+            )
         self.alpha = float(alpha)
         self.weight_estimator = weight_estimator
         self.align_features = bool(align_features)
         self.pseudo_label_rounds = int(pseudo_label_rounds)
         self.pseudo_label_quantile = float(pseudo_label_quantile)
+        self.augment_fn = augment_fn
 
     # ------------------------------------------------------------------
     # internals
@@ -212,10 +231,12 @@ class JointDistributionalTTA:
     ) -> int:
         """Match frozen diagonal-Gaussian teachers with KL(teacher || student).
 
-        Identical unperturbed teacher/student moments have zero gradient. A
-        variance-sharpening signal cannot be manufactured by retaining the
-        student's log variance while dividing residuals by the teacher variance.
-        Meaningful self-training needs distinct declared teacher/student views.
+        ``X_tgt`` is the student's view; ``y_pl`` and ``var_pl`` are the
+        teacher's moments on the other view. Identical unperturbed
+        teacher/student moments have zero gradient. A variance-sharpening
+        signal cannot be manufactured by retaining the student's log variance
+        while dividing residuals by the teacher variance, which is why
+        :meth:`adapt_and_calibrate` requires ``augment_fn`` for any round.
         """
         y_pl = y_pl.detach().clone()
         var_pl = var_pl.detach().clamp_min(_VAR_EPS)
@@ -268,8 +289,18 @@ class JointDistributionalTTA:
         X_cal_src: Tensor,
         y_cal_src: Tensor,
         X_target_unlabeled: Tensor,
+        X_align_src: Optional[Tensor] = None,
+        y_align_src: Optional[Tensor] = None,
     ) -> JointTTAResult:
         """Run the safe-ordering adapt-then-recalibrate protocol.
+
+        Feature alignment never sees ``y_cal_src``: the calibration labels are
+        used once, for the conformal scores, so the weighted guarantee keeps
+        its exchangeability. By default the aligner is fitted on the
+        calibration features alone (unsupervised feature weights). Pass
+        labelled source rows disjoint from the calibration split
+        (``X_align_src``, ``y_align_src``, for example the training rows) to
+        let it weight features by their relevance to ``y``.
 
         The input ``model`` is adapted in place; the returned result carries
         it together with the calibrated joint-marginal region.
@@ -286,6 +317,12 @@ class JointDistributionalTTA:
             X_cal_src = X_cal_src.to(_dev)
             y_cal_src = y_cal_src.to(_dev)
             X_target_unlabeled = X_target_unlabeled.to(_dev)
+            if X_align_src is not None:
+                X_align_src = X_align_src.to(_dev)
+            if y_align_src is not None:
+                y_align_src = y_align_src.to(_dev)
+        if y_align_src is not None and X_align_src is None:
+            raise ValueError("y_align_src needs X_align_src (rows disjoint from calibration)")
         diagnostics: Dict[str, Any] = {}
         was_training = getattr(model, "training", False)
         if was_training:
@@ -298,13 +335,26 @@ class JointDistributionalTTA:
         F_tgt = F_tgt_raw
         if self.align_features and hasattr(model, "feature_extractor"):
             try:
-                # y may be multi-target [n, d]; aligner expects [n] — use mean
-                y_for_align = y_cal_src
-                if y_for_align.dim() > 1:
-                    y_for_align = y_for_align.mean(dim=-1)
+                if X_align_src is None:
+                    F_fit, y_np = F_src, None
+                    diagnostics["feature_alignment_labels"] = "none (calibration features only)"
+                else:
+                    F_align = self._features(model, X_align_src)
+                    assert F_align is not None  # feature_extractor checked above
+                    F_fit = F_align
+                    y_np = None
+                    if y_align_src is not None:
+                        # y may be multi-target [n, d]; aligner expects [n] — use mean
+                        y_for_align = y_align_src
+                        if y_for_align.dim() > 1:
+                            y_for_align = y_for_align.mean(dim=-1)
+                        y_np = y_for_align.detach().cpu().numpy()
+                    diagnostics["feature_alignment_labels"] = (
+                        "y_align_src" if y_np is not None else "none (X_align_src features)"
+                    )
                 aligner = WeightedSubspaceMomentAligner().fit(
-                    F_src.detach().cpu().numpy(),
-                    y_for_align.detach().cpu().numpy(),
+                    F_fit.detach().cpu().numpy(),
+                    y_np,
                 )
                 aligned = aligner.transform(F_tgt_raw.detach().cpu().numpy())
                 F_tgt = torch.as_tensor(aligned, device=F_src.device, dtype=F_src.dtype)
@@ -336,9 +386,10 @@ class JointDistributionalTTA:
                     break
                 y_pl = mu_t[keep]
                 var_pl = var_t[keep]
-                self._finetune_head(
-                    model, X_target_unlabeled[keep], y_pl, var_pl, params, diagnostics
-                )
+                assert self.augment_fn is not None  # enforced in __init__
+                with torch.no_grad():
+                    X_student = self.augment_fn(X_target_unlabeled[keep])
+                self._finetune_head(model, X_student, y_pl, var_pl, params, diagnostics)
                 kept_total += int(keep.sum())
             diagnostics["pseudo_label_yield"] = kept_total / max(
                 1, self.pseudo_label_rounds * n_tgt

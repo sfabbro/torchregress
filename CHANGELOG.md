@@ -9,37 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `torchregress.calibration.environment_threshold`, `EnvironmentThreshold` and
+  `ratios_from_class_probs` (research-track): a conformal threshold for a new target
+  environment from labelled source environments. With probability at least `1 - delta`
+  over environments the target's coverage is at least `1 - alpha`. Unweighted, the
+  environments are exchangeable (Duchi et al. 2024); with `ratios` and `target_ratios`
+  only `p_e(y | x)` is exchangeable, by rejection to a common reference law. The
+  environments kept and the cap are chosen from the target's unlabelled rows and the
+  sample sizes only (expected, not realised, accepted counts), as the proof needs.
+- `TeacherStudentTrainer.fit(steps_per_epoch=...)`: `"labeled"` (default, as before),
+  `"unlabeled"`, `"max"` or an integer, so the unlabelled exposure of an epoch is a
+  choice instead of a side effect of the labelled loader's length; `history["unlabeled_rows"]`
+  records the unlabelled rows seen per epoch for budget-matched comparisons.
+- `JointDistributionalTTA(augment_fn=...)` and `adapt_and_calibrate(...,
+  X_align_src=None, y_align_src=None)`: the student's view of the target rows for
+  pseudo-label rounds, and a labelled source split, disjoint from calibration, for the
+  feature aligner.
 - `metrics.block_bootstrap_indices` and `metrics.block_bootstrap_ci`: block (cluster)
   bootstrap for rows that share a sky patch, field or subject. Whole blocks are drawn
   with replacement; `block_bootstrap_ci` takes any scalar or vector statistic of the row
   indices, so paired model comparisons use the same draws.
-
-### Changed
-
-- `NonExchangeableConformalRegressor.two_sided_coverage_bounds()` is removed, with the
-  `weight_tv_gap_` and `max_weight_ratio_` attributes behind it. Its bound,
-  `1 - alpha ∓ 2Δ` with Δ the spread of the weights around uniform, depends on the weights
-  only and was wrong in both directions: (0.900, 0.910) when target coverage was 0.000
-  (unchanged inputs, shifted residuals), and a mean lower bound of 0.135 under covariate
-  shift with the true weights, where Tibshirani et al. (2019) guarantee at least 0.90
-  (observed 0.912). `weight_diagnostics()` reports the effective sample size, the largest
-  weight share and the distance from uniform, as diagnostics with no coverage claim.
-  `JointDistributionalTTA` no longer reports `diagnostics["coverage_bounds"]`, and its
-  docstring no longer claims Barber et al. (2023, Theorems 2–3) after adaptation. The
-  module header and the `MultivariateScoreConformal` docstring now state the weighted
-  guarantee that applies (Tibshirani et al. 2019; Lei & Candès 2021 for estimated weights).
-
-- `zuko>=1.6` is a core dependency and the `flows` extra is gone. `torchregress.joint`
-  reaches it through its default heads (`JointRegressor()`, `"sklar"`, `"flow"`), so a
-  plain install could not fit the default estimator. The guarded imports and the
-  "zuko not installed" skips are removed.
-- Dependency floors lowered back to `torch>=2.13` and `numpy>=2.5`, as the 0.3.0
-  notes state; the `2.14.1`/`2.5.4` floors were a same-day refresh, not an API need.
-  Full suite on torch 2.13.0 matches torch 2.15.0 except three tight-tolerance
-  numeric tests run with older numpy/scipy (scipy floor unchanged).
-
-### Added
-
 - `torchregress.calibration.DriftRobustConformal` and `DriftBudget` (research-track):
   split or weighted conformal thresholds that keep `1 - alpha` under a declared drift of
   `p(y | x)`, which no weights of `x` can see. Budgets: averaged KL, Pearson chi-square and
@@ -477,8 +466,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the latent origin when the predictive has a latent map, otherwise the mean, closed form
   for mixtures; wrappers combine the centers of what they wrap).
   `ScaleRecalibrator(..., about="mean" | "center")` takes its per-target scaling about either.
+
 ### Changed
 
+- `JointDistributionalTTA`: `pseudo_label_rounds` defaults to 0, and rounds above 0
+  need `augment_fn`. The rounds fitted the head to its own unperturbed predictions, which
+  has zero gradient, so they changed nothing; the student now sees `augment_fn(x)` and
+  the frozen model on `x` is the teacher. The SSA feature aligner no longer fits on the
+  calibration labels, which were then reused for the conformal scores: it uses the
+  calibration features alone, or `X_align_src` / `y_align_src` when given.
+- `TeacherStudentTrainer.fit`: a loader that runs out is re-iterated (a shuffling
+  `DataLoader` reshuffles) instead of `itertools.cycle` replaying the cached first pass.
+- `NonExchangeableConformalRegressor.two_sided_coverage_bounds()` is removed, with the
+  `weight_tv_gap_` and `max_weight_ratio_` attributes behind it. Its bound,
+  `1 - alpha ∓ 2Δ` with Δ the spread of the weights around uniform, depends on the weights
+  only and was wrong in both directions: (0.900, 0.910) when target coverage was 0.000
+  (unchanged inputs, shifted residuals), and a mean lower bound of 0.135 under covariate
+  shift with the true weights, where Tibshirani et al. (2019) guarantee at least 0.90
+  (observed 0.912). `weight_diagnostics()` reports the effective sample size, the largest
+  weight share and the distance from uniform, as diagnostics with no coverage claim.
+  `JointDistributionalTTA` no longer reports `diagnostics["coverage_bounds"]`, and its
+  docstring no longer claims Barber et al. (2023, Theorems 2–3) after adaptation. The
+  module header and the `MultivariateScoreConformal` docstring now state the weighted
+  guarantee that applies (Tibshirani et al. 2019; Lei & Candès 2021 for estimated weights).
+
+- `zuko>=1.6` is a core dependency and the `flows` extra is gone. `torchregress.joint`
+  reaches it through its default heads (`JointRegressor()`, `"sklar"`, `"flow"`), so a
+  plain install could not fit the default estimator. The guarded imports and the
+  "zuko not installed" skips are removed.
+- Dependency floors lowered back to `torch>=2.13` and `numpy>=2.5`, as the 0.3.0
+  notes state; the `2.14.1`/`2.5.4` floors were a same-day refresh, not an API need.
+  Full suite on torch 2.13.0 matches torch 2.15.0 except three tight-tolerance
+  numeric tests run with older numpy/scipy (scipy floor unchanged).
 - `JointRegressor(method="auto")` mixes a heavy-tailed defensive component into its
   predictive, weight `defensive=0.001`: independent Student-t distributions with 3 degrees
   of freedom per target at the training median, scale 3 normalised MADs (training rows
@@ -671,6 +690,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (contexts x samples) and frees each block's inverse-transform garbage before the next.
   Results follow the same distribution; requests up to 8192 draws are unchanged
   bit for bit. 51,200 NSF draws at 16 targets went from 84 s to 33 s.
+
+### Deprecated
+
+- `NonExchangeableConformalRegressor` warns with `DeprecationWarning` and is removed in
+  0.5. `calibration.DriftRobustConformal(alpha)` at zero budget gives the same weighted
+  thresholds bit for bit (tested).
 
 ### Fixed
 

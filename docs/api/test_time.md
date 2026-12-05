@@ -191,16 +191,19 @@ lower, upper = adapter.predict_interval(y_pred_test, X_test)
 | `DomainClassifierRatioEstimator` | Density-ratio `w(x) = p_target(x) / p_source(x)` estimated via a probabilistic domain classifier. `.fit(X_source, X_target)`, then `.weights(X)` / `.weights_for(X)`. The classifier odds are corrected by `n_source / n_target` before clipping, so the weights are normalised for unequal pool sizes. |
 | `estimate_label_shift_weights` | Per-point importance weights under label shift via the BBSE-per-point identity from source/target posterior probabilities. |
 | `JointTTAResult` | Frozen outcome of `JointDistributionalTTA.adapt_and_calibrate`: the adapted model, the fitted conformal calibrator, and a diagnostics dict. |
-| `JointDistributionalTTA` | Adapt a distributional regressor at test time (feature alignment + filtered pseudo-label rounds), freeze, then recalibrate once with fixed importance weights. `.adapt_and_calibrate(model, X_cal_src, y_cal_src, X_target)`, `.predict_intervals(result, X_test)`. |
+| `JointDistributionalTTA` | Adapt a distributional regressor at test time (feature alignment + filtered pseudo-label rounds), freeze, then recalibrate once with fixed importance weights. `JointDistributionalTTA(alpha=0.1, weight_estimator="domain_clf", align_features=True, pseudo_label_rounds=0, pseudo_label_quantile=0.8, augment_fn=None)`; `.adapt_and_calibrate(model, X_cal_src, y_cal_src, X_target, X_align_src=None, y_align_src=None)`, `.predict_intervals(result, X_test)`. |
 
 `JointDistributionalTTA` head matching minimizes diagonal Gaussian
 $D_{\mathrm{KL}}(\mathcal{N}(\mu_t,v_t)\Vert\mathcal{N}(\mu_s,v_s))$
 with frozen teacher moments. Its per-coordinate score is
 $\tfrac12[\log(v_s/v_t)+(v_t+(\mu_s-\mu_t)^2)/v_s-1]$.
 An unperturbed model matched to its own moments has zero gradient; no
-variance-sharpening signal is invented. With alignment disabled and identical
-teacher/student views, use `pseudo_label_rounds=0` for an honest weighted-CP
-control. Meaningful self-training requires distinct justified views or teachers.
+variance-sharpening signal is invented. `pseudo_label_rounds` therefore defaults
+to 0 (the weighted-CP control), and rounds above 0 require `augment_fn`: the frozen
+model on the target rows is the teacher, the model on `augment_fn(x)` the student.
+The feature aligner never sees the calibration labels: it is fitted on the
+calibration features, or on a disjoint labelled split passed as
+`adapt_and_calibrate(..., X_align_src=, y_align_src=)`.
 The conformal statement concerns observed targets and the required sampling/
 weight assumptions; it does not establish calibrated physical truth.
 

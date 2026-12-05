@@ -6,7 +6,7 @@ import copy
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import cycle
+from itertools import islice
 from typing import Any
 
 import numpy as np
@@ -1091,7 +1091,27 @@ class TeacherStudentTrainer:
         epochs: int = 1,
         lr_schedule: str = "constant",
         lr_min: float = 0.0,
+        steps_per_epoch: str | int = "labeled",
     ) -> dict[str, list[float]]:
+        """Train ``model`` for ``epochs`` epochs.
+
+        ``steps_per_epoch`` sets how many paired (labelled, unlabelled) steps an
+        epoch takes, so that unlabelled exposure is a choice rather than a side
+        effect of the labelled loader's length:
+
+        * ``"labeled"`` (default, the previous behaviour): one pass over the
+          labelled loader; the unlabelled loader is cycled or cut short.
+        * ``"unlabeled"``: one pass over the unlabelled loader; the labelled
+          loader is cycled.
+        * ``"max"``: as many steps as the longer of the two.
+        * an ``int``: that many steps, cycling both.
+
+        A loader that runs out is restarted (re-iterated, so a shuffling
+        ``DataLoader`` reshuffles). ``history["unlabeled_rows"]`` records the
+        unlabelled rows seen in each epoch, the quantity a budget-matched
+        comparison has to hold fixed.
+        """
+        n_steps = _resolve_steps_per_epoch(steps_per_epoch, labeled_loader, unlabeled_loader)
         teacher = copy.deepcopy(model).eval() if self.ema_decay is not None else model
         history: dict[str, list[float]] = {
             "total_loss": [],
@@ -1099,6 +1119,7 @@ class TeacherStudentTrainer:
             "unsupervised_loss": [],
             "mean_weight": [],
             "mean_disagreement": [],
+            "unlabeled_rows": [],
         }
         base_lr = float(self.optimizer.param_groups[0]["lr"])
         for epoch_idx in range(epochs):
@@ -1117,15 +1138,14 @@ class TeacherStudentTrainer:
                 raise ValueError(
                     f"unknown lr_schedule: {lr_schedule!r} (expected 'constant' or 'cosine')"
                 )
-            unlabeled_iter = cycle(unlabeled_loader)
-            for labeled_batch, unlabeled_batch in zip(
-                labeled_loader,
-                unlabeled_iter,
-                strict=False,
+            unlabeled_rows = 0
+            for labeled_batch, unlabeled_batch in islice(
+                zip(_restarting(labeled_loader), _restarting(unlabeled_loader)), n_steps
             ):
                 model.train()
                 x_labeled, y_labeled = _split_labeled_batch(labeled_batch)
                 x_unlabeled = _split_unlabeled_batch(unlabeled_batch)
+                unlabeled_rows += int(x_unlabeled.shape[0])
 
                 self.optimizer.zero_grad()
                 supervised_loss = self.supervised_loss_fn(model, x_labeled, y_labeled)
@@ -1159,7 +1179,36 @@ class TeacherStudentTrainer:
                 history["unsupervised_loss"].append(float(unsupervised_loss.detach().item()))
                 history["mean_weight"].append(float(weight.detach().mean().item()))
                 history["mean_disagreement"].append(float(disagreement.detach().mean().item()))
+            history["unlabeled_rows"].append(float(unlabeled_rows))
         return history
+
+
+def _restarting(loader: Any) -> Any:
+    """Yield from ``loader`` forever, re-iterating it each time it runs out."""
+    while True:
+        empty = True
+        for batch in loader:
+            empty = False
+            yield batch
+        if empty:
+            raise ValueError("loaders passed to TeacherStudentTrainer.fit must not be empty")
+
+
+def _resolve_steps_per_epoch(steps: str | int, labeled: Any, unlabeled: Any) -> int:
+    if isinstance(steps, bool):
+        raise TypeError("steps_per_epoch must be 'labeled', 'unlabeled', 'max' or an int")
+    if isinstance(steps, int):
+        if steps < 1:
+            raise ValueError("steps_per_epoch must be >= 1")
+        return steps
+    if steps not in ("labeled", "unlabeled", "max"):
+        raise ValueError(
+            f"unknown steps_per_epoch {steps!r} (expected 'labeled', 'unlabeled', 'max' or an int)"
+        )
+    n_lab, n_unl = len(labeled), len(unlabeled)
+    if n_lab == 0 or n_unl == 0:
+        raise ValueError("loaders passed to TeacherStudentTrainer.fit must not be empty")
+    return {"labeled": n_lab, "unlabeled": n_unl, "max": max(n_lab, n_unl)}[steps]
 
 
 def _split_labeled_batch(batch: Any) -> tuple[Tensor, Tensor]:
