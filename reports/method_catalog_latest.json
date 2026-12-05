@@ -2,10 +2,10 @@
   "artifact": "method_catalog",
   "version": 1,
   "summary": {
-    "total_methods": 180,
+    "total_methods": 181,
     "families": {
       "bnn": 7,
-      "calibration_transform": 13,
+      "calibration_transform": 14,
       "causal": 2,
       "censored": 3,
       "conformal": 19,
@@ -49,7 +49,7 @@
     "maturity": {
       "Core": 7,
       "Strong": 20,
-      "Available": 153
+      "Available": 154
     },
     "peer_uq_methods_present": {
       "SWAG": true,
@@ -1876,6 +1876,28 @@
       "imbalance": "no",
       "noisy_features_eiv": "no",
       "notes": "Empirical CDF remapping for PIT distribution calibration."
+    },
+    {
+      "name": "BinnedPITCalibrator",
+      "family": "calibration_transform",
+      "public_path": "torchregress.calibration.BinnedPITCalibrator",
+      "task_tags": [
+        "calibration",
+        "posthoc_calibration",
+        "distribution_calibration"
+      ],
+      "maturity": "Available",
+      "multimodal": "no",
+      "multi_target": "yes",
+      "non_gaussian": "partial",
+      "epistemic": "no",
+      "aleatoric": "no",
+      "decomposition": "no",
+      "calibration": "yes",
+      "ood_support": "partial",
+      "imbalance": "no",
+      "noisy_features_eiv": "no",
+      "notes": "Empirical CDF remapping of PIT values inside covariate quantile bins."
     },
     {
       "name": "MixtureDensityLoss",

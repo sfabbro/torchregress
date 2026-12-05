@@ -139,6 +139,38 @@ pit_test = PITCalibrator.pit_from_gaussian(pred_mean_test, pred_std_test, y_test
 calibrated_pit = cal.transform(pit_test)
 ```
 
+#### Binned PIT calibration ([BinnedPITCalibrator](../api/calibration.md))
+
+One global PIT map fixes the *marginal* PIT histogram. When the predictor is too
+wide in one region and too narrow in another, it trades one against the other.
+`BinnedPITCalibrator` bins the calibration rows on a grid of covariate quantiles
+$B_1, \dots, B_K$ and fits one PIT map per cell,
+
+$$\tilde u = \hat F_{k}(u), \qquad \hat F_k(t) = \frac{1}{n_k}\sum_{i:\,x_i \in B_k} \mathbf 1\{u_i \le t\}, \quad x \in B_k,$$
+
+so that PIT values are uniform within each cell (the Mondrian taxonomy of Vovk et
+al. \[6\]). Use covariates computed from the inputs or the prediction, such as the
+predictive width or median, never from the target. `fit` fails closed when a cell
+has fewer than `min_count` calibration rows. `levels(probs)` returns the model CDF
+levels that give the calibrated probabilities in each cell, e.g. the recalibrated
+68 % interval.
+
+```python
+import torch
+from torchregress.calibration import BinnedPITCalibrator, PITCalibrator
+
+torch.manual_seed(0)
+c_cal, c_test = torch.rand(4000), torch.rand(4000)
+y_cal, y_test = torch.randn(4000), torch.randn(4000)
+sd_cal, sd_test = 0.6 + 1.2 * c_cal, 0.6 + 1.2 * c_test  # too narrow, then too wide
+pit_cal = PITCalibrator.pit_from_gaussian(torch.zeros(4000), sd_cal, y_cal)
+pit_test = PITCalibrator.pit_from_gaussian(torch.zeros(4000), sd_test, y_test)
+
+cal = BinnedPITCalibrator(n_bins=8).fit(pit_cal, c_cal)
+u = cal.transform(pit_test, c_test)
+coverage = ((u >= 0.16) & (u <= 0.84)).float().mean()
+```
+
 ### 4. Variance-Restoring / Distribution-Matching Calibration ([VarianceRestoringCalibrator](../api/calibration.md))
 
 The first three calibrators adjust **conditional** quantities: the mean, the variance, or the PIT distribution of an individual prediction given its input. None of them restores the **marginal** distribution of the targets. Yet a predictor trained with mean-squared error estimates $\mathbb E[y\mid x]$, and by the law of total variance
@@ -189,6 +221,7 @@ print(restorer.describe(pred_test, y_test))
 | **Temperature** | Variance | 1 (Scalar) | [VarianceTemperatureScaler](../api/calibration.md) | Heteroscedastic Gaussian models |
 | **Isotonic** | Mean Bias | Non-parametric | [IsotonicMeanCalibrator](../api/calibration.md) | Systematic point-prediction errors |
 | **PIT** | PIT ranks | Non-parametric | [PITCalibrator](../api/calibration.md) | Any model with CDF / Gaussian predictive std |
+| **Binned PIT** | PIT ranks per covariate cell | Non-parametric per cell | [BinnedPITCalibrator](../api/calibration.md) | Miscalibration that changes with predictive width or other covariates |
 | **Variance-restoring** | Marginal distribution | 2 (affine) / non-parametric (quantile) | [VarianceRestoringCalibrator](../api/calibration.md) | Population/tail distribution, attenuated predictions |
 
 ---
@@ -214,12 +247,13 @@ print(restorer.describe(pred_test, y_test))
 | 3 | Levi et al. ["Evaluating and Calibrating Uncertainty Prediction in Regression Tasks."](https://arxiv.org/abs/1905.11659) *Sensors*, 2022. |
 | 4 | Villani, C. *Optimal Transport: Old and New.* Springer, 2009; Peyré & Cuturi, ["Computational Optimal Transport."](https://arxiv.org/abs/1803.00567) *Foundations and Trends in ML*, 2019. |
 | 5 | Casella, G., & Berger, R. L. *Statistical Inference* (2nd ed.). Duxbury, 2002. (Law of total variance.) |
+| 6 | Vovk, V., Gammerman, A., & Shafer, G. *Algorithmic Learning in a Random World.* Springer, 2005 (Mondrian conformal prediction); Boström, H., & Johansson, U. ["Mondrian Conformal Regressors."](https://proceedings.mlr.press/v128/bostrom20a.html) *COPA*, 2020. |
 
 ---
 
 ## Limitations
 
-1. **Single global temperature**: `VarianceTemperatureScaler` applies one scale factor $T$ to all predictions. If the model is overconfident in some regions and underconfident in others, a single $T$ compromises. For region-dependent miscalibration, use `PITCalibrator`.
+1. **Single global temperature**: `VarianceTemperatureScaler` applies one scale factor $T$ to all predictions. If the model is overconfident in some regions and underconfident in others, a single $T$ compromises. For region-dependent miscalibration, use `BinnedPITCalibrator` (or `PITCalibrator` when only the marginal PIT histogram matters).
 2. **Calibration set independence**: The calibration set must be strictly held out from model training. If the model has seen the calibration data, predicted variances will be artificially small, forcing $T \gg 1$ and over-inflating test-time intervals.
 3. **Small calibration sets**: Non-parametric calibrators (`IsotonicMeanCalibrator`, `PITCalibrator`) can overfit when $n < 500$, producing jagged mappings. Prefer `VarianceTemperatureScaler` (1 parameter) for small sets.
 4. **Covariate shift**: All calibrators assume the calibration and test sets share the same covariate distribution. Under shift, a fixed mapping learned on the calibration set may not transfer.

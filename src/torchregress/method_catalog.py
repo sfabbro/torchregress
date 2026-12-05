@@ -1014,6 +1014,15 @@ _METHODS: tuple[MethodMetadata, ...] = (
         notes="Empirical CDF remapping for PIT distribution calibration.",
     ),
     MethodMetadata(
+        name="BinnedPITCalibrator",
+        family="calibration_transform",
+        public_path="torchregress.calibration.BinnedPITCalibrator",
+        task_tags=("calibration", "posthoc_calibration", "distribution_calibration"),
+        maturity="Available",
+        calibration="yes",
+        notes="Empirical CDF remapping of PIT values inside covariate quantile bins.",
+    ),
+    MethodMetadata(
         name="MixtureDensityLoss",
         family="mdn",
         public_path="torchregress.losses.MixtureDensityLoss",

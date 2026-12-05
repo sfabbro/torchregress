@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `torchregress.calibration.BinnedPITCalibrator`: one `PITCalibrator` per cell of a grid
+  of covariate quantile bins (group-conditional, Mondrian-style PIT calibration), for
+  predictors that are too wide in one region and too narrow in another; `levels(probs)`
+  gives the per-cell model CDF levels of a recalibrated interval. Fails closed on cells
+  with fewer than `min_count` rows. `PITCalibrator.inverse(probs)` inverts a fitted map.
 - `torchregress.calibration.environment_threshold`, `EnvironmentThreshold` and
   `ratios_from_class_probs` (research-track): a conformal threshold for a new target
   environment from labelled source environments. With probability at least `1 - delta`

@@ -385,6 +385,126 @@ class PITCalibrator:
         mapped = torch.where(pit >= self._x[-1], self._y[-1], mapped)
         return mapped.clamp(self.eps, 1.0 - self.eps).reshape(pit_values.shape).to(pit_values.dtype)
 
+    def inverse(self, probs: Tensor) -> Tensor:
+        """Model PIT levels that :meth:`transform` maps to ``probs`` (piecewise-linear inverse).
+
+        ``inverse([0.16, 0.84])`` gives the model CDF levels whose interval is the
+        recalibrated 68 % interval.
+        """
+        if self._x is None or self._y is None:
+            raise ValueError("PITCalibrator must be fitted before inverse")
+        x, y = self._x.double(), self._y.to(self._x.device)
+        p = probs.detach().reshape(-1).double().to(x.device)
+        idx = torch.searchsorted(y, p).clamp(1, len(y) - 1)
+        t = ((p - y[idx - 1]) / (y[idx] - y[idx - 1])).clamp(0.0, 1.0)
+        out = x[idx - 1] + t * (x[idx] - x[idx - 1])
+        out = torch.where(p <= y[0], x[0], torch.where(p >= y[-1], x[-1], out))
+        return out.reshape(probs.shape)
+
+
+@dataclass
+class BinnedPITCalibrator:
+    """PIT calibration inside covariate bins (group-conditional, Mondrian-style).
+
+    A single :class:`PITCalibrator` restores the *marginal* uniformity of PIT
+    values, but a predictor can be too wide in one part of covariate space and
+    too narrow in another, and one global map then trades one against the
+    other. This calibrator bins the calibration rows on a grid of covariate
+    quantiles and fits one :class:`PITCalibrator` per cell, so that PIT values
+    are uniform conditionally on the cell (the Mondrian taxonomy of Vovk et al.
+    2005, applied to the PIT map of Kuleshov et al. 2018). Covariates should be
+    functions of the inputs or of the prediction (e.g. the predictive width or
+    median), never of the target.
+
+    ``n_bins`` is the number of quantile bins per covariate column (an int for
+    every column, or one per column); cells are the product of the per-column
+    bins, with edges taken from the calibration covariates. ``fit`` fails
+    closed when a cell holds fewer than ``min_count`` calibration rows.
+    """
+
+    n_bins: int | tuple[int, ...] = 5
+    min_count: int = 100
+    eps: float = 1e-6
+
+    def __post_init__(self) -> None:
+        self._edges: list[Tensor] | None = None
+        self._bins: tuple[int, ...] = ()
+        self._calibrators: list[PITCalibrator] = []
+
+    @staticmethod
+    def _columns(covariates: Tensor) -> Tensor:
+        c = covariates.detach().double()
+        if c.ndim == 1:
+            c = c[:, None]
+        if c.ndim != 2:
+            raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
+        if not torch.isfinite(c).all():
+            raise ValueError("covariates must be finite")
+        return c
+
+    def cells(self, covariates: Tensor) -> Tensor:
+        """Cell index of each row, in ``[0, prod(n_bins))``."""
+        if self._edges is None:
+            raise ValueError("BinnedPITCalibrator must be fitted before use")
+        c = self._columns(covariates)
+        if c.shape[1] != len(self._edges):
+            raise ValueError(f"fitted on {len(self._edges)} covariate columns, got {c.shape[1]}")
+        cell = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
+        for j, edges in enumerate(self._edges):
+            col = torch.bucketize(c[:, j].contiguous(), edges.to(c.device), right=True)
+            cell = cell * self._bins[j] + col
+        return cell
+
+    def fit(self, pit_values: Tensor, covariates: Tensor) -> "BinnedPITCalibrator":
+        pit = pit_values.detach().reshape(-1).double()
+        c = self._columns(covariates)
+        if c.shape[0] != pit.shape[0]:
+            raise ValueError(f"{pit.shape[0]} PIT values but {c.shape[0]} covariate rows")
+        bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
+        if len(bins) != c.shape[1] or min(bins) < 1:
+            raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
+        self._bins = bins
+        self._edges = [
+            torch.quantile(
+                c[:, j], torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
+            )
+            for j, b in enumerate(bins)
+        ]
+        cell = self.cells(c)
+        counts = torch.bincount(cell, minlength=math.prod(bins))
+        if int(counts.min()) < self.min_count:
+            k = int(counts.argmin())
+            raise ValueError(
+                f"cell {k} holds {int(counts[k])} calibration rows (< min_count={self.min_count}); "
+                "use fewer bins"
+            )
+        self._calibrators = [
+            PITCalibrator(eps=self.eps).fit(pit[cell == k]) for k in range(counts.numel())
+        ]
+        return self
+
+    def transform(self, pit_values: Tensor, covariates: Tensor) -> Tensor:
+        cell = self.cells(covariates)
+        pit = pit_values.detach().reshape(-1).double()
+        if cell.shape[0] != pit.shape[0]:
+            raise ValueError(f"{pit.shape[0]} PIT values but {cell.shape[0]} covariate rows")
+        out = torch.empty_like(pit)
+        for k in torch.unique(cell).tolist():
+            m = cell == k
+            out[m] = self._calibrators[k].transform(pit[m]).to(out.dtype)
+        return out.reshape(pit_values.shape).to(pit_values.dtype)
+
+    def levels(self, probs: Tensor) -> Tensor:
+        """Model CDF levels giving the calibrated ``probs`` in each cell, ``[cells, k]``.
+
+        ``probs`` of ``[0.16, 0.84]`` gives, per cell, the model quantile levels
+        whose interval is the recalibrated 68 % interval.
+        """
+        if self._edges is None:
+            raise ValueError("BinnedPITCalibrator must be fitted before use")
+        p = probs.detach().reshape(-1).double()
+        return torch.stack([c.inverse(p) for c in self._calibrators])
+
 
 @dataclass
 class VarianceRestoringCalibrator:
@@ -663,5 +783,6 @@ __all__ = [
     "VarianceTemperatureScaler",
     "IsotonicMeanCalibrator",
     "PITCalibrator",
+    "BinnedPITCalibrator",
     "VarianceRestoringCalibrator",
 ]
