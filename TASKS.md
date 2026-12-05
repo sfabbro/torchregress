@@ -3,6 +3,30 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-05: binned PIT calibration (0561c8e)
+
+Done:
+
+- `calibration.BinnedPITCalibrator`: one `PITCalibrator` per cell of a grid of
+  covariate quantile bins (Mondrian-style), `levels(probs)` for per-cell
+  recalibrated interval levels; `PITCalibrator.inverse(probs)`. Docs
+  (`docs/methods/calibration.md`, API table), catalog entry, regenerated
+  reports, changelog.
+- Why: DarkGlow redshift PDFs (cosmodist p2c) are too wide for mid-width
+  predictions and about right for the narrowest and widest, so one global PIT
+  map over-narrows the deep fields. Binning on predicted width and redshift
+  fixes that on a held-out test.
+- Checks: lint, format, docs strict build and quality audit, calibration and
+  catalog/docs tests (311 passed). `pixi run typecheck`: 73 diagnostics, the
+  same as before this change.
+
+Next:
+
+- cosmodist uses it once its lock moves to a torchregress commit at or after
+  0561c8e (also brings `block_bootstrap_ci`, below).
+
+Open questions: none.
+
 ## 2026-12-01: block bootstrap (800a8ef)
 
 Done:
