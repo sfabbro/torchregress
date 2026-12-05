@@ -1,6 +1,6 @@
 [workspace]
 name = "torchregress"
-version = "0.3.0b1"
+version = "0.4.0"
 description = "Probabilistic and robust regression for PyTorch: losses, metrics, conformal prediction and calibration."
 authors = ["Sébastien Fabbro <sebfabbro@gmail.com>"]
 channels = ["conda-forge"]
