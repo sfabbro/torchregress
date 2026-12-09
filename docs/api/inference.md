@@ -206,6 +206,14 @@ that covers the target whenever the true weights lie in the box.
 | `ppi_selection_bounds(ppi, estimate, weight_box, *, alpha=0.05, n_boot=999, seed=0)` | Bounds on every coordinate of a fitted `DistributionPPI` (its $\lambda$ held fixed) and a block-bootstrap band; returns `SelectionSensitivity`. The implied last coordinate of a sum-to-one basis is bounded on its own. |
 | `SelectionSensitivity` | `estimate`, `lower`, `upper`, `ci_lower`, `ci_upper` `[Q]`; `lam`; `effective_gold_size` (Kish, nominal weights); `alpha`; `n_boot`; `n_degenerate` (resamples with no gold weight). |
 
+When the gold rows are part of the unlabelled sample (a survey's own follow-up), give
+each row one block shared by its gold and unlabelled terms
+(`labeled_blocks=rows[gold]`, `unlabeled_blocks=rows`), so that the variance and the
+power-tuned $\lambda$ account for the overlap. With separate blocks, $\lambda$ is tuned
+as if the two samples were independent. In the harness `ppi_selection` runs it then fell
+below 1, let part of the raw gold labels' selection bias back in, and 90 % intervals
+covered 83 % of repeats.
+
 A non-linear estimating equation takes the weights directly through
 `EstimatingEquationPPI(labeled_weights=...)`; sharp bounds are only implemented for the
 linear scores of `DistributionPPI`. A $y$-dependent $\pi$ is not identified from one
