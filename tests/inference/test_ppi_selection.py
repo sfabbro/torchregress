@@ -17,7 +17,7 @@ from torchregress.inference import (
     ppi_selection_bounds,
     selection_gold_weights,
 )
-from torchregress.latent import LogisticSelection
+from torchregress.latent import KnownSelection, LogisticSelection
 from torchregress.utils import HistogramBasis
 
 DT = torch.float64
@@ -193,6 +193,11 @@ def test_latent_selection_probability_matches_the_head():
     got = latent_selection_probability(head, y, c)
     want = torch.sigmoid(0.2 - 1.5 * y + 0.7 * c[:, 0])
     assert torch.allclose(got, want)
+    # a parameter-free head keeps float64 labels in float64
+    known = KnownSelection(lambda lat, ctx: 0.2 - 1.5 * lat[..., 0] + 0.7 * ctx)
+    got = latent_selection_probability(known, y, c)
+    assert got.dtype == DT
+    torch.testing.assert_close(got, want, rtol=0, atol=1e-15)
 
 
 def test_validation():

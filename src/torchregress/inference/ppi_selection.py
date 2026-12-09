@@ -170,7 +170,10 @@ def latent_selection_probability(
     if y.dim() != 2:
         raise ValueError("labels must be [n] or [n, D]")
     param = next(iter(head.parameters()), None)
-    dtype = param.dtype if param is not None else torch.get_default_dtype()
+    if param is not None:
+        dtype = param.dtype
+    else:  # a parameter-free head (KnownSelection) keeps the labels' precision
+        dtype = y.dtype if y.is_floating_point() else torch.get_default_dtype()
     device = param.device if param is not None else y.device
     latent = y.to(device=device, dtype=dtype).unsqueeze(1)
     ctx = None if context is None else torch.as_tensor(context).to(device=device, dtype=dtype)
