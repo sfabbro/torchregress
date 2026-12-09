@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `torchregress.inference.ppi_selection` (research-track): PPI when gold labels are
+  selected on the label (missing not at random). `selection_gold_weights` gives
+  $a/\pi(x, y)$ gold weights, `latent_selection_probability` evaluates a fitted
+  `torchregress.latent` selection head at the gold labels, and `ppi_selection_bounds`
+  returns sharp marginal-sensitivity bounds (`gold_weight_box`, `hajek_bounds`) on every
+  coordinate of a `DistributionPPI` estimate, with a block-bootstrap band.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
