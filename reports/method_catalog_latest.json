@@ -2,7 +2,7 @@
   "artifact": "method_catalog",
   "version": 1,
   "summary": {
-    "total_methods": 181,
+    "total_methods": 182,
     "families": {
       "bnn": 7,
       "calibration_transform": 14,
@@ -37,7 +37,7 @@
       "representation_regularizer": 1,
       "robust_algorithm": 2,
       "robust_loss": 9,
-      "semi_supervised": 1,
+      "semi_supervised": 2,
       "swag": 2,
       "tabular_network": 1,
       "target_transform": 5,
@@ -49,7 +49,7 @@
     "maturity": {
       "Core": 7,
       "Strong": 20,
-      "Available": 154
+      "Available": 155
     },
     "peer_uq_methods_present": {
       "SWAG": true,
@@ -3846,6 +3846,28 @@
       "imbalance": "no",
       "noisy_features_eiv": "no",
       "notes": "Orchestrates teacher-student training with heteroscedastic weight gating and instability scoring."
+    },
+    {
+      "name": "doubly_robust_pseudo_loss",
+      "family": "semi_supervised",
+      "public_path": "torchregress.semi_supervised.doubly_robust_pseudo_loss",
+      "task_tags": [
+        "semi_supervised",
+        "pseudo_labeling",
+        "weak_supervision"
+      ],
+      "maturity": "Available",
+      "multimodal": "no",
+      "multi_target": "yes",
+      "non_gaussian": "partial",
+      "epistemic": "no",
+      "aleatoric": "no",
+      "decomposition": "no",
+      "calibration": "partial",
+      "ood_support": "partial",
+      "imbalance": "no",
+      "noisy_features_eiv": "no",
+      "notes": "Doubly robust self-training (Zhu et al. 2023): labelled loss plus the teacher-loss difference between pooled and labelled rows, so a wrong teacher cannot bias the fit; optional a/pi(x) gold weights."
     },
     {
       "name": "ForwardInversionRegressor",

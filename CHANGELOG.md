@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `torchregress.semi_supervised.doubly_robust_pseudo_loss`: doubly robust
+  self-training (Zhu et al. 2023) from per-row student losses on labelled rows
+  (true and pseudo-labels) and unlabelled rows (pseudo-labels), with a correction
+  weight, optional $a/\pi(x)$ gold weights and a pooled or unlabelled-only teacher term.
 - `torchregress.inference.ppi_selection` (research-track): PPI when gold labels are
   selected on the label (missing not at random). `selection_gold_weights` gives
   $a/\pi(x, y)$ gold weights, `latent_selection_probability` evaluates a fitted

@@ -830,6 +830,72 @@ def distributional_pseudo_loss(
     return _reduce_pseudo_loss_rows(row_loss, sample_weights, reduction, eps)
 
 
+def doubly_robust_pseudo_loss(
+    labeled_loss: Tensor,
+    labeled_pseudo_loss: Tensor,
+    unlabeled_pseudo_loss: Tensor,
+    *,
+    weight: float = 1.0,
+    labeled_weights: Tensor | None = None,
+    pool: str = "all",
+    eps: float = 1e-12,
+) -> Tensor:
+    """Doubly robust self-training loss (Zhu et al. 2023, NeurIPS, arXiv:2306.00265).
+
+    Per-row student losses enter: ``labeled_loss`` against the true labels and
+    ``labeled_pseudo_loss`` against the teacher's pseudo-labels on the same labelled
+    rows, and ``unlabeled_pseudo_loss`` against the pseudo-labels on unlabelled rows.
+    The loss is
+
+    ``mean_L(l(y)) + weight * (mean_P(l(y_hat)) - mean_L(l(y_hat)))``
+
+    where ``P`` pools every row (``pool="all"``, the paper's eq. with ``weight=1``)
+    or only the unlabelled rows (``pool="unlabeled"``). When labelled and
+    unlabelled rows share one distribution, the bracket has mean zero whatever the
+    teacher, so a wrong teacher cannot pull the minimiser away from the labelled
+    one; a good teacher cancels the labelled pseudo term and leaves the
+    full-sample loss. ``weight`` (in ``[0, 1]`` for the usual curriculum) scales
+    the correction; ``weight=0`` is the labelled loss alone.
+
+    ``labeled_weights`` (e.g. gold weights ``a / pi(x)`` under label selection)
+    turn both labelled means into Hajek means, so they estimate the population
+    mean of the selected rows; the pooled mean stays unweighted.
+    """
+    if pool not in ("all", "unlabeled"):
+        raise ValueError(f"pool is 'all' or 'unlabeled', got {pool!r}")
+    if not 0.0 <= float(weight) < math.inf:
+        raise ValueError(f"weight must be finite and >= 0, got {weight}")
+    ll = labeled_loss.reshape(-1)
+    lp = labeled_pseudo_loss.reshape(-1)
+    up = unlabeled_pseudo_loss.reshape(-1)
+    if ll.shape != lp.shape:
+        raise ValueError(
+            "labeled_loss and labeled_pseudo_loss must hold the same labelled rows, "
+            f"got {tuple(ll.shape)} and {tuple(lp.shape)}"
+        )
+    if ll.numel() == 0:
+        raise ValueError("the doubly robust loss needs at least one labelled row")
+    if labeled_weights is None:
+        w = torch.ones_like(ll)
+    else:
+        w = labeled_weights.reshape(-1).to(ll)
+        if w.shape != ll.shape:
+            raise ValueError("labeled_weights must have one entry per labelled row")
+        if not bool(torch.isfinite(w).all()) or bool((w < 0).any()):
+            raise ValueError("labeled_weights must be finite and non-negative")
+    wsum = w.sum()
+    if float(wsum) <= eps:
+        raise ValueError("labeled_weights sum to zero")
+    supervised = (w * ll).sum() / wsum
+    if float(weight) == 0.0:
+        return supervised
+    pooled = up if pool == "unlabeled" else torch.cat([up, lp])
+    if pooled.numel() == 0:
+        raise ValueError("pool='unlabeled' needs at least one unlabelled row")
+    correction = pooled.mean() - (w * lp).sum() / wsum
+    return supervised + float(weight) * correction
+
+
 class SAGERegLoss(nn.Module):
     """Composite supervised + weighted distributional pseudo-supervision loss.
 
@@ -1252,5 +1318,6 @@ __all__ = [
     "uncertainty_to_weight",
     "conformal_width_to_weight",
     "distributional_pseudo_loss",
+    "doubly_robust_pseudo_loss",
     "predictive_agreement_score",
 ]

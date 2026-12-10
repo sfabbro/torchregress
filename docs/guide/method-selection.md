@@ -44,7 +44,7 @@ loss = tr.losses.WeightedHuberLoss()
 <!-- BEGIN:TASK_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_task_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 | Task / Constraint | Recommended Start | Strong Alternatives | Notes |
 |---|---|---|---|
@@ -96,7 +96,7 @@ Legend:
 <!-- BEGIN:FAMILY_CAPABILITY_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_family_capability_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 | Method Family | Multi-target | Multimodal | Non-Gaussian | Epistemic | Aleatoric | Decomposition | Calibration | OOD Support | Imbalance | Noisy Features (EIV) |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -133,7 +133,7 @@ _Generated date_: `2026-12-05`
 | `representation_regularizer` (1) | no | no | partial | no | no | no | no | partial | yes | no |
 | `robust_algorithm` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `robust_loss` (9) | yes | no | partial | no | no | no | partial | partial | no | no |
-| `semi_supervised` (1) | yes | no | partial | no | no | no | partial | partial | no | no |
+| `semi_supervised` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` (2) | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `tabular_network` (1) | yes | no | partial | no | partial | no | partial | partial | no | no |
 | `target_transform` (5) | yes | no | partial | no | no | no | partial | partial | no | no |
@@ -170,7 +170,7 @@ Next step for operational tradeoffs: [Choosing Methods by Constraint](choosing-b
 
 _Generated provenance_: `tools/render_method_catalog.py:render_method_matrix_generated_section`
 _Source artifacts_: `docs/reports/method_catalog_generated.md`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 | Method | Family | Maturity | Multi-target | Multimodal | Epistemic | Aleatoric | Decomposition | Calibration | OOD |
 |---|---|---|---|---|---|---|---|---|---|
@@ -330,6 +330,7 @@ _Generated date_: `2026-12-05`
 | `TukeyBiweightLoss` | `robust_loss` | `Available` | yes | no | no | no | no | partial | partial |
 | `WeightedHuberLoss` | `robust_loss` | `Core` | yes | no | no | no | no | partial | partial |
 | `TeacherStudentTrainer` | `semi_supervised` | `Strong` | yes | no | no | no | no | partial | partial |
+| `doubly_robust_pseudo_loss` | `semi_supervised` | `Available` | yes | no | no | no | no | partial | partial |
 | `MultiSWAG` | `swag` | `Available` | yes | no | yes | partial | partial | partial | partial |
 | `SWAG` | `swag` | `Available` | yes | no | yes | partial | partial | partial | partial |
 | `TabularMLP` | `tabular_network` | `Available` | yes | no | no | partial | no | partial | partial |
@@ -395,7 +396,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `representation_regularizer` | 1 | no | no | partial | no | no | no | no | partial | yes | no |
 | `robust_algorithm` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `robust_loss` | 9 | yes | no | partial | no | no | no | partial | partial | no | no |
-| `semi_supervised` | 1 | yes | no | partial | no | no | no | partial | partial | no | no |
+| `semi_supervised` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` | 2 | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `tabular_network` | 1 | yes | no | partial | no | partial | no | partial | partial | no | no |
 | `target_transform` | 5 | yes | no | partial | no | no | no | partial | partial | no | no |
@@ -471,7 +472,7 @@ Key tradeoffs and common failure modes:
 <!-- BEGIN:DECISION_WORKFLOW_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_decision_workflow`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 1. Need coverage guarantees?
    Use `ConformalLoss (split / CQR / ACI patterns)`.

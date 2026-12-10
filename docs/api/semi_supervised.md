@@ -82,6 +82,12 @@ single consensus prediction plus per-sample agreement scores.
 
 $$\mathcal{L}_{\text{pseudo}} = -\int p_{\text{consensus}}(y) \log p_{\text{student}}(y) \, dy$$
 
+| Symbol | Signature | Description |
+|:-------|:----------|:------------|
+| `doubly_robust_pseudo_loss` | `(labeled_loss, labeled_pseudo_loss, unlabeled_pseudo_loss, *, weight=1.0, labeled_weights=None, pool="all") → Tensor` | Doubly robust self-training (Zhu et al. 2023, arXiv:2306.00265) from per-row student losses: the labelled loss plus `weight` times the teacher-loss difference between the pooled rows and the labelled rows. When labelled and unlabelled rows share one distribution the correction has mean zero whatever the teacher, so a wrong teacher cannot pull the fit away from the labels. `labeled_weights` (e.g. $a/\pi(x)$ gold weights) give Hajek labelled means. |
+
+$$\mathcal{L}_{\text{DR}} = \bar\ell_L(y) + \lambda\,\big[\bar\ell_P(\hat y) - \bar\ell_L(\hat y)\big]$$
+
 ---
 
 ## Weighting helpers

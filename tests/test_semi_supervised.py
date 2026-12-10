@@ -582,3 +582,55 @@ def test_predictive_agreement_score_values() -> None:
     score = predictive_agreement_score(views, n_support=64)
     assert score.shape == (2,)
     assert torch.all(score >= 0.0)
+
+
+def test_doubly_robust_pseudo_loss_is_unbiased_under_a_wrong_teacher() -> None:
+    """Fitting one constant by squared loss: plain pseudo-labelling inherits the
+    teacher's offset, the doubly robust loss recovers the unlabelled-row mean."""
+    from torchregress.semi_supervised import doubly_robust_pseudo_loss
+
+    g = torch.Generator().manual_seed(0)
+    y_l = torch.randn(400, generator=g)
+    y_u = torch.randn(4000, generator=g)
+    teacher_l, teacher_u = y_l + 1.0 + 0.1 * torch.randn(400, generator=g), y_u + 1.0
+    for pool in ("all", "unlabeled"):
+        theta = torch.zeros((), requires_grad=True)
+        opt = torch.optim.SGD([theta], lr=0.2)
+        for _ in range(200):
+            loss = doubly_robust_pseudo_loss(
+                (theta - y_l) ** 2, (theta - teacher_l) ** 2, (theta - teacher_u) ** 2,
+                pool=pool,
+            )  # fmt: skip
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        pooled = teacher_u if pool == "unlabeled" else torch.cat([teacher_u, teacher_l])
+        expect = pooled.mean() - teacher_l.mean() + y_l.mean()
+        assert float(theta) == pytest.approx(float(expect), abs=1e-4)
+        assert abs(float(theta) - float(y_u.mean())) < 0.1  # offset of 1 removed
+    plain = torch.cat([y_l, teacher_u]).mean()  # plain pseudo-labelling optimum
+    assert float(plain) > float(y_u.mean()) + 0.8
+
+
+def test_doubly_robust_pseudo_loss_limits_weights_and_fails_closed() -> None:
+    from torchregress.semi_supervised import doubly_robust_pseudo_loss
+
+    ll, lp, up = torch.tensor([1.0, 3.0]), torch.tensor([2.0, 2.0]), torch.tensor([5.0])
+    # weight 0: labelled loss only; a perfect teacher (lp == ll): pooled mean
+    assert float(doubly_robust_pseudo_loss(ll, lp, up, weight=0.0)) == 2.0
+    perfect = doubly_robust_pseudo_loss(ll, ll, up)
+    assert float(perfect) == pytest.approx(float(torch.cat([up, ll]).mean()))
+    # Hajek labelled means with gold weights: (3*1 + 1*3)/4 = 1.5, (3*2 + 2)/4 = 2
+    w = torch.tensor([3.0, 1.0])
+    got = doubly_robust_pseudo_loss(ll, lp, up, labeled_weights=w, pool="unlabeled")
+    assert float(got) == pytest.approx(1.5 + (5.0 - 2.0))
+    with pytest.raises(ValueError, match="same labelled rows"):
+        doubly_robust_pseudo_loss(ll, lp[:1], up)
+    with pytest.raises(ValueError, match="pool"):
+        doubly_robust_pseudo_loss(ll, lp, up, pool="labelled")
+    with pytest.raises(ValueError, match="non-negative"):
+        doubly_robust_pseudo_loss(ll, lp, up, labeled_weights=torch.tensor([1.0, -1.0]))
+    with pytest.raises(ValueError, match="unlabelled row"):
+        doubly_robust_pseudo_loss(ll, lp, up[:0], pool="unlabeled")
+    with pytest.raises(ValueError, match="weight must be"):
+        doubly_robust_pseudo_loss(ll, lp, up, weight=-1.0)

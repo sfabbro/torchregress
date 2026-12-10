@@ -2288,6 +2288,18 @@ _METHODS: tuple[MethodMetadata, ...] = (
         ),
     ),
     MethodMetadata(
+        name="doubly_robust_pseudo_loss",
+        family="semi_supervised",
+        public_path="torchregress.semi_supervised.doubly_robust_pseudo_loss",
+        task_tags=("semi_supervised", "pseudo_labeling", "weak_supervision"),
+        maturity="Available",
+        notes=(
+            "Doubly robust self-training (Zhu et al. 2023): labelled loss plus the "
+            "teacher-loss difference between pooled and labelled rows, so a wrong "
+            "teacher cannot bias the fit; optional a/pi(x) gold weights."
+        ),
+    ),
+    MethodMetadata(
         name="ForwardInversionRegressor",
         family="eiv",
         public_path="torchregress.algorithms.ForwardInversionRegressor",

@@ -2,13 +2,13 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `181`
+- Total methods: `182`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -48,7 +48,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `representation_regularizer` | 1 |
 | `robust_algorithm` | 2 |
 | `robust_loss` | 9 |
-| `semi_supervised` | 1 |
+| `semi_supervised` | 2 |
 | `swag` | 2 |
 | `tabular_network` | 1 |
 | `target_transform` | 5 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 154 |
+| `Available` | 155 |
 
 ## Method Rows
 
@@ -227,6 +227,7 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `TukeyBiweightLoss` | `robust_loss` | `Available` | `outliers`, `redescending`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.TukeyBiweightLoss` |
 | `WeightedHuberLoss` | `robust_loss` | `Core` | `outliers`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.WeightedHuberLoss` |
 | `TeacherStudentTrainer` | `semi_supervised` | `Strong` | `semi_supervised`, `weak_supervision`, `pseudo_labeling` | `calibration*`, `ood*` | `torchregress.semi_supervised.TeacherStudentTrainer` |
+| `doubly_robust_pseudo_loss` | `semi_supervised` | `Available` | `semi_supervised`, `pseudo_labeling`, `weak_supervision` | `calibration*`, `ood*` | `torchregress.semi_supervised.doubly_robust_pseudo_loss` |
 | `MultiSWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.MultiSWAG` |
 | `SWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.SWAG` |
 | `TabularMLP` | `tabular_network` | `Available` | `baseline`, `tabular`, `heteroscedastic` | `aleatoric*`, `calibration*`, `ood*` | `torchregress.models.TabularMLP` |
