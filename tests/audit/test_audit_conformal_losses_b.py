@@ -17,6 +17,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from torchregress.calibration import DriftRobustConformal
 from torchregress.calibration.semicp import SemiConformalCalibrator
 from torchregress.losses import (
     CQR,
@@ -44,7 +45,6 @@ from torchregress.losses.conformal import (
     DistributionalConformal,
     MultiTargetConformal,
     MultivariateScoreConformal,
-    NonExchangeableConformalRegressor,
     R2CConformal,
     SLSConformal,
     _weighted_quantile,
@@ -171,20 +171,6 @@ def test_B_CONF_002_constant_weights_coverage() -> None:
     assert covered / reps >= _binom_lower(1 - alpha, reps)
 
 
-def test_B_CONF_002_nexcp_threshold_scale_invariant() -> None:
-    scores = torch.arange(1.0, 101.0, dtype=torch.float64)
-    a = NonExchangeableConformalRegressor(alpha=0.1).calibrate(
-        scores, torch.full((100,), 0.01, dtype=torch.float64)
-    )
-    b = NonExchangeableConformalRegressor(alpha=0.1).calibrate(
-        scores, torch.ones(100, dtype=torch.float64)
-    )
-    c = NonExchangeableConformalRegressor(alpha=0.1, normalize_weights=False).calibrate(
-        scores, torch.ones(100, dtype=torch.float64)
-    )
-    assert float(a.threshold_) == float(b.threshold_) == float(c.threshold_) == 91.0
-
-
 def test_B_CONF_002_covariate_shift_test_weights_match_reference() -> None:
     """Covariate shift x_src~N(0,1), x_tgt~N(1.5,1), y|x~N(0,e^x), true density
     ratios, n=20, alpha=0.1, 1000 reps.
@@ -224,8 +210,8 @@ def test_B_CONF_002_test_weights_other_entry_points() -> None:
     expected = [_tibshirani_threshold(scores, w, float(v), alpha) for v in wt]
     assert math.isinf(expected[-1])
     s_t, w_t, wt_t = (torch.from_numpy(a) for a in (scores, w, wt))
-    nex = NonExchangeableConformalRegressor(alpha=alpha).calibrate(s_t, w_t)
-    assert nex.thresholds(wt_t).tolist() == expected
+    drc = DriftRobustConformal(alpha).calibrate(s_t, w_t)
+    assert drc.thresholds(wt_t).tolist() == expected
     # Mondrian + test weights: each group uses its own calibration scores/weights.
     groups = torch.tensor([0] * 15 + [1] * 15)
     cp = SplitConformal(alpha=alpha)

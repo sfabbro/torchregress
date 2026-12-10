@@ -156,7 +156,6 @@ The matrix above covers the core loss surface; these additional public symbols a
 | `ContrastiveFlowConformal` | `conformal.py` | `tests/losses/test_conformalized_density.py::test_contrastive_flow_conformal_level_set` | DEDICATED |
 | `EnsembleBatchCP` | `conformal.py` | `tests/losses/test_conformal.py::TestEnsembleBatchCP` | DEDICATED |
 | `MultivariateScoreConformal` | `conformal.py` | `tests/test_multivariate_score_cp.py::test_covariance_shape_flexibility_and_errors` | DIRECT-LIGHT |
-| `NonExchangeableConformalRegressor` | `conformal.py` | `tests/test_nexc_conformal.py::test_uniform_weights_recover_finite_sample_quantile` | DIRECT-LIGHT |
 | `RankNContrastLoss` | `contrastive.py` | `tests/losses/test_rank_n_contrast.py::test_gradients_and_degenerate_batches` | DIRECT-LIGHT |
 | `rank_n_contrast_loss` | `contrastive.py` | `tests/losses/test_rank_n_contrast.py::test_perfectly_ordered_features_score_lower_than_shuffled` | DIRECT-LIGHT |
 | `InputNoiseAugmentationLoss` | `eiv.py` | `tests/losses/test_losses_regression_guards.py::test_a10_input_noise_augmentation_does_not_forward_weights` | DIRECT-LIGHT |

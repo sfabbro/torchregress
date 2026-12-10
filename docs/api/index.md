@@ -70,7 +70,7 @@ torchregress/
 │   ├── robust.py          # Huber, Cauchy, Tukey, Barron, Adaptive, CVaR, LogCosh, Charbonnier, PseudoHuber
 │   ├── quantile.py        # Quantile, MultiQuantile, QuantileCrossoverLoss
 │   ├── expectile.py       # Expectile, MultiExpectile
-│   ├── conformal.py       # SplitConformal, CQR, UACQR, Density, MonteCarlo, Local, CTI, SLS, NexCP, MultivariateScore, ConformalLoss
+│   ├── conformal.py       # SplitConformal, CQR, UACQR, Density, MonteCarlo, Local, CTI, SLS, MultivariateScore, ConformalLoss
 │   ├── censored.py        # CensoredGaussianNLL, CensoredQuantile, AFT
 │   ├── poisson.py         # PoissonDeviance, NegativeBinomial, ZeroInflatedPoisson
 │   ├── poisson_gaussian.py

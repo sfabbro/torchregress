@@ -1092,8 +1092,16 @@ class TeacherStudentTrainer:
         lr_schedule: str = "constant",
         lr_min: float = 0.0,
         steps_per_epoch: str | int = "labeled",
+        patience: int | None = None,
     ) -> dict[str, list[float]]:
         """Train ``model`` for ``epochs`` epochs.
+
+        With ``val_loader`` (labelled ``(x, y)`` batches held out from training)
+        the supervised loss is evaluated on it after every epoch and recorded in
+        ``history["val_loss"]``; at the end the model gets the weights of the
+        epoch with the lowest validation loss (``history["best_epoch"]``,
+        1-based).  ``patience`` stops training after that many epochs without
+        improvement; it needs ``val_loader``.
 
         ``steps_per_epoch`` sets how many paired (labelled, unlabelled) steps an
         epoch takes, so that unlabelled exposure is a choice rather than a side
@@ -1112,6 +1120,12 @@ class TeacherStudentTrainer:
         comparison has to hold fixed.
         """
         n_steps = _resolve_steps_per_epoch(steps_per_epoch, labeled_loader, unlabeled_loader)
+        if patience is not None:
+            if val_loader is None:
+                raise ValueError("patience needs a val_loader")
+            if isinstance(patience, bool) or int(patience) < 1:
+                raise ValueError("patience must be a positive int")
+        best_val, best_state, best_epoch, bad = math.inf, None, 0, 0
         teacher = copy.deepcopy(model).eval() if self.ema_decay is not None else model
         history: dict[str, list[float]] = {
             "total_loss": [],
@@ -1121,6 +1135,8 @@ class TeacherStudentTrainer:
             "mean_disagreement": [],
             "unlabeled_rows": [],
         }
+        if val_loader is not None:
+            history["val_loss"] = []
         base_lr = float(self.optimizer.param_groups[0]["lr"])
         for epoch_idx in range(epochs):
             if lr_schedule == "cosine":
@@ -1184,7 +1200,36 @@ class TeacherStudentTrainer:
                 history["mean_weight"].append(float(weight.detach().mean().item()))
                 history["mean_disagreement"].append(float(disagreement.detach().mean().item()))
             history["unlabeled_rows"].append(float(unlabeled_rows))
+            if val_loader is not None:
+                val = self._validation_loss(model, val_loader)
+                history["val_loss"].append(val)
+                if val < best_val:
+                    best_val, best_epoch, bad = val, epoch_idx + 1, 0
+                    best_state = copy.deepcopy(model.state_dict())
+                else:
+                    bad += 1
+                    if patience is not None and bad >= int(patience):
+                        break
+        if best_state is not None:
+            model.load_state_dict(best_state)
+            history["best_epoch"] = [float(best_epoch)]
         return history
+
+    def _validation_loss(self, model: nn.Module, val_loader: Any) -> float:
+        """Row-weighted mean supervised loss over ``val_loader`` in eval mode."""
+        was_training = model.training
+        model.eval()
+        total, rows = 0.0, 0
+        with torch.no_grad():
+            for batch in val_loader:
+                x, y = _split_labeled_batch(batch)
+                n = int(x.shape[0])
+                total += float(self.supervised_loss_fn(model, x, y)) * n
+                rows += n
+        model.train(was_training)
+        if rows == 0:
+            raise ValueError("val_loader must not be empty")
+        return total / rows
 
 
 def _restarting(loader: Any) -> Any:

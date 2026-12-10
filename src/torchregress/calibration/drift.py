@@ -953,8 +953,7 @@ class DriftRobustConformal:
         """Describe the calibration weights; this is not a coverage bound.
 
         Kish effective sample size, largest normalised weight and TV distance
-        from uniform, as for
-        :meth:`~torchregress.losses.NonExchangeableConformalRegressor.weight_diagnostics`.
+        from uniform.
         With a weight box they describe the upper bounds, and
         ``max_bound_ratio`` (largest ``upper / lower``) says how loose the box is.
         """

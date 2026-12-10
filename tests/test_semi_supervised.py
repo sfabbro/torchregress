@@ -582,3 +582,68 @@ def test_predictive_agreement_score_values() -> None:
     score = predictive_agreement_score(views, n_support=64)
     assert score.shape == (2,)
     assert torch.all(score >= 0.0)
+
+
+def _tiny_trainer_setup(lr: float = 5e-3):
+    torch.manual_seed(0)
+    x_labeled = torch.linspace(-1.0, 1.0, 16).unsqueeze(-1)
+    y_labeled = (0.7 * x_labeled + 0.2).sin()
+    x_unlabeled = torch.linspace(-1.2, 1.2, 24).unsqueeze(-1)
+    x_val = torch.linspace(-0.95, 0.95, 10).unsqueeze(-1)
+    y_val = (0.7 * x_val + 0.2).sin()
+    labeled_loader = DataLoader(TensorDataset(x_labeled, y_labeled), batch_size=8)
+    unlabeled_loader = DataLoader(TensorDataset(x_unlabeled), batch_size=8)
+    val_loader = DataLoader(TensorDataset(x_val, y_val), batch_size=4)
+    model = torch.nn.Sequential(torch.nn.Linear(1, 12), torch.nn.Tanh(), torch.nn.Linear(12, 2))
+
+    def supervised_loss_fn(m: torch.nn.Module, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        raw = m(x)
+        var = (F.softplus(raw[:, 1:2]) + 1e-3).square()
+        return F.gaussian_nll_loss(raw[:, :1], y, var)
+
+    def predictive_batch_fn(m: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
+        raw = m(x)
+        return PredictiveBatch(mean=raw[:, :1], std=F.softplus(raw[:, 1:2]) + 1e-3)
+
+    trainer = TeacherStudentTrainer(
+        optimizer=torch.optim.Adam(model.parameters(), lr=lr),
+        supervised_loss_fn=supervised_loss_fn,
+        predictive_batch_fn=predictive_batch_fn,
+        augment_fn=lambda x: x + 0.03 * torch.randn_like(x),
+        n_views=3,
+        agreement_weight=0.5,
+        ema_decay=0.95,
+        n_support=64,
+    )
+    loaders = (labeled_loader, unlabeled_loader, val_loader)
+    return trainer, model, loaders, supervised_loss_fn, (x_val, y_val)
+
+
+def test_fit_val_loader_restores_best_epoch() -> None:
+    trainer, model, (lab, unl, val), loss_fn, (x_val, y_val) = _tiny_trainer_setup(lr=5e-2)
+    history = trainer.fit(model, lab, unl, val, epochs=6)
+    assert len(history["val_loss"]) == 6
+    best = int(history["best_epoch"][0])
+    assert history["val_loss"][best - 1] == min(history["val_loss"])
+    model.eval()
+    with torch.no_grad():
+        restored = float(loss_fn(model, x_val, y_val))
+    assert restored == pytest.approx(min(history["val_loss"]), rel=1e-5, abs=1e-6)
+
+
+def test_fit_patience_stops_early_and_needs_val_loader() -> None:
+    trainer, model, (lab, unl, val), _, _ = _tiny_trainer_setup(lr=0.5)
+    history = trainer.fit(model, lab, unl, val, epochs=40, patience=1)
+    n = len(history["val_loss"])
+    assert len(history["unlabeled_rows"]) == n
+    assert n < 40 or int(history["best_epoch"][0]) == 40
+    with pytest.raises(ValueError, match="val_loader"):
+        trainer.fit(model, lab, unl, epochs=1, patience=2)
+    with pytest.raises(ValueError, match="positive"):
+        trainer.fit(model, lab, unl, val, epochs=1, patience=0)
+
+
+def test_fit_without_val_loader_keeps_history_keys() -> None:
+    trainer, model, (lab, unl, _), _, _ = _tiny_trainer_setup()
+    history = trainer.fit(model, lab, unl, epochs=1)
+    assert "val_loss" not in history and "best_epoch" not in history

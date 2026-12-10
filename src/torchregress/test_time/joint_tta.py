@@ -184,7 +184,7 @@ class JointDistributionalTTA:
             src_onehot = torch.nn.functional.one_hot(src_bins, k).double().detach().cpu().numpy()
             tgt_onehot = torch.nn.functional.one_hot(tgt_bins, k).double().detach().cpu().numpy()
             w_np, lse = estimate_label_shift_weights(src_onehot, tgt_onehot)
-            # NexCP weights must align with SOURCE calibration points:
+            # Weighted-conformal weights must align with SOURCE calibration points:
             # w(x_i) = sum_k p_s(k|x_i) * pi_t(k)/pi_s(k).
             ratios = np.clip(
                 np.asarray(lse.target_prior) / np.asarray(lse.source_prior), 1e-12, 20.0

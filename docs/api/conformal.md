@@ -24,7 +24,6 @@ unified coverage theorem, see [Conformal prediction](../methods/conformal/index.
 | `LevelSetConformalPredictor` | Level-set predictor | Construct smallest intervals from CDF |
 | `MultiTargetConformal` | Multi-target coverage | Joint coverage on `[B, D]` targets |
 | `MultivariateScoreConformal` | Scalar multivariate score (Mahalanobis or Gaussian NLL) | Joint ellipsoidal region for `[B, D]` targets from a predictive `(mu, Sigma)`; weighted under shift Raw-tensor counterpart of `joint.JointConformal` + `MahalanobisScore` (same threshold rule; see [joint regression](../guide/joint-regression.md#2-i-have-x-call-y)). |
-| `NonExchangeableConformalRegressor` | Weighted split conformal (Tibshirani et al. 2019). **Deprecated in 0.4, removed in 0.5:** use `DriftRobustConformal(alpha)` (zero budget, same thresholds) | Covariate shift with importance weights `w(x)`; `weight_diagnostics()` describes the weights and is not a coverage bound. For drift in `p(y\|x)`, use [`DriftRobustConformal`](calibration.md#drift-budgeted-conformal-calibrationdrift) |
 | `PrevalenceAdjustedCP` | Group-prevalence-adjusted | Subgroup prior shift |
 | `R2CConformal` | Regression-as-classification | Multimodal / binned targets |
 | `SLSConformal` | Super-level set conformal | Density-based / SLS regression |

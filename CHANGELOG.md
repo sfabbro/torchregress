@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `torchregress.latent` selection head at the gold labels, and `ppi_selection_bounds`
   returns sharp marginal-sensitivity bounds (`gold_weight_box`, `hajek_bounds`) on every
   coordinate of a `DistributionPPI` estimate, with a block-bootstrap band.
+- `TeacherStudentTrainer.fit(val_loader=..., patience=...)`: `val_loader` was accepted
+  and ignored; it now evaluates the supervised loss on held-out labelled rows after every
+  epoch (`history["val_loss"]`) and restores the best epoch's weights
+  (`history["best_epoch"]`). `patience` stops after that many epochs without improvement.
+
+### Removed
+
+- `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). Use
+  `calibration.DriftRobustConformal(alpha)`: at zero budget it gives the same weighted
+  split conformal thresholds, `thresholds(test_weights)` and `weight_diagnostics()`.
 
 ## [0.4.0] - 2026-12-05
 
