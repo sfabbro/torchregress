@@ -86,12 +86,7 @@ def test_method_catalog_filtering_by_capability_and_task_tag() -> None:
 
     target_transforms = method_catalog.list_methods(task_tag="target_transform")
     transform_names = {row["name"] for row in target_transforms}
-    assert {
-        "LogTransformLoss",
-        "BoxCoxTransformLoss",
-        "SqrtTransformLoss",
-        "YeoJohnsonTransformLoss",
-    } <= transform_names
+    assert "TransformedTargetLoss" in transform_names
 
     density_cp = method_catalog.list_methods(task_tag="density_conformal")
     density_cp_names = {row["name"] for row in density_cp}

@@ -323,12 +323,9 @@ Read the [Noisy labels guide](noisy_labels.md), the [noise-aware density guide](
 
 | Loss | Strategy |
 |:-----|:---------|
-| `LogTransformLoss` | Optimize in log space for positive multiplicative-noise targets |
-| `BoxCoxTransformLoss` | Tunable positive-support power transform |
-| `SqrtTransformLoss` | Variance-stabilizing square-root transform |
-| `YeoJohnsonTransformLoss` | Signed-target power transform |
+| `TransformedTargetLoss` | Base loss (MSE, MAE, Huber) on log, Box-Cox, sqrt or Yeo-Johnson transformed targets |
 
-Read the full [Transform losses guide](transforms.md) — log, Box-Cox, sqrt, Yeo-Johnson transforms, and the generic `TransformedTargetLoss` wrapper.
+Read the full [Transform losses guide](transforms.md).
 
 ---
 
@@ -374,7 +371,7 @@ Conformal prediction is a **post-hoc** layer, not a likelihood: it turns any poi
 | Imbalanced targets | `DensityWeightedLoss` | `FocalRLoss` or `LDSLoss` |
 | Noisy labels | `NoisyTargetGaussianNLL` | `ConsistencyRegLoss` |
 | Semi-supervised regression | `PseudoLabelConsistencyLoss` | `PseudoLabelNLL` |
-| Strong target skew / multiplicative noise | `LogTransformLoss` | `BoxCoxTransformLoss` or `SqrtTransformLoss` |
+| Strong target skew / multiplicative noise | `TransformedTargetLoss("log")` | `TransformedTargetLoss("boxcox")` or `("sqrt")` |
 | Measurement error | `StructuralEIVLoss` | [RC](../methods/algorithms/rc.md) or [SIMEX](../methods/algorithms/simex.md) |
 | Ordered categories | `CumulativeLinkLoss` | `OrdinalCrossEntropyLoss` |
 | Censored/survival | `CensoredGaussianNLLLoss` | `AFTLoss` |

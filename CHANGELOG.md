@@ -25,6 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). Use
   `calibration.DriftRobustConformal(alpha)`: at zero budget it gives the same weighted
   split conformal thresholds, `thresholds(test_weights)` and `weight_diagnostics()`.
+- `losses.LogTransformLoss`, `BoxCoxTransformLoss`, `SqrtTransformLoss` and
+  `YeoJohnsonTransformLoss` (and their registry names `log_transform`, ...): thin
+  subclasses of `TransformedTargetLoss`. Use `TransformedTargetLoss("log", eps=...)`,
+  `("boxcox", lam=..., eps=...)`, `("sqrt", eps=...)` or `("yeojohnson", lam=...)`.
+- `test_time.RepresentationShiftInflator`, a second export of
+  `calibration.RepresentationShiftInflator`.
+- From the `torchregress.utils` namespace: `masked_mean`, `masked_sum`, `masked_reduction`,
+  `split_mean_log_variance`, `variance_from_logvar` and `validate_positive` are internal
+  (still importable from `utils.tensor_ops`, `utils.gaussian_output`, `utils.validation`).
+- From the `torchregress.viz` namespace: `create_grid_figure`, `create_color_palette`,
+  `add_identity_line`, `add_annotations`, `enable_latex_rendering` and
+  `format_metric_label` are internal (`viz.utils`); `set_style`, `save_figure` and every
+  `plot_*` function stay public.
+
+### Fixed
+
+- `metrics.__all__` listed `frozen_readout_metrics` twice.
 
 ## [0.4.0] - 2026-12-05
 

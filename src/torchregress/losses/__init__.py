@@ -228,11 +228,7 @@ from .student_t import (
 )
 from .student_t_mixture import StudentTMixture
 from .transforms import (
-    BoxCoxTransformLoss,
-    LogTransformLoss,
-    SqrtTransformLoss,
     TransformedTargetLoss,
-    YeoJohnsonTransformLoss,
 )
 
 # Tweedie losses
@@ -275,7 +271,6 @@ __all__ = [
     "BinnedDensityLoss",
     "JointBinnedDensityLoss",
     "BinReweightedMSELoss",
-    "BoxCoxTransformLoss",
     "CQR",
     "CTI",
     "ConformalizedDensity",
@@ -330,7 +325,6 @@ __all__ = [
     "LocalConformal",
     "LocalConformalMAD",
     "LogCoshLoss",
-    "LogTransformLoss",
     "LowRankGaussianLoss",
     "MahalanobisFrontier",
     "MarginalizedMultiSourceGaussianNLLLoss",
@@ -378,7 +372,6 @@ __all__ = [
     "SkewTLoss",
     "SplitConformal",
     "SplitMeasurementLoss",
-    "SqrtTransformLoss",
     "StructuralEIVLoss",
     "StructuralSimilarity1dLoss",
     "StudentTLoss",
@@ -401,7 +394,6 @@ __all__ = [
     "WeightedLossWrapper",
     "WeightedMSELoss",
     "WeightedNLLLoss",
-    "YeoJohnsonTransformLoss",
     "ZeroInflatedPoissonNLLLoss",
     "asymmetric_laplace_nll",
     "beta_nll_loss",

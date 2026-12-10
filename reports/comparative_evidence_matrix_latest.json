@@ -120,9 +120,7 @@
       ],
       "peer_methods_visible": [
         "WeightedMSELoss",
-        "LogTransformLoss",
-        "BoxCoxTransformLoss",
-        "SqrtTransformLoss"
+        "TransformedTargetLoss"
       ],
       "gaps": "Needs real-data positive-target benchmarks beyond synthetic multiplicative-noise tasks.",
       "notes": "Focused evidence for target-transform choice under skewed positive targets."

@@ -785,10 +785,14 @@ LOSS_CASES: dict[str, Builder] = {
     "ConformalLoss[split]": _conformal("split"),
     "ConformalLoss[cqr]": _conformal("cqr"),
     # Target transforms
-    "LogTransformLoss": _transformed(L.LogTransformLoss),
-    "SqrtTransformLoss": _transformed(L.SqrtTransformLoss),
-    "BoxCoxTransformLoss": _transformed(L.BoxCoxTransformLoss, lam=0.5),
-    "YeoJohnsonTransformLoss": _transformed(L.YeoJohnsonTransformLoss, lam=0.5),
+    "TransformedTargetLoss[log]": _transformed(L.TransformedTargetLoss, transform="log"),
+    "TransformedTargetLoss[sqrt]": _transformed(L.TransformedTargetLoss, transform="sqrt"),
+    "TransformedTargetLoss[boxcox]": _transformed(
+        L.TransformedTargetLoss, transform="boxcox", lam=0.5
+    ),
+    "TransformedTargetLoss[yeojohnson]": _transformed(
+        L.TransformedTargetLoss, transform="yeojohnson", lam=0.5
+    ),
     # Ordinal / distributional-target
     "CumulativeLinkLoss": _ordinal(L.CumulativeLinkLoss, cumulative=True),
     "OrdinalCrossEntropyLoss": _ordinal(L.OrdinalCrossEntropyLoss, cumulative=False),

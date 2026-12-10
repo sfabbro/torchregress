@@ -218,23 +218,9 @@ weight assumptions; it does not establish calibrated physical truth.
 
 ---
 
-## Shift calibration primitives (`test_time.calibration`)
+## Shift calibration
 
-Backward-compatible re-export of the variance-inflating temperature calibrator
-used by `ShiftFactoredPredictiveTransport` and any other shift-aware pipeline.
-
-| Symbol | Description |
-|:-------|:------------|
-| `RepresentationShiftInflator` | Re-export of `torchregress.calibration.shift.RepresentationShiftInflator`. Scales the per-example predicted std by a feature-shift-driven temperature $T \in [T_{\min}, T_{\max}]$ (configurable base, slope, ceiling, and optional Winsorization quantile). |
-
-```python
-from torchregress.test_time import RepresentationShiftInflator
-
-cal = RepresentationShiftInflator(base_temperature=1.0, slope=0.2,
-                                    max_temperature=2.0, clip_quantile=0.05)
-cal.fit(source_features)                # learns per-source calibration
-std_calibrated = cal.calibrate_std(test_std, test_features)
-```
+`RepresentationShiftInflator` lives in [`torchregress.calibration`](calibration.md); import it from there.
 
 ---
 

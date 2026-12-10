@@ -59,15 +59,6 @@ density_batch = batch.with_density(n_support=256)
 
 ---
 
-## Gaussian output helpers (`utils.gaussian_output`)
-
-| Symbol | Description |
-|:-------|:------------|
-| `split_mean_log_variance` | `(y_pred, *, split_dim=-1, mean_only_log_var="error")` — Split a `(…, 2D)` output (or tuple / dict) into `(mean, log_var)`. |
-| `variance_from_logvar` | `(log_var, *, min_logvar=-8.0, max_logvar=6.0, eps=1e-8)` — Numerically-stable `exp(log_var)` with clipping. |
-
----
-
 ## Ordinal utilities (`utils.ordinal`)
 
 | Symbol | Description |
@@ -112,17 +103,6 @@ density_batch = batch.with_density(n_support=256)
 
 ---
 
-## Tensor ops (`utils.tensor_ops`)
-
-| Symbol | Description |
-|:-------|:------------|
-| `float_dtype` | `(*tensors)` — Floating dtype that boolean / integer intermediates should adopt: the promoted dtype of the floating tensors among `tensors` (float64 inputs keep float64), else `torch.get_default_dtype()`. Never hard-codes float32. |
-| `masked_reduction` | `(tensor, mask, reduction="mean")` — `mean` / `sum` / `max` / `min` / `none` ignoring `mask == False`; NaN at masked positions never leaks. |
-| `masked_mean` | `(tensor, mask, dim=None, keepdim=False)` — Mean over the `True` entries of `mask`; masked NaN / Inf are ignored. |
-| `masked_sum` | `(tensor, mask, dim=None, keepdim=False)` — Sum over the `True` entries of `mask`; masked NaN / Inf are ignored. |
-
----
-
 ## Target transforms (`utils.transform`)
 
 | Symbol | Description |
@@ -134,18 +114,6 @@ density_batch = batch.with_density(n_support=256)
 | `SqrtTransform` | `(eps=1e-6)` — `f(y) = sqrt(y + eps)`. |
 | `YeoJohnsonTransform` | `(lam=1.0)` — Yeo-Johnson signed-target transform (`expm1` / `log1p` forms). |
 | `make_target_transform` | `(name, **kwargs)` — Factory: name → transform instance. |
-
----
-
-## Validation (`utils.validation`)
-
-NaN is rejected by `validate_positive` (`ValueError`). The other validators
-(`validate_range`, `validate_quantile`, ...) are internal; see
-[Internal helpers](#internal-helpers-not-re-exported).
-
-| Symbol | Description |
-|:-------|:------------|
-| `validate_positive` | `(value, param_name, allow_zero=False)` — Assert `value > 0` (or `≥ 0`); NaN is rejected. |
 
 ---
 
@@ -163,6 +131,11 @@ Some have a public equivalent elsewhere: `parse_heteroscedastic_output` in `torc
 | `parse_heteroscedastic_output` | `utils.gaussian_output` | `(output)` — Accepts tuple / dict / concatenated-tensor layouts; returns `(mean, log_var)`. A 2-D `[batch, 2 * n_outputs]` tensor is split along dim 1; higher-rank tensors are split along the last dim, like `split_mean_log_variance`. |
 | `low_rank_output_dim` | `utils.gaussian_output` | `(n_features, rank)` — Total output dim of a low-rank Gaussian head `(mean, cov_factor, cov_diag)`. |
 | `split_low_rank_gaussian_output` | `utils.gaussian_output` | `(y_pred, n_features, rank)` — Split a low-rank output into `(mean, cov_factor, cov_diag)`. |
+| `split_mean_log_variance` | `utils.gaussian_output` | `(y_pred, *, split_dim=-1, mean_only_log_var="error")` — Split a `(…, 2D)` output (or tuple / dict) into `(mean, log_var)`. |
+| `variance_from_logvar` | `utils.gaussian_output` | `(log_var, *, min_logvar=-8.0, max_logvar=6.0, eps=1e-8)` — Numerically-stable `exp(log_var)` with clipping. |
+| `float_dtype` | `utils.tensor_ops` | `(*tensors)` — Floating dtype that boolean / integer intermediates should adopt (float64 inputs keep float64). |
+| `masked_reduction`, `masked_mean`, `masked_sum` | `utils.tensor_ops` | Reductions over the `True` entries of a mask; NaN at masked positions never leaks. |
+| `validate_positive` | `utils.validation` | `(value, param_name, allow_zero=False)` — Assert `value > 0` (or `≥ 0`); NaN is rejected. |
 | `labels_to_levels` | `utils.ordinal` | `(target, num_classes)` — Convert class-index labels to cumulative binary levels `1[y > k]`; the dtype follows `float_dtype(target)`. |
 | `class_probs_to_levels` | `utils.ordinal` | `(target_probs, *, class_dim=-1, eps=1e-8)` — Convert per-class PMF targets to cumulative levels `P(y > k)`. |
 | `normalize_class_probs` | `utils.ordinal` | `(target_probs, *, class_dim=-1, eps=1e-8)` — Normalise non-negative class probabilities along `class_dim`. |
@@ -236,15 +209,7 @@ and the [method-selection guide](../guide/method-selection.md); available as
 
 ```python
 import torch
-from torchregress.utils import (
-    BoxCoxTransform, ipw_weights, masked_mean, validate_positive,
-)
-
-# Masked mean ignoring missing targets (NaN at masked positions does not leak)
-y = torch.tensor([1.0, float("nan"), 3.0, 4.0])
-y_pred = torch.tensor([1.5, 0.0, 2.0, 4.5])
-mask = ~torch.isnan(y)
-loss = masked_mean((y - y_pred) ** 2, mask)
+from torchregress.utils import BoxCoxTransform, ipw_weights
 
 # Box-Cox transform for positive targets
 bxcx = BoxCoxTransform(lam=0.5)
@@ -255,8 +220,6 @@ y_back = bxcx.inverse(y_t)    # invert
 # IPW weights for causal reweighting
 e = torch.tensor([0.7, 0.2, 0.6, 0.4, 0.9])
 w = ipw_weights(e, clip_min=0.1, clip_max=0.9, normalize=True)
-
-validate_positive(0.5, "scale")
 ```
 
 ## Next steps

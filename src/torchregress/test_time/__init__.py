@@ -1,7 +1,5 @@
 """Reusable test-time adaptation utilities without owning model architectures."""
 
-from torchregress.calibration.shift import RepresentationShiftInflator
-
 from .base import (
     AdaptationBatch,
     SupportsPredictiveBatch,
@@ -75,7 +73,6 @@ __all__ = [
     "ParameterEMA",
     "PosteriorLabelShiftAdapter",
     "RecursiveBayesianHead",
-    "RepresentationShiftInflator",
     "WeightedSubspaceMomentAligner",
     "ShiftFactoredPredictiveTransport",
     "ShiftFactoredTransportConfig",

@@ -320,11 +320,7 @@ Conformal guarantee: $$P(Y_{n+1} \in \hat{C}(X_{n+1})) \geq 1 - \alpha$$
 
 | Symbol | Signature | Description |
 |:-------|:----------|:------------|
-| `LogTransformLoss` | `LogTransformLoss(reduction="mean")` | log(ŷ) → base loss |
-| `BoxCoxTransformLoss` | `BoxCoxTransformLoss(lam=0.0, ...)` | Box–Cox → base loss |
-| `SqrtTransformLoss` | `SqrtTransformLoss(reduction="mean")` | √ŷ → base loss |
-| `YeoJohnsonTransformLoss` | `YeoJohnsonTransformLoss(lam=1.0, ...)` | Yeo–Johnson → base loss |
-| `TransformedTargetLoss` | `TransformedTargetLoss(transform="log", ...)` | Generic wrapper |
+| `TransformedTargetLoss` | `TransformedTargetLoss(transform="identity", *, base_loss="mse", delta=1.0, reduction="mean", **transform_kwargs)` | Base loss on transformed targets; `transform` is `"log"`, `"sqrt"`, `"boxcox"`, `"yeojohnson"`, `"identity"` or a `TargetTransform` |
 | `SLSLoss` | `SLSLoss(d=2, context_dim=64, K=1, tau=0.9)` | Super-Level-Set regression |
 | `VolumePreservingFlow` | — | Flow with det(J)=1 |
 | `MahalanobisFrontier` | — | Mahalanobis-based SLS frontier |

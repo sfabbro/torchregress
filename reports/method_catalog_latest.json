@@ -2,7 +2,7 @@
   "artifact": "method_catalog",
   "version": 1,
   "summary": {
-    "total_methods": 181,
+    "total_methods": 177,
     "families": {
       "bnn": 7,
       "calibration_transform": 14,
@@ -40,7 +40,7 @@
       "semi_supervised": 1,
       "swag": 2,
       "tabular_network": 1,
-      "target_transform": 5,
+      "target_transform": 1,
       "test_time": 8,
       "tictac": 1,
       "tweedie": 4,
@@ -49,7 +49,7 @@
     "maturity": {
       "Core": 7,
       "Strong": 20,
-      "Available": 154
+      "Available": 150
     },
     "peer_uq_methods_present": {
       "SWAG": true,
@@ -1085,91 +1085,7 @@
       "ood_support": "partial",
       "imbalance": "no",
       "noisy_features_eiv": "no",
-      "notes": "Base class for target-transformed losses; any forward/inverse transform pair."
-    },
-    {
-      "name": "LogTransformLoss",
-      "family": "target_transform",
-      "public_path": "torchregress.losses.LogTransformLoss",
-      "task_tags": [
-        "target_transform",
-        "skewed_targets"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Positive-support log-space loss for multiplicative noise and strong right skew."
-    },
-    {
-      "name": "BoxCoxTransformLoss",
-      "family": "target_transform",
-      "public_path": "torchregress.losses.BoxCoxTransformLoss",
-      "task_tags": [
-        "target_transform",
-        "skewed_targets"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Tunable positive-support power transform for skewed targets."
-    },
-    {
-      "name": "SqrtTransformLoss",
-      "family": "target_transform",
-      "public_path": "torchregress.losses.SqrtTransformLoss",
-      "task_tags": [
-        "target_transform",
-        "skewed_targets"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Square-root-space loss for count-like or moderate variance-growth targets."
-    },
-    {
-      "name": "YeoJohnsonTransformLoss",
-      "family": "target_transform",
-      "public_path": "torchregress.losses.YeoJohnsonTransformLoss",
-      "task_tags": [
-        "target_transform",
-        "skewed_targets"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Signed-target power transform when Box-Cox/log are invalid."
+      "notes": "Pointwise loss on transformed targets: log, sqrt, Box-Cox, Yeo-Johnson or any forward/inverse TargetTransform."
     },
     {
       "name": "PredictionPoweredInference",

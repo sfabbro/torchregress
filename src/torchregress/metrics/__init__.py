@@ -256,7 +256,6 @@ __all__ = [
     "consistency_error",
     "pseudo_label_acceptance_rate",
     "uncertain_gt_metrics_report",
-    "frozen_readout_metrics",
     "neighbour_target_gap",
     "nmad",
     "representation_geometry_report",

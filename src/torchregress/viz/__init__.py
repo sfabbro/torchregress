@@ -79,16 +79,7 @@ from torchregress.viz.results import (
 )
 
 # Import common utility functions
-from torchregress.viz.utils import (
-    add_annotations,
-    add_identity_line,
-    create_color_palette,
-    create_grid_figure,
-    enable_latex_rendering,
-    format_metric_label,
-    save_figure,
-    set_style,
-)
+from torchregress.viz.utils import save_figure, set_style
 
 __all__ = [
     "plot_reliability_diagram",
@@ -119,11 +110,5 @@ __all__ = [
     "plot_corner_plot",
     "plot_joint_diagnostics",
     "set_style",
-    "create_grid_figure",
-    "add_identity_line",
     "save_figure",
-    "add_annotations",
-    "create_color_palette",
-    "enable_latex_rendering",
-    "format_metric_label",
 ]

@@ -2,7 +2,7 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_comparative_evidence_markdown`
 _Source artifacts_: `reports/comparative_evidence_matrix_latest.json`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-05`
+_Generated date_: `2026-12-10`
 
 ## Summary
 
@@ -18,7 +18,7 @@ _Generated date_: `2026-12-05`
 |  |  |  |  |  |  | _Note_: Robust/probabilistic/EIV comparisons run under shared budgets; results are available in the reports directory. |
 | Imbalanced / rare-target regression | `Strong` | `examples/imbalanced_regression.py` | shared split, summary tables | tail vs dense metrics, tail MAE/RMSE, native interval coverage/width, runtime | `DensityWeightedLoss`, `PropensityWeightedLoss`, `LDSLoss`, `VIRRegressor`, `GaussianNLLLoss`, `MultiQuantileLoss` | Needs additional real-data long-tail benchmarks beyond synthetic selection proxies. |
 | Output constraints + post-hoc calibration transforms | `Strong` | `examples/constraints_calibration_comparison.py` | fixed seed, shared synthetic split, shared calibrator fit budget | MAE, NLL, PIT chi-square, crossing/bound violations, runtime | `BoundedHead`, `NonCrossingSort`, `VarianceTemperatureScaler`, `IsotonicMeanCalibrator`, `PITCalibrator` | Needs additional domain benchmarks beyond synthetic stress tests. |
-| Target transforms for skewed regression | `Strong` | `examples/transformed_target_regression_comparison.py` | fixed seed, shared architecture, shared optimizer/epoch budget | MSE, MAE, R2, MAPE, upper-tail MAE, runtime | `WeightedMSELoss`, `LogTransformLoss`, `BoxCoxTransformLoss`, `SqrtTransformLoss` | Needs real-data positive-target benchmarks beyond synthetic multiplicative-noise tasks. |
+| Target transforms for skewed regression | `Strong` | `examples/transformed_target_regression_comparison.py` | fixed seed, shared architecture, shared optimizer/epoch budget | MSE, MAE, R2, MAPE, upper-tail MAE, runtime | `WeightedMSELoss`, `TransformedTargetLoss` | Needs real-data positive-target benchmarks beyond synthetic multiplicative-noise tasks. |
 |  |  |  |  |  |  | _Note_: Focused evidence for target-transform choice under skewed positive targets. |
 | Semi-supervised regression / limited labels | `Strong` | `examples/semi_supervised_regression_comparison.py` | fixed seed, shared architecture, shared labeled/unlabeled split, shared teacher bootstrap | MSE, MAE, R2, pseudo-label acceptance, runtime | `PseudoLabelConsistencyLoss`, `PseudoLabelNLL`, `WeightedMSELoss` | Current evidence is one real-data proxy benchmark; add domain-native SSL regression tracks. |
 |  |  |  |  |  |  | _Note_: Real-data proxy benchmark uses Diabetes with masked labels and confidence-gated pseudo labels. |

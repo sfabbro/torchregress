@@ -626,47 +626,10 @@ _METHODS: tuple[MethodMetadata, ...] = (
         maturity="Available",
         non_gaussian="partial",
         calibration="partial",
-        notes="Base class for target-transformed losses; any forward/inverse transform pair.",
-    ),
-    MethodMetadata(
-        name="LogTransformLoss",
-        family="target_transform",
-        public_path="torchregress.losses.LogTransformLoss",
-        task_tags=("target_transform", "skewed_targets"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Positive-support log-space loss for multiplicative noise and strong right skew.",
-    ),
-    MethodMetadata(
-        name="BoxCoxTransformLoss",
-        family="target_transform",
-        public_path="torchregress.losses.BoxCoxTransformLoss",
-        task_tags=("target_transform", "skewed_targets"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Tunable positive-support power transform for skewed targets.",
-    ),
-    MethodMetadata(
-        name="SqrtTransformLoss",
-        family="target_transform",
-        public_path="torchregress.losses.SqrtTransformLoss",
-        task_tags=("target_transform", "skewed_targets"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Square-root-space loss for count-like or moderate variance-growth targets.",
-    ),
-    MethodMetadata(
-        name="YeoJohnsonTransformLoss",
-        family="target_transform",
-        public_path="torchregress.losses.YeoJohnsonTransformLoss",
-        task_tags=("target_transform", "skewed_targets"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Signed-target power transform when Box-Cox/log are invalid.",
+        notes=(
+            "Pointwise loss on transformed targets: log, sqrt, Box-Cox, Yeo-Johnson or any "
+            "forward/inverse TargetTransform."
+        ),
     ),
     MethodMetadata(
         name="PredictionPoweredInference",
@@ -2713,12 +2676,8 @@ _TASK_RECOMMENDATIONS: tuple[TaskRecommendation, ...] = (
     ),
     TaskRecommendation(
         task="Target transforms for skewed / multiplicative-noise regression",
-        recommended_start="LogTransformLoss",
-        strong_alternatives=(
-            "BoxCoxTransformLoss",
-            "SqrtTransformLoss",
-            "YeoJohnsonTransformLoss",
-        ),
+        recommended_start="TransformedTargetLoss",
+        strong_alternatives=("GammaLoss", "TweedieLoss"),
         notes=("Match transform support to target support before tuning model complexity."),
     ),
     TaskRecommendation(
@@ -2917,9 +2876,7 @@ _COMPARATIVE_EVIDENCE_ROWS: tuple[ComparativeEvidenceRow, ...] = (
         metrics_coverage=("MSE", "MAE", "R2", "MAPE", "upper-tail MAE", "runtime"),
         peer_methods_visible=(
             "WeightedMSELoss",
-            "LogTransformLoss",
-            "BoxCoxTransformLoss",
-            "SqrtTransformLoss",
+            "TransformedTargetLoss",
         ),
         gaps=(
             "Needs real-data positive-target benchmarks beyond synthetic "
