@@ -181,6 +181,48 @@ parameters (the score covariance would be singular) and restored in the result.
 Robins, Rotnitzky & Zhao, JASA 89, 846 (1994); Bickel, Brückner & Scheffer, JMLR 10
 (2009).
 
+### Gold labels selected on the label (`inference.ppi_selection`, research-track)
+
+When the chance that a row gets a gold label depends on the label itself (a flux-limited
+spectroscopic follow-up, a supernova sample that keeps the bright events), covariate
+weights $r(x)$ leave a bias that no predictor removes: the gold rows are missing not at
+random. If a model of the labelling probability $\pi(x, y)$ is available (a survey
+completeness function, or a `torchregress.latent` selection head fitted with several
+sources), the gold weights $b_i = a_i/\pi(x_i, y_i)$ restore the estimator. They depend on
+$y$, which is allowed: PPI only needs the predictor to be free of the gold labels.
+
+If $\pi$ is only trusted up to a factor, the marginal sensitivity model (Tan 2006) keeps
+the true odds of labelling within $[1/\Gamma, \Gamma]$ of a nominal $\pi_0$. For a linear
+score the extreme Hájek estimates over that box are exact (a sort and a scan, Zhao, Small
+& Bhattacharya 2019), and a percentile block bootstrap of the two extremes gives a band
+that covers the target whenever the true weights lie in the box.
+
+| Symbol | Description |
+|:-------|:------------|
+| `selection_gold_weights(selection_probability, analysis_weights=None, *, min_probability=None)` | $b_i = a_i/\pi_i$, with $\pi_i \in (0, 1]$; `min_probability` floors $\pi$ (state it, it trades bias for variance). |
+| `latent_selection_probability(head, labels, context=None)` | $\pi(x_i, y_i)$ at the observed gold labels from a fitted `SelectionHead` (`LogisticSelection`, `KnownSelection`, ...), detached, `float64`. |
+| `gold_weight_box(nominal_probability, gamma, analysis_weights=None)` | `(lower, upper)` gold weights for odds within a factor $\Gamma \ge 1$ of $\pi_0$; $\Gamma = 1$ returns $a/\pi_0$ twice. |
+| `hajek_bounds(residuals, lower, upper)` | Sharp min and max of $\sum_i w_i r_i / \sum_i w_i$ over the box, per column of `residuals [N]` or `[N, Q]`. |
+| `ppi_selection_bounds(ppi, estimate, weight_box, *, alpha=0.05, n_boot=999, seed=0)` | Bounds on every coordinate of a fitted `DistributionPPI` (its $\lambda$ held fixed) and a block-bootstrap band; returns `SelectionSensitivity`. The implied last coordinate of a sum-to-one basis is bounded on its own. |
+| `SelectionSensitivity` | `estimate`, `lower`, `upper`, `ci_lower`, `ci_upper` `[Q]`; `lam`; `effective_gold_size` (Kish, nominal weights); `alpha`; `n_boot`; `n_degenerate` (resamples with no gold weight). |
+
+When the gold rows are part of the unlabelled sample (a survey's own follow-up), give
+each row one block shared by its gold and unlabelled terms
+(`labeled_blocks=rows[gold]`, `unlabeled_blocks=rows`), so that the variance and the
+power-tuned $\lambda$ account for the overlap. With separate blocks, $\lambda$ is tuned
+as if the two samples were independent. In the harness `ppi_selection` runs it then fell
+below 1, let part of the raw gold labels' selection bias back in, and 90 % intervals
+covered 83 % of repeats.
+
+A non-linear estimating equation takes the weights directly through
+`EstimatingEquationPPI(labeled_weights=...)`; sharp bounds are only implemented for the
+linear scores of `DistributionPPI`. A $y$-dependent $\pi$ is not identified from one
+labelled source without an anchor (a known completeness model, or several sources with
+different selections); see [Latent-label regression](../methods/latent_label.md).
+
+**References:** Tan, JASA 101, 1619 (2006); Zhao, Small & Bhattacharya, JRSS-B 81, 735
+(2019); Little & Rubin, *Statistical Analysis with Missing Data*, 3rd ed. (2019).
+
 ---
 
 ## Orthogonal (double/debiased ML) inference
