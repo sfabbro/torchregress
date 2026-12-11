@@ -6,7 +6,7 @@ import math
 
 import torch
 
-from torchregress.losses.conformal import (
+from torchregress.conformal.predictors import (
     _weighted_quantile,
     finite_sample_quantile,
 )

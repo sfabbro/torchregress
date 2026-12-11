@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 
-from torchregress.losses.conformal import MultivariateScoreConformal
+from torchregress.conformal.predictors import MultivariateScoreConformal
 
 
 def test_known_gaussian_joint_region() -> None:

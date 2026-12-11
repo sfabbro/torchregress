@@ -184,7 +184,7 @@ lower, upper = adapter.predict_interval(y_pred_test, X_test)
 
 ---
 
-## Density-ratio weights & joint TTA (`test_time.shift_weights`, `test_time.joint_tta`)
+## Density-ratio weights & joint TTA (`test_time.shift_weights`, `experimental.joint_tta`)
 
 | Symbol | Description |
 |:-------|:------------|
@@ -285,7 +285,7 @@ ema.copy_to(model)   # evaluate with EMA weights
 
 ---
 
-## Shift-factored predictive transport (`test_time.transport`)
+## Shift-factored predictive transport (`experimental.transport`, research track)
 
 End-to-end orchestrator: combines prior transport, feature alignment,
 uncertainty inflation, and conformal calibration for predictive batches
@@ -364,7 +364,10 @@ unbounded interval, when `k > n`). Outputs keep the floating dtype of the predic
 
 ```python
 import numpy as np
-from torchregress.test_time import ShiftFactoredPredictiveTransport, ShiftFactoredTransportConfig
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
+)
 from torchregress.prediction import PredictiveBatch
 
 src_pb = PredictiveBatch(mean=src_mean, std=src_std)

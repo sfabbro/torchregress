@@ -52,7 +52,7 @@ pit_cal = cal.transform(pit)
 
 ---
 
-## Drift-budgeted conformal (`calibration.drift`)
+## Drift-budgeted conformal (`experimental.drift`, research track)
 
 Conformal thresholds that keep $1 - \alpha$ under a declared drift of $p(y \mid x)$, which no weights of $x$ can see. Guide: [Drift-budgeted conformal](../methods/conformal/drift.md). Research-track: tested, not yet a library default.
 
@@ -69,7 +69,7 @@ Conformal thresholds that keep $1 - \alpha$ under a declared drift of $p(y \mid 
 | `BudgetMonitor(alpha, *, level=0.05, max_bet=0.5)` | Anytime-valid betting test for labels that arrive one at a time: `update(covered)`, `e_value`, `rejected`, `rejected_at`. |
 
 ```python
-from torchregress.calibration import DriftBudget, DriftRobustConformal
+from torchregress.experimental.drift import DriftBudget, DriftRobustConformal
 
 cp = DriftRobustConformal(0.1, DriftBudget.odds_tilt(3.0)).calibrate(scores_cal)
 lower, upper = cp.interval(y_pred_test)

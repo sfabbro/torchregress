@@ -1,7 +1,7 @@
 # Conformal API
 
-Conformal prediction (CP) in **torchregress** lives in
-[`torchregress.losses.conformal`](../api/losses.md). This page
+Conformal predictors live in `torchregress.conformal`; the training wrapper
+`ConformalLoss` stays in [`torchregress.losses`](losses.md). This page
 lists every conformal loss, calibrator, and predictor, plus the test-time
 adapters in `torchregress.test_time.ot_conformal`. For background and the
 unified coverage theorem, see [Conformal prediction](../methods/conformal/index.md).
@@ -60,7 +60,8 @@ In `torchregress.test_time.ot_conformal`:
 ## Quick example
 
 ```python
-from torchregress.losses import ConformalLoss, CQR
+from torchregress.losses import ConformalLoss
+from torchregress.conformal import CQR
 
 # CQR as a training wrapper (alpha = miscoverage; 1-alpha = target coverage)
 loss_fn = ConformalLoss(method="cqr", alpha=0.1)

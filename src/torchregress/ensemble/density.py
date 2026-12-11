@@ -122,7 +122,7 @@ class DensityEnsemble(nn.Module):
     ``sample`` follow the flow-head convention, so the ensemble works with
     :func:`~torchregress.metrics.model_hpd_level`, and ``forward(x, y)`` is the
     per-sample negative log-likelihood, so the ensemble itself is a valid score
-    for :meth:`~torchregress.losses.ConformalizedDensity.calibrate`.
+    for :meth:`~torchregress.conformal.ConformalizedDensity.calibrate`.
 
     Example:
         >>> from torchregress.losses import create_flow_loss

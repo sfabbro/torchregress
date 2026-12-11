@@ -9,14 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `torchregress.semi_supervised.doubly_robust_pseudo_loss`: doubly robust
+- `torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss`: doubly robust
   self-training (Zhu et al. 2023) from per-row student losses on labelled rows
   (true and pseudo-labels) and unlabelled rows (pseudo-labels), with a correction
   weight, optional $a/\pi(x)$ gold weights and a pooled or unlabelled-only teacher term.
-- `torchregress.inference.ppi_selection` (research-track): PPI when gold labels are
+- `torchregress.experimental.ppi_selection`: PPI when gold labels are
   selected on the label (missing not at random). `selection_gold_weights` gives
   $a/\pi(x, y)$ gold weights, `latent_selection_probability` evaluates a fitted
-  `torchregress.latent` selection head at the gold labels, and `ppi_selection_bounds`
+  `torchregress.experimental.latent` selection head at the gold labels, and `ppi_selection_bounds`
   returns sharp marginal-sensitivity bounds (`gold_weight_box`, `hajek_bounds`) on every
   coordinate of a `DistributionPPI` estimate, with a block-bootstrap band.
 - `TeacherStudentTrainer.fit(val_loader=..., patience=...)`: `val_loader` was accepted
@@ -24,11 +24,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   epoch (`history["val_loss"]`) and restores the best epoch's weights
   (`history["best_epoch"]`). `patience` stops after that many epochs without improvement.
 
+### Changed (import paths)
+
+0.5 splits the library into stable modules and one research-track namespace. There are
+no compatibility aliases: update imports as below.
+
+- Conformal predictors moved from `torchregress.losses` to the new `torchregress.conformal`:
+  `SplitConformal`, `CQR`, `UACQR`, `CVPlus`, `CTI`, `LocalConformal`, `LocalConformalMAD`,
+  `DensityConformal`, `DistributionalConformal`, `EnsembleBatchCP`, `MonteCarloConformal`,
+  `MultiTargetConformal`, `MultivariateScoreConformal`, `PrevalenceAdjustedCP`,
+  `R2CConformal`, `SLSConformal`, `LevelSetConformalPredictor`, `ConformalPredictor`,
+  `ConformalizedDensity`, `ContrastiveFlowConformal` and the WALDO classes
+  (`WaldoConformal`, `WaldoCriticalValueRegressor`, `WaldoDensityConformal`,
+  `WaldoPosteriorCalibrator`, `waldo_statistic`). Modules: `losses.conformal` is now
+  `conformal.predictors`, `losses.waldo` is `conformal.waldo`. `ConformalLoss` stays in
+  `torchregress.losses`.
+- Research-track code moved under `torchregress.experimental` (tested, but names and
+  defaults may change between minor releases):
+
+  | 0.4 path | 0.5 path |
+  |:--|:--|
+  | `torchregress.latent` | `torchregress.experimental.latent` |
+  | `torchregress.semi_supervised` | `torchregress.experimental.semi_supervised` |
+  | `calibration.DriftRobustConformal`, `DriftBudget`, `DriftStatement`, `selection_weight_box`, `check_budget`, `BudgetCheck`, `BudgetMonitor`, `SubgroupBudget`, `worst_subgroup_budget`, `labels_needed`, `EnvironmentThreshold`, `environment_threshold`, `ratios_from_class_probs` | `torchregress.experimental.drift` |
+  | `test_time.JointDistributionalTTA`, `JointTTAResult` | `torchregress.experimental.joint_tta` |
+  | `test_time.ShiftFactoredPredictiveTransport`, `ShiftFactoredTransportConfig`, `ShiftFactoredTransportState` | `torchregress.experimental.transport` |
+  | `inference.ppi_selection` (new in this release) | `torchregress.experimental.ppi_selection` |
+
 ### Removed
 
-- `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). Use
-  `calibration.DriftRobustConformal(alpha)`: at zero budget it gives the same weighted
-  split conformal thresholds, `thresholds(test_weights)` and `weight_diagnostics()`.
+- `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). For weighted split
+  conformal use `conformal.SplitConformal(alpha).calibrate(pred, y, weights=w)` and
+  `predict_interval(test_pred, test_weights=w_test)`; `experimental.drift.DriftRobustConformal(alpha)`
+  at zero budget gives the same thresholds plus `weight_diagnostics()`.
 - `losses.LogTransformLoss`, `BoxCoxTransformLoss`, `SqrtTransformLoss` and
   `YeoJohnsonTransformLoss` (and their registry names `log_transform`, ...): thin
   subclasses of `TransformedTargetLoss`. Use `TransformedTargetLoss("log", eps=...)`,

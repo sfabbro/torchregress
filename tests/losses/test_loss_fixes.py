@@ -64,12 +64,12 @@ import pytest
 import torch
 import torch.nn as nn
 
-from torchregress.losses.base import WeightedLossWrapper
-from torchregress.losses.conformal import (
+from torchregress.conformal.predictors import (
     CQR,
     LocalConformal,
     LocalConformalMAD,
 )
+from torchregress.losses.base import WeightedLossWrapper
 from torchregress.losses.mdn import MixtureDensityLoss
 from torchregress.losses.sls import SLSLoss
 
@@ -493,7 +493,7 @@ class TestLocalConformalSentinelFallback:
         children, which is awkward to verify via ``ast.walk`` and the
         string regex is more robust.
         """
-        from torchregress.losses import conformal as conf_mod
+        from torchregress.conformal import predictors as conf_mod
 
         source = conf_mod.__file__
         with open(source, "r") as f:
@@ -528,7 +528,7 @@ class TestLocalConformalSentinelFallback:
         )
         # LocalConformalMAD shares LocalConformal's (row-blocked) quantile
         # search, so it carries the sentinel unless it re-implements it.
-        from torchregress.losses.conformal import LocalConformalMAD
+        from torchregress.conformal.predictors import LocalConformalMAD
 
         shares_search = (
             "_local_quantiles_block" not in vars(LocalConformalMAD)

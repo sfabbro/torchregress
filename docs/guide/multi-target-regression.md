@@ -302,7 +302,8 @@ import torch
 import torch.nn as nn
 
 from torchregress.joint import GaussianJoint, JointConformal, MaxResidualScore
-from torchregress.losses import MultiTargetConformal, MultivariateGaussianLoss
+from torchregress.losses import MultivariateGaussianLoss
+from torchregress.conformal import MultiTargetConformal
 
 
 class MultivariateModel(nn.Module):

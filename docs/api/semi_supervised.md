@@ -1,6 +1,6 @@
 # Semi-supervised API
 
-Complete reference for `torchregress.semi_supervised`. Every exported class, function, and dataclass is listed here. For conceptual background and worked examples, see the [Semi-supervised guide](../methods/semi_supervised.md).
+Complete reference for `torchregress.experimental.semi_supervised`. Every exported class, function, and dataclass is listed here. For conceptual background and worked examples, see the [Semi-supervised guide](../methods/semi_supervised.md).
 
 → **Related:** [Ensemble API](ensemble.md) · [Losses API](losses.md) · [Methods overview](../methods/index.md)
 

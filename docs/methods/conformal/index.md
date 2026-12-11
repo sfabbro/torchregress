@@ -36,7 +36,7 @@ Train your regression model on a training set $\mathcal{D}_{\text{train}}$ as yo
 Evaluate the model on a **held-out** calibration set $\mathcal{D}_{\text{cal}}$ to compute "non-conformity scores" $s_i$. These scores measure how "unusual" an observation is relative to the model's prediction.
 
 ```python
-from torchregress.losses import SplitConformal
+from torchregress.conformal import SplitConformal
 
 # Target 90% coverage (alpha = 0.1)
 cp = SplitConformal(alpha=0.1)

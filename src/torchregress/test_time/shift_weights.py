@@ -1,8 +1,8 @@
 """Density-ratio weight estimators for shift-aware conformal calibration.
 
 Estimates per-point importance weights ``w(x) = p_target(x) / p_source(x)``
-consumed by :class:`~torchregress.calibration.DriftRobustConformal`
-and :class:`~torchregress.losses.conformal.MultivariateScoreConformal`.
+consumed by :class:`~torchregress.experimental.drift.DriftRobustConformal`
+and :class:`~torchregress.conformal.predictors.MultivariateScoreConformal`.
 """
 
 from __future__ import annotations

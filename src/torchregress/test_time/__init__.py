@@ -9,7 +9,6 @@ from .bayes import BayesianLinearHead, RecursiveBayesianHead
 from .benchmark import CausalTTAHarness
 from .cosa import DelayedLabelResidualAdapter
 from .dynamic import ParameterEMA
-from .joint_tta import JointDistributionalTTA, JointTTAResult
 from .label_shift import (
     GaussianLabelShiftConfig,
     LabelShiftEMConfig,
@@ -48,18 +47,11 @@ from .shift_weights import (
     estimate_label_shift_weights as estimate_label_shift_weights,
 )
 from .subspace import FeatureStatNormalizer, SubspaceAlignmentState, WeightedSubspaceMomentAligner
-from .transport import (
-    ShiftFactoredPredictiveTransport,
-    ShiftFactoredTransportConfig,
-    ShiftFactoredTransportState,
-)
 
 __all__ = [
     "AdaptationBatch",
     "BayesianLinearHead",
     "DomainClassifierRatioEstimator",
-    "JointDistributionalTTA",
-    "JointTTAResult",
     "estimate_label_shift_weights",
     "CausalTTAHarness",
     "DelayedLabelResidualAdapter",
@@ -74,9 +66,6 @@ __all__ = [
     "PosteriorLabelShiftAdapter",
     "RecursiveBayesianHead",
     "WeightedSubspaceMomentAligner",
-    "ShiftFactoredPredictiveTransport",
-    "ShiftFactoredTransportConfig",
-    "ShiftFactoredTransportState",
     "SubspaceAlignmentState",
     "SupportsPredictiveBatch",
     "WeightedConformalRegressionAdapter",

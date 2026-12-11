@@ -27,15 +27,13 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
-from torchregress.losses import (
-    ConsistencyRegLoss,
+from torchregress.conformal import (
     DensityConformal,
     MonteCarloConformal,
-    NoisyTargetGaussianNLL,
     PrevalenceAdjustedCP,
-    PseudoLabelNLL,
     SplitConformal,
 )
+from torchregress.losses import ConsistencyRegLoss, NoisyTargetGaussianNLL, PseudoLabelNLL
 
 DATASETS = ("synthetic", "diabetes")
 EXAMPLE = "examples/uncertain_gt_density_conformal_comparison.py"

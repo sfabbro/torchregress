@@ -761,7 +761,7 @@
     {
       "name": "UACQR",
       "family": "conformal",
-      "public_path": "torchregress.losses.UACQR",
+      "public_path": "torchregress.conformal.UACQR",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -783,7 +783,7 @@
     {
       "name": "DensityConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.DensityConformal",
+      "public_path": "torchregress.conformal.DensityConformal",
       "task_tags": [
         "coverage_guarantees",
         "density_conformal",
@@ -805,7 +805,7 @@
     {
       "name": "PrevalenceAdjustedCP",
       "family": "conformal",
-      "public_path": "torchregress.losses.PrevalenceAdjustedCP",
+      "public_path": "torchregress.conformal.PrevalenceAdjustedCP",
       "task_tags": [
         "coverage_guarantees",
         "density_conformal",
@@ -827,7 +827,7 @@
     {
       "name": "MonteCarloConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.MonteCarloConformal",
+      "public_path": "torchregress.conformal.MonteCarloConformal",
       "task_tags": [
         "coverage_guarantees",
         "density_conformal",
@@ -849,7 +849,7 @@
     {
       "name": "SLSConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.SLSConformal",
+      "public_path": "torchregress.conformal.SLSConformal",
       "task_tags": [
         "coverage_guarantees",
         "multimodal",
@@ -871,7 +871,7 @@
     {
       "name": "SplitConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.SplitConformal",
+      "public_path": "torchregress.conformal.SplitConformal",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -893,7 +893,7 @@
     {
       "name": "CQR",
       "family": "conformal",
-      "public_path": "torchregress.losses.CQR",
+      "public_path": "torchregress.conformal.CQR",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -915,7 +915,7 @@
     {
       "name": "CTI",
       "family": "conformal",
-      "public_path": "torchregress.losses.CTI",
+      "public_path": "torchregress.conformal.CTI",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -937,7 +937,7 @@
     {
       "name": "CVPlus",
       "family": "conformal",
-      "public_path": "torchregress.losses.CVPlus",
+      "public_path": "torchregress.conformal.CVPlus",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -959,7 +959,7 @@
     {
       "name": "EnsembleBatchCP",
       "family": "conformal",
-      "public_path": "torchregress.losses.EnsembleBatchCP",
+      "public_path": "torchregress.conformal.EnsembleBatchCP",
       "task_tags": [
         "coverage_guarantees",
         "calibration",
@@ -2021,7 +2021,7 @@
     {
       "name": "ConformalizedDensity",
       "family": "conformal",
-      "public_path": "torchregress.losses.ConformalizedDensity",
+      "public_path": "torchregress.conformal.ConformalizedDensity",
       "task_tags": [
         "conformal",
         "density",
@@ -2044,7 +2044,7 @@
     {
       "name": "ContrastiveFlowConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.ContrastiveFlowConformal",
+      "public_path": "torchregress.conformal.ContrastiveFlowConformal",
       "task_tags": [
         "conformal",
         "contrastive",
@@ -2067,7 +2067,7 @@
     {
       "name": "WaldoConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.WaldoConformal",
+      "public_path": "torchregress.conformal.WaldoConformal",
       "task_tags": [
         "conformal",
         "calibration",
@@ -2090,7 +2090,7 @@
     {
       "name": "WaldoPosteriorCalibrator",
       "family": "conformal",
-      "public_path": "torchregress.losses.WaldoPosteriorCalibrator",
+      "public_path": "torchregress.conformal.WaldoPosteriorCalibrator",
       "task_tags": [
         "conformal",
         "calibration",
@@ -2113,7 +2113,7 @@
     {
       "name": "WaldoDensityConformal",
       "family": "conformal",
-      "public_path": "torchregress.losses.WaldoDensityConformal",
+      "public_path": "torchregress.conformal.WaldoDensityConformal",
       "task_tags": [
         "conformal",
         "calibration",
@@ -2136,7 +2136,7 @@
     {
       "name": "WaldoCriticalValueRegressor",
       "family": "conformal",
-      "public_path": "torchregress.losses.WaldoCriticalValueRegressor",
+      "public_path": "torchregress.conformal.WaldoCriticalValueRegressor",
       "task_tags": [
         "conformal",
         "calibration",
@@ -3652,7 +3652,7 @@
     {
       "name": "DriftRobustConformal",
       "family": "calibration_transform",
-      "public_path": "torchregress.calibration.DriftRobustConformal",
+      "public_path": "torchregress.experimental.drift.DriftRobustConformal",
       "task_tags": [
         "calibration",
         "conformal",
@@ -3676,7 +3676,7 @@
     {
       "name": "worst_subgroup_budget",
       "family": "calibration_transform",
-      "public_path": "torchregress.calibration.worst_subgroup_budget",
+      "public_path": "torchregress.experimental.drift.worst_subgroup_budget",
       "task_tags": [
         "calibration",
         "conformal",
@@ -3699,7 +3699,7 @@
     {
       "name": "environment_threshold",
       "family": "calibration_transform",
-      "public_path": "torchregress.calibration.environment_threshold",
+      "public_path": "torchregress.experimental.drift.environment_threshold",
       "task_tags": [
         "calibration",
         "conformal",
@@ -3744,7 +3744,7 @@
     {
       "name": "TeacherStudentTrainer",
       "family": "semi_supervised",
-      "public_path": "torchregress.semi_supervised.TeacherStudentTrainer",
+      "public_path": "torchregress.experimental.semi_supervised.TeacherStudentTrainer",
       "task_tags": [
         "semi_supervised",
         "weak_supervision",
@@ -3766,7 +3766,7 @@
     {
       "name": "doubly_robust_pseudo_loss",
       "family": "semi_supervised",
-      "public_path": "torchregress.semi_supervised.doubly_robust_pseudo_loss",
+      "public_path": "torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss",
       "task_tags": [
         "semi_supervised",
         "pseudo_labeling",

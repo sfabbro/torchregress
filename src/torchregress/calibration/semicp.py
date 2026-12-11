@@ -7,7 +7,7 @@ from typing import Union
 
 import torch
 
-from torchregress.losses.conformal import finite_sample_quantile
+from torchregress.conformal.predictors import finite_sample_quantile
 
 
 class SemiConformalCalibrator:

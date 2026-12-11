@@ -181,13 +181,13 @@ parameters (the score covariance would be singular) and restored in the result.
 Robins, Rotnitzky & Zhao, JASA 89, 846 (1994); Bickel, Brückner & Scheffer, JMLR 10
 (2009).
 
-### Gold labels selected on the label (`inference.ppi_selection`, research-track)
+### Gold labels selected on the label (`experimental.ppi_selection`, research track)
 
 When the chance that a row gets a gold label depends on the label itself (a flux-limited
 spectroscopic follow-up, a supernova sample that keeps the bright events), covariate
 weights $r(x)$ leave a bias that no predictor removes: the gold rows are missing not at
 random. If a model of the labelling probability $\pi(x, y)$ is available (a survey
-completeness function, or a `torchregress.latent` selection head fitted with several
+completeness function, or a `torchregress.experimental.latent` selection head fitted with several
 sources), the gold weights $b_i = a_i/\pi(x_i, y_i)$ restore the estimator. They depend on
 $y$, which is allowed: PPI only needs the predictor to be free of the gold labels.
 

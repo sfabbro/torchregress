@@ -55,13 +55,12 @@ def test_quickstart_workflows_run_without_errors() -> None:
     import torch
     import torch.nn as nn
 
+    from torchregress.conformal import CQR, SplitConformal
     from torchregress.ensemble import BaseEnsembleModel
     from torchregress.losses import (
-        CQR,
         AdaptiveRobustLoss,
         CauchyLoss,
         GaussianNLLLoss,
-        SplitConformal,
         TukeyBiweightLoss,
         WeightedHuberLoss,
     )

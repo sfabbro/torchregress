@@ -25,6 +25,7 @@ import torch
 from matplotlib.figure import Figure
 from torch import Tensor, nn
 
+from torchregress.conformal import SLSConformal
 from torchregress.ensemble import (
     BaseEnsembleModel,
     DensityEnsemble,
@@ -65,7 +66,6 @@ from torchregress.losses import (
     MultiQuantileLoss,
     MultivariateGaussianLoss,
     NoiseAwareDensityLoss,
-    SLSConformal,
     SLSLoss,
     build_ratio_classifier,
     create_contrastive_flow_loss,

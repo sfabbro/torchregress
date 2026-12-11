@@ -31,6 +31,20 @@ torchregress is built for regression problems that are messy. In plain terms, it
 
 Every loss and metric drops into a normal PyTorch training loop. For method names, API details, and worked examples, see the [documentation](https://astroai.github.io/torchregress/).
 
+### Where things live
+
+| Module | Use it for |
+|:--|:--|
+| `torchregress.losses` | Training losses: point, robust, Gaussian and other parametric NLLs, quantile, ordinal, censored, count, errors-in-variables |
+| `torchregress.metrics` | Point, interval, distributional (CRPS, log score), calibration and OOD metrics |
+| `torchregress.conformal` | Conformal predictors: split, CQR, CV+, local, level-set, multivariate |
+| `torchregress.calibration` | Post-hoc recalibration (variance temperature, isotonic, PIT) and shift-aware scaling |
+| `torchregress.ensemble`, `torchregress.models` | Deep ensembles, MC-dropout, SWAG; a strong-default tabular MLP and trainer |
+| `torchregress.joint` | Joint multi-target predictives, regions and diagnostics |
+| `torchregress.inference` | Prediction-powered inference, orthogonal and likelihood-ratio inference |
+| `torchregress.test_time` | Test-time adaptation: label shift, Bayesian heads, OT conformal reweighting |
+| `torchregress.experimental` | Research-track methods (latent labels, SAGE-Reg semi-supervised training, drift budgets, joint TTA, shift-factored transport); tested, but the API may change between minor releases |
+
 Metrics are tested against reference implementations (scoringrules, properscoring, scipy, scikit-learn), and before 0.3.0 the whole library went through an [audit](https://github.com/astroai/torchregress/blob/main/docs/reports/audit_0.3.0.md) in which every defect found got a regression test.
 
 ## Installation
@@ -136,7 +150,7 @@ Wrap a pre-trained regression model to output interval predictions with guarante
 
 ```python
 import torch
-from torchregress.losses import SplitConformal
+from torchregress.conformal import SplitConformal
 
 # Any frozen point predictor works; here a fixed linear map
 torch.manual_seed(0)

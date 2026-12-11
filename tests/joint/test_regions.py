@@ -9,6 +9,8 @@ import torch
 from scipy.stats import chi2
 from torch.distributions import MultivariateNormal
 
+from torchregress.conformal import MultivariateScoreConformal
+from torchregress.conformal.predictors import _weighted_conformal_thresholds, finite_sample_quantile
 from torchregress.joint.predictive import DistributionJoint, GaussianJoint, SampleJoint
 from torchregress.joint.regions import (
     ConformalScore,
@@ -20,8 +22,6 @@ from torchregress.joint.regions import (
     MaxResidualScore,
     SampleBallScore,
 )
-from torchregress.losses import MultivariateScoreConformal
-from torchregress.losses.conformal import _weighted_conformal_thresholds, finite_sample_quantile
 
 F64 = torch.float64
 D = 3

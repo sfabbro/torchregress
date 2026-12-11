@@ -45,12 +45,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from torchregress.losses.conformal import (
-    ConformalLoss,
-    MultiTargetConformal,
-    CVPlus,
-    EnsembleBatchCP,
-)
+from torchregress.conformal import CVPlus, EnsembleBatchCP, MultiTargetConformal
+from torchregress.losses import ConformalLoss
 
 
 class DummyModel(nn.Module):
@@ -432,7 +428,7 @@ Below is a condensed, self-contained version of `--mode mondrian` demonstrating 
 import numpy as np
 import torch
 import torch.nn as nn
-from torchregress.losses.conformal import SplitConformal
+from torchregress.conformal import SplitConformal
 
 # Generate synthetic grouped data with heteroscedastic noise
 np.random.seed(42)

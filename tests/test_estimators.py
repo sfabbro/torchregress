@@ -11,6 +11,7 @@ from torch import nn
 
 import torchregress as tr
 from torchregress.calibration import calibration_score
+from torchregress.conformal.predictors import CQR, CVPlus, SplitConformal
 from torchregress.estimators import (
     CalibratedRegressor,
     ConformalRegressor,
@@ -18,7 +19,6 @@ from torchregress.estimators import (
     calibrated_deep_ensemble,
 )
 from torchregress.losses import GaussianNLLLoss, MultiQuantileLoss, WeightedMSELoss
-from torchregress.losses.conformal import CQR, CVPlus, SplitConformal
 from torchregress.metrics import gaussian_nll
 from torchregress.models import TabularMLP, fit_tabular
 

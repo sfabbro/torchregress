@@ -27,13 +27,15 @@ from torchregress.algorithms import (
     RegressionCalibration,
 )
 from torchregress.algorithms.irls import huber_weights, reweight_fixed_predictions
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
+)
 from torchregress.prediction import PredictiveBatch
 from torchregress.test_time import (
     BayesianLinearHead,
     DelayedLabelResidualAdapter,
     DomainClassifierRatioEstimator,
-    ShiftFactoredPredictiveTransport,
-    ShiftFactoredTransportConfig,
 )
 from torchregress.test_time.label_shift import (
     GaussianLabelShiftConfig,

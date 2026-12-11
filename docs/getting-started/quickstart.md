@@ -151,7 +151,7 @@ pre-trained model to obtain prediction intervals with **distribution-free
 coverage guarantees** under exchangeability.
 
 ```python
-from torchregress.losses import SplitConformal, CQR
+from torchregress.conformal import SplitConformal, CQR
 
 # Split conformal: residuals |y - ŷ| on a held-out calibration set
 cp = SplitConformal(alpha=0.1)                       # target 90% coverage
@@ -235,8 +235,9 @@ adapter = WeightedSplitConformalAdapter(alpha=0.1).calibrate(cal_scores, rw.weig
 mask = adapter.predict_from_test_scores(test_scores)
 
 # 3. Full pipeline: prior transport + feature alignment + conformal
-from torchregress.test_time import (
-    ShiftFactoredPredictiveTransport, ShiftFactoredTransportConfig
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
 )
 transport = ShiftFactoredPredictiveTransport(ShiftFactoredTransportConfig())
 transport.fit_source(source_pb, source_targets=src_y, source_inputs=src_x)

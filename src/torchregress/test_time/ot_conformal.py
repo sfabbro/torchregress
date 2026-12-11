@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional, Union, cast
 import numpy as np
 import torch
 
-from torchregress.losses.conformal import _LEVEL_RTOL, _weighted_quantile
+from torchregress.conformal.predictors import _LEVEL_RTOL, _weighted_quantile
 from torchregress.prediction import PredictiveBatch
 
 
@@ -181,7 +181,7 @@ class WeightedSplitConformalAdapter:
 
     Uses the same finite-sample quantile adjustment as unweighted split conformal
     when weights are uniform; for general nonnegative weights, delegates to
-    :func:`torchregress.losses.conformal._weighted_quantile`.
+    :func:`torchregress.conformal.predictors._weighted_quantile`.
 
     ``predict_from_test_scores`` expects per-example, per-class nonconformity scores
     ``[batch, n_classes]`` and returns a boolean mask of included labels.

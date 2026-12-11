@@ -31,7 +31,7 @@ for **any** exchangeable $(x_{n+1}, y_{n+1})$ — no density model, no asymptoti
 
 ```python
 import torch
-from torchregress.losses import SplitConformal
+from torchregress.conformal import SplitConformal
 
 cal_pred, cal_true = torch.randn(500), torch.randn(500)
 cp = SplitConformal(alpha=0.1)
@@ -71,7 +71,7 @@ Two newer calibration layers are available for conditional density models:
   samples (flow/ensemble) and supports joint multi-target regions.
 
 ```python
-from torchregress.losses import ConformalizedDensity, WaldoPosteriorCalibrator
+from torchregress.conformal import ConformalizedDensity, WaldoPosteriorCalibrator
 
 cp = ConformalizedDensity(alpha=0.1)
 cp.calibrate(lambda c, y: -flow_loss.log_prob(c, y), ctx_cal, y_cal)

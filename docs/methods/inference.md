@@ -158,7 +158,7 @@ Earlier guidance distinguished two kinds of follow-up work:
 | Goal | Typical tool in torchregress | Contract (informal) |
 |:-----|:----------------------------|:--------------------|
 | **Uncertainty for a summary** (e.g. $\mathbb{E}[Y]$, OLS $\beta$) | `ppi_mean_ci`, `ppi_calibrated_mean_ci`, `ppi_ols_ci`, … | Uses labeled + unlabeled; **bias-aware** rectification |
-| **Finite-sample predictive bands** for individual $Y$ | `torchregress.losses.SplitConformal`, CQR, … | **Exchangeability / split** assumptions; calibrate scores on a **held-out** labeled fold |
+| **Finite-sample predictive bands** for individual $Y$ | `torchregress.conformal.SplitConformal`, CQR, … | **Exchangeability / split** assumptions; calibrate scores on a **held-out** labeled fold |
 
 **Conformalizing** in the strict sense means building **nonconformity scores** on labeled data and extrapolating intervals to new predictions — it does **not** replace PPI’s job for $\mathbb{E}[Y]$, but it **complements** it when you also care about **per-unit** coverage.
 

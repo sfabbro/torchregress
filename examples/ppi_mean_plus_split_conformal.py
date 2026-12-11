@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import torch
 
+from torchregress.conformal import SplitConformal
 from torchregress.inference import PPIConfig, ppi_calibrated_mean_ci, ppi_mean_ci
-from torchregress.losses import SplitConformal
 
 
 def _affine_fit(m: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

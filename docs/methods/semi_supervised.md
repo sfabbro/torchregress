@@ -61,7 +61,7 @@ The universal container for distributional predictions. Supports multiple head t
 The main training orchestrator. Injects custom sample weighting policies:
 
 ```python
-from torchregress.semi_supervised import TeacherStudentTrainer
+from torchregress.experimental.semi_supervised import TeacherStudentTrainer
 
 trainer = TeacherStudentTrainer(
     optimizer=optimizer,
@@ -111,7 +111,7 @@ Unknown keyword arguments raise `TypeError`.
 Standalone loss module for manual training loops:
 
 ```python
-from torchregress.semi_supervised import SAGERegLoss
+from torchregress.experimental.semi_supervised import SAGERegLoss
 
 sage_loss = SAGERegLoss(
     tau=0.2,                    # Temperature for weight computation
@@ -137,7 +137,7 @@ Flexible functions to convert prediction quality signals into sample weights:
 | `conformal_width_to_weight` | Conformal interval bounds | $w = \exp(-\text{width} / \tau)$ or binary mask | Width-based pseudo-label gating |
 
 ```python
-from torchregress.semi_supervised import disagreement_to_weight, conformal_width_to_weight
+from torchregress.experimental.semi_supervised import disagreement_to_weight, conformal_width_to_weight
 
 # Soft weighting: trust samples where views agree
 weights = disagreement_to_weight(disagreement, tau=0.2, power=2.0)
@@ -157,7 +157,7 @@ weights = disagreement_to_weight(
 Compute disagreement between any set of `PredictiveBatch` views:
 
 ```python
-from torchregress.semi_supervised import predictive_agreement_score
+from torchregress.experimental.semi_supervised import predictive_agreement_score
 
 disagreement = predictive_agreement_score(
     predictive_views,
@@ -171,7 +171,7 @@ disagreement = predictive_agreement_score(
 Build a single consensus distribution from multiple predictive views:
 
 ```python
-from torchregress.semi_supervised import build_consensus_predictive_batch
+from torchregress.experimental.semi_supervised import build_consensus_predictive_batch
 
 consensus = build_consensus_predictive_batch(views, n_support=128)
 # consensus.mean → consensus mean
@@ -186,7 +186,7 @@ consensus = build_consensus_predictive_batch(views, n_support=128)
 ```python
 import torch
 import torch.nn as nn
-from torchregress.semi_supervised import (
+from torchregress.experimental.semi_supervised import (
     TeacherStudentTrainer,
     PredictiveBatch,
 )

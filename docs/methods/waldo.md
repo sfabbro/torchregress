@@ -24,7 +24,7 @@ special case.
 ## `WaldoConformal`
 
 ```python
-from torchregress.losses import WaldoConformal
+from torchregress.conformal import WaldoConformal
 
 cp = WaldoConformal(alpha=0.1, critical_bins=10)
 cp.calibrate(mean_cal, y_cal, variance_cal)       # diagonal variances
@@ -60,7 +60,7 @@ or per-row-seeded samplers give identical results for any `chunk_size`.
 predictive samples (e.g. a flow):
 
 ```python
-from torchregress.losses import WaldoPosteriorCalibrator
+from torchregress.conformal import WaldoPosteriorCalibrator
 
 cp = WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")
 cp.calibrate(samples_cal, y_cal)          # samples_cal: [N, S, D]
@@ -99,7 +99,7 @@ simulator draws.  When only observed calibration data are available,
    quantile for sparse bins.
 
 ```python
-from torchregress.losses import WaldoConformal, WaldoCriticalValueRegressor
+from torchregress.conformal import WaldoConformal, WaldoCriticalValueRegressor
 
 reg = WaldoCriticalValueRegressor(alpha=0.1, n_bins=8, min_samples_per_bin=10)
 cp = WaldoConformal(alpha=0.1, critical_value_regressor=reg)
@@ -119,7 +119,7 @@ diagnostics; see [Neyman Confidence Sets](neyman.md):
 
 ```python
 from torchregress.inference import CriticalValueRegressor
-from torchregress.losses import WaldoConformal
+from torchregress.conformal import WaldoConformal
 
 cp = WaldoConformal(alpha=0.1, critical_value_regressor=CriticalValueRegressor(0.1))
 cp.calibrate(mean_cal, y_cal, variance_cal)

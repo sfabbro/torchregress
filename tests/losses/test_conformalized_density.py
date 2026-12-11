@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from torchregress.losses import ConformalizedDensity, ContrastiveFlowConformal
+from torchregress.conformal import ConformalizedDensity, ContrastiveFlowConformal
 
 
 def _normal_log_prob(mean: torch.Tensor, target: torch.Tensor, sigma: float = 0.5) -> torch.Tensor:

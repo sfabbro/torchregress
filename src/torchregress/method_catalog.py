@@ -463,7 +463,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="UACQR",
         family="conformal",
-        public_path="torchregress.losses.UACQR",
+        public_path="torchregress.conformal.UACQR",
         task_tags=("coverage_guarantees", "calibration", "heteroscedastic_noise"),
         maturity="Available",
         non_gaussian="yes",
@@ -473,7 +473,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="DensityConformal",
         family="conformal",
-        public_path="torchregress.losses.DensityConformal",
+        public_path="torchregress.conformal.DensityConformal",
         task_tags=("coverage_guarantees", "density_conformal", "imbalance"),
         maturity="Available",
         non_gaussian="yes",
@@ -484,7 +484,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="PrevalenceAdjustedCP",
         family="conformal",
-        public_path="torchregress.losses.PrevalenceAdjustedCP",
+        public_path="torchregress.conformal.PrevalenceAdjustedCP",
         task_tags=("coverage_guarantees", "density_conformal", "imbalance"),
         maturity="Available",
         non_gaussian="yes",
@@ -495,7 +495,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="MonteCarloConformal",
         family="conformal",
-        public_path="torchregress.losses.MonteCarloConformal",
+        public_path="torchregress.conformal.MonteCarloConformal",
         task_tags=("coverage_guarantees", "density_conformal", "epistemic_uq"),
         maturity="Available",
         non_gaussian="yes",
@@ -506,7 +506,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="SLSConformal",
         family="conformal",
-        public_path="torchregress.losses.SLSConformal",
+        public_path="torchregress.conformal.SLSConformal",
         task_tags=("coverage_guarantees", "multimodal", "calibration"),
         maturity="Available",
         multimodal="yes",
@@ -521,7 +521,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="SplitConformal",
         family="conformal",
-        public_path="torchregress.losses.SplitConformal",
+        public_path="torchregress.conformal.SplitConformal",
         task_tags=("coverage_guarantees", "calibration", "baseline"),
         maturity="Core",
         non_gaussian="yes",
@@ -531,7 +531,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="CQR",
         family="conformal",
-        public_path="torchregress.losses.CQR",
+        public_path="torchregress.conformal.CQR",
         task_tags=("coverage_guarantees", "calibration", "heteroscedastic_noise"),
         maturity="Strong",
         non_gaussian="yes",
@@ -541,7 +541,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="CTI",
         family="conformal",
-        public_path="torchregress.losses.CTI",
+        public_path="torchregress.conformal.CTI",
         task_tags=("coverage_guarantees", "calibration", "distributional"),
         maturity="Available",
         non_gaussian="yes",
@@ -551,7 +551,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="CVPlus",
         family="conformal",
-        public_path="torchregress.losses.CVPlus",
+        public_path="torchregress.conformal.CVPlus",
         task_tags=("coverage_guarantees", "calibration", "ensemble"),
         maturity="Available",
         non_gaussian="yes",
@@ -564,7 +564,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="EnsembleBatchCP",
         family="conformal",
-        public_path="torchregress.losses.EnsembleBatchCP",
+        public_path="torchregress.conformal.EnsembleBatchCP",
         task_tags=("coverage_guarantees", "calibration", "ensemble"),
         maturity="Available",
         non_gaussian="yes",
@@ -1139,7 +1139,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="ConformalizedDensity",
         family="conformal",
-        public_path="torchregress.losses.ConformalizedDensity",
+        public_path="torchregress.conformal.ConformalizedDensity",
         task_tags=("conformal", "density", "calibration", "multimodal"),
         maturity="Available",
         multi_target="yes",
@@ -1154,7 +1154,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="ContrastiveFlowConformal",
         family="conformal",
-        public_path="torchregress.losses.ContrastiveFlowConformal",
+        public_path="torchregress.conformal.ContrastiveFlowConformal",
         task_tags=("conformal", "contrastive", "density", "calibration"),
         maturity="Available",
         multi_target="yes",
@@ -1168,7 +1168,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoConformal",
         family="conformal",
-        public_path="torchregress.losses.WaldoConformal",
+        public_path="torchregress.conformal.WaldoConformal",
         task_tags=("conformal", "calibration", "confidence_regions", "multi_target"),
         maturity="Available",
         multi_target="yes",
@@ -1182,7 +1182,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoPosteriorCalibrator",
         family="conformal",
-        public_path="torchregress.losses.WaldoPosteriorCalibrator",
+        public_path="torchregress.conformal.WaldoPosteriorCalibrator",
         task_tags=("conformal", "calibration", "posterior", "confidence_regions"),
         maturity="Available",
         multi_target="yes",
@@ -1195,7 +1195,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoDensityConformal",
         family="conformal",
-        public_path="torchregress.losses.WaldoDensityConformal",
+        public_path="torchregress.conformal.WaldoDensityConformal",
         task_tags=("conformal", "calibration", "conditional_density", "confidence_regions"),
         maturity="Available",
         multi_target="yes",
@@ -1211,7 +1211,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoCriticalValueRegressor",
         family="conformal",
-        public_path="torchregress.losses.WaldoCriticalValueRegressor",
+        public_path="torchregress.conformal.WaldoCriticalValueRegressor",
         task_tags=("conformal", "calibration", "confidence_regions", "heteroscedastic"),
         maturity="Available",
         multi_target="yes",
@@ -2188,7 +2188,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="DriftRobustConformal",
         family="calibration_transform",
-        public_path="torchregress.calibration.DriftRobustConformal",
+        public_path="torchregress.experimental.drift.DriftRobustConformal",
         task_tags=("calibration", "conformal", "shift_adaptation", "ood", "sensitivity_analysis"),
         maturity="Available",
         multi_target="partial",
@@ -2203,7 +2203,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="worst_subgroup_budget",
         family="calibration_transform",
-        public_path="torchregress.calibration.worst_subgroup_budget",
+        public_path="torchregress.experimental.drift.worst_subgroup_budget",
         task_tags=("calibration", "conformal", "shift_adaptation", "diagnostics"),
         maturity="Available",
         multi_target="partial",
@@ -2216,7 +2216,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="environment_threshold",
         family="calibration_transform",
-        public_path="torchregress.calibration.environment_threshold",
+        public_path="torchregress.experimental.drift.environment_threshold",
         task_tags=("calibration", "conformal", "shift_adaptation", "ood"),
         maturity="Available",
         multi_target="partial",
@@ -2242,7 +2242,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="TeacherStudentTrainer",
         family="semi_supervised",
-        public_path="torchregress.semi_supervised.TeacherStudentTrainer",
+        public_path="torchregress.experimental.semi_supervised.TeacherStudentTrainer",
         task_tags=("semi_supervised", "weak_supervision", "pseudo_labeling"),
         maturity="Strong",
         notes=(
@@ -2253,7 +2253,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="doubly_robust_pseudo_loss",
         family="semi_supervised",
-        public_path="torchregress.semi_supervised.doubly_robust_pseudo_loss",
+        public_path="torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss",
         task_tags=("semi_supervised", "pseudo_labeling", "weak_supervision"),
         maturity="Available",
         notes=(

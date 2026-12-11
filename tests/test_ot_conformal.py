@@ -4,7 +4,7 @@ import pytest
 import torch
 
 import torchregress as tr
-from torchregress.losses.conformal import _weighted_quantile
+from torchregress.conformal.predictors import _weighted_quantile
 from torchregress.test_time.ot_conformal import (
     OptimalTransportCoverageGap,
     ScoreCDFReweighter,

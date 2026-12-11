@@ -17,10 +17,22 @@ import pytest
 import torch
 import torch.nn as nn
 
-from torchregress.calibration import DriftRobustConformal
 from torchregress.calibration.semicp import SemiConformalCalibrator
+from torchregress.conformal import CQR, SplitConformal
+from torchregress.conformal.predictors import (
+    CTI,
+    CVPlus,
+    DensityConformal,
+    DistributionalConformal,
+    MultiTargetConformal,
+    MultivariateScoreConformal,
+    R2CConformal,
+    SLSConformal,
+    _weighted_quantile,
+    finite_sample_quantile,
+)
+from torchregress.experimental.drift import DriftRobustConformal
 from torchregress.losses import (
-    CQR,
     BalancedMSELoss,
     BinReweightedMSELoss,
     DensityWeightedLoss,
@@ -33,23 +45,10 @@ from torchregress.losses import (
     PseudoLabelConsistencyLoss,
     PseudoLabelNLL,
     SLSLoss,
-    SplitConformal,
     StructuralEIVLoss,
     WeightedMSELoss,
 )
 from torchregress.losses import OrthogonalDistanceRegressionLoss as ODR
-from torchregress.losses.conformal import (
-    CTI,
-    CVPlus,
-    DensityConformal,
-    DistributionalConformal,
-    MultiTargetConformal,
-    MultivariateScoreConformal,
-    R2CConformal,
-    SLSConformal,
-    _weighted_quantile,
-    finite_sample_quantile,
-)
 from torchregress.losses.eiv import LatentMarginalizationLoss
 from torchregress.utils.tensor_ops import compute_model_gradients
 
