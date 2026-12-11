@@ -3,6 +3,29 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-10: doubly robust self-training loss
+
+Done:
+
+- `semi_supervised.doubly_robust_pseudo_loss` (Zhu et al. 2023,
+  arXiv:2306.00265): labelled loss plus `weight` times (pooled teacher loss
+  minus labelled teacher loss), `pool="all"` (paper) or `"unlabeled"`, Hajek
+  labelled means with optional `a/pi(x)` gold weights. API doc row, catalog
+  entry, regenerated reports, changelog.
+- Why: cosmodist's AGENTS (seb, 2026-12-10) lets teacher pseudo-labels train
+  local networks only through this rectified loss, so a wrong teacher cannot
+  pull the fit away from the labels (cosmodist
+  `plans/2026-12-10-darkglow-nz-everywhere.md`, stage 3). Label-shift EM for
+  the same plan already exists (`test_time.estimate_target_prior_em`).
+- Checks: ruff check and format; semi-supervised, catalog, catalog-render,
+  docs-claims, docs-snippet and API-consistency tests (51 passed). Pixi is
+  not installed in the cloud session, so `pixi run ci` and typecheck did not
+  run; tests ran in a scratch venv.
+
+Next: cosmodist wires it into `p2c_darkglow.py` with fold-nested teachers.
+
+Open questions: none.
+
 ## 2026-12-05: binned PIT calibration (0561c8e)
 
 Done:
