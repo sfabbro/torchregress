@@ -53,6 +53,16 @@ class VarianceTemperatureScaler:
     onto the box otherwise). Versions before 0.3 silently clamped ``T`` to
     ``[0.05, 20]``; pass ``temperature_bounds=(0.05, 20.0)`` to reproduce that.
 
+    Example:
+        >>> import torch
+        >>> from torchregress.calibration import VarianceTemperatureScaler
+        >>> _ = torch.manual_seed(0)
+        >>> mean = torch.randn(500)
+        >>> y = mean + 2.0 * torch.randn(500)  # true variance 4, model says 1
+        >>> scaler = VarianceTemperatureScaler().fit(mean, torch.ones(500), y)
+        >>> bool(scaler.transform(torch.ones(3)).mean() > 2.0)
+        True
+
     References
     ----------
     .. [1] Guo, C., Pleiss, G., Sun, Y., & Weinberger, K. Q. (2017). On Calibration
@@ -226,6 +236,16 @@ class IsotonicMeanCalibrator:
     ``out_of_bounds="clip"`` (default) holds the end values outside the
     training range; any other value extrapolates the end segments linearly.
 
+    Example:
+        >>> import torch
+        >>> from torchregress.calibration import IsotonicMeanCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> pred = torch.rand(300)
+        >>> y = pred**2 + 0.05 * torch.randn(300)  # monotone but biased predictions
+        >>> cal = IsotonicMeanCalibrator().fit(pred, y)
+        >>> cal.transform(torch.tensor([0.1, 0.5, 0.9])).shape
+        torch.Size([3])
+
     References
     ----------
     .. [1] Zadrozny, B., & Elkan, C. (2002). Transforming classifier scores into accurate
@@ -346,7 +366,19 @@ class IsotonicMeanCalibrator:
 
 @dataclass
 class PITCalibrator:
-    """Monotonic PIT-value calibrator using empirical CDF mapping."""
+    """Monotonic PIT-value calibrator using empirical CDF mapping.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.calibration import PITCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> y = 2.0 * torch.randn(500)
+        >>> pit = Normal(0.0, 1.0).cdf(y)  # an overconfident model's PIT values
+        >>> cal = PITCalibrator().fit(pit)
+        >>> cal.inverse(torch.tensor([0.05, 0.95])).shape  # model levels for a 90% band
+        torch.Size([2])
+    """
 
     eps: float = 1e-6
 
@@ -420,6 +452,15 @@ class BinnedPITCalibrator:
     every column, or one per column); cells are the product of the per-column
     bins, with edges taken from the calibration covariates. ``fit`` fails
     closed when a cell holds fewer than ``min_count`` calibration rows.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.calibration import BinnedPITCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> pit, covariate = torch.rand(1000), torch.rand(1000)
+        >>> cal = BinnedPITCalibrator(n_bins=4, min_count=50).fit(pit, covariate)
+        >>> cal.transform(pit[:5], covariate[:5]).shape
+        torch.Size([5])
     """
 
     n_bins: int | tuple[int, ...] = 5
@@ -574,6 +615,16 @@ class VarianceRestoringCalibrator:
         Small positive floor in target-variance (squared-target) units, used as
         a denominator guard for the affine scale and for the ratios reported by
         :meth:`describe`. Lower it when targets live on tiny scales.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.calibration import VarianceRestoringCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(500)
+        >>> pred = 0.5 * y + 0.1 * torch.randn(500)  # shrunk toward the mean
+        >>> cal = VarianceRestoringCalibrator().fit(pred, y)
+        >>> bool(cal.transform(pred).std() > pred.std())
+        True
 
     References
     ----------

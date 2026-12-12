@@ -8,7 +8,7 @@ This file provides merged guidance to coding agents (Claude, Gemini, Codex) when
 
 **Naming Convention:** The library name is "torchregress" (all lowercase).
 
-**Release scope:** `0.3.0` shipped on 2026-11-04 (one public name per behavior, no compatibility aliases). Work on `main` targets `0.4` (`torchregress.joint`, GPU equality). Keep one public name per behavior and do not add compatibility shims. See `ROADMAP.md`.
+**Release scope:** `0.3.0` shipped on 2026-11-04 (one public name per behavior, no compatibility aliases). `0.4.0` shipped on 2026-12-05. Work on `main` targets `0.5` (lean API: `torchregress.conformal`, `torchregress.experimental`, no new methods). Keep one public name per behavior and do not add compatibility shims. See `ROADMAP.md`.
 
 ## Sibling repositories
 
@@ -189,7 +189,7 @@ torchregress/
 `[S, n, d]`, so pass `samples.movedim(1, 0)`. A boolean `[n, d]` mask (`True` =
 observed) integrates missing targets out; this differs from the reduction masks
 of `MultivariateGaussianLoss` / `LowRankGaussianLoss`. New joint functionality
-reuses the library primitives: conformal thresholds from the `losses.conformal`
+reuses the library primitives: conformal thresholds from the `conformal.predictors`
 quantile helpers (`finite_sample_quantile` and the weighted helper), scores and
 HPD levels from `metrics`, masked Gaussian densities from
 `known_covariance_gaussian_nll`; private helpers shared inside the package live

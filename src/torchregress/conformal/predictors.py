@@ -201,6 +201,12 @@ def finite_sample_quantile(scores: Tensor, alpha: float) -> Tensor:
     Returns:
         Scalar tensor with the finite-sample conformal threshold (``+inf``
         when ``ceil((n+1)*(1-alpha)) > n``).
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import finite_sample_quantile
+        >>> finite_sample_quantile(torch.arange(1.0, 20.0), alpha=0.1)
+        tensor(18.)
     """
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
@@ -297,6 +303,16 @@ class MultivariateScoreConformal:
     :class:`~torchregress.joint.MahalanobisScore` (``score_fn="nll"``: with
     :class:`~torchregress.joint.DensityScore`); both use the same threshold
     rule.  See the joint regression guide for which to use.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import MultivariateScoreConformal
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 2)
+        >>> mu, cov = y + 0.3 * torch.randn(200, 2), torch.eye(2).expand(200, 2, 2)
+        >>> cp = MultivariateScoreConformal(alpha=0.1).calibrate(mu, cov, y)
+        >>> cp.covers(mu[:5], cov[:5], y[:5]).shape
+        torch.Size([5])
     """
 
     _VALID_SCORE_FNS = ("mahalanobis", "nll")
@@ -792,7 +808,16 @@ class SplitConformal(ConformalPredictor):
     Interval: ŷ ± q_hat (or ŷ ± q_hat * difficulty for normalized CP).
 
     Example:
-        >>> lower, upper = cp.predict_interval(test_preds)
+        >>> import torch
+        >>> from torchregress.conformal import SplitConformal
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = x + 0.5 * torch.randn(200, 1)
+        >>> cp = SplitConformal(alpha=0.1)
+        >>> cp.calibrate(x, y)  # point predictions on held-out rows, then targets
+        >>> lower, upper = cp.predict_interval(x[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -838,6 +863,19 @@ class CVPlus(ConformalPredictor):
     During prediction, expects:
     - y_pred_members: Predictions of all K models on the test set,
         shape [K, n_test_samples, output_dim].
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import CVPlus
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 1)
+        >>> oof = y + 0.3 * torch.randn(200, 1)  # out-of-fold predictions
+        >>> folds = torch.arange(200) % 5  # which of K=5 models held each row out
+        >>> cp = CVPlus(alpha=0.1)
+        >>> cp.calibrate_ensemble(oof, y, folds)
+        >>> lower, upper = cp.predict_interval(torch.zeros(5, 5, 1))  # [K, n_test, d]
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -972,6 +1010,18 @@ class EnsembleBatchCP(ConformalPredictor):
     During prediction, expects:
     - y_pred_mean: Ensemble mean prediction, shape [n_test_samples, output_dim].
 
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import EnsembleBatchCP
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 1)
+        >>> oob = y + 0.3 * torch.randn(200, 1)  # out-of-bag ensemble predictions
+        >>> cp = EnsembleBatchCP(alpha=0.1)
+        >>> cp.calibrate(oob, y)
+        >>> lower, upper = cp.predict_interval(torch.zeros(5, 1))  # ensemble mean
+        >>> lower.shape
+        torch.Size([5, 1])
+
     References
     ----------
     .. [1] Xu, C., & Xie, M. (2021). Conformal prediction interval for dynamic
@@ -1016,9 +1066,17 @@ class CQR(ConformalPredictor):
         normalize_fn: Optional difficulty normalization.
 
     Example:
+        >>> import torch
+        >>> from torchregress.conformal import CQR
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = x + 0.5 * torch.randn(200, 1)
+        >>> quantiles = torch.cat([x - 0.8, x + 0.8], dim=-1)  # [lower, upper]
         >>> cqr = CQR(alpha=0.1)
-        >>> cqr.calibrate(cal_quantile_preds, cal_targets)
-        >>> lower, upper = cqr.predict_interval(test_quantile_preds)
+        >>> cqr.calibrate(quantiles, y)
+        >>> lower, upper = cqr.predict_interval(quantiles[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1082,6 +1140,19 @@ class UACQR(CQR):
         alpha: Miscoverage rate.
         min_width: Floor on :math:`q_{\\mathrm{hi}} - q_{\\mathrm{lo}}` for division.
         aggregation: ``\"mean\"`` or ``\"max\"`` across output dimensions for multi-target.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import UACQR
+        >>> _ = torch.manual_seed(0)
+        >>> q = torch.randn(200, 1)
+        >>> pred = torch.cat([q - 1, q + 1], dim=-1)  # [lower, upper] quantiles
+        >>> y = q + 0.5 * torch.randn(200, 1)
+        >>> cp = UACQR(alpha=0.1)
+        >>> cp.calibrate(pred, y)
+        >>> lower, upper = cp.predict_interval(pred[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1155,6 +1226,18 @@ class LocalConformal(ConformalPredictor):
         alpha: Miscoverage rate.
         K_obj: Optional custom kernel object implementing `K(x1, x2)` and `Ki(xi, Xs)`.
         bandwidth: Bandwidth parameter for the default Gaussian kernel.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import LocalConformal
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 2)
+        >>> y = x[:, :1] + 0.3 * torch.randn(200, 1)
+        >>> cp = LocalConformal(alpha=0.1, bandwidth=1.0)
+        >>> cp.calibrate(x[:, :1], y, x=x)  # point predictions, targets, features
+        >>> lower, upper = cp.predict_interval(x[:5, :1], x=x[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1349,6 +1432,19 @@ class LocalConformalMAD(LocalConformal):
     Uses normalized residuals scaled by a predicted local standard deviation/MAD,
     achieving heteroscedastic local coverage.
 
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import LocalConformalMAD
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 2)
+        >>> y = x[:, :1] + 0.3 * torch.randn(200, 1)
+        >>> mad = torch.full((200, 1), 0.3)  # predicted local spread
+        >>> cp = LocalConformalMAD(alpha=0.1)
+        >>> cp.calibrate(x[:, :1], y, x=x, mad=mad)
+        >>> lower, upper = cp.predict_interval(x[:5, :1], x=x[:5], mad=mad[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
+
     References
     ----------
     .. [1] Lin, Z., Trivedi, S., & Sun, J. (2021). Locally Valid and Discriminative Prediction
@@ -1470,12 +1566,21 @@ class CTI(LevelSetConformalPredictor):
             intervals at prediction time (default: 500).
 
     Example:
-        >>> cti = CTI(alpha=0.1, grid_size=1000)
-        >>> # log_density_cal[i] = log p(y_cal[i] | x_cal[i])
-        >>> cti.calibrate(log_density_cal, y_cal)
-        >>> # density_fn: (y_grid, x) -> log p(y_grid | x)
-        >>> intervals = cti.predict_intervals_from_density(
-        ...     density_fn, x_test, y_min=-5, y_max=5)
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.conformal import CTI
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = x + 0.5 * torch.randn(200, 1)
+        >>> cti = CTI(alpha=0.1, grid_size=200)
+        >>> cti.calibrate(Normal(x, 0.5).log_prob(y), y)  # log p(y_i | x_i)
+        >>> def log_density(y_grid, xi):  # (grid,), (features,) -> (grid,)
+        ...     return Normal(xi[0], 0.5).log_prob(y_grid)
+        >>> lower, upper = cti.predict_intervals_from_density(
+        ...     log_density, x[:5], y_min=-5.0, y_max=5.0
+        ... )
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1624,11 +1729,19 @@ class DistributionalConformal(LevelSetConformalPredictor):
         alpha: Miscoverage rate.
 
     Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.conformal import DistributionalConformal
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = x + 0.5 * torch.randn(200, 1)
         >>> dcp = DistributionalConformal(alpha=0.1)
-        >>> # F_cal[i] = CDF(y_cal[i] | x_cal[i]) from model
-        >>> dcp.calibrate(F_cal, y_cal)
-        >>> lower, upper = dcp.predict_intervals_from_cdf(
-        ...     cdf_fn, icdf_fn, x_test)
+        >>> dcp.calibrate(Normal(x, 0.5).cdf(y), y)  # PIT values F(y_i | x_i)
+        >>> def icdf(levels, x_batch):  # (2,), (batch, features) -> (batch, 2)
+        ...     return Normal(x_batch, 0.5).icdf(levels)
+        >>> lower, upper = dcp.predict_intervals_from_cdf(icdf, x[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1765,11 +1878,19 @@ class R2CConformal(ConformalPredictor):
         bin_edges: 1-D tensor of bin edges (length n_bins + 1).
 
     Example:
-        >>> bin_edges = torch.linspace(-5, 5, 101)  # 100 bins
+        >>> import torch
+        >>> from torchregress.conformal import R2CConformal
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = x + 0.5 * torch.randn(200, 1)
+        >>> bin_edges = torch.linspace(-4, 4, 41)  # 40 bins
+        >>> centers = (bin_edges[1:] + bin_edges[:-1]) / 2
+        >>> probs = torch.softmax(-((centers - x) ** 2) / 0.5, dim=-1)  # (n, n_bins)
         >>> r2c = R2CConformal(alpha=0.1, bin_edges=bin_edges)
-        >>> # probs_cal: (n_cal, n_bins) softmax probabilities
-        >>> r2c.calibrate(probs_cal, targets_cal)
-        >>> lower, upper = r2c.predict_interval(probs_test)
+        >>> r2c.calibrate(probs, y)
+        >>> lower, upper = r2c.predict_interval(probs[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -1911,6 +2032,17 @@ class MultiTargetConformal(ConformalPredictor):
 
     Args:
         alpha: Miscoverage rate.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import MultiTargetConformal
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 3)
+        >>> cp = MultiTargetConformal(alpha=0.1)
+        >>> cp.calibrate(y + 0.3 * torch.randn(200, 3), y)
+        >>> lower, upper = cp.predict_interval(torch.zeros(5, 3))
+        >>> lower.shape
+        torch.Size([5, 3])
     """
 
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
@@ -1999,6 +2131,18 @@ class DensityConformal(ConformalPredictor):
         bandwidth: Gaussian KDE bandwidth for 1-D density estimates.
         min_density: Lower clamp for numerical stability.
         adapt_prediction: If True, estimate density at prediction time from y_pred.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import DensityConformal
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 1)
+        >>> pred = y + 0.3 * torch.randn(200, 1)
+        >>> cp = DensityConformal(alpha=0.1)
+        >>> cp.calibrate(pred, y)
+        >>> lower, upper = cp.predict_interval(pred[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
     """
 
     def __init__(
@@ -2152,6 +2296,18 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         alpha: Global miscoverage rate.
         n_bins: Number of target bins when explicit groups are not provided.
         min_group_size: Minimum per-group sample count.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import PrevalenceAdjustedCP
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 1)
+        >>> pred, groups = y + 0.3 * torch.randn(200, 1), torch.randint(0, 2, (200,))
+        >>> cp = PrevalenceAdjustedCP(alpha=0.1)
+        >>> cp.calibrate(pred, y, groups=groups)
+        >>> lower, upper = cp.predict_interval(pred[:5], groups=groups[:5])
+        >>> lower.shape
+        torch.Size([5, 1])
     """
 
     def __init__(
@@ -2295,6 +2451,18 @@ class MonteCarloConformal(ConformalPredictor):
 
     Uses MC sample mean/median as the point predictor and MC sample standard
     deviation as the difficulty normalizer.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.conformal import MonteCarloConformal
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(200, 1)
+        >>> samples = y + 0.3 * torch.randn(30, 200, 1)  # [S, n, d], e.g. MC dropout
+        >>> cp = MonteCarloConformal(alpha=0.1)
+        >>> cp.calibrate(samples, y)
+        >>> lower, upper = cp.predict_interval(samples[:, :5])
+        >>> lower.shape
+        torch.Size([5, 1])
 
     References
     ----------
@@ -2600,14 +2768,19 @@ class ConformalizedDensity:
             single call does not fit in (GPU) memory.
 
     Example:
-        >>> from torchregress.losses import ContrastiveFlowLoss
+        >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.conformal import ConformalizedDensity
-        >>> # fit / obtain a flow_loss with log_prob(context, target)
+        >>> _ = torch.manual_seed(0)
+        >>> context = torch.randn(200, 1)
+        >>> y = context + 0.5 * torch.randn(200, 1)
+        >>> def score(c, t):  # -log p(t | c); a flow's -log_prob works the same way
+        ...     return -Normal(c, 0.5).log_prob(t)
         >>> cp = ConformalizedDensity(alpha=0.1)
-        >>> cp.calibrate(lambda c, y: -flow_loss.log_prob(c, y), context_cal, y_cal)
-        >>> lower, upper = cp.predict_interval(
-        ...     lambda c, y: -flow_loss.log_prob(c, y), context_test, -3.0, 3.0
-        ... )
+        >>> cp.calibrate(score, context, y)
+        >>> lower, upper = cp.predict_interval(score, context[:5], -5.0, 5.0)
+        >>> lower.shape
+        torch.Size([5, 1])
     """
 
     def __init__(
