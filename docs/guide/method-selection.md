@@ -44,7 +44,7 @@ loss = tr.losses.WeightedHuberLoss()
 <!-- BEGIN:TASK_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_task_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-10`
+_Generated date_: `2026-12-12`
 
 | Task / Constraint | Recommended Start | Strong Alternatives | Notes |
 |---|---|---|---|
@@ -70,7 +70,7 @@ _Generated date_: `2026-12-10`
 | Density-aware conformal under long-tail targets | `DensityConformal` | `PrevalenceAdjustedCP`, `MonteCarloConformal` | Prefer density/prevalence variants when tail-region coverage is a key objective; point-accuracy gains are not guaranteed. |
 | Uncertain ground-truth / weak labels | `NoisyTargetGaussianNLL` | `OrdinalCrossEntropyLoss`, `PseudoLabelConsistencyLoss`, `PseudoLabelNLL` | Use NoisyTargetGaussianNLL for Gaussian label uncertainty and soft-bin / PMF supervision when target PDFs or intervals are the natural label form. |
 | Semi-supervised regression | `PseudoLabelConsistencyLoss` | `PseudoLabelNLL`, `NoisyTargetGaussianNLL` | Use confidence-gated pseudo labels and keep a clean held-out evaluation split. |
-| Target transforms for skewed / multiplicative-noise regression | `LogTransformLoss` | `BoxCoxTransformLoss`, `SqrtTransformLoss`, `YeoJohnsonTransformLoss` | Match transform support to target support before tuning model complexity. |
+| Target transforms for skewed / multiplicative-noise regression | `TransformedTargetLoss` | `GammaLoss`, `TweedieLoss` | Match transform support to target support before tuning model complexity. |
 | Causal inference regression (ATE/CATE) | `dr_ate` / `dr_cate` | `PredictionPoweredInference` | Use cross-fitting and overlap diagnostics before interpreting treatment effects. |
 | Population inference with few labels | `PredictionPoweredInference` | `ConformalLoss`, `QuantileLoss` | Use PPI for means/quantiles/regression coefficients with limited labels. |
 | Ordinal / ordered targets | `CumulativeLinkLoss` | `OrdinalCrossEntropyLoss` | Prefer cumulative objectives when rank-distance errors matter. |
@@ -96,7 +96,7 @@ Legend:
 <!-- BEGIN:FAMILY_CAPABILITY_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_family_capability_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-10`
+_Generated date_: `2026-12-12`
 
 | Method Family | Multi-target | Multimodal | Non-Gaussian | Epistemic | Aleatoric | Decomposition | Calibration | OOD Support | Imbalance | Noisy Features (EIV) |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -136,7 +136,7 @@ _Generated date_: `2026-12-10`
 | `semi_supervised` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` (2) | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `tabular_network` (1) | yes | no | partial | no | partial | no | partial | partial | no | no |
-| `target_transform` (5) | yes | no | partial | no | no | no | partial | partial | no | no |
+| `target_transform` (1) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `test_time` (8) | yes | no | partial | partial | partial | partial | yes | partial | no | no |
 | `tictac` (1) | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` (4) | yes | no | yes | no | no | no | partial | partial | no | no |
@@ -148,18 +148,8 @@ _Generated date_: `2026-12-10`
 The tables above are task guidance. For scriptable filtering (and to reduce docs drift), use the
 public catalog metadata API:
 
-```python
-import torchregress as tr
-
-# Example: shortlist peer methods for OOD + epistemic signals
-candidates = tr.method_catalog.list_methods(
-    task_tag="ood",
-    capability_filters={"epistemic": "yes"},
-)
-
-for row in candidates:
-    print(row["name"], row["family"], row["maturity"])
-```
+To shortlist by capability (for example OOD tasks with an epistemic signal), filter
+the capability columns of the generated catalog below.
 
 Generated snapshot (from code): [`method_catalog_generated.md`](../reports/method_catalog_generated.md)
 
@@ -170,7 +160,7 @@ Next step for operational tradeoffs: [Choosing Methods by Constraint](choosing-b
 
 _Generated provenance_: `tools/render_method_catalog.py:render_method_matrix_generated_section`
 _Source artifacts_: `docs/reports/method_catalog_generated.md`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-10`
+_Generated date_: `2026-12-12`
 
 | Method | Family | Maturity | Multi-target | Multimodal | Epistemic | Aleatoric | Decomposition | Calibration | OOD |
 |---|---|---|---|---|---|---|---|---|---|
@@ -334,11 +324,7 @@ _Generated date_: `2026-12-10`
 | `MultiSWAG` | `swag` | `Available` | yes | no | yes | partial | partial | partial | partial |
 | `SWAG` | `swag` | `Available` | yes | no | yes | partial | partial | partial | partial |
 | `TabularMLP` | `tabular_network` | `Available` | yes | no | no | partial | no | partial | partial |
-| `BoxCoxTransformLoss` | `target_transform` | `Available` | yes | no | no | no | no | partial | partial |
-| `LogTransformLoss` | `target_transform` | `Available` | yes | no | no | no | no | partial | partial |
-| `SqrtTransformLoss` | `target_transform` | `Available` | yes | no | no | no | no | partial | partial |
 | `TransformedTargetLoss` | `target_transform` | `Available` | yes | no | no | no | no | partial | partial |
-| `YeoJohnsonTransformLoss` | `target_transform` | `Available` | yes | no | no | no | no | partial | partial |
 | `BayesianLinearHead` | `test_time` | `Available` | yes | no | partial | partial | partial | partial | no |
 | `DelayedLabelResidualAdapter` | `test_time` | `Available` | yes | no | no | no | no | partial | partial |
 | `OptimalTransportCoverageGap` | `test_time` | `Available` | yes | no | no | no | no | partial | partial |
@@ -399,7 +385,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `semi_supervised` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` | 2 | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `tabular_network` | 1 | yes | no | partial | no | partial | no | partial | partial | no | no |
-| `target_transform` | 5 | yes | no | partial | no | no | no | partial | partial | no | no |
+| `target_transform` | 1 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `test_time` | 8 | yes | no | partial | partial | partial | partial | yes | partial | no | no |
 | `tictac` | 1 | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` | 4 | yes | no | yes | no | no | no | partial | partial | no | no |
@@ -472,7 +458,7 @@ Key tradeoffs and common failure modes:
 <!-- BEGIN:DECISION_WORKFLOW_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_decision_workflow`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-10`
+_Generated date_: `2026-12-12`
 
 1. Need coverage guarantees?
    Use `ConformalLoss (split / CQR / ACI patterns)`.

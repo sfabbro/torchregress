@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 import torch
 
+from torchregress.conformal.predictors import SLSConformal
 from torchregress.losses import SLSLoss
-from torchregress.losses.conformal import SLSConformal
 
 
 def test_sls_conformal_predictor() -> None:

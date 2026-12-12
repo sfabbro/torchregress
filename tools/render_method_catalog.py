@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from torchregress import method_catalog
+from torchregress import _method_catalog as method_catalog
 
 MATRIX_SECTION_START = "<!-- BEGIN:METHOD_CATALOG_GENERATED_SECTION -->"
 MATRIX_SECTION_END = "<!-- END:METHOD_CATALOG_GENERATED_SECTION -->"
@@ -269,16 +269,19 @@ def render_comparative_evidence_markdown(rows: list[dict[str, Any]]) -> str:
         if notes:
             lines.append(f"|  |  |  |  |  |  | _Note_: {notes} |")
     lines.append("")
-    lines.append("## Programmatic Access")
+    lines.append("## Machine-readable copy")
     lines.append("")
     lines.append(
-        "Use the public catalog metadata to inspect comparative evidence coverage from code:"
+        "The same rows are in `reports/comparative_evidence_matrix_latest.json` in the "
+        "repository (`rows` key), regenerated with `tools/render_method_catalog.py`:"
     )
     lines.append("")
     lines.append("```python")
-    lines.append("import torchregress as tr")
+    lines.append("import json")
+    lines.append("from pathlib import Path")
     lines.append("")
-    lines.append("rows = tr.method_catalog.list_comparative_evidence_rows()")
+    lines.append('path = Path("reports/comparative_evidence_matrix_latest.json")')
+    lines.append('rows = json.loads(path.read_text())["rows"]')
     lines.append("for row in rows:")
     lines.append("    print(row['task'], row['comparison_grade'])")
     lines.append("```")

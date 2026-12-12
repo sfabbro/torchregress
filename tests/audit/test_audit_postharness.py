@@ -21,13 +21,15 @@ import pytest
 import scipy.stats as st
 import torch
 
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
+)
 from torchregress.losses import SkewTLoss, skew_t_nll
 from torchregress.losses.families import _student_t_log_cdf_vec
 from torchregress.prediction import PredictiveBatch
 from torchregress.test_time import (
     LabelShiftEMConfig,
-    ShiftFactoredPredictiveTransport,
-    ShiftFactoredTransportConfig,
     estimate_target_prior_em,
     gaussian_bin_edges_from_targets,
     gaussian_bin_probabilities,
@@ -253,7 +255,7 @@ def test_H_002_select_high_confidence_ranks_on_custom_scores() -> None:
 
 
 def test_H_002_in_grid_mass_matches_closed_form_for_every_family() -> None:
-    from torchregress.test_time import transport as tt
+    from torchregress.experimental import transport as tt
 
     support = torch.linspace(-1.0, 1.0, 64, dtype=F64)
     edges = tt._support_edges(support)

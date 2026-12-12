@@ -55,13 +55,12 @@ def test_quickstart_workflows_run_without_errors() -> None:
     import torch
     import torch.nn as nn
 
+    from torchregress.conformal import CQR, SplitConformal
     from torchregress.ensemble import BaseEnsembleModel
     from torchregress.losses import (
-        CQR,
         AdaptiveRobustLoss,
         CauchyLoss,
         GaussianNLLLoss,
-        SplitConformal,
         TukeyBiweightLoss,
         WeightedHuberLoss,
     )
@@ -178,3 +177,12 @@ def test_onboarding_docs_python_snippets_compile_and_import_smoke() -> None:
             for stmt in _import_statements(snippet):
                 namespace: dict[str, object] = {}
                 exec(stmt, namespace, namespace)
+
+
+def test_readme_recipes_run() -> None:
+    """The README's first three recipes are self-contained and run as written."""
+    snippets = _extract_python_snippets((REPO_ROOT / "README.md").read_text())
+    runnable = [s for s in snippets if "JointRegressor" not in s]
+    assert len(runnable) >= 3
+    for snippet in runnable:
+        exec(compile(snippet, "README.md", "exec"), {"__name__": "__readme__"})

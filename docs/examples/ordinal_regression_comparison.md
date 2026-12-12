@@ -7,7 +7,7 @@ This guide compares multiple methods for modeling ordered-target data (where tar
 | # | Reference |
 |:-:|:----------|
 | 1 | McCullagh, P. (1980). [**Regression Models for Ordinal Data**](https://www.jstor.org/stable/2984952). *Journal of the Royal Statistical Society: Series B*. |
-| 2 | Cao, W., Mirjalili, V., & Raschka, S. (2020). [**Consistent Rank Logits for Ordinal Regression with Convolutional Neural Networks**](https://arxiv.org/abs/2001.07523). *Pattern Recognition*. |
+| 2 | Cao, W., Mirjalili, V., & Raschka, S. (2020). [**Rank Consistent Ordinal Regression for Neural Networks with Application to Age Estimation**](https://arxiv.org/abs/1901.07884). *Pattern Recognition Letters*, 140:325–331. |
 
 ---
 

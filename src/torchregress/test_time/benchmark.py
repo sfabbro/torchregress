@@ -9,8 +9,6 @@ import torch
 
 from torchregress.prediction import PredictiveBatch
 
-from .transport import _native_interval
-
 
 class CausalTTAHarness:
     """
@@ -167,6 +165,9 @@ class CausalTTAHarness:
             all_y_true.append(y_t_t.reshape(-1))
 
             # Extract interval bounds
+            # Imported here: experimental.transport imports torchregress.test_time.
+            from ..experimental.transport import _native_interval
+
             lower, upper = _native_interval(pred_batch, alpha=self.alpha, eps=1e-8)
             all_lower.append(self._to_tensor(lower.reshape(-1)))
             all_upper.append(self._to_tensor(upper.reshape(-1)))

@@ -184,7 +184,7 @@ lower, upper = adapter.predict_interval(y_pred_test, X_test)
 
 ---
 
-## Density-ratio weights & joint TTA (`test_time.shift_weights`, `test_time.joint_tta`)
+## Density-ratio weights & joint TTA (`test_time.shift_weights`, `experimental.joint_tta`)
 
 | Symbol | Description |
 |:-------|:------------|
@@ -218,23 +218,9 @@ weight assumptions; it does not establish calibrated physical truth.
 
 ---
 
-## Shift calibration primitives (`test_time.calibration`)
+## Shift calibration
 
-Backward-compatible re-export of the variance-inflating temperature calibrator
-used by `ShiftFactoredPredictiveTransport` and any other shift-aware pipeline.
-
-| Symbol | Description |
-|:-------|:------------|
-| `RepresentationShiftInflator` | Re-export of `torchregress.calibration.shift.RepresentationShiftInflator`. Scales the per-example predicted std by a feature-shift-driven temperature $T \in [T_{\min}, T_{\max}]$ (configurable base, slope, ceiling, and optional Winsorization quantile). |
-
-```python
-from torchregress.test_time import RepresentationShiftInflator
-
-cal = RepresentationShiftInflator(base_temperature=1.0, slope=0.2,
-                                    max_temperature=2.0, clip_quantile=0.05)
-cal.fit(source_features)                # learns per-source calibration
-std_calibrated = cal.calibrate_std(test_std, test_features)
-```
+`RepresentationShiftInflator` lives in [`torchregress.calibration`](calibration.md); import it from there.
 
 ---
 
@@ -299,7 +285,7 @@ ema.copy_to(model)   # evaluate with EMA weights
 
 ---
 
-## Shift-factored predictive transport (`test_time.transport`)
+## Shift-factored predictive transport (`experimental.transport`, research track)
 
 End-to-end orchestrator: combines prior transport, feature alignment,
 uncertainty inflation, and conformal calibration for predictive batches
@@ -378,7 +364,10 @@ unbounded interval, when `k > n`). Outputs keep the floating dtype of the predic
 
 ```python
 import numpy as np
-from torchregress.test_time import ShiftFactoredPredictiveTransport, ShiftFactoredTransportConfig
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
+)
 from torchregress.prediction import PredictiveBatch
 
 src_pb = PredictiveBatch(mean=src_mean, std=src_std)

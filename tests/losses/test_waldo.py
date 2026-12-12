@@ -6,7 +6,7 @@ import math
 
 import torch
 
-from torchregress.losses import WaldoConformal, waldo_statistic
+from torchregress.inference import WaldoConformal, waldo_statistic
 
 
 def test_waldo_statistic_shapes() -> None:
@@ -55,7 +55,7 @@ def test_waldo_multi_target_region() -> None:
 
 def test_waldo_posterior_calibrator() -> None:
     torch.manual_seed(0)
-    from torchregress.losses import WaldoPosteriorCalibrator
+    from torchregress.inference import WaldoPosteriorCalibrator
 
     n, s, d = 200, 128, 2
     samples = torch.randn(n, s, d) * 0.5 + torch.randn(n, 1, d)
@@ -70,7 +70,7 @@ def test_waldo_posterior_calibrator() -> None:
 
 def test_waldo_density_conformal() -> None:
     torch.manual_seed(0)
-    from torchregress.losses import WaldoDensityConformal
+    from torchregress.inference import WaldoDensityConformal
 
     def sample_fn(context: torch.Tensor, n: int) -> torch.Tensor:
         return context[:, :1].unsqueeze(1) + 0.5 * torch.randn(context.shape[0], n, 1)
@@ -88,7 +88,7 @@ def test_waldo_density_conformal() -> None:
 
 
 def test_waldo_critical_value_regressor_fit_predict() -> None:
-    from torchregress.losses.waldo import WaldoCriticalValueRegressor
+    from torchregress.inference.waldo import WaldoCriticalValueRegressor
 
     torch.manual_seed(0)
     features = torch.linspace(-2, 2, 300).reshape(-1, 1)
@@ -104,7 +104,7 @@ def test_waldo_critical_value_regressor_fit_predict() -> None:
 
 
 def test_waldo_conformal_with_regressor_coverage() -> None:
-    from torchregress.losses.waldo import WaldoConformal, WaldoCriticalValueRegressor
+    from torchregress.inference.waldo import WaldoConformal, WaldoCriticalValueRegressor
 
     torch.manual_seed(0)
     n = 600

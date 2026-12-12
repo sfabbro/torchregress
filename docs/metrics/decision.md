@@ -268,11 +268,11 @@ tradeoff in the deployment-relevant regime.
 
 | # | Reference |
 |:-:|:----------|
-| 1 | El-Yaniv & Wiener. ["On the Foundations of Noise-free Selective Classification"](https://www.cs.technion.ac.il/~ran/papers/Selective-JAIR-2010.pdf) *JAIR*, 2010. |
+| 1 | El-Yaniv & Wiener. ["On the Foundations of Noise-free Selective Classification"](https://jmlr.org/papers/v11/el-yaniv10a.html) *JMLR*, 11:1605–1641, 2010. |
 | 2 | Geifman & El-Yaniv. ["Selective Classification for Deep Neural Networks"](https://arxiv.org/abs/1705.08500) *NeurIPS*, 2017. |
 | 3 | Lakshminarayanan, Pritzel & Blundell. ["Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles"](https://arxiv.org/abs/1612.01474) *NeurIPS*, 2017. |
 | 4 | Gneiting & Raftery. ["Strictly Proper Scoring Rules, Prediction, and Estimation"](https://www.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf) *JASA*, 2007. |
-| 5 | Hendrickx, Perini, Van der Plas, Meert & Davis. ["Machine Learning with a Reject Option: A survey"](https://arxiv.org/abs/2107.00277) *ArXiv*, 2021. |
+| 5 | Hendrickx, Perini, Van der Plas, Meert & Davis. ["Machine Learning with a Reject Option: A survey"](https://arxiv.org/abs/2107.11277) *ArXiv*, 2021. |
 
 ---
 

@@ -1,7 +1,7 @@
 # Conformal API
 
-Conformal prediction (CP) in **torchregress** lives in
-[`torchregress.losses.conformal`](../api/losses.md). This page
+Conformal predictors live in `torchregress.conformal`; the training wrapper
+`ConformalLoss` stays in [`torchregress.losses`](losses.md). This page
 lists every conformal loss, calibrator, and predictor, plus the test-time
 adapters in `torchregress.test_time.ot_conformal`. For background and the
 unified coverage theorem, see [Conformal prediction](../methods/conformal/index.md).
@@ -24,7 +24,6 @@ unified coverage theorem, see [Conformal prediction](../methods/conformal/index.
 | `LevelSetConformalPredictor` | Level-set predictor | Construct smallest intervals from CDF |
 | `MultiTargetConformal` | Multi-target coverage | Joint coverage on `[B, D]` targets |
 | `MultivariateScoreConformal` | Scalar multivariate score (Mahalanobis or Gaussian NLL) | Joint ellipsoidal region for `[B, D]` targets from a predictive `(mu, Sigma)`; weighted under shift Raw-tensor counterpart of `joint.JointConformal` + `MahalanobisScore` (same threshold rule; see [joint regression](../guide/joint-regression.md#2-i-have-x-call-y)). |
-| `NonExchangeableConformalRegressor` | Weighted split conformal (Tibshirani et al. 2019). **Deprecated in 0.4, removed in 0.5:** use `DriftRobustConformal(alpha)` (zero budget, same thresholds) | Covariate shift with importance weights `w(x)`; `weight_diagnostics()` describes the weights and is not a coverage bound. For drift in `p(y\|x)`, use [`DriftRobustConformal`](calibration.md#drift-budgeted-conformal-calibrationdrift) |
 | `PrevalenceAdjustedCP` | Group-prevalence-adjusted | Subgroup prior shift |
 | `R2CConformal` | Regression-as-classification | Multimodal / binned targets |
 | `SLSConformal` | Super-level set conformal | Density-based / SLS regression |
@@ -61,7 +60,8 @@ In `torchregress.test_time.ot_conformal`:
 ## Quick example
 
 ```python
-from torchregress.losses import ConformalLoss, CQR
+from torchregress.losses import ConformalLoss
+from torchregress.conformal import CQR
 
 # CQR as a training wrapper (alpha = miscoverage; 1-alpha = target coverage)
 loss_fn = ConformalLoss(method="cqr", alpha=0.1)

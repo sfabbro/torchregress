@@ -5,9 +5,18 @@ from __future__ import annotations
 import torchregress.utils as utils
 
 
-def test_utils_exports_coherence_helpers() -> None:
-    for symbol in ("split_mean_log_variance", "variance_from_logvar"):
-        assert hasattr(utils, symbol), symbol
+def test_internal_helpers_not_reexported() -> None:
+    """0.5: tensor, Gaussian-output and validation helpers are internal."""
+    for symbol in (
+        "split_mean_log_variance",
+        "variance_from_logvar",
+        "masked_mean",
+        "masked_sum",
+        "masked_reduction",
+        "validate_positive",
+    ):
+        assert not hasattr(utils, symbol), symbol
+        assert symbol not in utils.__all__, symbol
 
 
 def test_utils_plumbing_helpers_not_reexported() -> None:

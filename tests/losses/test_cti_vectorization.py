@@ -3,7 +3,7 @@ import math
 import pytest
 import torch
 
-from torchregress.losses.conformal import CTI
+from torchregress.conformal.predictors import CTI
 
 
 def gaussian_log_pdf_batched(y_grid, x_features):

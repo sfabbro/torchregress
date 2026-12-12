@@ -18,9 +18,9 @@ mean and variance of any Gaussian-output model with
 temperature fitted on a held-out carve and optional conformal intervals on top.
 
 The maths is not re-implemented here. Intervals come from
-:class:`~torchregress.losses.conformal.SplitConformal`,
-:class:`~torchregress.losses.conformal.CQR` and
-:class:`~torchregress.losses.conformal.CVPlus`; this module only prepares their
+:class:`~torchregress.conformal.predictors.SplitConformal`,
+:class:`~torchregress.conformal.predictors.CQR` and
+:class:`~torchregress.conformal.predictors.CVPlus`; this module only prepares their
 inputs (base predictions, spreads, folds) and converts between NumPy and tensors.
 """
 
@@ -34,8 +34,8 @@ import torch
 from torch import nn
 
 from .calibration.posthoc import IsotonicMeanCalibrator, VarianceTemperatureScaler
+from .conformal.predictors import CQR, ConformalPredictor, CVPlus, SplitConformal
 from .losses.beta_nll import BetaNLLLoss
-from .losses.conformal import CQR, ConformalPredictor, CVPlus, SplitConformal
 from .losses.gaussian import GaussianNLLLoss
 from .models.tabular_mlp import TabularMLP
 from .models.training import (
@@ -404,9 +404,9 @@ class ConformalRegressor:
 
     A thin sklearn-style wrapper: it trains (or reads) the base model, collects
     calibration predictions and hands them to the library's conformal classes
-    (:class:`~torchregress.losses.conformal.SplitConformal`,
-    :class:`~torchregress.losses.conformal.CQR`,
-    :class:`~torchregress.losses.conformal.CVPlus`), so the intervals are exactly
+    (:class:`~torchregress.conformal.predictors.SplitConformal`,
+    :class:`~torchregress.conformal.predictors.CQR`,
+    :class:`~torchregress.conformal.predictors.CVPlus`), so the intervals are exactly
     those of direct use.
 
     Parameters
@@ -760,7 +760,7 @@ class CalibratedRegressor:
         Default level of :meth:`predict_interval`.
     conformal : bool, default False
         Use split-conformal intervals (scores :math:`|y-\\mu|/\\sigma` on the
-        calibration set, :class:`~torchregress.losses.conformal.SplitConformal` with
+        calibration set, :class:`~torchregress.conformal.predictors.SplitConformal` with
         normalisation) instead of Gaussian quantiles. The temperature and the
         conformal threshold are fitted on the same rows, so the finite-sample
         guarantee is approximate (one fitted scalar).

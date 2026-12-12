@@ -7,11 +7,10 @@ Tests cover all predictor classes and backward-compatible loss wrappers.
 import pytest
 import torch
 
-from torchregress.losses.conformal import (
+from torchregress.conformal import (
     CQR,
     CTI,
     UACQR,
-    ConformalLoss,
     ConformalPredictor,
     CVPlus,
     DensityConformal,
@@ -25,6 +24,7 @@ from torchregress.losses.conformal import (
     R2CConformal,
     SplitConformal,
 )
+from torchregress.losses import ConformalLoss
 
 # ---------------------------------------------------------------------------
 # Backward compatibility tests (existing tests, preserved)
@@ -901,7 +901,7 @@ class TestEmptyInputs:
 
     def test_weighted_quantile_empty_scores(self):
         """Test that _weighted_quantile raises ValueError on empty scores."""
-        from torchregress.losses.conformal import _weighted_quantile
+        from torchregress.conformal.predictors import _weighted_quantile
 
         scores = torch.tensor([])
         with pytest.raises(ValueError, match="Input scores tensor is empty"):
@@ -909,7 +909,7 @@ class TestEmptyInputs:
 
     def test_weighted_quantile_empty_weights(self):
         """Test that _weighted_quantile raises ValueError on empty weights."""
-        from torchregress.losses.conformal import _weighted_quantile
+        from torchregress.conformal.predictors import _weighted_quantile
 
         scores = torch.tensor([])
         weights = torch.tensor([])
@@ -922,7 +922,7 @@ class TestInvalidWeights:
 
     def test_weighted_quantile_negative_weights(self):
         """Test that _weighted_quantile raises ValueError on negative weights."""
-        from torchregress.losses.conformal import _weighted_quantile
+        from torchregress.conformal.predictors import _weighted_quantile
 
         scores = torch.tensor([1.0, 2.0, 3.0])
         weights = torch.tensor([1.0, -0.5, 0.5])
@@ -931,7 +931,7 @@ class TestInvalidWeights:
 
     def test_weighted_quantile_zero_sum_weights(self):
         """Test that _weighted_quantile raises ValueError on zero sum weights."""
-        from torchregress.losses.conformal import _weighted_quantile
+        from torchregress.conformal.predictors import _weighted_quantile
 
         scores = torch.tensor([1.0, 2.0, 3.0])
         weights = torch.tensor([0.0, 0.0, 0.0])
@@ -1312,7 +1312,7 @@ if __name__ == "__main__":
 
 def test_local_conformal_row_blocks_match_single_block(monkeypatch) -> None:
     """Row-blocked kernel weights give the same intervals as one dense block."""
-    from torchregress.losses.conformal import (
+    from torchregress.conformal.predictors import (
         DensityConformal,
         LocalConformal,
         LocalConformalMAD,

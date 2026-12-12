@@ -120,7 +120,7 @@ model = SpectralNormWrapper(base_model)  # spectral_norm on Linear layers
 | # | Reference |
 |:-:|:----------|
 | 1 | Miyato et al. ["Spectral Normalization for Generative Adversarial Networks."](https://arxiv.org/abs/1802.05957) *ICLR*, 2018. |
-| 2 | Gasthaus et al. ["How to Avoid Being Mean: Non-Crossing Quantile Regression."](https://arxiv.org/abs/1912.01166) *NeurIPS*, 2019. |
+| 2 | Gasthaus et al. ["Probabilistic Forecasting with Spline Quantile Function RNNs."](https://proceedings.mlr.press/v89/gasthaus19a.html) *AISTATS*, 2019. |
 | 3 | Koenker, R. ["Quantile Regression."](https://www.cambridge.org/core/books/quantile-regression/D316277B1A409C3B14B8881E60B2163A) *Cambridge University Press*, 2005. |
 
 ---

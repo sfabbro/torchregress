@@ -30,18 +30,24 @@ from torchregress.utils import (  # noqa: E402
     BSplineDensityBasis,
     YeoJohnsonTransform,
     ipw_weights,
+)
+from torchregress.utils.distributions import normal_cdf  # noqa: E402
+from torchregress.utils.gaussian_output import (
+    parse_heteroscedastic_output,  # noqa: E402
+    split_mean_log_variance,  # noqa: E402
+)
+from torchregress.utils.ordinal import labels_to_levels  # noqa: E402
+from torchregress.utils.tensor_ops import (  # noqa: E402
+    calculate_gaussian_nll,  # noqa: E402
     masked_mean,
     masked_reduction,
     masked_sum,
-    split_mean_log_variance,
-    validate_positive,
 )
-from torchregress.utils import openml_relaxed as om  # noqa: E402
-from torchregress.utils.distributions import normal_cdf  # noqa: E402
-from torchregress.utils.gaussian_output import parse_heteroscedastic_output  # noqa: E402
-from torchregress.utils.ordinal import labels_to_levels  # noqa: E402
-from torchregress.utils.tensor_ops import calculate_gaussian_nll  # noqa: E402
-from torchregress.utils.validation import validate_quantile, validate_range  # noqa: E402
+from torchregress.utils.validation import (  # noqa: E402
+    validate_positive,  # noqa: E402
+    validate_quantile,
+    validate_range,
+)
 from torchregress.viz import (  # noqa: E402
     plot_calibration_curve,
     plot_causal_uplift_qini,
@@ -329,18 +335,6 @@ TEXT = "\n".join(p.read_text() for p in DOCS.glob("*.md"))
 
 PUBLIC = {
     "torchregress.utils.tensor_ops": ["float_dtype"],
-    "torchregress.utils.openml_relaxed": [
-        "fetch_openml_regression_frame_skip_checksum",
-        "fetch_openml_regression",
-    ],
-    "torchregress.method_catalog": [
-        "list_methods",
-        "get_method_metadata",
-        "list_task_recommendations",
-        "list_decision_workflow_steps",
-        "list_comparative_evidence_rows",
-        "MethodMetadata",
-    ],
     "torchregress.health": ["check_health"],
 }
 
@@ -366,7 +360,6 @@ def test_UTL_009_no_phantom_symbols_in_utils_md():
             "torchregress.prediction",
             "torchregress.utils.tensor_ops",
             "torchregress.utils.augment",
-            "torchregress.utils.openml_relaxed",
             "torchregress.utils.reduction",
             # utils.md lists the internal helpers (not re-exported) under their submodules.
             "torchregress.utils.distributions",
@@ -377,53 +370,12 @@ def test_UTL_009_no_phantom_symbols_in_utils_md():
             "torchregress.utils.quantile",
             "torchregress.utils.security",
             "torchregress.utils.validation",
-            # utils.md also documents these two modules (method catalog API, health check).
-            "torchregress.method_catalog",
+            # utils.md also documents the health check module.
             "torchregress.health",
         ]
     ]
     phantoms = sorted(s for s in documented if not any(hasattr(m, s) for m in mods))
     assert phantoms == [], phantoms
-
-
-# ---------------------------------------------------------------------- UTL-010
-# UTL-010: openml_relaxed decodes nominal (byte-string) ARFF columns into str and writes
-
-
-ARFF = b"""@relation toy
-@attribute x1 numeric
-@attribute flag {0,1}
-@attribute target numeric
-@data
-1.0,0,2.0
-2.0,1,3.0
-3.0,1,5.0
-"""
-
-
-@pytest.fixture
-def offline(monkeypatch):
-    monkeypatch.setattr(
-        om,
-        "_openml_dataset_description",
-        lambda data_id, timeout=0: {"format": "ARFF", "url": "https://example.org/x.arff"},
-    )
-    monkeypatch.setattr(
-        om,
-        "_openml_feature_list",
-        lambda data_id, timeout=0: [
-            {"name": "x1"},
-            {"name": "flag"},
-            {"name": "target", "is_target": "true"},
-        ],
-    )
-    monkeypatch.setattr(om, "_download_bytes", lambda url, timeout=0: ARFF)
-
-
-def test_UTL_010_numeric_coded_nominal_feature_kept(offline):
-    X, y, _ = om.fetch_openml_regression_frame_skip_checksum(data_id=1)
-    np.testing.assert_array_equal(X, np.array([[1, 0], [2, 1], [3, 1]], dtype=np.float32))
-    np.testing.assert_array_equal(y, np.array([2, 3, 5], dtype=np.float32))
 
 
 # ---------------------------------------------------------------------- VIZ-001
@@ -570,34 +522,6 @@ def test_UTL_008_bin_integrals_explicit_dtype_and_device_for_sequences():
     T32 = basis.bin_integrals([0.0, 1.5, 3.0], dtype=torch.float32, device="cpu")
     assert T32.dtype == torch.float32 and T32.device.type == "cpu"
     torch.testing.assert_close(T32.sum(0), torch.ones(basis.n_basis), rtol=1e-6, atol=1e-6)
-
-
-def test_UTL_010_non_numeric_nominal_column_is_still_dropped(monkeypatch):
-    arff = b"""@relation toy
-@attribute x1 numeric
-@attribute colour {red,green}
-@attribute target numeric
-@data
-1.0,red,2.0
-2.0,green,3.0
-"""
-    monkeypatch.setattr(
-        om,
-        "_openml_dataset_description",
-        lambda data_id, timeout=0: {"format": "ARFF", "url": "https://example.org/x.arff"},
-    )
-    monkeypatch.setattr(
-        om,
-        "_openml_feature_list",
-        lambda data_id, timeout=0: [
-            {"name": "x1"},
-            {"name": "colour"},
-            {"name": "target", "is_target": "true"},
-        ],
-    )
-    monkeypatch.setattr(om, "_download_bytes", lambda url, timeout=0: arff)
-    with pytest.raises(ValueError, match="empty"):
-        om.fetch_openml_regression_frame_skip_checksum(data_id=1)
 
 
 def test_VIZ_002_qini_area_matches_trapezoid_over_two_arm_prefixes():

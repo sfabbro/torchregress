@@ -37,7 +37,7 @@ and the prediction interval is $\bigl[F^{-1}(\alpha_{\mathrm{lo}} \mid x),\; F^{
 
 ```python
 import torch
-from torchregress.losses import DistributionalConformal
+from torchregress.conformal import DistributionalConformal
 
 # Stage 1: Compute CDF values on calibration set
 F_cal = model.cdf(x_cal, y_cal)  # shape: (n_cal,)
@@ -60,7 +60,7 @@ lower, upper = dcp.predict_intervals_from_cdf(icdf_fn, x_test)
 
     ```python
     from torch.distributions import Normal
-    from torchregress.losses import DistributionalConformal
+    from torchregress.conformal import DistributionalConformal
 
     # After training:
     with torch.no_grad():
@@ -140,7 +140,7 @@ $$P\bigl(Y_{n+1} \in C_{\hat{q}}(X_{n+1})\bigr) \;\geq\; 1 - \alpha$$
 
 ```python
 import torch
-from torchregress.losses import CTI
+from torchregress.conformal import CTI
 
 # Compute log-density on calibration set
 log_density_cal = model.log_prob(x_cal, y_cal)  # (n_cal,)
@@ -187,7 +187,7 @@ lower, upper = cti.predict_intervals_from_density(
 
 ```python
 import torch
-from torchregress.losses import R2CConformal
+from torchregress.conformal import R2CConformal
 
 # Define target bins
 bin_edges = torch.linspace(-5.0, 5.0, 101)  # 100 bins

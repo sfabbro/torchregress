@@ -1042,7 +1042,8 @@ volume, corner plots, the region panels and the TARP curve; no HPD curve without
 density).
 
 ```python
-from torchregress.losses import SLSConformal, SLSLoss
+from torchregress.losses import SLSLoss
+from torchregress.conformal import SLSConformal
 
 torch.manual_seed(0)
 sls = SLSLoss(d=3, context_dim=2, K=1, tau=0.9, warmup_steps=300)  # features as context

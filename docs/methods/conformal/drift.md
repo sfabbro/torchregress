@@ -2,10 +2,10 @@
 
 > ← [Distributional Conformal](distributional.md) | [Conformal Overview](index.md) →
 
-Weighted conformal prediction repairs a change in the input distribution $p(x)$. It cannot see a change in $p(y \mid x)$: two targets with the same inputs and different conditional laws produce the same weights, so **no method that uses only unlabelled target inputs can certify coverage under conditional drift**. What can be certified is coverage under a **declared** amount of drift. `torchregress.calibration.DriftRobustConformal` takes that declaration as a `DriftBudget` and returns thresholds that keep $1 - \alpha$ for every target inside it.
+Weighted conformal prediction repairs a change in the input distribution $p(x)$. It cannot see a change in $p(y \mid x)$: two targets with the same inputs and different conditional laws produce the same weights, so **no method that uses only unlabelled target inputs can certify coverage under conditional drift**. What can be certified is coverage under a **declared** amount of drift. `torchregress.experimental.drift.DriftRobustConformal` takes that declaration as a `DriftBudget` and returns thresholds that keep $1 - \alpha$ for every target inside it.
 
 !!! warning "Research-track API"
-    These classes are tested (`tests/calibration/test_drift.py`, `test_drift_audit.py`) but are not yet library defaults. The guarantee is only as good as the budget: a budget smaller than the real drift gives intervals that under-cover, exactly like plain conformal.
+    These classes are tested (`tests/experimental/test_drift.py`, `test_drift_audit.py`) but are not yet library defaults. The guarantee is only as good as the budget: a budget smaller than the real drift gives intervals that under-cover, exactly like plain conformal.
 
 !!! info "Infinite sets are the honest answer"
     A larger budget needs a higher source level. Once that level exceeds what $n$ calibration points (and the test point's weight) can certify, the threshold is $+\infty$. `breakdown_budget()` reports where this happens, per test point.
@@ -63,7 +63,7 @@ flowchart TD
 
 ```python
 import torch
-from torchregress.calibration import DriftBudget, DriftRobustConformal
+from torchregress.experimental.drift import DriftBudget, DriftRobustConformal
 
 g = torch.Generator().manual_seed(0)
 scores = torch.randn(1000, generator=g).abs()        # |y - y_pred| on calibration rows
@@ -102,7 +102,7 @@ which dominates the weighted threshold of every weight vector in the box and equ
 - **Estimated weights with confidence bounds** (Jonkers and Ziegel 2026): a box valid with probability $1 - \delta$ costs $\delta$; pass `box_failure_prob=delta` to absorb it in the level.
 
 ```python
-from torchregress.calibration import selection_weight_box
+from torchregress.experimental.drift import selection_weight_box
 
 box_cal = selection_weight_box(e_cal, gamma=2.0)
 box_test = selection_weight_box(e_test, gamma=2.0)
@@ -151,7 +151,7 @@ Without weights it needs whole environments, $p(x)$ included, to be exchangeable
 The price is overlap. At least $1/\delta - 1$ environments must cover the target's inputs, each keeping at least $1/\alpha - 1$ accepted rows. Otherwise the threshold is infinite, and `str(result)` says why. That price cannot be avoided: when the target puts more than $\alpha$ of its mass where fewer than $1/\delta - 1$ environments have data, no procedure with finite thresholds can make the statement for every exchangeable law (torchregress-research, `shared/drift/TRACK_R_THEORY_2026-12-01.md`, Theorem 2). The environments kept and the cap $B$ are chosen from the target's unlabelled rows and the sample sizes only, never from the rows being accepted, which the proof needs. Weighting on a low-dimensional sketch of $x$ recovers overlap, but only if the target is typical in what the sketch leaves out. In synthetic runs where the target's inputs move into a noisier region, the unweighted threshold leaves 62–95% of targets below 0.90, while the weighted one stays within $\delta$ wherever it is finite (torchregress-research, `shared/drift/TRACK_R_2026-12-01.md`).
 
 ```python
-from torchregress.calibration import environment_threshold
+from torchregress.experimental.drift import environment_threshold
 
 res = environment_threshold(
     [scores_e for scores_e in per_environment_scores], alpha=0.1, delta=0.1,

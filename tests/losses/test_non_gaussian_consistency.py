@@ -11,9 +11,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from torchregress.losses import ConformalLoss
 from torchregress.losses.balanced_mse import BalancedMSELoss, BinReweightedMSELoss
 from torchregress.losses.censored import AFTLoss, CensoredGaussianNLLLoss, CensoredQuantileLoss
-from torchregress.losses.conformal import ConformalLoss
 from torchregress.losses.eiv import EnsembleEIVLoss, FunctionalEIVLoss, StructuralEIVLoss
 from torchregress.losses.evidential import EvidentialRegressionLoss
 from torchregress.losses.expectile import (

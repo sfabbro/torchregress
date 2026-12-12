@@ -346,50 +346,21 @@ reproducible.
 
 ---
 
-## 5. Utility Functions (`torchregress.viz.utils`)
+## 5. Style and saving
 
-Eight helper functions for styling, layout, and output.
-
-| Function | Purpose |
-|:---------|:--------|
-| `set_style` | Apply consistent matplotlib style (seaborn-whitegrid, bold fonts, grid) |
-| `create_grid_figure` | Create a multi-panel grid of axes — ideal for diagnostic reports |
-| `create_color_palette` | Generate a colorblind-friendly palette from matplotlib colormaps |
-| `add_identity_line` | Draw a y=x diagonal reference line |
-| `add_annotations` | Add text annotations at specific data points |
-| `save_figure` | Save a figure in multiple formats (`png`, `pdf`, `svg`) |
-| `enable_latex_rendering` | Toggle LaTeX text rendering (requires LaTeX installation) |
-| `format_metric_label` | Convert identifier-style names to readable labels (e.g., `\"expected_calibration_error\"` → `\"Expected Calibration Error\"`) |
+`set_style()` applies one consistent matplotlib style; `save_figure(fig, name, formats=["png", "pdf"])`
+writes a figure in several formats. Every `plot_*` function takes `ax=`, so a multi-panel report is plain
+`plt.subplots`:
 
 ```python
-from torchregress.viz import (
-    set_style, create_grid_figure, create_color_palette,
-    add_identity_line, add_annotations, save_figure,
-    enable_latex_rendering, format_metric_label,
-)
+import matplotlib.pyplot as plt
+from torchregress.viz import plot_qq_plot, plot_residuals, save_figure, set_style
 
-# Global style
 set_style()
-
-# Multi-panel diagnostic report
-fig, axes = create_grid_figure(n_plots=6, ncols=3, figsize=(18, 12))
+fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 plot_residuals(y_pred, y_true, ax=axes[0], title="Residuals")
 plot_qq_plot(y_pred, y_true, ax=axes[1], title="Q-Q")
-# ... fill remaining axes ...
 save_figure(fig, "diagnostic_report", formats=["png", "pdf"])
-
-# Color palette
-palette = create_color_palette(5, palette_name="viridis")
-
-# Reference lines
-add_identity_line(ax)              # y = x
-
-# Annotations
-add_annotations(ax, {"RMSE": 0.45, "PICP": 0.91})
-
-# Format metric names
-label = format_metric_label("expected_calibration_error")
-print(label)  # "Expected Calibration Error"
 ```
 
 ---
@@ -436,13 +407,9 @@ Outputs are saved to `examples/outputs/` and include:
 !!! tip "Always set a style first"
     Call `set_style()` at the top of your script for consistent, publication-quality output.
 
-!!! tip "Use `create_grid_figure` for diagnostic reports"
-    Instead of manual `plt.subplots()`, use `create_grid_figure(n_plots=6, ncols=3)` and fill
-    each axis with a different diagnostic.  Pass `save_figure(fig, filename)` to save.
-
-!!! warning "LaTeX rendering is slow"
-    `enable_latex_rendering(True)` requires a LaTeX distribution on your system.  Keep it
-    disabled during development and enable only for final publication figures.
+!!! tip "Multi-panel reports"
+    Every `plot_*` function draws on a given `ax`, so fill a `plt.subplots` grid with
+    different diagnostics and save it with `save_figure(fig, filename)`.
 
 ---
 
@@ -471,9 +438,7 @@ Outputs are saved to `examples/outputs/` and include:
 ## Recommendations
 
 - **Standard diagnostic suite**: For every regression model, generate: residuals plot, Q-Q plot, PIT histogram, and uncertainty-vs-error plot. These four catch most common failure modes.
-- **Use `create_grid_figure`** for multi-panel diagnostic reports — it handles layout automatically and produces publication-ready grids.
 - **Set style first**: Call `set_style()` at the top of every script for consistent, clean output.
-- **LaTeX for publications**: Enable `enable_latex_rendering(True)` for final figures, but keep it disabled during development — it slows rendering significantly.
 - **Run the gallery**: [`examples/viz_diagnostic_gallery.py`](../../examples/viz_diagnostic_gallery.py) demonstrates every function and saves output images for reference.
 
 ## Next Steps

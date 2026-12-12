@@ -48,19 +48,18 @@ from .ppi_ee import (
     block_folds,
     cross_fit_predict,
 )
-from .ppi_selection import (
-    SelectionSensitivity,
-    gold_weight_box,
-    hajek_bounds,
-    latent_selection_probability,
-    ppi_selection_bounds,
-    selection_gold_weights,
-)
 from .ratio import (
     effective_sample_size,
     grid_log_posterior,
     maximum_likelihood_estimate,
     posterior_log_weights,
+)
+from .waldo import (
+    WaldoConformal,
+    WaldoCriticalValueRegressor,
+    WaldoDensityConformal,
+    WaldoPosteriorCalibrator,
+    waldo_statistic,
 )
 from .wifi import MixtureFractionEstimate, WifiRatioEnsemble
 
@@ -82,12 +81,6 @@ __all__ = [
     "DistributionPPI",
     "cross_fit_density_ratio",
     "grid_expectation",
-    "SelectionSensitivity",
-    "gold_weight_box",
-    "hajek_bounds",
-    "latent_selection_probability",
-    "ppi_selection_bounds",
-    "selection_gold_weights",
     "PPIEstimate",
     "PPIRegion",
     "block_folds",
@@ -114,4 +107,9 @@ __all__ = [
     "SmoothCoverage",
     "binned_conditional_coverage",
     "smooth_conditional_coverage",
+    "WaldoConformal",
+    "WaldoCriticalValueRegressor",
+    "WaldoDensityConformal",
+    "WaldoPosteriorCalibrator",
+    "waldo_statistic",
 ]

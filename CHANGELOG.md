@@ -9,16 +9,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `torchregress.semi_supervised.doubly_robust_pseudo_loss`: doubly robust
+- Runnable docstring examples for every conformal predictor and post-hoc calibrator,
+  run by `tests/test_docstring_examples.py`; README gains a map of the stable modules.
+- `torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss`: doubly robust
   self-training (Zhu et al. 2023) from per-row student losses on labelled rows
   (true and pseudo-labels) and unlabelled rows (pseudo-labels), with a correction
   weight, optional $a/\pi(x)$ gold weights and a pooled or unlabelled-only teacher term.
-- `torchregress.inference.ppi_selection` (research-track): PPI when gold labels are
+- `torchregress.experimental.ppi_selection`: PPI when gold labels are
   selected on the label (missing not at random). `selection_gold_weights` gives
   $a/\pi(x, y)$ gold weights, `latent_selection_probability` evaluates a fitted
-  `torchregress.latent` selection head at the gold labels, and `ppi_selection_bounds`
+  `torchregress.experimental.latent` selection head at the gold labels, and `ppi_selection_bounds`
   returns sharp marginal-sensitivity bounds (`gold_weight_box`, `hajek_bounds`) on every
   coordinate of a `DistributionPPI` estimate, with a block-bootstrap band.
+- `TeacherStudentTrainer.fit(val_loader=..., patience=...)`: `val_loader` was accepted
+  and ignored; it now evaluates the supervised loss on held-out labelled rows after every
+  epoch (`history["val_loss"]`) and restores the best epoch's weights
+  (`history["best_epoch"]`). `patience` stops after that many epochs without improvement.
+
+### Changed (import paths)
+
+0.5 splits the library into stable modules and one research-track namespace. There are
+no compatibility aliases: update imports as below.
+
+- Conformal predictors moved from `torchregress.losses` to the new `torchregress.conformal`:
+  `SplitConformal`, `CQR`, `UACQR`, `CVPlus`, `CTI`, `LocalConformal`, `LocalConformalMAD`,
+  `DensityConformal`, `DistributionalConformal`, `EnsembleBatchCP`, `MonteCarloConformal`,
+  `MultiTargetConformal`, `MultivariateScoreConformal`, `PrevalenceAdjustedCP`,
+  `R2CConformal`, `SLSConformal`, `LevelSetConformalPredictor`, `ConformalPredictor`,
+  `ConformalizedDensity` and `ContrastiveFlowConformal`. Module: `losses.conformal` is
+  now `conformal.predictors`. `ConformalLoss` stays in `torchregress.losses`.
+- WALDO moved from `torchregress.losses` to `torchregress.inference`, beside the other
+  Neyman constructions: `WaldoConformal`, `WaldoCriticalValueRegressor`,
+  `WaldoDensityConformal`, `WaldoPosteriorCalibrator`, `waldo_statistic`. Module:
+  `losses.waldo` is now `inference.waldo`.
+- Research-track code moved under `torchregress.experimental` (tested, but names and
+  defaults may change between minor releases):
+
+  | 0.4 path | 0.5 path |
+  |:--|:--|
+  | `torchregress.latent` | `torchregress.experimental.latent` |
+  | `torchregress.semi_supervised` | `torchregress.experimental.semi_supervised` |
+  | `calibration.DriftRobustConformal`, `DriftBudget`, `DriftStatement`, `selection_weight_box`, `check_budget`, `BudgetCheck`, `BudgetMonitor`, `SubgroupBudget`, `worst_subgroup_budget`, `labels_needed`, `EnvironmentThreshold`, `environment_threshold`, `ratios_from_class_probs` | `torchregress.experimental.drift` |
+  | `test_time.JointDistributionalTTA`, `JointTTAResult` | `torchregress.experimental.joint_tta` |
+  | `test_time.ShiftFactoredPredictiveTransport`, `ShiftFactoredTransportConfig`, `ShiftFactoredTransportState` | `torchregress.experimental.transport` |
+  | `inference.ppi_selection` (new in this release) | `torchregress.experimental.ppi_selection` |
+
+### Removed
+
+- `torchregress.utils.openml_relaxed`: dataset downloaders live outside the library.
+  The same functions are `trdata.openml.fetch_openml_regression` and
+  `fetch_openml_regression_frame_skip_checksum` in torchregress-harness.
+- `torchregress.method_catalog` is no longer public (now the private
+  `torchregress._method_catalog`, read by `tools/render_method_catalog.py`). Use the
+  [Method Catalog](docs/reports/method_catalog_generated.md) report or
+  `reports/method_catalog_latest.json` instead of `tr.method_catalog.list_methods`.
+- `.github/workflows/trigger-harness.yml`: it dispatched to `astroai/torchregress-harness`
+  and, without that token secret on the fork, only printed a warning; harness runs are
+  local or on CANFAR.
+- `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). For weighted split
+  conformal use `conformal.SplitConformal(alpha).calibrate(pred, y, weights=w)` and
+  `predict_interval(test_pred, test_weights=w_test)`; `experimental.drift.DriftRobustConformal(alpha)`
+  at zero budget gives the same thresholds plus `weight_diagnostics()`.
+- `losses.LogTransformLoss`, `BoxCoxTransformLoss`, `SqrtTransformLoss` and
+  `YeoJohnsonTransformLoss` (and their registry names `log_transform`, ...): thin
+  subclasses of `TransformedTargetLoss`. Use `TransformedTargetLoss("log", eps=...)`,
+  `("boxcox", lam=..., eps=...)`, `("sqrt", eps=...)` or `("yeojohnson", lam=...)`.
+- `test_time.RepresentationShiftInflator`, a second export of
+  `calibration.RepresentationShiftInflator`.
+- From the `torchregress.utils` namespace: `masked_mean`, `masked_sum`, `masked_reduction`,
+  `split_mean_log_variance`, `variance_from_logvar` and `validate_positive` are internal
+  (still importable from `utils.tensor_ops`, `utils.gaussian_output`, `utils.validation`).
+- From the `torchregress.viz` namespace: `create_grid_figure`, `create_color_palette`,
+  `add_identity_line`, `add_annotations`, `enable_latex_rendering` and
+  `format_metric_label` are internal (`viz.utils`); `set_style`, `save_figure` and every
+  `plot_*` function stay public.
+
+### Fixed
+
+- `metrics.__all__` listed `frozen_readout_metrics` twice.
 
 ## [0.4.0] - 2026-12-05
 

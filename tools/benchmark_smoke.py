@@ -25,17 +25,16 @@ import torch.nn as nn
 
 from torchregress.calibration import calibration_score
 from torchregress.causal import dr_ate
+from torchregress.conformal import DensityConformal, MonteCarloConformal
 from torchregress.inference import PPIConfig, ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
 from torchregress.losses import (
     AFTLoss,
     CensoredGaussianNLLLoss,
     CumulativeLinkLoss,
-    DensityConformal,
     FunctionalEIVLoss,
     GaussianNLLLoss,
     LowRankGaussianLoss,
     MixtureDensityLoss,
-    MonteCarloConformal,
     MultivariateGaussianLoss,
     NoisyTargetGaussianNLL,
     OrdinalCrossEntropyLoss,

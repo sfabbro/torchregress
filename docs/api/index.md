@@ -10,43 +10,52 @@ For conceptual guides, derivations, and worked examples, see
 
 | Module | What's in it | Reference |
 |:-------|:-------------|:----------|
-| `torchregress.losses` | Regression losses: point, robust, Gaussian, quantile, ordinal, censored, Poisson/Tweedie, EIV, conformal, … | [Losses API](losses.md) |
+| `torchregress.losses` | Regression losses: point, robust, Gaussian, quantile, ordinal, censored, Poisson/Tweedie, EIV, … | [Losses API](losses.md) |
+| `torchregress.conformal` | Conformal predictors: split, CQR, CV+, local, level-set, multivariate (`ConformalLoss` stays in `losses`) | [Conformal API](conformal.md) |
 | `torchregress.models` | Strong-default tabular MLP, robust preprocessing, `fit_tabular` trainer | [Models API](models.md) |
 | `torchregress.estimators` | Experimental model-agnostic `ConformalRegressor`, `CalibratedRegressor` and `calibrated_deep_ensemble` | [Estimators API](estimators.md) |
 | `torchregress.joint` | Joint multi-target predictives (`JointRegressor`), Sklar marginals and dependence ladder, joint conformal regions, recalibration, multivariate calibration diagnostics | [Joint API](joint.md) |
-| `torchregress.latent` | Latent-label regression: measurement and selection heads per label source, adaptive quadrature, physics model with a Jacobian-orthogonal residual, leave-one-source-out evaluation (research track) | [Latent API](latent.md) |
 | `torchregress.ensemble` | Deep ensembles, heteroscedastic ensembles, batch ensembles, SWAG, MC-dropout, BNN | [Ensemble API](ensemble.md) |
-| `torchregress.losses.conformal` | Conformal predictors & `ConformalLoss` | [Conformal API](conformal.md) |
 | `torchregress.algorithms` | IRLS (single and batched), batched normal equations / NNLS, SIMEX, RC, LatentNN, TicTac, heteroscedastic Laplace, IVON | [Algorithms API](algorithms.md) |
 | `torchregress.metrics` | Point, distribution, interval, calibration, OOD, ensemble, multivariate, ordinal, censored, decision | [Metrics API](metrics.md) |
 | `torchregress.calibration` | Variance temperature, isotonic mean, PIT, semi-conformal, label shift | [Calibration API](calibration.md) |
 | `torchregress.constraints` | Output-head constraints (non-negative, bounded, non-crossing, simplex, spectral norm) | [Constraints API](constraints.md) |
-| `torchregress.inference` | Prediction-powered inference (PPI), orthogonal inference, likelihood-ratio inference, Neyman confidence sets (LF2I) | [Inference API](inference.md) |
+| `torchregress.inference` | Prediction-powered inference (PPI), orthogonal inference, likelihood-ratio inference, Neyman confidence sets (LF2I, WALDO) | [Inference API](inference.md) |
 | `torchregress.causal` | Doubly-robust ATE/CATE, overlap diagnostics, policy value | [Causal API](causal.md) |
 | `torchregress.viz` | Diagnostic, monitoring, results, and utility plotting | [Visualization API](viz.md) |
 | `torchregress.test_time` | Bayesian linear heads, OT shift conformal, BLR predictive adapters | [Test-time API](test_time.md) |
-| `torchregress.semi_supervised` | Teacher–student semi-supervised trainer, consensus/agreement, pseudo-loss, trust weighting | [Semi-supervised API](semi_supervised.md) |
 | `torchregress.comparison` | Reproducible comparison-example helpers (seeds, timing, metrics, JSON summaries, fairness notes) | [Comparison API](comparison.md) |
 | `torchregress.prediction` | Predictive batch containers (`PredictiveBatch`) and quantile / bar / sample → density-grid conversion | [Utilities API](utils.md#predictive-containers-prediction) |
 | `torchregress.utils` | Tensor ops, validation, augment, ordinal, propensity, transforms | [Utilities API](utils.md) |
-| `torchregress.method_catalog` | Scriptable method metadata (`list_methods`, `get_method_metadata`, …) | [Utilities API](utils.md#method-catalog-method_catalog) |
 | `torchregress.health` | `check_health()` installation smoke test | [Utilities API](utils.md#health-check-health) |
+
+### Experimental (research track)
+
+`torchregress.experimental` holds methods behind ongoing papers. They are tested, but names and defaults can change between minor releases without a deprecation period.
+
+| Module | What's in it | Reference |
+|:-------|:-------------|:----------|
+| `torchregress.experimental.latent` | Latent-label regression: measurement and selection heads per label source, adaptive quadrature, physics model with a Jacobian-orthogonal residual, leave-one-source-out evaluation | [Latent API](latent.md) |
+| `torchregress.experimental.semi_supervised` | Teacher–student semi-supervised trainer, consensus/agreement, pseudo-loss, trust weighting | [Semi-supervised API](semi_supervised.md) |
+| `torchregress.experimental.drift` | `DriftRobustConformal`, `DriftBudget`, budget audits (`check_budget`, `BudgetMonitor`), `EnvironmentThreshold` | [Calibration API](calibration.md#drift-budgeted-conformal-experimentaldrift-research-track) |
+| `torchregress.experimental.ppi_selection` | PPI bounds when gold labels were selected on the label | [Inference API](inference.md) |
+| `torchregress.experimental.joint_tta` | `JointDistributionalTTA`: joint distributional test-time adaptation | [Test-time API](test_time.md) |
+| `torchregress.experimental.transport` | Shift-factored predictive transport (SPT) | [Test-time API](test_time.md) |
 
 ## Top-level exports
 
 | Symbol | Description |
 |:-------|:------------|
-| `losses` | Lazy submodule of regression losses (point, robust, Gaussian, quantile, ordinal, censored, count, EIV, conformal). |
+| `losses` | Lazy submodule of regression losses (point, robust, Gaussian, quantile, ordinal, censored, count, EIV). |
+| `conformal` | Lazy submodule of conformal predictors (split, CQR, CV+, local, level-set, multivariate). |
 | `metrics` | Lazy submodule of evaluation metrics (point, distribution, interval, calibration, OOD, ensemble, decision). |
 | `algorithms` | Lazy submodule of error-in-variables and robust algorithms (IRLS, SIMEX, RC, LatentNN, TicTac, IVON). |
 | `models` | Lazy submodule of the tabular MLP, its preprocessor and trainer. |
 | `estimators` | Lazy submodule of experimental model-agnostic conformal / calibration wrappers and the calibrated deep-ensemble recipe. |
 | `joint` | Lazy submodule of joint multi-target predictive distributions, dependence models, joint conformal regions, recalibrators and diagnostics. |
-| `latent` | Lazy submodule of latent-label likelihoods with per-source measurement and selection heads, the orthogonal physics residual and leave-one-source-out evaluation. |
 | `ensemble` | Lazy submodule of deep ensembles, MC-dropout, SWAG, snapshot and Bayesian model building blocks. |
-| `semi_supervised` | Lazy submodule of teacher–student semi-supervised training. |
+| `experimental` | Lazy namespace of research-track submodules (`latent`, `semi_supervised`, `drift`, `ppi_selection`, `joint_tta`, `transport`). |
 | `test_time` | Lazy submodule of test-time adaptation (Bayesian heads, label shift, OT conformal reweighting, alignment). |
-| `method_catalog` | Lazy submodule exposing scriptable method metadata. |
 | `inference` | Lazy submodule of prediction-powered inference (PPI) estimators. |
 | `constraints` | Lazy submodule of output-head constraints (non-negative, bounded, non-crossing, simplex, spectral norm). |
 | `calibration` | Lazy submodule of post-hoc calibrators and shift estimators. |
@@ -70,7 +79,7 @@ torchregress/
 │   ├── robust.py          # Huber, Cauchy, Tukey, Barron, Adaptive, CVaR, LogCosh, Charbonnier, PseudoHuber
 │   ├── quantile.py        # Quantile, MultiQuantile, QuantileCrossoverLoss
 │   ├── expectile.py       # Expectile, MultiExpectile
-│   ├── conformal.py       # SplitConformal, CQR, UACQR, Density, MonteCarlo, Local, CTI, SLS, NexCP, MultivariateScore, ConformalLoss
+│   ├── conformal.py       # SplitConformal, CQR, UACQR, Density, MonteCarlo, Local, CTI, SLS, MultivariateScore, ConformalLoss
 │   ├── censored.py        # CensoredGaussianNLL, CensoredQuantile, AFT
 │   ├── poisson.py         # PoissonDeviance, NegativeBinomial, ZeroInflatedPoisson
 │   ├── poisson_gaussian.py
@@ -102,7 +111,7 @@ torchregress/
 ├── ensemble/              # Ensemble models and building blocks
 ├── algorithms/            # IRLS, SIMEX, RC, LatentNN, TicTac, IVON
 ├── test_time/             # Bayesian linear heads, OT shift, BLR adapters
-├── inference/             # PPI, ratio reweighting, Neyman confidence sets
+├── inference/             # PPI, ratio reweighting, Neyman confidence sets, WALDO
 ├── joint/                 # JointRegressor, JointPredictive, dependence ladder, regions, recalibration, diagnostics
 ├── latent/                # LatentLabelNLL, measurement/selection heads, OrthogonalResidualForward, LOSO
 ├── constraints/           # Output-head constraints
@@ -142,7 +151,6 @@ utils = tr.utils
 comparison = tr.comparison
 prediction = tr.prediction
 semi_supervised = tr.semi_supervised
-method_catalog = tr.method_catalog  # Scriptable method metadata
 ```
 
 ## Versioning & stability

@@ -1,6 +1,6 @@
 # Latent-Label Regression with Measurement and Selection Heads
 
-[`torchregress.latent`](../api/latent.md) trains a predictive $p(y \mid x)$ when the true label $y$ is never seen directly. Each **label source** (a survey, an annotator, a lab assay, a pipeline) reports $y$ through its own **measurement process** (noise, bias, scale, catastrophic failures) and chooses *which* objects to label through its own **selection process**, which may depend on $y$ itself. Objects of the parent sample that no source labelled still enter the likelihood. A cheap differentiable physics model can act as one more source, with a learned residual kept orthogonal to its Jacobian so that its parameters keep their meaning. Evaluation holds out one source at a time.
+[`torchregress.experimental.latent`](../api/latent.md) trains a predictive $p(y \mid x)$ when the true label $y$ is never seen directly. Each **label source** (a survey, an annotator, a lab assay, a pipeline) reports $y$ through its own **measurement process** (noise, bias, scale, catastrophic failures) and chooses *which* objects to label through its own **selection process**, which may depend on $y$ itself. Objects of the parent sample that no source labelled still enter the likelihood. A cheap differentiable physics model can act as one more source, with a learned residual kept orthogonal to its Jacobian so that its parameters keep their meaning. Evaluation holds out one source at a time.
 
 Nothing here is specific to a domain: the same structure appears in redshifts and stellar labels (spectroscopic and photometric surveys), in climate (station, satellite and reanalysis products), in chemistry (assays with different protocols and detection limits) and in medical imaging (several readers, referral bias).
 
@@ -141,7 +141,7 @@ import math
 import torch
 from torch import nn
 
-from torchregress.latent import (
+from torchregress.experimental.latent import (
     ConstantSelection,
     GaussianMeasurement,
     LatentLabelNLL,

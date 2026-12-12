@@ -186,7 +186,7 @@ the calibration diagnostics should be run on each separately.
 
 ## 6. The catalog contract
 
-When updating `method_catalog.py`, use conservative capability labels:
+When updating `src/torchregress/_method_catalog.py`, use conservative capability labels:
 
 - `yes`: the component is explicitly modelled and returned, or
   directly computed by a tested helper.
@@ -200,21 +200,9 @@ epistemic + aleatoric decomposition methods. List their *ensemble*
 variants when the intended claim is model-disagreement plus
 predictive spread.
 
-The `method_catalog` API exposes `list_methods(capability_filters=...)`
-and a per-row `task_tags` field. Use these for capability-flag-based
-shortlisting:
-
-```python
-import torchregress as tr
-
-# Methods that explicitly deliver the full variance decomposition
-rows = tr.method_catalog.list_methods(
-    capability_filters={"decomposition": "yes"},
-    maturity=("Core", "Strong", "Available"),
-)
-for row in rows:
-    print(row["name"], row["family"], row["maturity"], row["task_tags"])
-```
+The [Method Catalog](../reports/method_catalog_generated.md) lists each
+method's capability flags and task tags; filter `decomposition = yes` for
+methods that deliver the full variance decomposition.
 
 ---
 

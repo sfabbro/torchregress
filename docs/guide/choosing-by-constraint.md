@@ -265,20 +265,9 @@ For performance guardrails, use:
 - `tools/benchmark_smoke.py`
 - `tools/benchmark_report_summary.py`
 
-For capability-flag-based shortlisting, use
-`torchregress.method_catalog`:
-
-```python
-import torchregress as tr
-
-# Example: methods that support decomposition and are at least "Available"
-rows = tr.method_catalog.list_methods(
-    capability_filters={"decomposition": "yes"},
-    maturity=("Core", "Strong", "Available"),
-)
-for row in rows:
-    print(row["name"], row["family"], row["maturity"], row["task_tags"])
-```
+For capability-flag-based shortlisting, filter the capability columns of the
+[Method Catalog](../reports/method_catalog_generated.md) (for example
+`decomposition = yes` and maturity Core, Strong or Available).
 
 ---
 

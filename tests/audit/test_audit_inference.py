@@ -33,6 +33,12 @@ from torchregress.ensemble._variance import (
     GAUSSIAN_NLL_MAX_LOGVAR,
     GAUSSIAN_NLL_MIN_LOGVAR,
 )
+from torchregress.experimental.semi_supervised import (
+    SAGERegLoss,
+    TeacherStudentTrainer,
+    disagreement_to_weight,
+    predictive_agreement_score,
+)
 from torchregress.inference import (
     PPIConfig,
     orthogonal_partially_linear,
@@ -44,12 +50,6 @@ from torchregress.inference import (
 )
 from torchregress.losses import GaussianNLLLoss
 from torchregress.prediction import PredictiveBatch, bars_to_density_grid
-from torchregress.semi_supervised import (
-    SAGERegLoss,
-    TeacherStudentTrainer,
-    disagreement_to_weight,
-    predictive_agreement_score,
-)
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 

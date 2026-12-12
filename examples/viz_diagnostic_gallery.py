@@ -13,10 +13,6 @@ import numpy as np
 import torch
 
 from torchregress.viz import (
-    create_color_palette,
-    create_grid_figure,
-    enable_latex_rendering,
-    format_metric_label,
     plot_binned_metrics,
     plot_calibration_curve,
     plot_causal_uplift_qini,
@@ -54,7 +50,6 @@ def main():
 
     # 1. Set standard premium styling
     set_style()
-    enable_latex_rendering(False)  # Keep disabled for speed and local compatibility
 
     # Generate synthetic regression data
     n_samples = 200
@@ -85,7 +80,8 @@ def main():
 
     # 2. Demonstrate Diagnostic plots using a grid figure
     print("Generating diagnostic plots...")
-    fig, axes = create_grid_figure(n_plots=6, ncols=3, figsize=(18, 12))
+    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
+    axes = axes.ravel()
 
     plot_residuals(y_pred, y_true, ax=axes[0], title="1. Residual Plot")
     plot_prediction_intervals(
@@ -316,11 +312,6 @@ def main():
         save_figure(fig_simex, "simex_extrapolation", directory=output_dir, formats=["png"])
     except Exception as exc:
         print(f"SIMEX plot skipped (backend limitation): {exc}")
-
-    # 6. Demonstrate helper utilities
-    print("Formatting metric label:", format_metric_label("expected_calibration_error"))
-    palette = create_color_palette(5, palette_name="viridis")
-    print("Created color palette:", palette)
 
     print("\nVisualization Diagnostic Gallery created successfully!")
     print(f"All outputs saved in: {output_dir}")

@@ -1,12 +1,12 @@
 # Latent API
 
-Reference for `torchregress.latent`: a latent true label seen through noisy, biased and selected label sources, a physics-anchored forward model, and leave-one-source-out evaluation. Method, identifiability and references: [Latent-label regression](../methods/latent_label.md).
+Reference for `torchregress.experimental.latent`: a latent true label seen through noisy, biased and selected label sources, a physics-anchored forward model, and leave-one-source-out evaluation. Method, identifiability and references: [Latent-label regression](../methods/latent_label.md).
 
 ```python
 import torchregress as tr
 
 latent = tr.latent  # lazy submodule
-from torchregress.latent import LatentLabelNLL, GaussianMeasurement, LogisticSelection
+from torchregress.experimental.latent import LatentLabelNLL, GaussianMeasurement, LogisticSelection
 ```
 
 **Layouts.** Latent nodes are `values [B, Q, D]` with `log_weights [B, Q]`. Observations map source names to `[B]` or `[B, K]` tensors with `nan` where the source gave no label, or to a `ReportedDistribution` for a source that reports distributions; `noise_std` uses the tensor layout (`nan` allowed at missing labels, finite and positive at observed ones). `in_parent` maps a source to a boolean `[B]` (default: every row is in its parent sample). Heads return `[B, Q]` log-densities.

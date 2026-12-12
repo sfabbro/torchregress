@@ -1,6 +1,6 @@
 # Drift-Budgeted Conformal
 
-→ Guide: [Drift-budgeted conformal](../methods/conformal/drift.md). API: [Drift-budgeted conformal](../api/calibration.md#drift-budgeted-conformal-calibrationdrift).
+→ Guide: [Drift-budgeted conformal](../methods/conformal/drift.md). API: [Drift-budgeted conformal](../api/calibration.md#drift-budgeted-conformal-experimentaldrift-research-track).
 
 This example shows what plain and weighted split conformal do when $p(y \mid x)$ drifts, what a declared drift budget restores, what it costs in width, and how to check a budget with a few target labels.
 One script covers two datasets, selected with `--dataset`:

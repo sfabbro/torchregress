@@ -16,7 +16,8 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
-from torchregress.losses import CQR, CTI, SLSConformal, SLSLoss
+from torchregress.conformal import CQR, CTI, SLSConformal
+from torchregress.losses import SLSLoss
 
 
 @dataclass(frozen=True)

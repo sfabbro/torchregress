@@ -151,7 +151,7 @@ def test_overconfident_member_fails_joint_hpd_coverage() -> None:
 
 def test_ensemble_is_a_conformal_density_score() -> None:
     # An over-confident ensemble regains nominal joint coverage once conformalised.
-    from torchregress.losses import ConformalizedDensity
+    from torchregress.conformal import ConformalizedDensity
 
     torch.manual_seed(8)
     ensemble = DensityEnsemble([GaussianHead(0.0, 0.5), GaussianHead(0.2, 0.5)])

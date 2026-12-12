@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 import torch
 
-import torchregress.test_time.transport as transport_mod
+import torchregress.experimental.transport as transport_mod
+from torchregress.calibration import RepresentationShiftInflator
+from torchregress.experimental.transport import (
+    ShiftFactoredPredictiveTransport,
+    ShiftFactoredTransportConfig,
+)
 from torchregress.prediction import (
     PredictiveBatch,
     bars_to_density_grid,
@@ -17,9 +22,6 @@ from torchregress.test_time import (
     LocalConsistencyConfig,
     ParameterEMA,
     PosteriorLabelShiftAdapter,
-    RepresentationShiftInflator,
-    ShiftFactoredPredictiveTransport,
-    ShiftFactoredTransportConfig,
     WeightedSubspaceMomentAligner,
     confidence_scores,
     correct_gaussian_predictions_for_label_shift,

@@ -50,7 +50,7 @@ res = ppi_mean_ci(y_labeled, pred_labeled, pred_unlabeled, config=cfg)
 |:-------|:------------|
 | `ppi_calibrated_mean_ci` | `(y_labeled, pred_labeled, pred_unlabeled, *, config=None)` — Like `ppi_mean_ci`, but fits an affine map `m⋆(x) = â + b̂ m(x)` by OLS on labeled pairs, then refits `(â, b̂)` on every bootstrap resample. Returns the same dict as `ppi_mean_ci` but with `method="ppi_calibrated_mean_ci"`. |
 
-**Reference:** Chen et al., "Linearly Calibrated Prediction-Powered Inference" (arXiv 2026).
+**Reference:** van der Laan and van der Laan, "Calibeating Prediction-Powered Inference" ([arXiv:2604.21260](https://arxiv.org/abs/2604.21260), 2026).
 
 ```python
 from torchregress.inference import ppi_calibrated_mean_ci
@@ -181,13 +181,13 @@ parameters (the score covariance would be singular) and restored in the result.
 Robins, Rotnitzky & Zhao, JASA 89, 846 (1994); Bickel, Brückner & Scheffer, JMLR 10
 (2009).
 
-### Gold labels selected on the label (`inference.ppi_selection`, research-track)
+### Gold labels selected on the label (`experimental.ppi_selection`, research track)
 
 When the chance that a row gets a gold label depends on the label itself (a flux-limited
 spectroscopic follow-up, a supernova sample that keeps the bright events), covariate
 weights $r(x)$ leave a bias that no predictor removes: the gold rows are missing not at
 random. If a model of the labelling probability $\pi(x, y)$ is available (a survey
-completeness function, or a `torchregress.latent` selection head fitted with several
+completeness function, or a `torchregress.experimental.latent` selection head fitted with several
 sources), the gold weights $b_i = a_i/\pi(x_i, y_i)$ restore the estimator. They depend on
 $y$, which is allowed: PPI only needs the predictor to be free of the gold labels.
 
@@ -449,6 +449,23 @@ covered = cs.contains(stat_test, theta_test)            # [N, 2] bool
 report = binned_conditional_coverage(theta_test, covered[:, 0], nominal=0.68)
 masks = cs.region(statistic_fn, theta_bank, x_test)     # [N, K, 2] bool
 ```
+
+### WALDO regions (`inference.waldo`)
+
+→ **Guide:** [WALDO Wald Regions](../methods/waldo.md)
+
+WALDO (Masserano et al., AISTATS 2023) uses the Wald statistic
+$(\mu - y)^\top \Sigma^{-1} (\mu - y)$ from a conditional mean and covariance
+as $\lambda$ in the Neyman construction above; a constant critical value is the
+split-conformal special case.
+
+| Symbol | Signature | Description |
+|:-------|:----------|:------------|
+| `WaldoConformal` | `WaldoConformal(alpha=0.1, critical_bins=None, critical_value_regressor=None, covariance_type="diagonal")` | Wald-statistic confidence regions from conditional mean/covariance |
+| `WaldoCriticalValueRegressor` | `WaldoCriticalValueRegressor(alpha=0.1, n_bins=10, min_samples_per_bin=8)` | Simulator-free local/quantile critical-value approximation for WALDO |
+| `waldo_statistic` | `waldo_statistic(mean, target, covariance=None, *, covariance_type="diagonal", eps=1e-8)` | Per-row Wald statistic $(\mu-y)^\top\Sigma^{-1}(\mu-y)$ |
+| `WaldoPosteriorCalibrator` | `WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")` | WALDO calibration from predictive samples |
+| `WaldoDensityConformal` | `WaldoDensityConformal(alpha=0.1, covariance_type="full", n_samples=256)` | Simulator-free WALDO regions from a conditional-density sampler |
 
 ---
 

@@ -15,7 +15,7 @@ the true ``E[y | x]`` over the whole parent sample:
 
 1. ``naive_spec``: Gaussian NLL on the ``spec`` labels only;
 2. ``naive_pooled``: Gaussian NLL on all labels pooled;
-3. ``latent``: :class:`~torchregress.latent.LatentLabelNLL` with both
+3. ``latent``: :class:`~torchregress.experimental.latent.LatentLabelNLL` with both
    measurement heads, an outlier mixture on ``spec`` and a selection head
    on ``spec``, unlabelled rows included.
 
@@ -32,7 +32,7 @@ import math
 import torch
 from torch import nn
 
-from torchregress.latent import (
+from torchregress.experimental.latent import (
     ConstantSelection,
     GaussianMeasurement,
     LatentLabelNLL,

@@ -126,11 +126,7 @@ canonical way a contract break shows up in CI.
 | `BarronLoss` | `robust.py` | `tests/losses/test_robust.py` + consistency | (per-class) | Continuously-interpolated L2/L1 shape via α |
 | `AdaptiveRobustLoss` | `robust.py` | `tests/losses/test_robust.py` + consistency | (per-class) | Learnable α/β/scale |
 | `CVaRLoss` | `robust.py` | `tests/losses/test_cvar.py` | (per-class) | Tail-risk expectation above `α` |
-| `BoxCoxTransformLoss` | `transforms.py` | `tests/losses/test_transforms.py` | (per-class) | Box-Cox transform + base loss |
-| `LogTransformLoss` | `transforms.py` | `tests/losses/test_transforms.py` | (per-class) | log + base loss |
-| `SqrtTransformLoss` | `transforms.py` | `tests/losses/test_transforms.py` | (per-class) | √ + base loss |
 | `TransformedTargetLoss` | `transforms.py` | `tests/losses/test_transforms.py` | (per-class) | Generic transform wrapper |
-| `YeoJohnsonTransformLoss` | `transforms.py` | `tests/losses/test_transforms.py` | (per-class) | Yeo-Johnson (handles non-positive targets) |
 | `CompoundPoissonLoss` | `tweedie.py` | `tests/losses/test_tweedie.py` | (per-class) | Compound Poisson-Gamma (1 < p < 2) |
 | `GammaLoss` | `tweedie.py` | `tests/losses/test_tweedie.py` | (per-class) | Gamma loss (p=2) |
 | `InverseGaussianLoss` | `tweedie.py` | `tests/losses/test_tweedie.py` | (per-class) | IG loss (p=3) |
@@ -156,7 +152,6 @@ The matrix above covers the core loss surface; these additional public symbols a
 | `ContrastiveFlowConformal` | `conformal.py` | `tests/losses/test_conformalized_density.py::test_contrastive_flow_conformal_level_set` | DEDICATED |
 | `EnsembleBatchCP` | `conformal.py` | `tests/losses/test_conformal.py::TestEnsembleBatchCP` | DEDICATED |
 | `MultivariateScoreConformal` | `conformal.py` | `tests/test_multivariate_score_cp.py::test_covariance_shape_flexibility_and_errors` | DIRECT-LIGHT |
-| `NonExchangeableConformalRegressor` | `conformal.py` | `tests/test_nexc_conformal.py::test_uniform_weights_recover_finite_sample_quantile` | DIRECT-LIGHT |
 | `RankNContrastLoss` | `contrastive.py` | `tests/losses/test_rank_n_contrast.py::test_gradients_and_degenerate_batches` | DIRECT-LIGHT |
 | `rank_n_contrast_loss` | `contrastive.py` | `tests/losses/test_rank_n_contrast.py::test_perfectly_ordered_features_score_lower_than_shuffled` | DIRECT-LIGHT |
 | `InputNoiseAugmentationLoss` | `eiv.py` | `tests/losses/test_losses_regression_guards.py::test_a10_input_noise_augmentation_does_not_forward_weights` | DIRECT-LIGHT |

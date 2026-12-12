@@ -6,14 +6,7 @@ from typing import Any, Literal
 
 from torch import Tensor
 
-from ..utils.transform import (
-    BoxCoxTransform,
-    LogTransform,
-    SqrtTransform,
-    TargetTransform,
-    YeoJohnsonTransform,
-    make_target_transform,
-)
+from ..utils.transform import TargetTransform, make_target_transform
 from .base import RegressionLoss
 from .loss_registry import register_regression_loss
 from .utils_robust import huber_elementwise
@@ -41,7 +34,21 @@ def _pointwise_error(
 
 @register_regression_loss("transformed_target")
 class TransformedTargetLoss(RegressionLoss):
-    """Apply a target-space transform before computing a pointwise loss."""
+    """Apply a target-space transform before computing a pointwise loss.
+
+    ``transform`` is a :class:`~torchregress.utils.TargetTransform` or the name
+    of one (``"identity"``, ``"log"``, ``"sqrt"``, ``"boxcox"``,
+    ``"yeojohnson"``); extra keyword arguments (``eps``, ``lam``) go to
+    :func:`~torchregress.utils.make_target_transform`.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.losses import TransformedTargetLoss
+        >>> loss = TransformedTargetLoss("log", eps=1e-6, base_loss="huber")
+        >>> y = torch.tensor([1.0, 10.0, 100.0])
+        >>> float(loss(y, y))
+        0.0
+    """
 
     def __init__(
         self,
@@ -81,96 +88,6 @@ class TransformedTargetLoss(RegressionLoss):
         return self.transform.inverse(y_transformed)
 
 
-@register_regression_loss("log_transform")
-class LogTransformLoss(TransformedTargetLoss):
-    """Regression loss in log space for positive targets."""
-
-    def __init__(
-        self,
-        eps: float = 1e-6,
-        *,
-        base_loss: BasePointLoss = "mse",
-        delta: float = 1.0,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(
-            LogTransform(eps=eps),
-            base_loss=base_loss,
-            delta=delta,
-            reduction=reduction,
-        )
-        self.eps = eps
-
-
-@register_regression_loss("boxcox_transform")
-class BoxCoxTransformLoss(TransformedTargetLoss):
-    """Regression loss in Box-Cox transformed space for positive targets."""
-
-    def __init__(
-        self,
-        lam: float = 0.0,
-        eps: float = 1e-6,
-        *,
-        base_loss: BasePointLoss = "mse",
-        delta: float = 1.0,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(
-            BoxCoxTransform(lam=lam, eps=eps),
-            base_loss=base_loss,
-            delta=delta,
-            reduction=reduction,
-        )
-        self.lam = lam
-        self.eps = eps
-
-
-@register_regression_loss("sqrt_transform")
-class SqrtTransformLoss(TransformedTargetLoss):
-    """Regression loss in square-root space for positive targets."""
-
-    def __init__(
-        self,
-        eps: float = 1e-6,
-        *,
-        base_loss: BasePointLoss = "mse",
-        delta: float = 1.0,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(
-            SqrtTransform(eps=eps),
-            base_loss=base_loss,
-            delta=delta,
-            reduction=reduction,
-        )
-        self.eps = eps
-
-
-@register_regression_loss("yeojohnson_transform")
-class YeoJohnsonTransformLoss(TransformedTargetLoss):
-    """Regression loss in Yeo-Johnson space for signed targets."""
-
-    def __init__(
-        self,
-        lam: float = 1.0,
-        *,
-        base_loss: BasePointLoss = "mse",
-        delta: float = 1.0,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(
-            YeoJohnsonTransform(lam=lam),
-            base_loss=base_loss,
-            delta=delta,
-            reduction=reduction,
-        )
-        self.lam = lam
-
-
 __all__ = [
     "TransformedTargetLoss",
-    "LogTransformLoss",
-    "BoxCoxTransformLoss",
-    "SqrtTransformLoss",
-    "YeoJohnsonTransformLoss",
 ]

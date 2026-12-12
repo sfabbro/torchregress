@@ -101,7 +101,7 @@ from scipy.special import gammaln
 from scipy.stats import chi2
 from torch import Tensor
 
-from ..losses.conformal import _weighted_conformal_thresholds, finite_sample_quantile
+from ..conformal.predictors import _weighted_conformal_thresholds, finite_sample_quantile
 from ._common import masked_gaussian_quadratic, safe_cholesky, to_tensor
 from .predictive import JointPredictive
 
@@ -226,7 +226,7 @@ def _like_input(out: Tensor, y: Tensor) -> Tensor:
 def _order_stat_thresholds(scores: Tensor, alphas: Sequence[float]) -> Tensor:
     """Unweighted split-conformal thresholds ``[L]`` (``+inf`` for no scores).
 
-    One :func:`~torchregress.losses.conformal.finite_sample_quantile` per level: the
+    One :func:`~torchregress.conformal.predictors.finite_sample_quantile` per level: the
     order statistic of rank ``ceil((n + 1)(1 - alpha))``, ``+inf`` past ``n``.
     """
     if scores.numel() == 0:
@@ -241,7 +241,7 @@ def _weighted_thresholds(
 
     The Tibshirani et al. (2019) quantile of
     :math:`\sum_i p_i \delta_{s_i} + p_{n+1} \delta_{+\infty}` computed by the
-    shipped weighted helper of :mod:`torchregress.losses.conformal`, one level
+    shipped weighted helper of :mod:`torchregress.conformal.predictors`, one level
     at a time; ``+inf`` when there are no scores or no calibration weight.
     """
     r = 1 if test_weights is None else int(test_weights.numel())
@@ -655,10 +655,10 @@ class JointConformal:
     guarantee, its assumptions and the weighted and Mondrian variants.
 
     The thresholds are those of the shipped helpers of
-    :mod:`torchregress.losses.conformal`
-    (:func:`~torchregress.losses.conformal.finite_sample_quantile` unweighted, the
+    :mod:`torchregress.conformal.predictors`
+    (:func:`~torchregress.conformal.predictors.finite_sample_quantile` unweighted, the
     Tibshirani et al. augmented quantile weighted), so they equal what
-    :class:`~torchregress.losses.MultivariateScoreConformal` computes for the
+    :class:`~torchregress.conformal.MultivariateScoreConformal` computes for the
     same scores.  The rank ``ceil((n + 1)(1 - alpha))`` is evaluated in floating
     point, where ``(n + 1)(1 - alpha)`` can land just above an integer; the rule
     then takes the next order statistic (conservative by one rank).

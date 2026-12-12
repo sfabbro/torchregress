@@ -44,4 +44,4 @@ $1.482602218505602\,\mathrm{median}|r|$ and is used in the readout metrics.
 | # | Reference |
 |:-:|:----------|
 | 1 | Chang et al. (2026), companion methods paper; neighbourhood gap, target ordering and frozen readouts. |
-| 2 | Zha, K. et al. ["Rank-N-Contrast."](https://arxiv.org/abs/2301.06658) NeurIPS 2023. |
+| 2 | Zha, K. et al. ["Rank-N-Contrast."](https://arxiv.org/abs/2210.01189) NeurIPS 2023. |

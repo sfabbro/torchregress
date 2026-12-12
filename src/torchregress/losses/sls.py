@@ -511,7 +511,7 @@ def sigmoidal_schedule(
 class SLSLoss(RegressionLoss):
     """Super-Level-Set (SLS) Regression loss.
 
-    Joint API: calibrate with :class:`~torchregress.losses.SLSConformal`, then
+    Joint API: calibrate with :class:`~torchregress.conformal.SLSConformal`, then
     ``torchregress.joint.as_joint(conformal, x)`` gives the
     :class:`~torchregress.joint.SLSRegion`.
 

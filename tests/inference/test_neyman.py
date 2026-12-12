@@ -8,17 +8,17 @@ import pytest
 import torch
 from scipy.stats import chi2
 
+from torchregress.conformal.predictors import finite_sample_quantile
 from torchregress.inference import (
     BinnedCoverage,
     CriticalValueRegressor,
     NeymanConfidenceSet,
     SmoothCoverage,
+    WaldoConformal,
     binned_conditional_coverage,
     neyman,
     smooth_conditional_coverage,
 )
-from torchregress.losses import WaldoConformal
-from torchregress.losses.conformal import finite_sample_quantile
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # data

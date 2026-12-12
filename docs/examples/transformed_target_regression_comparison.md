@@ -1,15 +1,13 @@
 # Transformed-Target Regression Comparison
 
-→ Guide: [Target transforms](../losses/transforms.md). API: [`LogTransformLoss`](../api/losses.md), [`BoxCoxTransformLoss`](../api/losses.md), [`SqrtTransformLoss`](../api/losses.md).
+→ Guide: [Target transforms](../losses/transforms.md). API: [`TransformedTargetLoss`](../api/losses.md).
 
 Script: `examples/transformed_target_regression_comparison.py`
 
 Compares shared-budget positive-target models using:
 
 - [`WeightedMSELoss`](../api/losses.md)
-- [`LogTransformLoss`](../api/losses.md)
-- [`BoxCoxTransformLoss`](../api/losses.md)
-- [`SqrtTransformLoss`](../api/losses.md)
+- [`TransformedTargetLoss`](../api/losses.md) with `"log"`, `"boxcox"` (`lam=0.25`) and `"sqrt"`
 
 Reported metrics:
 

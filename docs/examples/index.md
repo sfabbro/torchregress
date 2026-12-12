@@ -202,7 +202,7 @@ epistemic, aleatoric = ensemble_variance_decomposition(means, log_vars)
 ### [Transformed-Target Regression Comparison](transformed_target_regression_comparison.md)
 
 - Shared-budget benchmark for skewed positive targets with multiplicative noise.
-- Compares `MSE` against `LogTransformLoss`, `BoxCoxTransformLoss`, and `SqrtTransformLoss`.
+- Compares `MSE` against `TransformedTargetLoss` with log, Box-Cox and square-root transforms.
 - Reports MSE, MAE, R2, MAPE, upper-tail MAE, and runtime.
 
 ### [Semi-Supervised Regression Comparison](semi_supervised_regression_comparison.md)

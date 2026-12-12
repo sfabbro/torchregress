@@ -94,7 +94,7 @@ loss_fn = MultiQuantileLoss(quantiles=[0.05, 0.5, 0.95])
 Wrap **any** trained model with a calibration procedure:
 
 ```python
-from torchregress.losses import CQR
+from torchregress.conformal import CQR
 
 cqr = CQR(alpha=0.1)  # target 90% coverage
 cqr.calibrate(y_pred_cal, y_cal)

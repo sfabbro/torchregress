@@ -29,6 +29,8 @@ import torch
 from torch import nn
 
 import torchregress.calibration as C
+import torchregress.conformal as CP
+import torchregress.inference as INF
 import torchregress.losses as L
 import torchregress.metrics as M
 from torchregress.models import GaussianCopulaSplineHead
@@ -785,10 +787,14 @@ LOSS_CASES: dict[str, Builder] = {
     "ConformalLoss[split]": _conformal("split"),
     "ConformalLoss[cqr]": _conformal("cqr"),
     # Target transforms
-    "LogTransformLoss": _transformed(L.LogTransformLoss),
-    "SqrtTransformLoss": _transformed(L.SqrtTransformLoss),
-    "BoxCoxTransformLoss": _transformed(L.BoxCoxTransformLoss, lam=0.5),
-    "YeoJohnsonTransformLoss": _transformed(L.YeoJohnsonTransformLoss, lam=0.5),
+    "TransformedTargetLoss[log]": _transformed(L.TransformedTargetLoss, transform="log"),
+    "TransformedTargetLoss[sqrt]": _transformed(L.TransformedTargetLoss, transform="sqrt"),
+    "TransformedTargetLoss[boxcox]": _transformed(
+        L.TransformedTargetLoss, transform="boxcox", lam=0.5
+    ),
+    "TransformedTargetLoss[yeojohnson]": _transformed(
+        L.TransformedTargetLoss, transform="yeojohnson", lam=0.5
+    ),
     # Ordinal / distributional-target
     "CumulativeLinkLoss": _ordinal(L.CumulativeLinkLoss, cumulative=True),
     "OrdinalCrossEntropyLoss": _ordinal(L.OrdinalCrossEntropyLoss, cumulative=False),
@@ -1137,7 +1143,7 @@ def _rational_sampler(ctx: torch.Tensor, n: int) -> torch.Tensor:
 def _density_conformal_case(d: int) -> Builder:
     def build(r: _Rng) -> Built:
         def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-            cp = L.ConformalizedDensity(alpha=0.2, grid_size=25, chunk_size=5)
+            cp = CP.ConformalizedDensity(alpha=0.2, grid_size=25, chunk_size=5)
             cp.calibrate(_rational_nld, ctx, y)
             out: tuple[Any, ...] = (cp.threshold, cp.contains(_rational_nld, ctx_t, y_t))
             if d == 1:
@@ -1155,7 +1161,7 @@ def _contrastive_flow_conformal(r: _Rng) -> Built:
             return -_rational_nld(ctx, y)
 
     def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-        cp = L.ContrastiveFlowConformal(_Flow(), alpha=0.2, grid_size=25, chunk_size=5)
+        cp = CP.ContrastiveFlowConformal(_Flow(), alpha=0.2, grid_size=25, chunk_size=5)
         cp.calibrate(ctx, y)
         return (cp.threshold, cp.contains(ctx_t, y_t), *cp.predict_interval(ctx_t, -3.0, 3.0))
 
@@ -1164,7 +1170,7 @@ def _contrastive_flow_conformal(r: _Rng) -> Built:
 
 def _waldo_density_conformal(r: _Rng) -> Built:
     def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-        cp = L.WaldoDensityConformal(alpha=0.2, n_samples=16, chunk_size=5)
+        cp = INF.WaldoDensityConformal(alpha=0.2, n_samples=16, chunk_size=5)
         cp.calibrate(_rational_sampler, ctx, y)
         return cp.threshold, cp.contains(_rational_sampler, ctx_t, y_t)
 
@@ -1173,7 +1179,7 @@ def _waldo_density_conformal(r: _Rng) -> Built:
 
 def _waldo_posterior_calibrator(r: _Rng) -> Built:
     def run(samples: torch.Tensor, y: torch.Tensor) -> Any:
-        cp = L.WaldoPosteriorCalibrator(alpha=0.2, chunk_size=5)
+        cp = INF.WaldoPosteriorCalibrator(alpha=0.2, chunk_size=5)
         cp.calibrate(samples[: 3 * N], y[: 3 * N])
         return cp.threshold, cp.contains(samples[3 * N :], y[3 * N :])
 

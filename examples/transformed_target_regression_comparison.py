@@ -15,9 +15,7 @@ from torchregress.comparison import (
     write_comparison_summary_json,
 )
 from torchregress.losses import (
-    BoxCoxTransformLoss,
-    LogTransformLoss,
-    SqrtTransformLoss,
+    TransformedTargetLoss,
     WeightedMSELoss,
 )
 
@@ -87,9 +85,9 @@ def run_comparison(cfg: TransformComparisonConfig) -> tuple[list[dict[str, objec
     x_train, y_train, x_test, y_test = _simulate(cfg)
     methods: list[tuple[str, nn.Module]] = [
         ("MSE", WeightedMSELoss()),
-        ("LogTransform", LogTransformLoss()),
-        ("BoxCox(0.25)", BoxCoxTransformLoss(lam=0.25)),
-        ("SqrtTransform", SqrtTransformLoss()),
+        ("LogTransform", TransformedTargetLoss("log")),
+        ("BoxCox(0.25)", TransformedTargetLoss("boxcox", lam=0.25)),
+        ("SqrtTransform", TransformedTargetLoss("sqrt")),
     ]
     rows: list[dict[str, object]] = []
     for method_name, loss_fn in methods:

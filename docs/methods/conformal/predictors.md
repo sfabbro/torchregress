@@ -42,7 +42,7 @@ The simplest and most widely used conformal predictor.
     **Requires:**  Point predictions only
 
 ```python
-from torchregress.losses import SplitConformal
+from torchregress.conformal import SplitConformal
 
 cp = SplitConformal(alpha=0.1)
 cp.calibrate(y_pred_cal, y_cal)
@@ -70,7 +70,7 @@ lower, upper = cp.predict_interval(y_pred_test)
     **Requires:**  Model that predicts $[\hat{q}_{\mathrm{lo}},\, \hat{q}_{\mathrm{hi}}]$
 
 ```python
-from torchregress.losses import CQR
+from torchregress.conformal import CQR
 
 cqr = CQR(alpha=0.1)
 
@@ -97,7 +97,7 @@ lower, upper = cqr.predict_interval(y_pred_test)
 **Uncertainty-aware CQR** — same CQR score and interval construction as [CQR](../../api/conformal.md), but nonconformity scores are divided by the predicted quantile band width \((\hat{q}_{\mathrm{hi}} - \hat{q}_{\mathrm{lo}})\) (clamped), so calibration respects the model’s own uncertainty scale. Implemented as a thin subclass; training uses the same pinball loss as CQR via [`ConformalLoss(method="uacqr")`](../../api/conformal.md).
 
 ```python
-from torchregress.losses import UACQR
+from torchregress.conformal import UACQR
 
 u = UACQR(alpha=0.1, min_width=1e-6, aggregation="mean")
 u.calibrate(y_pred_cal, y_cal)  # x optional; width from y_pred only
@@ -116,7 +116,7 @@ Density-adaptive split conformal — widens intervals where the **target distrib
     **Requires:**  Point predictions (density estimated internally, or pass `density=` from an independent reference for the exact split-conformal guarantee)
 
 ```python
-from torchregress.losses import DensityConformal
+from torchregress.conformal import DensityConformal
 
 dcp = DensityConformal(alpha=0.1)
 dcp.calibrate(y_pred_cal, y_cal)
@@ -140,7 +140,7 @@ Group-prevalence-aware conformal prediction.  Adjusts thresholds to account for 
     **Requires:**  Group labels for both calibration and test data
 
 ```python
-from torchregress.losses import PrevalenceAdjustedCP
+from torchregress.conformal import PrevalenceAdjustedCP
 
 pacp = PrevalenceAdjustedCP(alpha=0.1)
 pacp.calibrate(y_pred_cal, y_cal, groups=group_labels_cal)
@@ -163,7 +163,7 @@ Conformal prediction using **stochastic forward passes** (MC-Dropout, ensemble, 
 
 ```python
 import torch
-from torchregress.losses import MonteCarloConformal
+from torchregress.conformal import MonteCarloConformal
 
 mccp = MonteCarloConformal(alpha=0.1)
 # mc_samples: [n_mc, n_cal, ...] stochastic predictive samples
@@ -190,7 +190,7 @@ Per-dimension conformal calibration for **multi-output** regression. Each output
     **Requires:**  Vector predictions of shape $(n, D)$
 
 ```python
-from torchregress.losses import MultiTargetConformal
+from torchregress.conformal import MultiTargetConformal
 
 # For coordinate-wise 90% coverage
 mtcp = MultiTargetConformal(alpha=0.1)
@@ -228,7 +228,7 @@ lower, upper = mtcp.predict_interval(y_pred_test)  # each shape: (n_test, D)
     **Requires:**  Point predictions and representation/feature space embeddings ($x$)
 
 ```python
-from torchregress.losses import LocalConformal
+from torchregress.conformal import LocalConformal
 
 # Initialize with alpha = 0.1 and a default Gaussian kernel with bandwidth = 0.5
 cp = LocalConformal(alpha=0.1, bandwidth=0.5)
@@ -263,7 +263,7 @@ Difficulty-normalized variant of `LocalConformal` where residuals are scaled by 
     **Requires:**  Point predictions, features ($x$), and uncertainty/MAD estimates ($\hat{\sigma}$)
 
 ```python
-from torchregress.losses import LocalConformalMAD
+from torchregress.conformal import LocalConformalMAD
 
 cp = LocalConformalMAD(alpha=0.1, bandwidth=0.5, eps=1e-5)
 
@@ -293,7 +293,7 @@ lower, upper = cp.predict_interval(y_pred_test, x=x_test, mad=mad_test)
     **Requires:** Out-of-fold predictions on calibration data, and all member models for test prediction.
 
 ```python
-from torchregress.losses import CVPlus
+from torchregress.conformal import CVPlus
 import torch
 
 cp = CVPlus(alpha=0.1)
@@ -335,7 +335,7 @@ lower, upper = cp.predict_interval(y_pred_members)
     **Requires:** Out-of-bag ensemble predictions for training points, and the ensemble mean prediction for test points.
 
 ```python
-from torchregress.losses import EnsembleBatchCP
+from torchregress.conformal import EnsembleBatchCP
 
 cp = EnsembleBatchCP(alpha=0.1)
 
@@ -352,7 +352,7 @@ lower, upper = cp.predict_interval(y_pred_mean)
 !!! quote "Reference"
     | # | Reference |
     |:-:|:----------|
-    | 1 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.14144) *ICML*, 2021. |
+    | 1 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.09107) *ICML*, 2021. |
 
 ---
 

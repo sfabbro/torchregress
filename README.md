@@ -31,6 +31,20 @@ torchregress is built for regression problems that are messy. In plain terms, it
 
 Every loss and metric drops into a normal PyTorch training loop. For method names, API details, and worked examples, see the [documentation](https://astroai.github.io/torchregress/).
 
+### Where things live
+
+| Module | Use it for |
+|:--|:--|
+| `torchregress.losses` | Training losses: point, robust, Gaussian and other parametric NLLs, quantile, ordinal, censored, count, errors-in-variables |
+| `torchregress.metrics` | Point, interval, distributional (CRPS, log score), calibration and OOD metrics |
+| `torchregress.conformal` | Conformal predictors: split, CQR, CV+, local, level-set, multivariate |
+| `torchregress.calibration` | Post-hoc recalibration (variance temperature, isotonic, PIT) and shift-aware scaling |
+| `torchregress.ensemble`, `torchregress.models` | Deep ensembles, MC-dropout, SWAG; a strong-default tabular MLP and trainer |
+| `torchregress.joint` | Joint multi-target predictives, regions and diagnostics |
+| `torchregress.inference` | Prediction-powered inference, orthogonal and likelihood-ratio inference |
+| `torchregress.test_time` | Test-time adaptation: label shift, Bayesian heads, OT conformal reweighting |
+| `torchregress.experimental` | Research-track methods (latent labels, SAGE-Reg semi-supervised training, drift budgets, joint TTA, shift-factored transport); tested, but the API may change between minor releases |
+
 Metrics are tested against reference implementations (scoringrules, properscoring, scipy, scikit-learn), and before 0.3.0 the whole library went through an [audit](https://github.com/astroai/torchregress/blob/main/docs/reports/audit_0.3.0.md) in which every defect found got a regression test.
 
 ## Installation
@@ -78,16 +92,20 @@ import torch.nn as nn
 from torchregress.losses import GaussianNLLLoss
 from torchregress.metrics import crps_gaussian
 
+# Toy data with input-dependent noise
+torch.manual_seed(0)
+x = torch.randn(1000, 10)
+y = x[:, :1] + (0.1 + x[:, 1:2].abs()) * torch.randn(1000, 1)
+x_val, y_val = x[800:], y[800:]
+
 # Model outputs [mean, log_variance]
 model = nn.Sequential(nn.Linear(10, 32), nn.ReLU(), nn.Linear(32, 2))
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
 loss_fn = GaussianNLLLoss()
 
-# Training loop
-for x, y in train_loader:
+for epoch in range(200):
     optimizer.zero_grad()
-    pred = model(x)  # Shape: [Batch, 2]
-    loss = loss_fn(pred, y)
+    loss = loss_fn(model(x[:800]), y[:800])  # pred shape [batch, 2]
     loss.backward()
     optimizer.step()
 
@@ -95,10 +113,8 @@ for x, y in train_loader:
 model.eval()
 with torch.no_grad():
     out = model(x_val)
-    mu, logvar = out[:, 0], out[:, 1]
-    std = torch.exp(0.5 * logvar)
-    val_crps = crps_gaussian(mu, std, y_val)
-    print(f"Validation CRPS: {val_crps:.4f}")
+mu, std = out[:, :1], torch.exp(0.5 * out[:, 1:])
+print(f"Validation CRPS: {float(crps_gaussian(mu, std, y_val)):.4f}")
 ```
 
 ### 2. Non-Parametric Quantile Regression
@@ -109,18 +125,21 @@ import torch
 import torch.nn as nn
 from torchregress.losses import MultiQuantileLoss, QuantileCrossoverLoss
 
+torch.manual_seed(0)
+x = torch.randn(1000, 10)
+y = x[:, :1] + 0.5 * torch.randn(1000, 1)
+
 # Predict 3 quantiles: 10%, 50%, 90%
 quantiles = [0.1, 0.5, 0.9]
 model = nn.Sequential(nn.Linear(10, 32), nn.ReLU(), nn.Linear(32, 3))
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
 
 pinball_loss = MultiQuantileLoss(quantiles=quantiles)
 crossover_penalty = QuantileCrossoverLoss(quantiles=quantiles)
 
-# Training loop
-for x, y in train_loader:
+for epoch in range(200):
     optimizer.zero_grad()
-    pred = model(x)  # Shape: [Batch, 3]
+    pred = model(x)  # shape [batch, 3]
     loss = pinball_loss(pred, y) + 0.1 * crossover_penalty(pred, y)
     loss.backward()
     optimizer.step()
@@ -131,24 +150,19 @@ Wrap a pre-trained regression model to output interval predictions with guarante
 
 ```python
 import torch
-from torchregress.losses import SplitConformal
+from torchregress.conformal import SplitConformal
 
-# Assume base_model is a pre-trained point estimator model(x) -> y_pred
-base_model.eval()
+# Any frozen point predictor works; here a fixed linear map
+torch.manual_seed(0)
+base_model = torch.nn.Linear(10, 1)
+x_cal, x_test = torch.randn(200, 10), torch.randn(10, 10)
+y_cal = base_model(x_cal).detach() + torch.randn(200, 1)
 
-# Calibrate conformal thresholds
+# Calibrate on held-out data, then wrap new predictions
 conformal = SplitConformal(alpha=0.1)
-x_cal = torch.randn(200, 10)  # Calibration features
-y_cal = torch.randn(200, 1)   # Calibration targets
 with torch.no_grad():
-    y_cal_pred = base_model(x_cal)
-conformal.calibrate(y_cal_pred, y_cal)
-
-# Predict 90% prediction intervals on new test targets
-x_test = torch.randn(10, 10)
-with torch.no_grad():
-    y_test_pred = base_model(x_test)
-lower, upper = conformal.predict_interval(y_test_pred)
+    conformal.calibrate(base_model(x_cal), y_cal)
+    lower, upper = conformal.predict_interval(base_model(x_test))  # 90% intervals
 ```
 
 ### 4. Joint Multi-Target Prediction

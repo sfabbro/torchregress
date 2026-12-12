@@ -2,7 +2,7 @@ r"""Routes from the library's multi-target heads, losses and regions into :mod:`
 
 :func:`as_joint` dispatches on the type of a head, loss, ensemble or
 distribution and returns the matching :class:`~torchregress.joint.JointPredictive`
-(or, for :class:`~torchregress.losses.SLSConformal`, a
+(or, for :class:`~torchregress.conformal.SLSConformal`, a
 :class:`~torchregress.joint.JointRegion`).  Two heads need their own adapter:
 
 * :class:`CopulaSplineJoint` wraps
@@ -13,7 +13,7 @@ distribution and returns the matching :class:`~torchregress.joint.JointPredictiv
   and exact marginals that the flow-head protocol does not describe, so
   generalising would add head-specific branches to a protocol class.
 * :class:`SLSRegion` wraps a calibrated
-  :class:`~torchregress.losses.SLSConformal` (a region method, not a density)
+  :class:`~torchregress.conformal.SLSConformal` (a region method, not a density)
   as a :class:`~torchregress.joint.JointRegion`, with exact volumes and uniform
   draws from the geometry of the frontier.
 """
@@ -28,6 +28,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, StudentT
 
+from ..conformal.predictors import SLSConformal
 from ..ensemble._variance import member_variance_from_logvar
 from ..ensemble.base import BaseEnsembleModel, eval_mode
 from ..ensemble.bnn import HeteroscedasticBNN
@@ -38,7 +39,6 @@ from ..ensemble.models import (
     MDNEnsembleModel,
 )
 from ..ensemble.swag import SWAG, MultiSWAG
-from ..losses.conformal import SLSConformal
 from ..losses.eiv import InputNoiseMDNLoss
 from ..losses.evidential import EvidentialRegressionLoss
 from ..losses.gaussian import GaussianNLLLoss, LowRankGaussianLoss, MultivariateGaussianLoss
@@ -210,10 +210,10 @@ class _FrontierScore(ConformalScore):
 
 
 class SLSRegion(JointRegion):
-    r"""Calibrated super-level-set regions of an :class:`~torchregress.losses.SLSConformal`.
+    r"""Calibrated super-level-set regions of an :class:`~torchregress.conformal.SLSConformal`.
 
     The region of row :math:`x` is the set :class:`SLSConformal
-    <torchregress.losses.SLSConformal>` calibrates,
+    <torchregress.conformal.SLSConformal>` calibrates,
     :math:`R(x) = \{y : G(x, y) \le t(x)\}` with :math:`t(x) = \hat r\, q_\tau(x)`
     (``threshold``), so :meth:`contains` reproduces ``SLSConformal.contains``
     exactly and carries its marginal guarantee
@@ -234,7 +234,7 @@ class SLSRegion(JointRegion):
     (``sample`` raises), and masks are not supported.
 
     Args:
-        conformal: A calibrated :class:`~torchregress.losses.SLSConformal`.
+        conformal: A calibrated :class:`~torchregress.conformal.SLSConformal`.
         x: Test features ``[n, context_dim]``.
         groups: Mondrian group ids (required when calibrated with groups).
         test_weights: Optional ``[n]`` test-point weights (weighted calibration).

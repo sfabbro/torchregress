@@ -41,7 +41,7 @@ import math
 import torch
 from torch import nn
 
-from torchregress.latent import (
+from torchregress.experimental.latent import (
     ConstantSelection,
     GaussianMeasurement,
     LatentLabelNLL,

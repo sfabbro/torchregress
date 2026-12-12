@@ -295,16 +295,10 @@ Call pattern: construct with `model=...`, then `loss(x_obs, y_obs, mask=...)`.
 | `CTI` | `CTI(alpha=0.1, grid_size=500)` | Density thresholded intervals |
 | `ConformalizedDensity` | `ConformalizedDensity(alpha=0.1, grid_size=500, *, chunk_size=131072)` | Split-conformal level sets for any conditional log-density |
 | `ContrastiveFlowConformal` | `ContrastiveFlowConformal(flow_loss, alpha=0.1)` | Conformal level sets around a contrastive-flow positive density |
-| `WaldoConformal` | `WaldoConformal(alpha=0.1, critical_bins=None, critical_value_regressor=None, covariance_type="diagonal")` | Wald-statistic confidence regions from conditional mean/covariance |
-| `WaldoCriticalValueRegressor` | `WaldoCriticalValueRegressor(alpha=0.1, n_bins=10, min_samples_per_bin=8)` | Simulator-free local/quantile critical-value approximation for WALDO |
-| `waldo_statistic` | `waldo_statistic(mean, target, covariance=None, *, covariance_type="diagonal", eps=1e-8)` | Per-row Wald statistic $(\mu-y)^\top\Sigma^{-1}(\mu-y)$ |
-| `WaldoPosteriorCalibrator` | `WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")` | WALDO calibration from predictive samples |
-| `WaldoDensityConformal` | `WaldoDensityConformal(alpha=0.1, covariance_type="full", n_samples=256)` | Simulator-free WALDO regions from a conditional-density sampler |
 | `DistributionalConformal` | `DistributionalConformal(alpha=0.1)` | PIT-based CDF calibration |
 | `LevelSetConformalPredictor` | `LevelSetConformalPredictor(alpha=0.1)` | Smallest density sets |
 | `MultiTargetConformal` | `MultiTargetConformal(alpha=0.1)` | Multi-target joint coverage |
 | `MultivariateScoreConformal` | `MultivariateScoreConformal(alpha, score_fn="mahalanobis")` | Joint ellipsoid from a scalar Mahalanobis / Gaussian-NLL score of `(mu, Sigma)`; optional importance weights |
-| `NonExchangeableConformalRegressor` | `NonExchangeableConformalRegressor(alpha, *, normalize_weights=True)` | **Deprecated in 0.4, removed in 0.5;** use `calibration.DriftRobustConformal(alpha)`. Weighted split conformal for covariate shift (Tibshirani et al. 2019); `weight_diagnostics()` reports effective sample size and weight spread, no coverage bound |
 | `PrevalenceAdjustedCP` | `PrevalenceAdjustedCP(alpha=0.1)` | Group-prevalence-adjusted |
 | `R2CConformal` | `R2CConformal(alpha=0.1, bin_edges=...)` | Regression-as-classification CP |
 | `SLSConformal` | `SLSConformal(alpha=0.1, ...)` | Super-level set conformal |
@@ -321,11 +315,7 @@ Conformal guarantee: $$P(Y_{n+1} \in \hat{C}(X_{n+1})) \geq 1 - \alpha$$
 
 | Symbol | Signature | Description |
 |:-------|:----------|:------------|
-| `LogTransformLoss` | `LogTransformLoss(reduction="mean")` | log(ŷ) → base loss |
-| `BoxCoxTransformLoss` | `BoxCoxTransformLoss(lam=0.0, ...)` | Box–Cox → base loss |
-| `SqrtTransformLoss` | `SqrtTransformLoss(reduction="mean")` | √ŷ → base loss |
-| `YeoJohnsonTransformLoss` | `YeoJohnsonTransformLoss(lam=1.0, ...)` | Yeo–Johnson → base loss |
-| `TransformedTargetLoss` | `TransformedTargetLoss(transform="log", ...)` | Generic wrapper |
+| `TransformedTargetLoss` | `TransformedTargetLoss(transform="identity", *, base_loss="mse", delta=1.0, reduction="mean", **transform_kwargs)` | Base loss on transformed targets; `transform` is `"log"`, `"sqrt"`, `"boxcox"`, `"yeojohnson"`, `"identity"` or a `TargetTransform` |
 | `SLSLoss` | `SLSLoss(d=2, context_dim=64, K=1, tau=0.9)` | Super-Level-Set regression |
 | `VolumePreservingFlow` | — | Flow with det(J)=1 |
 | `MahalanobisFrontier` | — | Mahalanobis-based SLS frontier |

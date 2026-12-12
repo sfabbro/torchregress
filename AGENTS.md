@@ -8,7 +8,7 @@ This file provides merged guidance to coding agents (Claude, Gemini, Codex) when
 
 **Naming Convention:** The library name is "torchregress" (all lowercase).
 
-**Release scope:** `0.3.0` shipped on 2026-11-04 (one public name per behavior, no compatibility aliases). Work on `main` targets `0.4` (`torchregress.joint`, GPU equality). Keep one public name per behavior and do not add compatibility shims. See `ROADMAP.md`.
+**Release scope:** `0.3.0` shipped on 2026-11-04 (one public name per behavior, no compatibility aliases). `0.4.0` shipped on 2026-12-05. Work on `main` targets `0.5` (lean API: `torchregress.conformal`, `torchregress.experimental`, no new methods). Keep one public name per behavior and do not add compatibility shims. See `ROADMAP.md`.
 
 ## Sibling repositories
 
@@ -20,6 +20,14 @@ This file provides merged guidance to coding agents (Claude, Gemini, Codex) when
 
 Do not add paper manuscripts or NeurIPS benchmark scripts to this repo. Do not add SAGE/SPT
 parity suites to **torchregress-harness** (they belong in **torchregress-research**).
+
+### Unreleased research stays private
+
+This repository is public; torchregress-research and torchregress-harness are private.
+Method code for a paper that has no posted preprint yet lives in the private research
+repo (`trlab/`), never here, not even under `torchregress.experimental`. It moves to
+`torchregress.experimental` when the preprint is posted (or the method is already
+published by others). Dataset downloaders live in the harness (`trdata`), not here.
 
 ## Development Commands
 
@@ -101,6 +109,9 @@ All documentation must stay **synchronized with the codebase**. When modifying c
 
 - **Mathematical rigor**: include LaTeX formulas for every loss/metric with the optimisation objective or scoring rule definition.
 - **Reference tables**: use `| # | Reference |` / `|:-:|:----------|` header format. Include at least the seminal paper for each method.
+- **Citations**: check that every arXiv id or DOI resolves to the title, authors and venue
+  you cite. A December 2026 audit found about 30 that pointed at unrelated papers or at
+  works that do not exist.
 - **Comparison tables**: every category page should include a "when to use which" comparison table.
 - **Complete examples**: each page should have a self-contained, runnable code example (not just API snippets).
 - **Cross-links**: link to related pages (→ See [page](path)), API reference (`[`Class`](../api/module.md#anchor)`), and examples.
@@ -152,14 +163,16 @@ All loss functions follow PyTorch conventions:
 
 ```
 torchregress/
-├── losses/          # Loss functions (gaussian, robust, quantile, conformal, etc.)
+├── losses/          # Loss functions (gaussian, robust, quantile, ConformalLoss, etc.)
 ├── metrics/         # Evaluation metrics (point, interval, distribution, OOD, etc.)
 ├── calibration/     # Post-hoc transforms, calibration metrics, shift calibrator
 ├── ensemble/        # Ensemble models (DeepEnsemble, BatchEnsemble, etc.)
 ├── algorithms/      # Training algorithms (IRLS, SIMEX, RC, etc.)
 ├── test_time/       # Test-time adaptation (label shift, transport, subspace)
 ├── joint/           # Joint multi-target predictives, JointRegressor, regions, recalibration, diagnostics
-├── inference/       # Likelihood-ratio, Neyman, orthogonal and prediction-powered inference
+├── conformal/       # Conformal predictors (split, CQR, CV+, local, level-set, multivariate)
+├── inference/       # Likelihood-ratio, Neyman (LF2I, WALDO), orthogonal and prediction-powered inference
+├── experimental/    # Research track for released papers; no deprecation promise
 ├── models/          # Network heads and density models (tabular MLP, flows, MCD, copula spline)
 ├── estimators.py    # Model-agnostic sklearn-style uncertainty wrappers (experimental)
 ├── comparison.py    # Reproducible comparison-example helpers and summary JSON
@@ -176,7 +189,7 @@ torchregress/
 `[S, n, d]`, so pass `samples.movedim(1, 0)`. A boolean `[n, d]` mask (`True` =
 observed) integrates missing targets out; this differs from the reduction masks
 of `MultivariateGaussianLoss` / `LowRankGaussianLoss`. New joint functionality
-reuses the library primitives: conformal thresholds from the `losses.conformal`
+reuses the library primitives: conformal thresholds from the `conformal.predictors`
 quantile helpers (`finite_sample_quantile` and the weighted helper), scores and
 HPD levels from `metrics`, masked Gaussian densities from
 `known_covariance_gaussian_nll`; private helpers shared inside the package live
@@ -214,7 +227,7 @@ EIV losses treat `y_pred` as noisy inputs (`x_obs`) and require a model referenc
 ### Uncertainty Decomposition
 
 Detailed semantics belong in docs, not in agent instructions. Keep
-`method_catalog.py` conservative and aligned with
+`_method_catalog.py` conservative and aligned with
 `docs/guide/uncertainty-decomposition.md`: conformal coverage, predictive
 spread, ensemble disagreement, and epistemic/aleatoric decomposition are
 different contracts. Single-model quantile/MDN/flow losses are not epistemic
@@ -344,7 +357,7 @@ Each matrix row must carry `coverage_evidence` with:
 
 ## Method catalog and docs refresh
 
-When adding or changing exported methods, update `src/torchregress/method_catalog.py` and regenerate docs artifacts:
+When adding or changing exported methods, update `src/torchregress/_method_catalog.py` (private) and regenerate docs artifacts:
 
 ```bash
 pixi run python tools/render_method_catalog.py \

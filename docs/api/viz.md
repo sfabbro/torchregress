@@ -69,6 +69,9 @@ recommended plots and decision guidance, see
 
 ## Utility helpers (`viz.utils`)
 
+`set_style` and `save_figure` are exported from `torchregress.viz`. The other helpers are
+internal (import them from `torchregress.viz.utils` if needed; they may change without notice).
+
 | Symbol | Description |
 |:-------|:------------|
 | `set_style` | `(style="whitegrid", context="notebook", font_scale=1.0, rc=None)` — One-shot matplotlib / seaborn style. |

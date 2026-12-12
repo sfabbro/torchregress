@@ -221,7 +221,7 @@ loss_fn = CVaRLoss(alpha=0.05, base_loss="huber", delta=1.5)
 | 2 | Tukey, J. W. *Exploratory Data Analysis*. Addison-Wesley, 1977. |
 | 3 | Rockafellar, R. T., & Uryasev, S. ["Conditional Value-at-Risk for General Loss Distributions."](https://www.sciencedirect.com/science/article/pii/S037842660200271X) *J. Banking & Finance*, 2002. |
 | 4 | Barron, J. T. ["A General and Adaptive Robust Loss Function."](https://arxiv.org/abs/1701.03077) *CVPR*, 2019. |
-| 5 | Belagiannis et al. ["Robust Optimization for Deep Regression."](https://arxiv.org/abs/1505.06641) *ICCV*, 2015. |
+| 5 | Belagiannis et al. ["Robust Optimization for Deep Regression."](https://arxiv.org/abs/1505.06606) *ICCV*, 2015. |
 | 6 | Lange, K. L., Little, R. J. A., & Taylor, J. M. G. ["Robust Statistical Modeling Using the t Distribution."](https://doi.org/10.1080/01621459.1989.10478852) *J. Amer. Statist. Assoc.*, 84(408):881–896, 1989. |
 
 ---

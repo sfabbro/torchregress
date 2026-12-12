@@ -3,7 +3,7 @@ import re
 import pytest
 
 import torchregress as tr
-from torchregress import method_catalog
+from torchregress import _method_catalog as method_catalog
 
 
 def test_method_catalog_includes_peer_uq_methods_without_experimental_default_label() -> None:
@@ -86,12 +86,7 @@ def test_method_catalog_filtering_by_capability_and_task_tag() -> None:
 
     target_transforms = method_catalog.list_methods(task_tag="target_transform")
     transform_names = {row["name"] for row in target_transforms}
-    assert {
-        "LogTransformLoss",
-        "BoxCoxTransformLoss",
-        "SqrtTransformLoss",
-        "YeoJohnsonTransformLoss",
-    } <= transform_names
+    assert "TransformedTargetLoss" in transform_names
 
     density_cp = method_catalog.list_methods(task_tag="density_conformal")
     density_cp_names = {row["name"] for row in density_cp}
@@ -110,9 +105,10 @@ def test_method_catalog_filtering_by_capability_and_task_tag() -> None:
     assert {"BayesianLinearHead", "RecursiveBayesianHead"} <= low_shot_names
 
 
-def test_method_catalog_is_exposed_via_top_level_module_namespace() -> None:
-    assert hasattr(tr, "method_catalog")
-    assert tr.method_catalog.get_method_metadata("ConformalLoss")["family"] == "conformal"
+def test_method_catalog_is_not_public_api() -> None:
+    assert "method_catalog" not in tr.__all__
+    assert not hasattr(tr, "method_catalog")
+    assert method_catalog.get_method_metadata("ConformalLoss")["family"] == "conformal"
 
 
 def test_method_catalog_unknown_method_raises_key_error() -> None:
@@ -294,7 +290,7 @@ _STOPWORDS: frozenset[str] = frozenset(
 # Public submodules that hold importable classes/functions exposed in the catalog.
 # Note: ``torchregress.health`` is intentionally excluded — it's a script entry
 # point (``check_health``) registered via ``project.scripts``, not a lazy-loaded
-# top-level submodule. ``torchregress.method_catalog`` is also excluded because
+# top-level submodule. ``torchregress._method_catalog`` is also excluded because
 # it only exposes catalog helper functions, not loss/algorithm classes.
 _PUBLIC_SUBMODULES: dict[str, object] = {
     "torchregress.losses": tr.losses,
@@ -307,7 +303,13 @@ _PUBLIC_SUBMODULES: dict[str, object] = {
     "torchregress.inference": tr.inference,
     "torchregress.joint": tr.joint,
     "torchregress.metrics": tr.metrics,
-    "torchregress.semi_supervised": tr.semi_supervised,
+    "torchregress.conformal": tr.conformal,
+    "torchregress.experimental.semi_supervised": tr.experimental.semi_supervised,
+    "torchregress.experimental.latent": tr.experimental.latent,
+    "torchregress.experimental.drift": tr.experimental.drift,
+    "torchregress.experimental.ppi_selection": tr.experimental.ppi_selection,
+    "torchregress.experimental.joint_tta": tr.experimental.joint_tta,
+    "torchregress.experimental.transport": tr.experimental.transport,
     "torchregress.prediction": tr.prediction,
     "torchregress.viz": tr.viz,
     "torchregress.utils": tr.utils,
@@ -525,7 +527,7 @@ def test_method_catalog_declares_explicit_public_api() -> None:
     }
     assert leaked.isdisjoint(method_catalog.__all__)
     namespace: dict[str, object] = {}
-    exec("from torchregress.method_catalog import *", namespace)
+    exec("from torchregress._method_catalog import *", namespace)
     assert leaked.isdisjoint(namespace)
 
 

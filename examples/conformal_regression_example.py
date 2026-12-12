@@ -57,13 +57,13 @@ from torch import Tensor
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.comparison import print_comparison_summary, print_fairness_notes, timed_call
-from torchregress.losses.conformal import (
-    ConformalLoss,
+from torchregress.conformal import (
     CVPlus,
     EnsembleBatchCP,
     MultiTargetConformal,
     SplitConformal,
 )
+from torchregress.losses import ConformalLoss
 from torchregress.losses.quantile import MultiQuantileLoss
 
 MODES = ("tour", "sweep", "mondrian")

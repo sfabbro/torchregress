@@ -4,7 +4,7 @@ Conformal intervals under a drift of p(y | x), with a declared budget.
 Weighted conformal prediction corrects a change in p(x); nothing computed from
 unlabelled inputs can see a change in p(y | x).  This example shows what plain
 and weighted split conformal do under such drift, what a declared drift
-budget (``torchregress.calibration.DriftRobustConformal``) restores, what it
+budget (``torchregress.experimental.drift.DriftRobustConformal``) restores, what it
 costs in width, and how to check a budget with a few target labels::
 
     python examples/drift_robust_conformal.py --dataset synthetic   # three drift scenarios
@@ -32,14 +32,14 @@ from typing import Dict, List, Optional
 import torch
 from sklearn.datasets import load_diabetes
 
-from torchregress.calibration import (
+from torchregress.comparison import set_comparison_seed, write_comparison_summary_json
+from torchregress.experimental.drift import (
     DriftBudget,
     DriftRobustConformal,
     check_budget,
     labels_needed,
     worst_subgroup_budget,
 )
-from torchregress.comparison import set_comparison_seed, write_comparison_summary_json
 
 DATASETS = ("synthetic", "diabetes")
 EXAMPLE = "examples/drift_robust_conformal.py"

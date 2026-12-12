@@ -26,12 +26,12 @@ from .losses.base import BaseLoss, DistributionLoss, RegressionLoss
 # import overhead and avoid pulling optional/heavy plotting dependencies unless used.
 _LAZY_SUBMODULES = {
     "losses",
+    "conformal",
+    "experimental",
     "metrics",
     "algorithms",
     "ensemble",
-    "semi_supervised",
     "test_time",
-    "method_catalog",
     "inference",
     "constraints",
     "calibration",
@@ -43,7 +43,6 @@ _LAZY_SUBMODULES = {
     "models",
     "estimators",
     "joint",
-    "latent",
 }
 
 
@@ -62,12 +61,12 @@ def __dir__() -> list[str]:
 __all__ = [
     # Main modules
     "losses",
+    "conformal",
+    "experimental",
     "metrics",
     "algorithms",
     "ensemble",
-    "semi_supervised",
     "test_time",
-    "method_catalog",
     "inference",
     "constraints",
     "calibration",
@@ -79,7 +78,6 @@ __all__ = [
     "models",
     "estimators",
     "joint",
-    "latent",
     # Core classes
     "BaseLoss",
     "RegressionLoss",

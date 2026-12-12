@@ -2,13 +2,13 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-10`
+_Generated date_: `2026-12-12`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `182`
+- Total methods: `178`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -51,7 +51,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `semi_supervised` | 2 |
 | `swag` | 2 |
 | `tabular_network` | 1 |
-| `target_transform` | 5 |
+| `target_transform` | 1 |
 | `test_time` | 8 |
 | `tictac` | 1 |
 | `tweedie` | 4 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 155 |
+| `Available` | 151 |
 
 ## Method Rows
 
@@ -81,7 +81,7 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `BinnedLabelShiftEstimator` | `calibration_transform` | `Strong` | `calibration`, `shift_adaptation`, `label_shift` | `calibration`, `ood*` | `torchregress.calibration.BinnedLabelShiftEstimator` |
 | `BinnedPITCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `distribution_calibration` | `calibration`, `ood*` | `torchregress.calibration.BinnedPITCalibrator` |
 | `CalibratedRegressor` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `prediction_intervals` | `calibration`, `ood*` | `torchregress.estimators.CalibratedRegressor` |
-| `DriftRobustConformal` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood`, `sensitivity_analysis` | `calibration`, `ood*` | `torchregress.calibration.DriftRobustConformal` |
+| `DriftRobustConformal` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood`, `sensitivity_analysis` | `calibration`, `ood*` | `torchregress.experimental.drift.DriftRobustConformal` |
 | `IsotonicMeanCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration` | `calibration`, `ood*` | `torchregress.calibration.IsotonicMeanCalibrator` |
 | `LatentRecalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `multi_target` | `calibration`, `ood*` | `torchregress.joint.LatentRecalibrator` |
 | `MarginalRecalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `multi_target`, `coverage_guarantees` | `calibration`, `ood*` | `torchregress.joint.MarginalRecalibrator` |
@@ -90,32 +90,32 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `SemiConformalCalibrator` | `calibration_transform` | `Strong` | `calibration`, `conformal`, `semi_supervised`, `shift_adaptation` | `calibration`, `ood*` | `torchregress.calibration.SemiConformalCalibrator` |
 | `VarianceRestoringCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `distribution_matching`, `attenuation_bias` | `calibration`, `ood*` | `torchregress.calibration.VarianceRestoringCalibrator` |
 | `VarianceTemperatureScaler` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration` | `calibration`, `ood*` | `torchregress.calibration.VarianceTemperatureScaler` |
-| `environment_threshold` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood` | `calibration`, `ood*` | `torchregress.calibration.environment_threshold` |
-| `worst_subgroup_budget` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `diagnostics` | `calibration*`, `ood*` | `torchregress.calibration.worst_subgroup_budget` |
+| `environment_threshold` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood` | `calibration`, `ood*` | `torchregress.experimental.drift.environment_threshold` |
+| `worst_subgroup_budget` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `diagnostics` | `calibration*`, `ood*` | `torchregress.experimental.drift.worst_subgroup_budget` |
 | `dr_ate` | `causal` | `Available` | `causal_inference`, `ate`, `selection_bias` | `calibration*`, `ood*` | `torchregress.causal.dr_ate` |
 | `dr_cate` | `causal` | `Available` | `causal_inference`, `cate`, `selection_bias` | `calibration*`, `ood*` | `torchregress.causal.dr_cate` |
 | `AFTLoss` | `censored` | `Available` | `censored`, `interval_censored`, `survival_regression` | `calibration*`, `ood*` | `torchregress.losses.AFTLoss` |
 | `CensoredGaussianNLLLoss` | `censored` | `Available` | `censored`, `interval_censored`, `survival_regression` | `calibration*`, `ood*` | `torchregress.losses.CensoredGaussianNLLLoss` |
 | `CensoredQuantileLoss` | `censored` | `Available` | `censored`, `interval_censored`, `non_gaussian` | `calibration*`, `ood*` | `torchregress.losses.CensoredQuantileLoss` |
-| `CQR` | `conformal` | `Strong` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.losses.CQR` |
-| `CTI` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `distributional` | `calibration`, `ood*` | `torchregress.losses.CTI` |
-| `CVPlus` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.losses.CVPlus` |
+| `CQR` | `conformal` | `Strong` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.CQR` |
+| `CTI` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `distributional` | `calibration`, `ood*` | `torchregress.conformal.CTI` |
+| `CVPlus` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.conformal.CVPlus` |
 | `ConformalLoss` | `conformal` | `Core` | `coverage_guarantees`, `calibration` | `calibration`, `ood*` | `torchregress.losses.ConformalLoss` |
 | `ConformalRegressor` | `conformal` | `Available` | `coverage_guarantees`, `prediction_intervals`, `calibration` | `calibration`, `ood*` | `torchregress.estimators.ConformalRegressor` |
-| `ConformalizedDensity` | `conformal` | `Available` | `conformal`, `density`, `calibration`, `multimodal` | `calibration`, `ood*` | `torchregress.losses.ConformalizedDensity` |
-| `ContrastiveFlowConformal` | `conformal` | `Available` | `conformal`, `contrastive`, `density`, `calibration` | `calibration`, `ood*` | `torchregress.losses.ContrastiveFlowConformal` |
-| `DensityConformal` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `imbalance` | `calibration`, `ood*` | `torchregress.losses.DensityConformal` |
-| `EnsembleBatchCP` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.losses.EnsembleBatchCP` |
+| `ConformalizedDensity` | `conformal` | `Available` | `conformal`, `density`, `calibration`, `multimodal` | `calibration`, `ood*` | `torchregress.conformal.ConformalizedDensity` |
+| `ContrastiveFlowConformal` | `conformal` | `Available` | `conformal`, `contrastive`, `density`, `calibration` | `calibration`, `ood*` | `torchregress.conformal.ContrastiveFlowConformal` |
+| `DensityConformal` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `imbalance` | `calibration`, `ood*` | `torchregress.conformal.DensityConformal` |
+| `EnsembleBatchCP` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.conformal.EnsembleBatchCP` |
 | `JointConformal` | `conformal` | `Available` | `coverage_guarantees`, `multi_target`, `prediction_regions`, `missing_targets` | `calibration`, `ood*` | `torchregress.joint.JointConformal` |
-| `MonteCarloConformal` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `epistemic_uq` | `epistemic*`, `calibration`, `ood*` | `torchregress.losses.MonteCarloConformal` |
-| `PrevalenceAdjustedCP` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `imbalance` | `calibration`, `ood*` | `torchregress.losses.PrevalenceAdjustedCP` |
-| `SLSConformal` | `conformal` | `Available` | `coverage_guarantees`, `multimodal`, `calibration` | `calibration`, `ood*` | `torchregress.losses.SLSConformal` |
-| `SplitConformal` | `conformal` | `Core` | `coverage_guarantees`, `calibration`, `baseline` | `calibration`, `ood*` | `torchregress.losses.SplitConformal` |
-| `UACQR` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.losses.UACQR` |
-| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target` | `calibration`, `ood*` | `torchregress.losses.WaldoConformal` |
-| `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.losses.WaldoCriticalValueRegressor` |
-| `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.losses.WaldoDensityConformal` |
-| `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.losses.WaldoPosteriorCalibrator` |
+| `MonteCarloConformal` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `epistemic_uq` | `epistemic*`, `calibration`, `ood*` | `torchregress.conformal.MonteCarloConformal` |
+| `PrevalenceAdjustedCP` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `imbalance` | `calibration`, `ood*` | `torchregress.conformal.PrevalenceAdjustedCP` |
+| `SLSConformal` | `conformal` | `Available` | `coverage_guarantees`, `multimodal`, `calibration` | `calibration`, `ood*` | `torchregress.conformal.SLSConformal` |
+| `SplitConformal` | `conformal` | `Core` | `coverage_guarantees`, `calibration`, `baseline` | `calibration`, `ood*` | `torchregress.conformal.SplitConformal` |
+| `UACQR` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.UACQR` |
+| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target` | `calibration`, `ood*` | `torchregress.inference.WaldoConformal` |
+| `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.inference.WaldoCriticalValueRegressor` |
+| `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoDensityConformal` |
+| `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoPosteriorCalibrator` |
 | `BoundedHead` | `constraints` | `Available` | `constraints`, `bounded_outputs` | `calibration*`, `ood*` | `torchregress.constraints.BoundedHead` |
 | `NonCrossingSort` | `constraints` | `Available` | `constraints`, `ordered_outputs` | `calibration*`, `ood*` | `torchregress.constraints.NonCrossingSort` |
 | `BinnedDensityLoss` | `density_loss` | `Available` | `scalar_targets`, `conditional_density`, `soft_targets` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.BinnedDensityLoss` |
@@ -226,16 +226,12 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `PseudoHuberLoss` | `robust_loss` | `Strong` | `outliers`, `noisy_labels`, `smooth_approx` | `calibration*`, `ood*` | `torchregress.losses.PseudoHuberLoss` |
 | `TukeyBiweightLoss` | `robust_loss` | `Available` | `outliers`, `redescending`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.TukeyBiweightLoss` |
 | `WeightedHuberLoss` | `robust_loss` | `Core` | `outliers`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.WeightedHuberLoss` |
-| `TeacherStudentTrainer` | `semi_supervised` | `Strong` | `semi_supervised`, `weak_supervision`, `pseudo_labeling` | `calibration*`, `ood*` | `torchregress.semi_supervised.TeacherStudentTrainer` |
-| `doubly_robust_pseudo_loss` | `semi_supervised` | `Available` | `semi_supervised`, `pseudo_labeling`, `weak_supervision` | `calibration*`, `ood*` | `torchregress.semi_supervised.doubly_robust_pseudo_loss` |
+| `TeacherStudentTrainer` | `semi_supervised` | `Strong` | `semi_supervised`, `weak_supervision`, `pseudo_labeling` | `calibration*`, `ood*` | `torchregress.experimental.semi_supervised.TeacherStudentTrainer` |
+| `doubly_robust_pseudo_loss` | `semi_supervised` | `Available` | `semi_supervised`, `pseudo_labeling`, `weak_supervision` | `calibration*`, `ood*` | `torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss` |
 | `MultiSWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.MultiSWAG` |
 | `SWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.SWAG` |
 | `TabularMLP` | `tabular_network` | `Available` | `baseline`, `tabular`, `heteroscedastic` | `aleatoric*`, `calibration*`, `ood*` | `torchregress.models.TabularMLP` |
-| `BoxCoxTransformLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.BoxCoxTransformLoss` |
-| `LogTransformLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.LogTransformLoss` |
-| `SqrtTransformLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.SqrtTransformLoss` |
 | `TransformedTargetLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.TransformedTargetLoss` |
-| `YeoJohnsonTransformLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.YeoJohnsonTransformLoss` |
 | `BayesianLinearHead` | `test_time` | `Available` | `low_shot`, `test_time_adaptation`, `last_layer`, `linear_head` | `epistemic*`, `aleatoric*`, `decomposition*`, `calibration*` | `torchregress.test_time.BayesianLinearHead` |
 | `DelayedLabelResidualAdapter` | `test_time` | `Available` | `streaming`, `point_correction`, `variance_inflation`, `cosa` | `calibration*`, `ood*` | `torchregress.test_time.DelayedLabelResidualAdapter` |
 | `OptimalTransportCoverageGap` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.OptimalTransportCoverageGap` |
