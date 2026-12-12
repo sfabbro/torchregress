@@ -1,7 +1,7 @@
 """Compare standard PPI vs affine post-hoc calibrated PPI for a population mean.
 
 Synthetic setting: outcomes are Gaussian; model scores are an affine miscalibration of
-the outcome (wrong slope and intercept). Calibrated PPI (Chen et al., arXiv:2604.21260,
+the outcome (wrong slope and intercept). Calibrated PPI (van der Laan and van der Laan, arXiv:2604.21260,
 Section 3.3) fits a linear map on the labeled set before the usual rectified estimator,
 which often shortens bootstrap intervals.
 

@@ -109,6 +109,9 @@ All documentation must stay **synchronized with the codebase**. When modifying c
 
 - **Mathematical rigor**: include LaTeX formulas for every loss/metric with the optimisation objective or scoring rule definition.
 - **Reference tables**: use `| # | Reference |` / `|:-:|:----------|` header format. Include at least the seminal paper for each method.
+- **Citations**: check that every arXiv id or DOI resolves to the title, authors and venue
+  you cite. A December 2026 audit found about 30 that pointed at unrelated papers or at
+  works that do not exist.
 - **Comparison tables**: every category page should include a "when to use which" comparison table.
 - **Complete examples**: each page should have a self-contained, runnable code example (not just API snippets).
 - **Cross-links**: link to related pages (→ See [page](path)), API reference (`[`Class`](../api/module.md#anchor)`), and examples.

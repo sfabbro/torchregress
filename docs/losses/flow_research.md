@@ -32,7 +32,7 @@ regularizer — rather than a larger flow.
 | **Conditional Flow Matching** (Tong et al., TMLR 2023; Lipman et al., 2022) | Simulation-free, stable vector-field regression; excellent for high-dimensional conditional generation | Density evaluation requires integrating an ODE / estimating the Jacobian; expensive and less interpretable for calibrated low-dimensional NLL, PIT, and CRPS |
 | **Flow Map Matching / consistency models** (Boffi et al., 2024) | One/few-step generation; useful when sampling cost dominates | Learned two-time maps do not by themselves give a normalized conditional likelihood; calibration and model comparison remain harder than exact flow NLL |
 | **Diffusion / score-based models** | Flexible multimodal generation, strong high-dimensional sample quality | No exact cheap density; likelihood evaluation and calibration for scalar regression are more complex and slower than NSF/MDN |
-| **DRIFT / Hybrid Bernstein Normalizing Flows** (UAI 2024/2025) | Flexible distributional regression; smooth polynomial bases; multivariate marginal-plus-flow construction | Newer and less battle-tested; BPF is supported in zuko and available as `flow_type="bpf"` for a lean first test |
+| **Hybrid Bernstein Normalizing Flows** (Arpogaus et al. 2025) | Flexible distributional regression; smooth polynomial bases; multivariate marginal-plus-flow construction | Newer and less battle-tested; BPF is supported in zuko and available as `flow_type="bpf"` for a lean first test |
 | **Contrastive Normalizing Flows for uncertainty-aware parameter estimation** (Elsharkawy & Kahn, 2025) | Density shaping / classification under systematics and distribution shifts | Different objective from density calibration; useful for SBI systematics, not a replacement for NLL |
 
 ## Contrastive and ratio-based flow literature
@@ -85,11 +85,10 @@ the product; use flow-map matching only after profiling sampling cost.
 | 3 | N. M. Boffi et al. ["Flow map matching with stochastic interpolants."](https://arxiv.org/abs/2406.07507) 2024. |
 | 4 | M. Keramati et al. ["ConR: Contrastive Regularizer for Deep Imbalanced Regression."](https://arxiv.org/abs/2309.06651) ICLR 2024. |
 | 5 | I. Elsharkawy & Y. Kahn. ["Contrastive Normalizing Flows for Uncertainty-Aware Parameter Estimation."](https://arxiv.org/abs/2505.08709) 2025. |
-| 6 | D. Kook et al. "DRIFT: Distributional Regression with Flexible Tails." UAI 2024. |
-| 7 | J. Arpogaus et al. "Hybrid Bernstein Normalizing Flows." UAI 2025. |
-| 8 | C. Durkan et al. ["Neural Spline Flows."](https://arxiv.org/abs/1906.04032) NeurIPS 2019. |
-| 9 | L. Ardizzone et al. ["Guided Image Generation with Conditional Invertible Neural Networks."](https://arxiv.org/abs/1907.02392) 2019. |
-| 10 | B. K. Miller, C. Weniger, P. Forré. ["Contrastive Neural Ratio Estimation."](https://arxiv.org/abs/2210.06170) NeurIPS 2022. |
+| 6 | M. Arpogaus, T. Kneib, T. Nagler, D. Rügamer. ["Hybrid Bernstein Normalizing Flows for Flexible Multivariate Density Regression with Interpretable Marginals."](https://arxiv.org/abs/2505.14164) 2025. |
+| 7 | C. Durkan et al. ["Neural Spline Flows."](https://arxiv.org/abs/1906.04032) NeurIPS 2019. |
+| 8 | L. Ardizzone et al. ["Guided Image Generation with Conditional Invertible Neural Networks."](https://arxiv.org/abs/1907.02392) 2019. |
+| 9 | B. K. Miller, C. Weniger, P. Forré. ["Contrastive Neural Ratio Estimation."](https://arxiv.org/abs/2210.06170) NeurIPS 2022. |
 | 11 | S. Benevedes, J. Thaler. ["Frequentist Uncertainties on Neural Density Ratios with wifi Ensembles."](https://arxiv.org/abs/2506.00113) Phys. Rev. D 112, 056024, 2025. |
 | 12 | D. Valsecchi, M. Donegà, R. Wallny. ["Profiling systematic uncertainties in Simulation-Based Inference with Factorizable Normalizing Flows."](https://arxiv.org/abs/2602.13184) 2026. |
 | 13 | K. Meziani, A. Ndiaye, B. Riu. ["MCD: Marginal Contrastive Discrimination for conditional density estimation."](https://arxiv.org/abs/2206.01592) 2022. |

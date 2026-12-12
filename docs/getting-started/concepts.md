@@ -190,7 +190,6 @@ replace, likelihood-based losses.
 | 4 | Vovk, Gammerman & Shafer. *Algorithmic Learning in a Random World*. Springer, 2005. |
 | 5 | Romano, Patterson & Candès. ["Conformalized Quantile Regression"](https://arxiv.org/abs/1905.03222) *NeurIPS*, 2019. |
 | 6 | Lakshminarayanan, Pritzel & Blundell. ["Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles"](https://arxiv.org/abs/1612.01474) *NeurIPS*, 2017. |
-| 7 | Madry et al. ["From Robustness to Conformal Prediction"](https://arxiv.org/abs/2202.04913) 2022. |
 
 ---
 

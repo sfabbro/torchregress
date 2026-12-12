@@ -136,7 +136,7 @@ loss = loss_fn(mu, y_true, W, d)
 |:-:|:----------|
 | 1 | Nix & Weigend. ["Estimating the Mean and Variance of the Target Probability Distribution."](https://ieeexplore.ieee.org/document/341257) *ICNN*, 1994. |
 | 2 | Kendall & Gal. ["What Uncertainties Do We Need in Bayesian Deep Learning?"](https://arxiv.org/abs/1703.04977) *NeurIPS*, 2017. |
-| 3 | Skafte et al. ["Reliable Training and Estimation of Variance Networks."](https://arxiv.org/abs/1906.01511) *NeurIPS*, 2019. |
+| 3 | Skafte et al. ["Reliable Training and Estimation of Variance Networks."](https://arxiv.org/abs/1906.03260) *NeurIPS*, 2019. |
 
 ---
 

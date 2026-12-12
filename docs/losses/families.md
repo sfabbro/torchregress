@@ -205,4 +205,3 @@ loss = sqr(y_pred, y)
 | 5 | Jones, M. C. & Pewsey, A. "Sinh-arcsinh distributions." *Biometrika* 96, 761–780 (2009). |
 | 6 | Coles, S. *An Introduction to Statistical Modeling of Extreme Values.* Springer (2001). |
 | 7 | Koenker, R. & Machado, J. A. F. "Goodness of fit and related inference processes for quantile regression." *JASA* 94 (1999). |
-| 8 | Duan et al. "Adaptive Distributional Regression by Minimizing Sqr Loss." (2020). |

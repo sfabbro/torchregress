@@ -114,7 +114,7 @@ ci = ppi_ols_ci(
 
 ### Calibrated PPI for the mean
 
-Chen et al. (*Calibeating Prediction-Powered Inference*, [arXiv:2604.21260](https://arxiv.org/abs/2604.21260)) study **post-hoc calibration** of a fixed scalar score $m(X)$ on the labeled sample before semisupervised mean estimation.  Torchregress implements their **linearly calibrated** mean (Section 3.3): fit an affine map by ordinary least squares on labeled pairs,
+van der Laan and van der Laan (*Calibeating Prediction-Powered Inference*, [arXiv:2604.21260](https://arxiv.org/abs/2604.21260)) study **post-hoc calibration** of a fixed scalar score $m(X)$ on the labeled sample before semisupervised mean estimation.  Torchregress implements their **linearly calibrated** mean (Section 3.3): fit an affine map by ordinary least squares on labeled pairs,
 
 $$
 m_n^\star(x) := \hat a + \hat b\, m(x), \qquad (\hat a, \hat b) \in \arg\min_{a,b \in \mathbb{R}} \;\sum_{i=1}^n \{Y_i - a - b\, m(X_i)\}^2.
@@ -263,11 +263,11 @@ diag = ppi_diagnostics(y_gold, f_hat_gold, f_hat_all)
 | # | Reference |
 |:-:|:----------|
 | 1 | A. Angelopoulos et al. ["Prediction-Powered Inference."](https://www.science.org/doi/10.1126/science.adi6029) *Science*, 382(6671):669–674, **2023**. |
-| 2 | A. Angelopoulos, S. Bates, T. Zrnic. ["PPI++: Fast Valid Inference via Tuned Cross-Prediction."](https://arxiv.org/abs/2311.01453) *arXiv:2311.01453*, **2023**. |
-| 3 | T. Zrnic, E. Candès. ["Cross-Prediction-Powered Inference."](https://arxiv.org/abs/2402.04351) *PNAS*, **2024**. |
-| 4 | J. Gronsbell et al. "Efficient and Robust Semi-Supervised Estimation of ATE." *JASA*, **2024**. |
+| 2 | A. Angelopoulos, S. Bates, T. Zrnic. ["PPI++: Efficient Prediction-Powered Inference."](https://arxiv.org/abs/2311.01453) *arXiv:2311.01453*, **2023**. |
+| 3 | T. Zrnic, E. Candès. ["Cross-Prediction-Powered Inference."](https://arxiv.org/abs/2309.16598) *PNAS*, **2024**. |
+| 4 | J. Hou, R. Mukherjee, T. Cai. ["Efficient and Robust Semi-supervised Estimation of ATE with Partially Annotated Treatment and Response."](https://arxiv.org/abs/2110.12336) *arXiv:2110.12336*, **2021**. |
 | 5 | J. Miao et al. ["Demystifying Prediction Powered Inference."](https://arxiv.org/abs/2601.20819) *arXiv:2601.20819*, **2025**. |
-| 6 | Y. Chen et al. ["Calibeating Prediction-Powered Inference."](https://arxiv.org/abs/2604.21260) *arXiv:2604.21260*, **2026**. |
+| 6 | L. van der Laan, M. van der Laan. ["Calibeating Prediction-Powered Inference."](https://arxiv.org/abs/2604.21260) *arXiv:2604.21260*, **2026**. |
 | 7 | M. P. Stoica et al. ["In-Context Parametric Inference: Point or Distribution Estimators?"](https://arxiv.org/abs/2502.11617) *arXiv:2502.11617*, **2025** — compares amortized point (MLE/MAP) and posterior (NPE) estimators; background for choosing NRE/NPE in this guide. |
 
 ---

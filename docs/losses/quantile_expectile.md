@@ -219,4 +219,4 @@ Asymmetric least squares is `ExpectileLoss(expectile=...)`.
 |:-:|:----------|
 | 1 | R. Koenker, G. Bassett. ["Regression Quantiles."](https://www.jstor.org/stable/1913643) *Econometrica*, 46(1):33–50, **1978**. |
 | 2 | W.K. Newey, J.L. Powell. ["Asymmetric Least Squares Estimation and Testing."](https://www.jstor.org/stable/1913610) *Econometrica*, 55(4):819–847, **1987**. |
-| 3 | V. Chernozhukov, I. Fernández-Val, A. Galichon. ["Quantile and Probability Curves without Crossing."](https://arxiv.org/abs/0704.3167) *Econometrica*, 78(3):1093–1125, **2010**. |
+| 3 | V. Chernozhukov, I. Fernández-Val, A. Galichon. ["Quantile and Probability Curves without Crossing."](https://arxiv.org/abs/0704.3649) *Econometrica*, 78(3):1093–1125, **2010**. |

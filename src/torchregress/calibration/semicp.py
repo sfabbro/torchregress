@@ -20,8 +20,9 @@ class SemiConformalCalibrator:
     ----------
     .. [1] Tibshirani, R. J., Foygel Barber, R., Candes, E., & Ramdas, A. (2019).
        Conformal Prediction Under Covariate Shift. In *NeurIPS 2019*.
-    .. [2] Cauchois, M., Gupta, S., & Duchi, J. C. (2020). Knowing what you don't know:
-       Unbiased calibration of conformal prediction. *arXiv preprint arXiv:2005.21147*.
+    .. [2] Cauchois, M., Gupta, S., & Duchi, J. C. (2021). Knowing what you know: valid
+       and validated confidence sets in multiclass and multilabel prediction. *JMLR*
+       22(81). https://arxiv.org/abs/2004.10181
     """
 
     def __init__(

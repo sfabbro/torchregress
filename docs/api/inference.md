@@ -50,7 +50,7 @@ res = ppi_mean_ci(y_labeled, pred_labeled, pred_unlabeled, config=cfg)
 |:-------|:------------|
 | `ppi_calibrated_mean_ci` | `(y_labeled, pred_labeled, pred_unlabeled, *, config=None)` — Like `ppi_mean_ci`, but fits an affine map `m⋆(x) = â + b̂ m(x)` by OLS on labeled pairs, then refits `(â, b̂)` on every bootstrap resample. Returns the same dict as `ppi_mean_ci` but with `method="ppi_calibrated_mean_ci"`. |
 
-**Reference:** Chen et al., "Linearly Calibrated Prediction-Powered Inference" (arXiv 2026).
+**Reference:** van der Laan and van der Laan, "Calibeating Prediction-Powered Inference" ([arXiv:2604.21260](https://arxiv.org/abs/2604.21260), 2026).
 
 ```python
 from torchregress.inference import ppi_calibrated_mean_ci
