@@ -44,7 +44,7 @@ loss = tr.losses.WeightedHuberLoss()
 <!-- BEGIN:TASK_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_task_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 | Task / Constraint | Recommended Start | Strong Alternatives | Notes |
 |---|---|---|---|
@@ -96,7 +96,7 @@ Legend:
 <!-- BEGIN:FAMILY_CAPABILITY_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_family_capability_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 | Method Family | Multi-target | Multimodal | Non-Gaussian | Epistemic | Aleatoric | Decomposition | Calibration | OOD Support | Imbalance | Noisy Features (EIV) |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -148,18 +148,8 @@ _Generated date_: `2026-12-11`
 The tables above are task guidance. For scriptable filtering (and to reduce docs drift), use the
 public catalog metadata API:
 
-```python
-import torchregress as tr
-
-# Example: shortlist peer methods for OOD + epistemic signals
-candidates = tr.method_catalog.list_methods(
-    task_tag="ood",
-    capability_filters={"epistemic": "yes"},
-)
-
-for row in candidates:
-    print(row["name"], row["family"], row["maturity"])
-```
+To shortlist by capability (for example OOD tasks with an epistemic signal), filter
+the capability columns of the generated catalog below.
 
 Generated snapshot (from code): [`method_catalog_generated.md`](../reports/method_catalog_generated.md)
 
@@ -170,7 +160,7 @@ Next step for operational tradeoffs: [Choosing Methods by Constraint](choosing-b
 
 _Generated provenance_: `tools/render_method_catalog.py:render_method_matrix_generated_section`
 _Source artifacts_: `docs/reports/method_catalog_generated.md`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 | Method | Family | Maturity | Multi-target | Multimodal | Epistemic | Aleatoric | Decomposition | Calibration | OOD |
 |---|---|---|---|---|---|---|---|---|---|
@@ -468,7 +458,7 @@ Key tradeoffs and common failure modes:
 <!-- BEGIN:DECISION_WORKFLOW_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_decision_workflow`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 1. Need coverage guarantees?
    Use `ConformalLoss (split / CQR / ACI patterns)`.

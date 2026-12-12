@@ -54,6 +54,13 @@ from .ratio import (
     maximum_likelihood_estimate,
     posterior_log_weights,
 )
+from .waldo import (
+    WaldoConformal,
+    WaldoCriticalValueRegressor,
+    WaldoDensityConformal,
+    WaldoPosteriorCalibrator,
+    waldo_statistic,
+)
 from .wifi import MixtureFractionEstimate, WifiRatioEnsemble
 
 __all__ = [
@@ -100,4 +107,9 @@ __all__ = [
     "SmoothCoverage",
     "binned_conditional_coverage",
     "smooth_conditional_coverage",
+    "WaldoConformal",
+    "WaldoCriticalValueRegressor",
+    "WaldoDensityConformal",
+    "WaldoPosteriorCalibrator",
+    "waldo_statistic",
 ]

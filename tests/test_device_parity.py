@@ -30,6 +30,7 @@ from torch import nn
 
 import torchregress.calibration as C
 import torchregress.conformal as CP
+import torchregress.inference as INF
 import torchregress.losses as L
 import torchregress.metrics as M
 from torchregress.models import GaussianCopulaSplineHead
@@ -1169,7 +1170,7 @@ def _contrastive_flow_conformal(r: _Rng) -> Built:
 
 def _waldo_density_conformal(r: _Rng) -> Built:
     def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-        cp = CP.WaldoDensityConformal(alpha=0.2, n_samples=16, chunk_size=5)
+        cp = INF.WaldoDensityConformal(alpha=0.2, n_samples=16, chunk_size=5)
         cp.calibrate(_rational_sampler, ctx, y)
         return cp.threshold, cp.contains(_rational_sampler, ctx_t, y_t)
 
@@ -1178,7 +1179,7 @@ def _waldo_density_conformal(r: _Rng) -> Built:
 
 def _waldo_posterior_calibrator(r: _Rng) -> Built:
     def run(samples: torch.Tensor, y: torch.Tensor) -> Any:
-        cp = CP.WaldoPosteriorCalibrator(alpha=0.2, chunk_size=5)
+        cp = INF.WaldoPosteriorCalibrator(alpha=0.2, chunk_size=5)
         cp.calibrate(samples[: 3 * N], y[: 3 * N])
         return cp.threshold, cp.contains(samples[3 * N :], y[3 * N :])
 

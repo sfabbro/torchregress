@@ -33,8 +33,8 @@ import torch
 import zuko
 from torch import Tensor, nn
 
-from torchregress.conformal import (
-    ConformalizedDensity,
+from torchregress.conformal import ConformalizedDensity
+from torchregress.inference import (
     WaldoConformal,
     WaldoDensityConformal,
     WaldoPosteriorCalibrator,

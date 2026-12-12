@@ -20,16 +20,18 @@ import torch
 from scipy import stats
 from torch import Tensor
 
-import torchregress.conformal.waldo as waldo_mod
+import torchregress.inference.waldo as waldo_mod
 from torchregress.conformal import (
     CTI,
     ConformalizedDensity,
     ContrastiveFlowConformal,
+)
+from torchregress.inference import (
     WaldoConformal,
     WaldoDensityConformal,
     WaldoPosteriorCalibrator,
 )
-from torchregress.conformal.waldo import _sample_moments
+from torchregress.inference.waldo import _sample_moments
 
 N_CAL = 103  # not divisible by the chunk sizes used below
 CHUNK = 7

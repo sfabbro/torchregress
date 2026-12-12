@@ -21,6 +21,14 @@ This file provides merged guidance to coding agents (Claude, Gemini, Codex) when
 Do not add paper manuscripts or NeurIPS benchmark scripts to this repo. Do not add SAGE/SPT
 parity suites to **torchregress-harness** (they belong in **torchregress-research**).
 
+### Unreleased research stays private
+
+This repository is public; torchregress-research and torchregress-harness are private.
+Method code for a paper that has no posted preprint yet lives in the private research
+repo (`trlab/`), never here, not even under `torchregress.experimental`. It moves to
+`torchregress.experimental` when the preprint is posted (or the method is already
+published by others). Dataset downloaders live in the harness (`trdata`), not here.
+
 ## Development Commands
 
 This project uses [pixi](https://pixi.sh) as the package manager. `pyproject.toml` is package metadata for PyPI/`pip`; local and CI work goes through pixi.
@@ -152,14 +160,16 @@ All loss functions follow PyTorch conventions:
 
 ```
 torchregress/
-├── losses/          # Loss functions (gaussian, robust, quantile, conformal, etc.)
+├── losses/          # Loss functions (gaussian, robust, quantile, ConformalLoss, etc.)
 ├── metrics/         # Evaluation metrics (point, interval, distribution, OOD, etc.)
 ├── calibration/     # Post-hoc transforms, calibration metrics, shift calibrator
 ├── ensemble/        # Ensemble models (DeepEnsemble, BatchEnsemble, etc.)
 ├── algorithms/      # Training algorithms (IRLS, SIMEX, RC, etc.)
 ├── test_time/       # Test-time adaptation (label shift, transport, subspace)
 ├── joint/           # Joint multi-target predictives, JointRegressor, regions, recalibration, diagnostics
-├── inference/       # Likelihood-ratio, Neyman, orthogonal and prediction-powered inference
+├── conformal/       # Conformal predictors (split, CQR, CV+, local, level-set, multivariate)
+├── inference/       # Likelihood-ratio, Neyman (LF2I, WALDO), orthogonal and prediction-powered inference
+├── experimental/    # Research track for released papers; no deprecation promise
 ├── models/          # Network heads and density models (tabular MLP, flows, MCD, copula spline)
 ├── estimators.py    # Model-agnostic sklearn-style uncertainty wrappers (experimental)
 ├── comparison.py    # Reproducible comparison-example helpers and summary JSON
@@ -214,7 +224,7 @@ EIV losses treat `y_pred` as noisy inputs (`x_obs`) and require a model referenc
 ### Uncertainty Decomposition
 
 Detailed semantics belong in docs, not in agent instructions. Keep
-`method_catalog.py` conservative and aligned with
+`_method_catalog.py` conservative and aligned with
 `docs/guide/uncertainty-decomposition.md`: conformal coverage, predictive
 spread, ensemble disagreement, and epistemic/aleatoric decomposition are
 different contracts. Single-model quantile/MDN/flow losses are not epistemic
@@ -344,7 +354,7 @@ Each matrix row must carry `coverage_evidence` with:
 
 ## Method catalog and docs refresh
 
-When adding or changing exported methods, update `src/torchregress/method_catalog.py` and regenerate docs artifacts:
+When adding or changing exported methods, update `src/torchregress/_method_catalog.py` (private) and regenerate docs artifacts:
 
 ```bash
 pixi run python tools/render_method_catalog.py \
