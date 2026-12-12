@@ -299,7 +299,7 @@ See also: [tail_mae](../api/metrics.md) and [tail_rmse](../api/metrics.md).
 |:-:|:----------|
 | 1 | Huber, P. J. (1964). Robust Estimation of a Location Parameter. *Annals of Mathematical Statistics*, 35(1), 73–101. |
 | 2 | Theil, H. (1958). *Economic Forecasts and Policy*. North-Holland. |
-| 3 | Willmott, C. J. & Matsuura, K. (2005). Advantages of the Mean Absolute Error over the Root Mean Square Error. *Atmospheric Research*, 80(1), 79–93. |
+| 3 | Willmott, C. J. & Matsuura, K. (2005). Advantages of the mean absolute error (MAE) over the root mean square error (RMSE) in assessing average model performance. *Climate Research*, 30(1), 79–82. [doi:10.3354/cr030079](https://doi.org/10.3354/cr030079) |
 | 4 | Gneiting, T. & Raftery, A. E. (2007). Strictly Proper Scoring Rules, Prediction, and Estimation. *JASA*, 102(477), 359–378. |
 
 ## Next steps

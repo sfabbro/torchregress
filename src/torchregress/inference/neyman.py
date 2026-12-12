@@ -534,7 +534,7 @@ class CriticalValueRegressor:
         """Single-level critical values ``[M]``; the WALDO regressor interface.
 
         Lets the regressor be passed as ``critical_value_regressor`` to
-        :class:`~torchregress.conformal.WaldoConformal` and its sample-based
+        :class:`~torchregress.inference.WaldoConformal` and its sample-based
         variants, which call ``fit(target, scores)`` and
         ``predict_critical(target)``.
         """

@@ -81,7 +81,7 @@ pixi run python examples/benchmarks/bayesian_linear_head_online_drift.py --seed 
 
 ## Catalogue maturity (recommendation level)
 
-Both heads are registered in `torchregress.method_catalog` with maturity **Available**: they are maintained, documented, and backed by the synthetic benchmarks above, but they are **not** positioned as decision-grade alternatives to ensembles, `SWAG`, or BNNs for nonlinear epistemic uncertainty. Use them when the modelling assumption—linear Gaussian readout on **fixed** features—is acceptable, and validate on domain metrics before deployment.
+Both heads are registered in the [Method Catalog](../../reports/method_catalog_generated.md) with maturity **Available**: they are maintained, documented, and backed by the synthetic benchmarks above, but they are **not** positioned as decision-grade alternatives to ensembles, `SWAG`, or BNNs for nonlinear epistemic uncertainty. Use them when the modelling assumption—linear Gaussian readout on **fixed** features—is acceptable, and validate on domain metrics before deployment.
 
 The [comparative evidence matrix](../../reports/comparative_evidence_matrix.md) includes a **Strong** (synthetic-scope) row for *low-shot linear adaptation on fixed features (last layer)* pointing at the benchmark scripts above; gaps there call out the lack of real frozen-backbone protocols.
 

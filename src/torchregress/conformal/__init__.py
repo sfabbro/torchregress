@@ -15,7 +15,8 @@ Example:
     >>> lower, upper = cp.predict_interval(torch.zeros(5, 1))
 
 To train and calibrate through one object, use
-:class:`torchregress.losses.ConformalLoss`.
+:class:`torchregress.losses.ConformalLoss`. WALDO confidence regions for
+parameters live in :mod:`torchregress.inference`.
 """
 
 from .predictors import (
@@ -41,13 +42,6 @@ from .predictors import (
     SplitConformal,
     finite_sample_quantile,
 )
-from .waldo import (
-    WaldoConformal,
-    WaldoCriticalValueRegressor,
-    WaldoDensityConformal,
-    WaldoPosteriorCalibrator,
-    waldo_statistic,
-)
 
 __all__ = [
     "CQR",
@@ -70,10 +64,5 @@ __all__ = [
     "SLSConformal",
     "SplitConformal",
     "UACQR",
-    "WaldoConformal",
-    "WaldoCriticalValueRegressor",
-    "WaldoDensityConformal",
-    "WaldoPosteriorCalibrator",
     "finite_sample_quantile",
-    "waldo_statistic",
 ]

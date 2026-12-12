@@ -352,7 +352,7 @@ lower, upper = cp.predict_interval(y_pred_mean)
 !!! quote "Reference"
     | # | Reference |
     |:-:|:----------|
-    | 1 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.14144) *ICML*, 2021. |
+    | 1 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.09107) *ICML*, 2021. |
 
 ---
 

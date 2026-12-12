@@ -34,11 +34,12 @@ no compatibility aliases: update imports as below.
   `DensityConformal`, `DistributionalConformal`, `EnsembleBatchCP`, `MonteCarloConformal`,
   `MultiTargetConformal`, `MultivariateScoreConformal`, `PrevalenceAdjustedCP`,
   `R2CConformal`, `SLSConformal`, `LevelSetConformalPredictor`, `ConformalPredictor`,
-  `ConformalizedDensity`, `ContrastiveFlowConformal` and the WALDO classes
-  (`WaldoConformal`, `WaldoCriticalValueRegressor`, `WaldoDensityConformal`,
-  `WaldoPosteriorCalibrator`, `waldo_statistic`). Modules: `losses.conformal` is now
-  `conformal.predictors`, `losses.waldo` is `conformal.waldo`. `ConformalLoss` stays in
-  `torchregress.losses`.
+  `ConformalizedDensity` and `ContrastiveFlowConformal`. Module: `losses.conformal` is
+  now `conformal.predictors`. `ConformalLoss` stays in `torchregress.losses`.
+- WALDO moved from `torchregress.losses` to `torchregress.inference`, beside the other
+  Neyman constructions: `WaldoConformal`, `WaldoCriticalValueRegressor`,
+  `WaldoDensityConformal`, `WaldoPosteriorCalibrator`, `waldo_statistic`. Module:
+  `losses.waldo` is now `inference.waldo`.
 - Research-track code moved under `torchregress.experimental` (tested, but names and
   defaults may change between minor releases):
 
@@ -53,6 +54,16 @@ no compatibility aliases: update imports as below.
 
 ### Removed
 
+- `torchregress.utils.openml_relaxed`: dataset downloaders live outside the library.
+  The same functions are `trdata.openml.fetch_openml_regression` and
+  `fetch_openml_regression_frame_skip_checksum` in torchregress-harness.
+- `torchregress.method_catalog` is no longer public (now the private
+  `torchregress._method_catalog`, read by `tools/render_method_catalog.py`). Use the
+  [Method Catalog](docs/reports/method_catalog_generated.md) report or
+  `reports/method_catalog_latest.json` instead of `tr.method_catalog.list_methods`.
+- `.github/workflows/trigger-harness.yml`: it dispatched to `astroai/torchregress-harness`
+  and, without that token secret on the fork, only printed a warning; harness runs are
+  local or on CANFAR.
 - `losses.NonExchangeableConformalRegressor` (deprecated in 0.4). For weighted split
   conformal use `conformal.SplitConformal(alpha).calibrate(pred, y, weights=w)` and
   `predict_interval(test_pred, test_weights=w_test)`; `experimental.drift.DriftRobustConformal(alpha)`

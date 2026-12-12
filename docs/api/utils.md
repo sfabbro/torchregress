@@ -163,40 +163,6 @@ Some have a public equivalent elsewhere: `parse_heteroscedastic_output` in `torc
 
 ---
 
-## OpenML relaxed (`utils.openml_relaxed`)
-
-Offline-friendly OpenML ARFF loading that skips the stale-MD5 check. Numeric,
-boolean, and numeric-coded nominal (for example `{0,1}`) columns are kept as
-`float32`; rows with any non-finite value are dropped.
-
-| Symbol | Description |
-|:-------|:------------|
-| `fetch_openml_regression_frame_skip_checksum` | `(*, data_id, target_column="target", download_timeout=600.0, json_timeout=120.0)` — Load `(X, y, tag)` float32 arrays for an OpenML dataset id without MD5 verification. |
-| `fetch_openml_regression` | `(*, data_id, name, version, target_column)` — Resolve a dataset by id or by `name` / `version` and load `(X, y, tag)` with the relaxed ARFF parser. |
-
----
-
-## Method catalog (`method_catalog`)
-
-Scriptable method metadata behind the [Method Catalog](../reports/method_catalog_generated.md)
-and the [method-selection guide](../guide/method-selection.md); available as
-`tr.method_catalog`.
-
-| Symbol | Description |
-|:-------|:------------|
-| `MethodMetadata` | Frozen dataclass: `name`, `family`, `public_path`, `task_tags`, `maturity`, capability flags (`multimodal`, `multi_target`, `non_gaussian`, `epistemic`, `aleatoric`, `decomposition`, `calibration`, `ood_support`, `imbalance`, `noisy_features_eiv`; each `"yes"` / `"partial"` / `"no"`), and `notes`. |
-| `CapabilityValue` | Type alias: `Literal["yes", "partial", "no"]` — the tri-state capability vocabulary used by `MethodMetadata`. |
-| `TaskRecommendation` | Frozen dataclass for one task row: `task`, `recommended_start`, `strong_alternatives` (tuple of names), `notes`. |
-| `DecisionWorkflowStep` | Frozen dataclass for one ordered decision step: `order`, `question`, `primary_recommendation`, `alternatives`, `caveat`. |
-| `ComparativeEvidenceRow` | Frozen dataclass for one comparative-evidence row: `task`, `examples`, `comparison_grade`, `fairness_controls`, `metrics_coverage`, `peer_methods_visible`, `gaps`, `notes`. |
-| `list_methods` | `(*, family=None, task_tag=None, capability_filters=None, maturity=None)` — Cataloged methods as dict rows; capability filters are exact matches on `yes` / `partial` / `no`. |
-| `get_method_metadata` | `(name)` — Metadata dict for one cataloged method. |
-| `list_task_recommendations` | `()` — Per-task recommended starting point, strong alternatives, and notes. |
-| `list_decision_workflow_steps` | `()` — Ordered decision-workflow questions with primary recommendations and caveats. |
-| `list_comparative_evidence_rows` | `()` — Comparative-evidence rows (examples, comparison grade, fairness controls, metric coverage, gaps) per task. |
-
----
-
 ## Health check (`health`)
 
 | Symbol | Description |

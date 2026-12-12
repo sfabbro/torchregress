@@ -2299,7 +2299,7 @@ class MonteCarloConformal(ConformalPredictor):
     References
     ----------
     .. [1] Gibbs, I., Cherian, J. J., & Candès, E. J. (2025). Conformal prediction
-       with conditional guarantees. In *JRSSB 2025*. https://arxiv.org/abs/2305.12641
+       with conditional guarantees. In *JRSSB 2025*. https://arxiv.org/abs/2305.12616
     """
 
     def __init__(

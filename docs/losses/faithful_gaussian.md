@@ -220,6 +220,6 @@ for epoch in range(100):
 
 | # | Reference |
 |:-:|:----------|
-| 1 | Stirn et al. ["Faithful Heteroscedastic Regression with Deep Neural Networks."](https://arxiv.org/abs/2212.00873) *AISTATS*, **2023**. |
+| 1 | Stirn et al. ["Faithful Heteroscedastic Regression with Neural Networks."](https://arxiv.org/abs/2212.09184) *AISTATS*, **2023**. |
 | 2 | Hersbach, H. ["Decomposition of the Continuous Ranked Probability Score for Ensemble Prediction Systems."](https://doi.org/10.1175/1520-0434(2000)015<0559:DOTCRP>2.0.CO;2) *Weather and Forecasting*, 15(5):559–570, **2000**. |
 | 3 | Gneiting & Raftery. ["Strictly Proper Scoring Rules, Prediction, and Estimation."](https://www.tandfonline.com/doi/abs/10.1198/016214506000001437) *JASA*, 102(477):359–378, **2007**. |

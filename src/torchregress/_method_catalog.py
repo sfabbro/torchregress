@@ -1168,7 +1168,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoConformal",
         family="conformal",
-        public_path="torchregress.conformal.WaldoConformal",
+        public_path="torchregress.inference.WaldoConformal",
         task_tags=("conformal", "calibration", "confidence_regions", "multi_target"),
         maturity="Available",
         multi_target="yes",
@@ -1182,7 +1182,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoPosteriorCalibrator",
         family="conformal",
-        public_path="torchregress.conformal.WaldoPosteriorCalibrator",
+        public_path="torchregress.inference.WaldoPosteriorCalibrator",
         task_tags=("conformal", "calibration", "posterior", "confidence_regions"),
         maturity="Available",
         multi_target="yes",
@@ -1195,7 +1195,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoDensityConformal",
         family="conformal",
-        public_path="torchregress.conformal.WaldoDensityConformal",
+        public_path="torchregress.inference.WaldoDensityConformal",
         task_tags=("conformal", "calibration", "conditional_density", "confidence_regions"),
         maturity="Available",
         multi_target="yes",
@@ -1211,7 +1211,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="WaldoCriticalValueRegressor",
         family="conformal",
-        public_path="torchregress.conformal.WaldoCriticalValueRegressor",
+        public_path="torchregress.inference.WaldoCriticalValueRegressor",
         task_tags=("conformal", "calibration", "confidence_regions", "heteroscedastic"),
         maturity="Available",
         multi_target="yes",

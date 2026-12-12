@@ -2,7 +2,7 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
@@ -112,10 +112,10 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `SLSConformal` | `conformal` | `Available` | `coverage_guarantees`, `multimodal`, `calibration` | `calibration`, `ood*` | `torchregress.conformal.SLSConformal` |
 | `SplitConformal` | `conformal` | `Core` | `coverage_guarantees`, `calibration`, `baseline` | `calibration`, `ood*` | `torchregress.conformal.SplitConformal` |
 | `UACQR` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.UACQR` |
-| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target` | `calibration`, `ood*` | `torchregress.conformal.WaldoConformal` |
-| `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.conformal.WaldoCriticalValueRegressor` |
-| `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.conformal.WaldoDensityConformal` |
-| `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.conformal.WaldoPosteriorCalibrator` |
+| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target` | `calibration`, `ood*` | `torchregress.inference.WaldoConformal` |
+| `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.inference.WaldoCriticalValueRegressor` |
+| `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoDensityConformal` |
+| `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoPosteriorCalibrator` |
 | `BoundedHead` | `constraints` | `Available` | `constraints`, `bounded_outputs` | `calibration*`, `ood*` | `torchregress.constraints.BoundedHead` |
 | `NonCrossingSort` | `constraints` | `Available` | `constraints`, `ordered_outputs` | `calibration*`, `ood*` | `torchregress.constraints.NonCrossingSort` |
 | `BinnedDensityLoss` | `density_loss` | `Available` | `scalar_targets`, `conditional_density`, `soft_targets` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.BinnedDensityLoss` |

@@ -237,7 +237,7 @@ def dr_ate(
        https://doi.org/10.1080/01621459.1994.10476818
     .. [2] Chernozhukov, V., et al. (2018). Double/debiased machine learning for
        treatment and structural parameters. In *The Econometrics Journal*, 21(1), C1-C68.
-       https://arxiv.org/abs/1701.02036
+       https://arxiv.org/abs/1608.00060
     """
     dtype = _float_dtype(x, t, y)
     x2 = _as_2d(x).to(dtype)
@@ -321,7 +321,7 @@ def dr_cate(
        https://doi.org/10.1080/01621459.1994.10476818
     .. [2] Chernozhukov, V., et al. (2018). Double/debiased machine learning for
        treatment and structural parameters. In *The Econometrics Journal*, 21(1), C1-C68.
-       https://arxiv.org/abs/1701.02036
+       https://arxiv.org/abs/1608.00060
     """
     dtype = _float_dtype(x, t, y)
     x2 = _as_2d(x).to(dtype)

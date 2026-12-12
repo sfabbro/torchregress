@@ -164,7 +164,7 @@ for _ in range(200):
 | # | Reference |
 |:-:|:----------|
 | 1 | Stefanski, L. A. (1989). Unbiased estimation of a nonlinear function of a normal mean with application to measurement error models. *Communications in Statistics — Theory and Methods*, 18(12), 4335–4358. [doi:10.1080/03610928908830159](https://doi.org/10.1080/03610928908830159) |
-| 2 | Stefanski, L. A. (1990). Correcting data for measurement error in generalized linear models. *Statistics & Probability Letters*, 9(2), 123–128. [doi:10.1016/0167-7152(90)90071-2](https://doi.org/10.1016/0167-7152(90)90071-2) |
+| 2 | Stefanski, L. A. (1989). Correcting data for measurement error in generalized linear models. *Communications in Statistics – Theory and Methods*, 18(5), 1715–1733. [doi:10.1080/03610928908829995](https://doi.org/10.1080/03610928908829995) |
 | 3 | Nakamura, T. (1990). Corrected score function for errors-in-variables models: methodology and application to generalized linear models. *Biometrika*, 77(1), 127–137. [doi:10.1093/biomet/77.1.127](https://doi.org/10.1093/biomet/77.1.127) |
 | 4 | Fuller, W. A. (1987). *Measurement Error Models*. Wiley. (Repeated-measurement and instrumental-variable EIV.) |
 | 5 | Carroll, R. J., Ruppert, D., Stefanski, L. A., & Crainiceanu, C. M. (2006). *Measurement Error in Nonlinear Models: A Modern Perspective* (2nd ed.). Chapman & Hall/CRC. |

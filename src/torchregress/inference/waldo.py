@@ -32,7 +32,7 @@ from typing import Callable, Optional, Protocol
 import torch
 from torch import Tensor
 
-from .predictors import finite_sample_quantile
+from ..conformal.predictors import finite_sample_quantile
 
 # Elements per vectorised chunk in the grid/region searches (bounded memory).
 _ELEMENT_BUDGET = 1 << 22

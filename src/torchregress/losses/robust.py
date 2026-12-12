@@ -602,7 +602,7 @@ class CVaRLoss(RegressionLoss):
     ----------
     .. [1] Rockafellar, R. T., & Uryasev, S. (2000). Optimization of Conditional Value-at-Risk.
        In *Journal of Risk*, 2(3), 21-41.
-       https://doi.org/10.1023/A:1008126422718
+       https://doi.org/10.21314/JOR.2000.038
     """
 
     def __init__(

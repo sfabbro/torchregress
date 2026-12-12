@@ -71,7 +71,8 @@ Two newer calibration layers are available for conditional density models:
   samples (flow/ensemble) and supports joint multi-target regions.
 
 ```python
-from torchregress.conformal import ConformalizedDensity, WaldoPosteriorCalibrator
+from torchregress.conformal import ConformalizedDensity
+from torchregress.inference import WaldoPosteriorCalibrator
 
 cp = ConformalizedDensity(alpha=0.1)
 cp.calibrate(lambda c, y: -flow_loss.log_prob(c, y), ctx_cal, y_cal)

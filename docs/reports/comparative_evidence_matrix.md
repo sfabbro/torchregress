@@ -2,7 +2,7 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_comparative_evidence_markdown`
 _Source artifacts_: `reports/comparative_evidence_matrix_latest.json`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-11`
+_Generated date_: `2026-12-12`
 
 ## Summary
 
@@ -43,14 +43,16 @@ _Generated date_: `2026-12-11`
 | Low-shot linear adaptation on fixed features (last layer) | `Strong` | `examples/benchmarks/bayesian_linear_head_lowshot_adaptation.py`, `examples/benchmarks/bayesian_linear_head_online_drift.py` | fixed seeds, matched ridge L2 vs conjugate prior in low-shot script, tabular stdout summaries (RMSE / NLL / streaming RMSE) | RMSE, Gaussian NLL, streaming RMSE under forgetting | `BayesianLinearHead`, `RecursiveBayesianHead`, `WeightedMSELoss` | Synthetic Gaussian linear benchmarks only; needs real frozen-backbone protocols before deployment-grade ranking against ensembles or SWAG. |
 |  |  |  |  |  |  | _Note_: CPU-only benchmarks: low-shot path aligns BLR posterior mean with ridge MAP under matched L2 and contrasts predictive NLL with an oracle homoscedastic ridge baseline; drift path evaluates recursive partial_fit versus a phase-only batch oracle. |
 
-## Programmatic Access
+## Machine-readable copy
 
-Use the public catalog metadata to inspect comparative evidence coverage from code:
+The same rows are in `reports/comparative_evidence_matrix_latest.json` in the repository (`rows` key), regenerated with `tools/render_method_catalog.py`:
 
 ```python
-import torchregress as tr
+import json
+from pathlib import Path
 
-rows = tr.method_catalog.list_comparative_evidence_rows()
+path = Path("reports/comparative_evidence_matrix_latest.json")
+rows = json.loads(path.read_text())["rows"]
 for row in rows:
     print(row['task'], row['comparison_grade'])
 ```

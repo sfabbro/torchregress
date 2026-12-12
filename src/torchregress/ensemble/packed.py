@@ -7,7 +7,7 @@ extra diversity, and :class:`BatchEnsembleOutput` for impact-style access
 (``mean``, ``std_epistemic``, etc.).
 
 Reference: Laurent et al., "Packed-Ensembles for Efficient Uncertainty
-Estimation", NeurIPS 2023 (arXiv:2210.09184).
+Estimation", ICLR 2023 (arXiv:2210.09184).
 """
 
 from __future__ import annotations
