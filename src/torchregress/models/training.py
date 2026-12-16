@@ -54,6 +54,10 @@ class TabularFit:
         Validation loss at ``best_epoch`` (training loss if no validation data).
     stopped_early : bool
         Whether patience ran out before ``epochs``.
+    scale_offset : float
+        Offset ``b0`` the loss adds to the raw scale output before taking its
+        absolute value (``AdaptiveQuantileLoss.scale_offset``; 0 otherwise). The
+        ``"location_scale"`` layout needs it to rescale ``|raw + b0|`` exactly.
     """
 
     model: nn.Module
@@ -65,6 +69,7 @@ class TabularFit:
     best_epoch: int = 0
     best_val_loss: float = float("nan")
     stopped_early: bool = False
+    scale_offset: float = 0.0
 
     @torch.no_grad()
     def predict(self, X: ArrayLike, batch_size: int = 8192) -> torch.Tensor:
@@ -78,7 +83,8 @@ class TabularFit:
         columns. The ``"variance"`` layout (``GaussianNLLLoss(log_variance=False)``)
         scales the variance block by ``sigma ** 2``. The ``"location_scale"`` layout
         (:class:`~torchregress.losses.AdaptiveQuantileLoss`) maps every block but the
-        last as a location and multiplies the last (scale) block by ``sigma``.
+        last as a location and the last (raw scale) block to ``(raw + b0) * sigma - b0``,
+        so that the loss's smoothing scale ``|raw + b0|`` is multiplied by ``sigma``.
 
         Parameters
         ----------
@@ -117,7 +123,8 @@ class TabularFit:
         elif self.output_layout == "variance":
             out = torch.cat([out[:, :1] * sd + mu, out[:, 1:] * sd**2], dim=1)
         elif self.output_layout == "location_scale":
-            out = torch.cat([out[:, :-1] * sd + mu, out[:, -1:] * sd], dim=1)
+            b0 = self.scale_offset
+            out = torch.cat([out[:, :-1] * sd + mu, (out[:, -1:] + b0) * sd - b0], dim=1)
         else:
             out = out * sd + mu
         return out.reshape(n, k)
@@ -475,6 +482,11 @@ def fit_tabular(
         best_epoch=best_epoch,
         best_val_loss=best,
         stopped_early=stopped,
+        scale_offset=(
+            loss_fn.scale_offset
+            if layout == "location_scale" and isinstance(loss_fn, AdaptiveQuantileLoss)
+            else 0.0
+        ),
     )
 
 

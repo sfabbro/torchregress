@@ -59,7 +59,13 @@ def test_adaptive_quantile_layout_maps_scale_by_std():
     z = fit.model(torch.as_tensor(fit.preprocessor.transform(X), dtype=torch.float32)).detach()
     sd, mu = fit.target_std, fit.target_mean
     assert torch.allclose(out[:, :-1], z[:, :-1] * sd + mu, atol=1e-4)
-    assert torch.allclose(out[:, -1:], z[:, -1:] * sd, atol=1e-4)
+    # The smoothing scale |raw + b0| is in target units, so it scales by sd, and the
+    # loss on the mapped outputs is sd times the loss in the standardised space.
+    assert fit.scale_offset == loss.scale_offset
+    assert torch.allclose(loss.smoothing_scale(out), loss.smoothing_scale(z) * sd, rtol=1e-3)
+    y_t = torch.as_tensor(y, dtype=torch.float32)
+    std_loss = loss(z, (y_t - mu) / sd)
+    assert torch.allclose(loss(out, y_t), std_loss * sd, rtol=1e-3)
     point = loss.point_prediction(out)
     assert abs(float(point.mean()) - float(np.mean(y))) < 5.0
 
