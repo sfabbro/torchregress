@@ -36,6 +36,14 @@ class HistogramBasis:
     """Bin indicators on ``edges`` ``[K + 1]``: bins ``[e_k, e_{k+1})``, the last one closed.
 
     ``E[h(Y)]`` is the vector of bin masses; the features sum to one on the support.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import HistogramBasis
+        >>> HistogramBasis(torch.tensor([0.0, 1.0, 2.0])).evaluate(torch.tensor([0.5, 1.5, 2.0]))
+        tensor([[1., 0.],
+                [0., 1.],
+                [0., 1.]])
     """
 
     partition_of_unity = True
@@ -61,7 +69,16 @@ class HistogramBasis:
 
 
 class CDFBasis:
-    """Threshold indicators ``1{y <= t_k}`` on ``thresholds`` ``[K]``: ``E[h(Y)]`` is the CDF."""
+    """Threshold indicators ``1{y <= t_k}`` on ``thresholds`` ``[K]``: ``E[h(Y)]`` is the CDF.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import CDFBasis
+        >>> CDFBasis(torch.tensor([0.0, 1.0])).evaluate(torch.tensor([-0.5, 0.5, 2.0]))
+        tensor([[1., 1.],
+                [0., 1.],
+                [0., 0.]])
+    """
 
     partition_of_unity = False
 
@@ -79,7 +96,15 @@ class CDFBasis:
 
 
 class LinearSplineBasis:
-    """Piecewise-linear hat functions on ``knots`` ``[K]`` (a partition of unity on their range)."""
+    """Piecewise-linear hat functions on ``knots`` ``[K]`` (a partition of unity on their range).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import LinearSplineBasis
+        >>> LinearSplineBasis(torch.tensor([0.0, 1.0, 2.0])).evaluate(torch.tensor([0.5, 1.0]))
+        tensor([[0.5000, 0.5000, 0.0000],
+                [0.0000, 1.0000, 0.0000]])
+    """
 
     partition_of_unity = True
 

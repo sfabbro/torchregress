@@ -16,7 +16,20 @@ def _require_positive_support(x: Tensor, *, eps: float, name: str) -> Tensor:
 
 
 class TargetTransform:
-    """Bidirectional tensor transform used by transformed-target losses."""
+    """Bidirectional tensor transform used by transformed-target losses.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import TargetTransform
+        >>> class Shift(TargetTransform):
+        ...     def forward(self, x):
+        ...         return x - 1.0
+        ...     def inverse(self, y):
+        ...         return y + 1.0
+        ...
+        >>> Shift().inverse(Shift()(torch.tensor([3.0])))
+        tensor([3.])
+    """
 
     def __call__(self, x: Tensor) -> Tensor:
         return self.forward(x)
@@ -30,7 +43,14 @@ class TargetTransform:
 
 @dataclass(frozen=True)
 class IdentityTransform(TargetTransform):
-    """No-op transform."""
+    """No-op transform.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import IdentityTransform
+        >>> IdentityTransform()(torch.tensor([1.0, 2.0]))
+        tensor([1., 2.])
+    """
 
     def forward(self, x: Tensor) -> Tensor:
         return x
@@ -41,7 +61,15 @@ class IdentityTransform(TargetTransform):
 
 @dataclass(frozen=True)
 class LogTransform(TargetTransform):
-    """Positive-support log transform."""
+    """Positive-support log transform.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import LogTransform
+        >>> t = LogTransform()
+        >>> t.inverse(t(torch.tensor([1.0, 10.0])))
+        tensor([ 1.0000, 10.0000])
+    """
 
     eps: float = 1e-6
 
@@ -55,7 +83,15 @@ class LogTransform(TargetTransform):
 
 @dataclass(frozen=True)
 class BoxCoxTransform(TargetTransform):
-    """Positive-support Box-Cox transform."""
+    """Positive-support Box-Cox transform.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import BoxCoxTransform
+        >>> t = BoxCoxTransform(lam=0.5)
+        >>> t.inverse(t(torch.tensor([1.0, 4.0])))
+        tensor([1.0000, 4.0000])
+    """
 
     lam: float = 0.0
     eps: float = 1e-6
@@ -76,7 +112,14 @@ class BoxCoxTransform(TargetTransform):
 
 @dataclass(frozen=True)
 class SqrtTransform(TargetTransform):
-    """Positive-support square-root transform."""
+    """Positive-support square-root transform.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import SqrtTransform
+        >>> SqrtTransform()(torch.tensor([4.0, 9.0]))
+        tensor([2.0000, 3.0000])
+    """
 
     eps: float = 1e-6
 
@@ -90,7 +133,15 @@ class SqrtTransform(TargetTransform):
 
 @dataclass(frozen=True)
 class YeoJohnsonTransform(TargetTransform):
-    """Signed-target power transform."""
+    """Signed-target power transform.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import YeoJohnsonTransform
+        >>> t = YeoJohnsonTransform(lam=0.5)
+        >>> t.inverse(t(torch.tensor([-2.0, 0.0, 3.0])))
+        tensor([-2.,  0.,  3.])
+    """
 
     lam: float = 1.0
 
@@ -128,7 +179,13 @@ class YeoJohnsonTransform(TargetTransform):
 
 
 def make_target_transform(name: str, **kwargs: float) -> TargetTransform:
-    """Create a named target transform."""
+    """Create a named target transform.
+
+    Examples:
+        >>> from torchregress.utils import make_target_transform
+        >>> type(make_target_transform("log")).__name__
+        'LogTransform'
+    """
     normalized = name.strip().lower().replace("-", "_")
     if normalized in {"identity", "none"}:
         return IdentityTransform()

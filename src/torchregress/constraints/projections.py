@@ -31,7 +31,15 @@ _DTYPE = torch.float64
 
 
 def project_simplex_euclidean(x: Tensor) -> Tensor:
-    """Euclidean projection of ``x`` ``[..., K]`` onto the probability simplex (batched, exact)."""
+    """Euclidean projection of ``x`` ``[..., K]`` onto the probability simplex (batched, exact).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.constraints import project_simplex_euclidean
+        >>> project_simplex_euclidean(torch.tensor([[0.6, 0.6, -0.2], [2.0, 0.0, 0.0]]))
+        tensor([[0.5000, 0.5000, 0.0000],
+                [1.0000, 0.0000, 0.0000]])
+    """
     if x.shape[-1] < 1:
         raise ValueError("x must have at least one coordinate")
     u, _ = torch.sort(x, dim=-1, descending=True)
@@ -62,6 +70,16 @@ def active_set_qp(
     Primal active-set method from a feasible ``x0``.  ``H`` must be positive definite on
     the null space of ``E`` (the problem is strictly convex there).  Bounds may be
     infinite.  Raises ``RuntimeError`` instead of returning a non-optimal point.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.constraints import active_set_qp
+        >>> H = torch.eye(2, dtype=torch.float64)
+        >>> c = torch.tensor([-2.0, -2.0], dtype=torch.float64)  # unconstrained optimum (2, 2)
+        >>> lo = torch.zeros(2, dtype=torch.float64)
+        >>> hi = torch.ones(2, dtype=torch.float64)
+        >>> active_set_qp(H, c, lo, hi, x0=torch.zeros(2, dtype=torch.float64))
+        tensor([1., 1.], dtype=torch.float64)
     """
     h = hessian.to(_DTYPE)
     c = linear.to(_DTYPE).reshape(-1)
@@ -151,6 +169,12 @@ def project_simplex(x: Tensor, metric: Tensor | None = None) -> Tensor:
 
     ``M`` must be positive definite on ``{v : sum(v) = 0}``; a pseudo-inverse covariance
     of an estimate that already sums to one qualifies.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.constraints import project_simplex
+        >>> project_simplex(torch.tensor([0.6, 0.6, -0.2], dtype=torch.float64))
+        tensor([0.5000, 0.5000, 0.0000], dtype=torch.float64)
     """
     x = torch.as_tensor(x)
     if x.dim() != 1:
@@ -178,6 +202,12 @@ def project_monotone_cdf(x: Tensor, metric: Tensor | None = None) -> Tensor:
 
     Solved as a simplex QP over the increments ``d`` (``theta = cumsum(d)[:K]``,
     ``d_K = 1 - theta_{K-1}``).  ``M`` must be positive definite.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.constraints import project_monotone_cdf
+        >>> project_monotone_cdf(torch.tensor([0.2, 0.1, 1.3], dtype=torch.float64))
+        tensor([0.1500, 0.1500, 1.0000], dtype=torch.float64)
     """
     x = torch.as_tensor(x)
     if x.dim() != 1:

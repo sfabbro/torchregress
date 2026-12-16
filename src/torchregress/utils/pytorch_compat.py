@@ -18,6 +18,15 @@ import torch
 def set_all_seeds(seed: int) -> None:
     """
     Set all seeds for reproducibility.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import set_all_seeds
+        >>> set_all_seeds(0)
+        >>> a = torch.rand(1)
+        >>> set_all_seeds(0)
+        >>> bool(torch.equal(a, torch.rand(1)))
+        True
     """
     random.seed(seed)
     np.random.seed(seed)

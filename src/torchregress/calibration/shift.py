@@ -18,6 +18,34 @@ def _ensure_tensor(x: Union[Tensor, np.ndarray, list[float]]) -> Tensor:
 
 
 class RepresentationShiftInflator:
+    """Widen predictions for inputs whose representation is far from the source data.
+
+    ``fit`` stores the per-feature mean and variance of source representations. For a
+    target row with diagonal Mahalanobis distance ``s`` from the source mean, the
+    temperature is ``T = base_temperature * (1 + slope * s / s_ref)``, clipped to
+    ``[base_temperature, max_temperature]``, where ``s_ref`` is the median source
+    distance. ``calibrate_std`` multiplies standard deviations by ``T``;
+    ``calibrate_probabilities`` divides log-probabilities by ``T``.
+
+    Args:
+        base_temperature: Temperature for rows at the source median distance or closer.
+        slope: Growth of the temperature per unit of ``s / s_ref``.
+        max_temperature: Upper clip on the temperature.
+        source_sample_size: Subsample this many source rows in ``fit``.
+        random_state: Unused; subsampling draws from the global torch RNG.
+        clip_quantile: Clip source features to these quantiles before fitting.
+        eps: Variance floor.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import RepresentationShiftInflator
+        >>> _ = torch.manual_seed(0)
+        >>> inflator = RepresentationShiftInflator().fit(torch.randn(300, 4))
+        >>> far = torch.randn(10, 4) + 5.0
+        >>> bool((inflator.calibrate_std(torch.ones(10), far) > 1.0).all())
+        True
+    """
+
     def __init__(
         self,
         *,
@@ -118,6 +146,35 @@ class RepresentationShiftInflator:
 
 
 class BinnedLabelShiftEstimator:
+    """Label-shift weights for a continuous target, estimated on bins of ``y``.
+
+    ``fit`` bins the source targets, turns point predictions into one-hot bin
+    memberships (or takes ``[n, n_bins]`` bin probabilities), and estimates the
+    target bin prior either by EM on the target predictions (Saerens et al. 2002)
+    or by BBSE, inverting the source confusion matrix (Lipton et al. 2018).
+    ``sample_weights(y)`` returns the ratio of target to source prior for the bin
+    that holds each ``y``.
+
+    Args:
+        n_bins: Number of target bins (at least 2).
+        binning_strategy: ``"adaptive"`` (source quantiles) or ``"uniform"``.
+        method: ``"em"`` or ``"bbse"``.
+        max_iter: EM iterations.
+        tol: EM convergence tolerance on the prior.
+        eps: Numerical floor.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import BinnedLabelShiftEstimator
+        >>> _ = torch.manual_seed(0)
+        >>> y_src = torch.randn(500)
+        >>> pred_src = y_src + 0.3 * torch.randn(500)
+        >>> pred_tgt = torch.randn(500) + 1.0
+        >>> est = BinnedLabelShiftEstimator(n_bins=5).fit(y_src, pred_src, pred_tgt)
+        >>> est.sample_weights(y_src).shape
+        torch.Size([500])
+    """
+
     def __init__(
         self,
         *,

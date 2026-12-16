@@ -238,6 +238,19 @@ def dr_ate(
     .. [2] Chernozhukov, V., et al. (2018). Double/debiased machine learning for
        treatment and structural parameters. In *The Econometrics Journal*, 21(1), C1-C68.
        https://arxiv.org/abs/1608.00060
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.causal import dr_ate
+    >>> _ = torch.manual_seed(0)
+    >>> x = torch.randn(400, 2)
+    >>> t = torch.bernoulli(torch.sigmoid(x[:, 0]))
+    >>> y = 2.0 * t + x.sum(-1) + 0.1 * torch.randn(400)
+    >>> from sklearn.linear_model import LinearRegression, LogisticRegression
+    >>> res = dr_ate(x, t, y, outcome_model=LinearRegression, propensity_model=LogisticRegression)
+    >>> round(res["estimate"], 1)
+    2.0
     """
     dtype = _float_dtype(x, t, y)
     x2 = _as_2d(x).to(dtype)
@@ -322,6 +335,24 @@ def dr_cate(
     .. [2] Chernozhukov, V., et al. (2018). Double/debiased machine learning for
        treatment and structural parameters. In *The Econometrics Journal*, 21(1), C1-C68.
        https://arxiv.org/abs/1608.00060
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.causal import dr_cate
+    >>> _ = torch.manual_seed(0)
+    >>> x = torch.randn(400, 2)
+    >>> t = torch.bernoulli(torch.sigmoid(x[:, 0]))
+    >>> y = 2.0 * t + x.sum(-1) + 0.1 * torch.randn(400)
+    >>> from sklearn.linear_model import LinearRegression, LogisticRegression
+    >>> res = dr_cate(
+    ...     x, t, y,
+    ...     cate_model=LinearRegression,
+    ...     outcome_model=LinearRegression,
+    ...     propensity_model=LogisticRegression,
+    ... )
+    >>> res["cate_hat"].shape, round(res["ate_estimate"], 1)
+    (torch.Size([400]), 2.0)
     """
     dtype = _float_dtype(x, t, y)
     x2 = _as_2d(x).to(dtype)
@@ -392,7 +423,24 @@ def dr_policy_value(
     seed: int = 42,
     eps: float = 1e-4,
 ) -> Dict[str, float]:
-    """AIPW value estimate for a binary treatment policy."""
+    """AIPW value estimate for a binary treatment policy.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.causal import dr_policy_value
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(400, 2)
+        >>> t = torch.bernoulli(torch.sigmoid(x[:, 0]))
+        >>> y = 2.0 * t + x.sum(-1) + 0.1 * torch.randn(400)
+        >>> from sklearn.linear_model import LinearRegression, LogisticRegression
+        >>> treat_all = torch.ones(400)
+        >>> res = dr_policy_value(
+        ...     x, t, y, policy=treat_all,
+        ...     outcome_model=LinearRegression, propensity_model=LogisticRegression,
+        ... )
+        >>> sorted(res)
+        ['estimate', 'n_samples', 'se']
+    """
     dtype = _float_dtype(x, t, y)
     x2 = _as_2d(x).to(dtype)
     t1 = _as_1d(t).to(dtype)
