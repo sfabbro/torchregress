@@ -220,6 +220,13 @@ def posterior_log_weights(
         posterior is simply the normalized ratio::
 
             weights = posterior_log_weights(log_ratio)  # log_reference omitted
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import posterior_log_weights
+        >>> log_r = torch.tensor([[0.0, 1.0, 2.0]])
+        >>> posterior_log_weights(log_r).exp().sum(-1)
+        tensor([1.])
     """
     ratio = _as_float_tensor("log_ratio", log_ratio)
     if ratio.ndim == 0:
@@ -294,6 +301,13 @@ def effective_sample_size(log_weights: _TensorLike, *, dim: int = -1) -> Tensor:
 
         Use the ESS to flag a poorly covering proposal, then widen
         ``log_reference``/``q`` and redraw the bank.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import effective_sample_size
+        >>> uniform = torch.full((1, 4), 0.25).log()
+        >>> effective_sample_size(uniform)
+        tensor([4.])
     """
     weights = _as_float_tensor("log_weights", log_weights)
     if weights.ndim == 0:
@@ -376,6 +390,13 @@ def grid_log_posterior(
             log_prior = -0.5 * (theta / prior_scale) ** 2  # standard normal, up to const
             weights = grid_log_posterior(log_like, log_prior=log_prior).exp()
             posterior_mean = (weights * theta).sum()
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import grid_log_posterior
+        >>> scores = torch.tensor([[-3.0, -1.0, -2.0]])
+        >>> grid_log_posterior(scores).exp().argmax(-1)
+        tensor([1])
     """
     return posterior_log_weights(
         log_scores,
@@ -469,6 +490,15 @@ def maximum_likelihood_estimate(
             estimates, best = maximum_likelihood_estimate(
                 scores, theta, log_prior=torch.log(prior_weights)
             )
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import maximum_likelihood_estimate
+        >>> scores = torch.tensor([[-3.0, -1.0, -2.0]])
+        >>> hypotheses = torch.tensor([[0.0], [1.0], [2.0]])
+        >>> theta, index = maximum_likelihood_estimate(scores, hypotheses)
+        >>> theta, index
+        (tensor([[1.]]), tensor([1]))
     """
     log_scores = _as_float_tensor("scores", scores)
     if log_scores.ndim == 0:

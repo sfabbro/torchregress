@@ -137,7 +137,20 @@ _MAX_BACKTRACKS = 40
 
 
 class ScoreMaximum(NamedTuple):
-    """Result of :func:`maximize_score` (unpacks as ``theta, score, at_bound``)."""
+    """Result of :func:`maximize_score` (unpacks as ``theta, score, at_bound``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import maximize_score
+        >>> def score(theta, x):  # Gaussian log-likelihood of x given mean theta
+        ...     return -0.5 * ((x - theta) ** 2).sum(-1)
+        ...
+        >>> x = torch.tensor([[0.3], [1.2]])
+        >>> theta, s_max, at_bound = maximize_score(score, x, [[-5.0, 5.0]])
+        >>> at_bound
+        tensor([[False],
+                [False]])
+    """
 
     theta: Tensor
     """``[N, P]`` maximizer :math:`\\hat\\theta` (the MLE for a likelihood score)."""
@@ -148,7 +161,20 @@ class ScoreMaximum(NamedTuple):
 
 
 class ProfileInterval(NamedTuple):
-    """Result of :func:`profile_interval` (unpacks as ``lower, upper, ...``)."""
+    """Result of :func:`profile_interval` (unpacks as ``lower, upper, ...``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import maximize_score, profile_interval
+        >>> def score(theta, x):  # Gaussian log-likelihood of x given mean theta
+        ...     return -0.5 * ((x - theta) ** 2).sum(-1)
+        ...
+        >>> x = torch.tensor([[0.3], [1.2]])
+        >>> theta, s_max, _ = maximize_score(score, x, [[-5.0, 5.0]])
+        >>> lower, upper, *_ = profile_interval(score, x, theta, s_max, 0, 0.5, [[-5.0, 5.0]])
+        >>> bool((lower < theta[:, 0]).all() and (theta[:, 0] < upper).all())
+        True
+    """
 
     lower: Tensor
     """``[N]`` lower endpoint."""
@@ -181,6 +207,15 @@ def ratio_classifier_score(classifier: nn.Module) -> ScoreFn:
 
     Returns:
         ``score(theta [M, P], x [M, D]) -> [M]``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import ratio_classifier_score
+        >>> nn = torch.nn
+        >>> classifier = nn.Sequential(nn.Linear(2, 8), nn.Tanh(), nn.Linear(8, 1))
+        >>> score = ratio_classifier_score(classifier)
+        >>> score(torch.zeros(3, 1), torch.zeros(3, 1)).shape
+        torch.Size([3])
     """
     from ..losses.nre import NeuralRatioLoss, neural_ratio_logits
 
@@ -207,6 +242,18 @@ def flow_score(flow: nn.Module) -> ScoreFn:
     Returns:
         ``score(theta [M, P], x [M, D]) -> [M]``, a normalized
         :math:`\log p(x \mid \theta)`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import flow_score
+        >>> class GaussianFlow(torch.nn.Module):  # p(x | theta) = N(theta, 1)
+        ...     def forward(self, theta):
+        ...         D = torch.distributions
+        ...         return D.Independent(D.Normal(theta, 1.0), 1)
+        ...
+        >>> score = flow_score(GaussianFlow())
+        >>> score(torch.zeros(3, 1), torch.zeros(3, 1)).shape
+        torch.Size([3])
     """
     from ..losses.nflows import NormalizingFlowLoss
 
@@ -594,6 +641,18 @@ def maximize_score(
         ``n_candidates ** (-1 / P)`` box widths) can be missed.  Rows whose
         score is not finite at every start return the best finite start (or
         ``NaN`` score if none).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import maximize_score
+        >>> def score(theta, x):  # Gaussian log-likelihood of x given mean theta
+        ...     return -0.5 * ((x - theta) ** 2).sum(-1)
+        ...
+        >>> x = torch.tensor([[0.3], [1.2]])
+        >>> res = maximize_score(score, x, [[-5.0, 5.0]])
+        >>> res.theta.round(decimals=3)
+        tensor([[0.3000],
+                [1.2000]])
     """
     x = _check_x(x)
     lo, hi = _check_bounds(bounds, x)
@@ -685,6 +744,17 @@ def likelihood_ratio_statistic(
 
     Returns:
         ``[N]`` or ``[N, K]`` statistic, detached.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import likelihood_ratio_statistic
+        >>> def score(theta, x):  # Gaussian log-likelihood of x given mean theta
+        ...     return -0.5 * ((x - theta) ** 2).sum(-1)
+        ...
+        >>> x = torch.tensor([[0.3], [1.2]])
+        >>> s_max = torch.zeros(2)
+        >>> likelihood_ratio_statistic(score, x, torch.zeros(2, 1), s_max)
+        tensor([0.0450, 0.7200])
     """
     x = _check_x(x)
     n_rows = x.shape[0]
@@ -785,6 +855,19 @@ def profile_interval(
           is underestimated there.
         * Points whose profile exceeds ``s_max`` (``theta_hat`` was not the
           global maximum) count as inside.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import maximize_score, profile_interval, wilks_threshold
+        >>> def score(theta, x):  # Gaussian log-likelihood of x given mean theta
+        ...     return -0.5 * ((x - theta) ** 2).sum(-1)
+        ...
+        >>> x = torch.tensor([[0.3], [1.2]])
+        >>> theta, s_max, _ = maximize_score(score, x, [[-5.0, 5.0]])
+        >>> c = wilks_threshold(0.6827)
+        >>> iv = profile_interval(score, x, theta, s_max, 0, c, [[-5.0, 5.0]])
+        >>> (iv.upper - iv.lower).round(decimals=2)
+        tensor([2., 2.])
     """
     x = _check_x(x)
     lo, hi = _check_bounds(bounds, x)
@@ -916,6 +999,11 @@ def wilks_threshold(confidence: float, df: int = 1) -> float:
 
     Returns:
         The threshold as a Python float.
+
+    Examples:
+        >>> from torchregress.inference import wilks_threshold
+        >>> round(wilks_threshold(0.95), 3)
+        1.921
     """
     from scipy.special import gammaincinv
 

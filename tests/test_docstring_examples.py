@@ -49,6 +49,17 @@ MODULES = (
     "torchregress.calibration.semicp",
     "torchregress.calibration.metrics",
     "torchregress.calibration.shift",
+    # Inference.
+    "torchregress.inference.ppi",
+    "torchregress.inference.orthogonal",
+    "torchregress.inference.ppi_distribution",
+    "torchregress.inference.ppi_ee",
+    "torchregress.inference.ratio",
+    "torchregress.inference.marginal_ratio",
+    "torchregress.inference.wifi",
+    "torchregress.inference.likelihood",
+    "torchregress.inference.neyman",
+    "torchregress.inference.waldo",
     # Test-time adaptation.
     "torchregress.test_time.base",
     "torchregress.test_time.bayes",

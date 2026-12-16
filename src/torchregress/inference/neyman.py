@@ -271,6 +271,16 @@ class CriticalValueRegressor:
         :math:`C_\alpha`: validate with :func:`binned_conditional_coverage` /
         :func:`smooth_conditional_coverage` on held-out data.  Predictions far
         outside the calibration support are extrapolations.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import CriticalValueRegressor
+        >>> _ = torch.manual_seed(0)
+        >>> theta = torch.rand(2000, 1)
+        >>> stat = (1.0 + theta[:, 0]) * torch.randn(2000).abs()
+        >>> reg = CriticalValueRegressor(alpha=0.1, method="knn").fit(theta, stat)
+        >>> reg.predict(torch.tensor([[0.1], [0.9]])).shape
+        torch.Size([2])
     """
 
     def __init__(
@@ -620,10 +630,22 @@ class NeymanConfidenceSet:
             callable ``theta [M, P] -> [M]`` (or ``[M, L]``) giving critical
             values.
 
-    Example:
-        >>> cs = NeymanConfidenceSet.calibrate(theta_cal, stat_cal, alpha=0.32)
-        >>> covered = cs.contains(stat_test, theta_test)            # [N] bool
-        >>> masks = cs.region(statistic_fn, theta_bank, x_test)     # [N, K] bool
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import NeymanConfidenceSet
+        >>> _ = torch.manual_seed(0)
+        >>> def statistic_fn(theta, x):  # lambda(theta; x) for x ~ N(theta, 1), shape [n, K]
+        ...     return 0.5 * (x - theta.squeeze(-1)) ** 2
+        ...
+        >>> theta_cal = torch.rand(2000, 1) * 4.0
+        >>> x_cal = theta_cal + torch.randn(2000, 1)
+        >>> stat_cal = 0.5 * (x_cal - theta_cal).squeeze(-1) ** 2
+        >>> cs = NeymanConfidenceSet.calibrate(theta_cal, stat_cal, alpha=0.32, method="knn")
+        >>> bank = torch.linspace(0.0, 4.0, 81).unsqueeze(-1)
+        >>> masks = cs.region(statistic_fn, bank, torch.tensor([[2.0]]))  # [N, K] bool
+        >>> lo, hi = bank[masks[0]].min().item(), bank[masks[0]].max().item()
+        >>> round(lo, 2), round(hi, 2)  # about x -/+ 1 at 68 %
+        (1.05, 2.95)
     """
 
     def __init__(self, critical_value: Union[CriticalValueRegressor, CriticalValueFn]) -> None:
@@ -783,6 +805,16 @@ class BinnedCoverage:
         under_covered: Bins whose upper bound is below nominal.
         over_covered: Bins whose lower bound is above nominal.
         nominal: Target coverage.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import binned_conditional_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> theta = torch.rand(1000, 1)
+        >>> covered = torch.rand(1000) < 0.9
+        >>> b = binned_conditional_coverage(theta, covered, nominal=0.9, bins=5)[0]
+        >>> type(b).__name__, int(b.count.sum())
+        ('BinnedCoverage', 1000)
     """
 
     parameter: int
@@ -838,6 +870,16 @@ def binned_conditional_coverage(
 
     Returns:
         One :class:`BinnedCoverage` per parameter.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import binned_conditional_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> theta = torch.rand(1000, 1)
+        >>> covered = torch.rand(1000) < 0.9
+        >>> res = binned_conditional_coverage(theta, covered, nominal=0.9, bins=5)
+        >>> len(res), res[0].coverage.shape
+        (1, torch.Size([5]))
     """
     if not 0.0 < float(confidence) < 1.0:
         raise ValueError("confidence must be in (0, 1)")
@@ -925,6 +967,16 @@ class SmoothCoverage:
         nominal: Target coverage.
         coefficients: Logistic-regression coefficients on the basis.
         covariance: Their (inverse penalised Fisher information) covariance.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import smooth_conditional_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> theta = torch.rand(1000, 1)
+        >>> covered = torch.rand(1000) < 0.9
+        >>> res = smooth_conditional_coverage(theta, covered, nominal=0.9, degree=2)
+        >>> type(res).__name__, res.nominal
+        ('SmoothCoverage', 0.9)
     """
 
     probability: Tensor
@@ -993,6 +1045,16 @@ def smooth_conditional_coverage(
 
     Returns:
         :class:`SmoothCoverage`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import smooth_conditional_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> theta = torch.rand(1000, 1)
+        >>> covered = torch.rand(1000) < 0.9
+        >>> res = smooth_conditional_coverage(theta, covered, nominal=0.9, degree=2)
+        >>> res.probability.shape
+        torch.Size([1000])
     """
     if int(degree) < 0:
         raise ValueError("degree must be non-negative")

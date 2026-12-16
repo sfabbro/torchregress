@@ -164,6 +164,20 @@ class PPIEstimate:
         n_iter: Iterations run.
         n_blocks: Resampling blocks ``K``.
         method: ``"solve"`` or ``"one_step"``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import DistributionPPI
+        >>> from torchregress.utils import HistogramBasis
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.rand(300)
+        >>> pred_lab = (y + 0.05 * torch.randn(300)).clamp(0, 1)
+        >>> pred_unl = torch.rand(3000)
+        >>> basis = HistogramBasis(torch.linspace(0, 1, 5))
+        >>> ppi = DistributionPPI(basis, y, basis.evaluate(pred_lab), basis.evaluate(pred_unl))
+        >>> est = ppi.fit()
+        >>> type(est.ppi).__name__, est.ppi.converged
+        ('PPIEstimate', True)
     """
 
     theta: Tensor
@@ -201,6 +215,22 @@ class PPIRegion:
         alpha: Level.
         critical_method: ``"chi2"`` or ``"block_bootstrap"``.
         lam: Power-tuning parameter used.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import DistributionPPI
+        >>> from torchregress.utils import HistogramBasis
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.rand(300)
+        >>> pred_lab = (y + 0.05 * torch.randn(300)).clamp(0, 1)
+        >>> pred_unl = torch.rand(3000)
+        >>> basis = HistogramBasis(torch.linspace(0, 1, 5))
+        >>> ppi = DistributionPPI(basis, y, basis.evaluate(pred_lab), basis.evaluate(pred_unl))
+        >>> est = ppi.fit()
+        >>> grid = torch.linspace(0.1, 0.4, 7).unsqueeze(-1)
+        >>> region = ppi.region(est, grid, interest=[0], critical="chi2")
+        >>> type(region).__name__, region.contains.shape
+        ('PPIRegion', torch.Size([7]))
     """
 
     grid: Tensor
@@ -849,6 +879,14 @@ def block_folds(
 
     Blocks are shuffled with ``seed`` and then placed greedily, largest first, into
     the currently lightest fold.  Returns a fold index per row.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import block_folds
+        >>> blocks = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
+        >>> folds = block_folds(blocks, 2)
+        >>> bool((folds[::2] == folds[1::2]).all())  # a block never splits
+        True
     """
     blocks = torch.as_tensor(blocks).reshape(-1)
     if n_folds < 2:
@@ -887,6 +925,23 @@ def cross_fit_predict(
     ``fit(x, y) -> model`` and ``predict(model, x) -> Tensor``.  Gold row ``i``
     is predicted by the model trained without its fold; unlabeled rows get the
     average of the ``K`` fold models (cross-prediction, Zrnic & Candès 2024).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import block_folds, cross_fit_predict
+        >>> _ = torch.manual_seed(0)
+        >>> x_lab, x_unl = torch.randn(40, 1), torch.randn(100, 1)
+        >>> y_lab = 3.0 * x_lab[:, 0]
+        >>> def fit(x, y):
+        ...     return torch.linalg.lstsq(x, y.unsqueeze(-1)).solution
+        ...
+        >>> def predict(w, x):
+        ...     return (x @ w).squeeze(-1)
+        ...
+        >>> folds = block_folds(torch.arange(40), 4)
+        >>> pred_lab, pred_unl = cross_fit_predict(fit, predict, x_lab, y_lab, x_unl, folds)
+        >>> pred_lab.shape, pred_unl.shape
+        (torch.Size([40]), torch.Size([100]))
     """
     folds = torch.as_tensor(folds).reshape(-1)
     n = _n_rows(x_labeled, "x_labeled")

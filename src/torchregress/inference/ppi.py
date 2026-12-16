@@ -35,6 +35,18 @@ class PPIConfig:
         that component is drawn from its normal (CLT) approximation
         ``N(mean, var / N)``, which is what the bootstrap converges to at that size
         and is what Angelopoulos et al. (2023) use for the unlabeled term.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import PPIConfig, ppi_mean_ci
+        >>> _ = torch.manual_seed(0)
+        >>> y_lab = torch.randn(200) + 1.0
+        >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+        >>> pred_unl = torch.randn(5000) + 1.0
+        >>> cfg = PPIConfig(alpha=0.05, n_boot=500, seed=0)
+        >>> res = ppi_mean_ci(y_lab, pred_lab, pred_unl, config=cfg)
+        >>> bool(res["ci_lower"] < 1.0 < res["ci_upper"])
+        True
     """
 
     alpha: float = 0.1
@@ -168,6 +180,18 @@ def ppi_mean_ci(
     .. [1] Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I., & Zrnic, T. (2023).
        Prediction-Powered Inference. In *Science*, 382(6673), 903-907.
        https://arxiv.org/abs/2301.09633
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import ppi_mean_ci
+    >>> _ = torch.manual_seed(0)
+    >>> y_lab = torch.randn(200) + 1.0
+    >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+    >>> pred_unl = torch.randn(5000) + 1.0
+    >>> res = ppi_mean_ci(y_lab, pred_lab, pred_unl)
+    >>> round(float(res["estimate"]), 1)
+    1.0
     """
     cfg = config or PPIConfig()
 
@@ -256,6 +280,18 @@ def ppi_calibrated_mean_ci(
     ----------
     .. [1] van der Laan, L., & van der Laan, M. (2026). Calibeating Prediction-Powered
        Inference. In *arXiv:2604.21260*. https://arxiv.org/abs/2604.21260
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import ppi_calibrated_mean_ci
+    >>> _ = torch.manual_seed(0)
+    >>> y_lab = torch.randn(200) + 1.0
+    >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+    >>> pred_unl = torch.randn(5000) + 1.0
+    >>> res = ppi_calibrated_mean_ci(y_lab, 2.0 * pred_lab, 2.0 * pred_unl)  # mis-scaled predictor
+    >>> round(float(res["estimate"]), 1)
+    1.0
     """
     cfg = config or PPIConfig()
     if not 0 < cfg.alpha < 1:
@@ -415,6 +451,18 @@ def ppi_quantile_ci(
     .. [1] Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I., & Zrnic, T. (2023).
        Prediction-Powered Inference. In *Science*, 382(6673), 903-907.
        https://arxiv.org/abs/2301.09633
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import PPIConfig, ppi_quantile_ci
+    >>> _ = torch.manual_seed(0)
+    >>> y_lab = torch.randn(200) + 1.0
+    >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+    >>> pred_unl = torch.randn(5000) + 1.0
+    >>> res = ppi_quantile_ci(y_lab, pred_lab, pred_unl, q=0.5, config=PPIConfig(seed=0))
+    >>> round(float(res["estimate"]), 1)
+    0.9
     """
     cfg = config or PPIConfig()
 
@@ -515,6 +563,19 @@ def ppi_ols_ci(  # noqa: PLR0913
     .. [1] Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I., & Zrnic, T. (2023).
        Prediction-Powered Inference. In *Science*, 382(6673), 903-907.
        https://arxiv.org/abs/2301.09633
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import PPIConfig, ppi_ols_ci
+    >>> _ = torch.manual_seed(0)
+    >>> x_lab, x_unl = torch.randn(200, 1), torch.randn(5000, 1)
+    >>> y_lab = 2.0 * x_lab[:, 0] + 0.5 * torch.randn(200)
+    >>> pred_lab, pred_unl = 2.0 * x_lab[:, 0], 2.0 * x_unl[:, 0]
+    >>> cfg = PPIConfig(n_boot=200, seed=0)
+    >>> res = ppi_ols_ci(x_lab, y_lab, x_unl, pred_lab, pred_unl, config=cfg)
+    >>> [round(c, 1) for c in res["coef"]]  # intercept, slope
+    [-0.0, 2.0]
     """
     # Note: ppi_ols_ci historically used n_boot=1000 by default.
     # We create a specific default config for it if none provided.
@@ -585,7 +646,19 @@ def ppi_diagnostics(
     pred_labeled: Tensor | list[float],
     pred_unlabeled: Tensor | list[float],
 ) -> dict[str, float]:
-    """Compute practical diagnostics for PPI validity and usefulness."""
+    """Compute practical diagnostics for PPI validity and usefulness.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import ppi_diagnostics
+        >>> _ = torch.manual_seed(0)
+        >>> y_lab = torch.randn(200) + 1.0
+        >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+        >>> pred_unl = torch.randn(5000) + 1.0
+        >>> diag = ppi_diagnostics(y_lab, pred_lab, pred_unl)
+        >>> isinstance(diag, dict)
+        True
+    """
     y_l, p_l, p_u = _common_float(
         _to_1d_tensor(y_labeled), _to_1d_tensor(pred_labeled), _to_1d_tensor(pred_unlabeled)
     )
@@ -657,6 +730,18 @@ def ppi_pp_mean_ci(  # noqa: PLR0912
     .. [1] Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I., & Zrnic, T.
        (2023). Prediction-Powered Inference. In *Science*, 382(6673), 903-907.
        https://arxiv.org/abs/2301.09633
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import ppi_pp_mean_ci
+    >>> _ = torch.manual_seed(0)
+    >>> y_lab = torch.randn(200) + 1.0
+    >>> pred_lab = y_lab + 0.3 * torch.randn(200)
+    >>> pred_unl = torch.randn(5000) + 1.0
+    >>> res = ppi_pp_mean_ci(y_lab, pred_lab, pred_unl)
+    >>> round(float(res["estimate"]), 1)
+    1.0
     """
     if not 0 < alpha < 1:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")

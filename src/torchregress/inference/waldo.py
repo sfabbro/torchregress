@@ -69,6 +69,12 @@ def waldo_statistic(
             If ``None``, an identity covariance is used.
         covariance_type: ``"diagonal"`` or ``"full"``.
         eps: Variance floor for numerical stability.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import waldo_statistic
+        >>> waldo_statistic(torch.zeros(2, 1), torch.tensor([[1.0], [2.0]]), torch.ones(2, 1))
+        tensor([1., 4.])
     """
     if mean.dim() == 1:
         mean = mean.unsqueeze(-1)
@@ -116,6 +122,15 @@ class WaldoCriticalValueRegressor:
 
     This is a practical simulator-free approximation, not a conditional
     guarantee.  Always validate coverage by region.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WaldoCriticalValueRegressor
+        >>> _ = torch.manual_seed(0)
+        >>> feats, scores = torch.rand(500, 1), torch.randn(500).abs()
+        >>> reg = WaldoCriticalValueRegressor(alpha=0.1, n_bins=5).fit(feats, scores)
+        >>> reg.predict_critical(torch.rand(3, 1)).shape
+        torch.Size([3])
     """
 
     def __init__(
@@ -222,6 +237,19 @@ class WaldoConformal:
         Fitted statistics are tensors; scalar targets are accepted as ``[N]``.
         Multi-target intervals are not manufactured: use
         :meth:`contains`/:meth:`predict_region` for joint Wald ellipsoids.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WaldoConformal
+        >>> _ = torch.manual_seed(0)
+        >>> mean, std = torch.zeros(500, 1), torch.ones(500, 1)
+        >>> y = torch.randn(500, 1)
+        >>> waldo = WaldoConformal(alpha=0.1)
+        >>> waldo.calibrate(mean, y, std**2)
+        >>> lo, hi = waldo.predict_interval(torch.zeros(2), torch.ones(2))
+        >>> (hi - lo).round(decimals=1)
+        tensor([[3.1000],
+                [3.1000]])
     """
 
     def __init__(
@@ -569,6 +597,17 @@ class WaldoPosteriorCalibrator:
         chunk_size: Rows per moment/score chunk.  ``None`` (default) uses
             ``max(1, 2**20 // S)`` rows for ``S`` samples per row.  Results do
             not depend on it.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WaldoPosteriorCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> samples = torch.randn(300, 200, 1)  # [N, n_samples, D]
+        >>> y = torch.randn(300, 1)
+        >>> cal = WaldoPosteriorCalibrator(alpha=0.1)
+        >>> cal.calibrate(samples, y)
+        >>> cal.contains(samples[:5], torch.tensor([[0.0], [0.5], [1.0], [3.0], [6.0]]))
+        tensor([ True,  True,  True, False, False])
     """
 
     def __init__(
@@ -657,6 +696,19 @@ class WaldoDensityConformal:
             and prediction time.
         chunk_size: Context rows per ``sample_fn`` call.  ``None`` (default)
             uses ``max(1, 2**20 // n_samples)`` rows (4096 for 256 samples).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WaldoDensityConformal
+        >>> _ = torch.manual_seed(0)
+        >>> def sample_fn(context, n):  # N(context, 1) sampler, returns [N, n, 1]
+        ...     return context.unsqueeze(1) + torch.randn(context.shape[0], n, context.shape[1])
+        ...
+        >>> ctx, y = torch.zeros(300, 1), torch.randn(300, 1)
+        >>> waldo = WaldoDensityConformal(alpha=0.1, n_samples=128)
+        >>> waldo.calibrate(sample_fn, ctx, y)
+        >>> waldo.contains(sample_fn, torch.zeros(3, 1), torch.tensor([[0.0], [1.0], [5.0]]))
+        tensor([ True,  True, False])
     """
 
     def __init__(
