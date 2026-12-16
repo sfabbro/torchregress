@@ -89,6 +89,10 @@ MODULES = (
     "torchregress.models.normalizing_flow_map",
     "torchregress.models.tabular_mlp",
     "torchregress.models.training",
+    # Visualisation.
+    "torchregress.viz.diagnostic",
+    "torchregress.viz.monitoring",
+    "torchregress.viz.utils",
     # Test-time adaptation.
     "torchregress.test_time.base",
     "torchregress.test_time.bayes",

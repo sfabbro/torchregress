@@ -89,6 +89,18 @@ def plot_performance_comparison(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_performance_comparison
+        >>> rng = np.random.default_rng(0)
+        >>> metrics = {
+        ...     "model a": {"rmse": 1.0, "crps": 0.6},
+        ...     "model b": {"rmse": 0.8, "crps": 0.5},
+        ... }
+        >>> fig = plot_performance_comparison(metrics, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     # Extract common metrics across all models if not specified
     if metrics_to_include is None:
@@ -536,6 +548,16 @@ def plot_parameter_sensitivity(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_parameter_sensitivity
+        >>> rng = np.random.default_rng(0)
+        >>> fig = plot_parameter_sensitivity(
+        ...     {"lr": [1e-3, 1e-2, 1e-1]}, {"lr": [0.9, 0.7, 1.2]}, return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     # Determine if higher or lower is better for each metric
     if higher_is_better is None:
@@ -802,6 +824,14 @@ def plot_feature_importance(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_feature_importance
+        >>> rng = np.random.default_rng(0)
+        >>> fig = plot_feature_importance(["a", "b", "c"], [0.5, 0.2, 0.3], return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     # Convert to numpy array for easier manipulation
     importance_values_np, importance_errors_np = _normalize_importance_inputs(
@@ -888,6 +918,17 @@ def plot_model_ensemble_contributions(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_model_ensemble_contributions
+        >>> rng = np.random.default_rng(0)
+        >>> preds = {"m1": rng.normal(size=20), "m2": rng.normal(size=20)}
+        >>> fig = plot_model_ensemble_contributions(
+        ...     preds, (preds["m1"] + preds["m2"]) / 2, return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     # Create plot if no axes provided
     created_fig = ax is None
@@ -954,6 +995,17 @@ def plot_simex_extrapolation(
         title: Plot title
         return_figure: If True, return figure object
         ax: Optional matplotlib axes
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_simex_extrapolation
+        >>> rng = np.random.default_rng(0)
+        >>> lam = np.array([0.0, 0.5, 1.0, 1.5, 2.0])
+        >>> vals = 2.0 / (1 + 0.25 * (1 + lam))
+        >>> coef = np.polyfit(lam, vals, 2)
+        >>> fig = plot_simex_extrapolation(lam, vals, np.poly1d(coef), return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     from torchregress.metrics.utils import convert_to_tensor
 
@@ -1056,6 +1108,18 @@ def plot_risk_coverage_curve(
         title: Plot title
         return_figure: If True, return figure
         ax: Optional axes
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_risk_coverage_curve
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=200)
+        >>> pred = y + rng.normal(size=200) * np.linspace(0.1, 1, 200)
+        >>> fig = plot_risk_coverage_curve(
+        ...     y, pred, np.linspace(0.1, 1, 200), return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     from torchregress.metrics.utils import convert_to_tensor
 
@@ -1160,6 +1224,16 @@ def plot_causal_uplift_qini(
         title: Plot title
         return_figure: If True, return figure
         ax: Optional axes
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_causal_uplift_qini
+        >>> rng = np.random.default_rng(0)
+        >>> t = rng.uniform(size=200) < 0.5
+        >>> y = rng.normal(size=200) + t
+        >>> fig = plot_causal_uplift_qini(rng.normal(size=200), t, y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     from torchregress.metrics.utils import convert_to_tensor
 

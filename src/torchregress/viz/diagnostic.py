@@ -63,6 +63,16 @@ def plot_reliability_diagram(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_reliability_diagram
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=500)
+        >>> q = {0.1: np.full(500, -1.28), 0.5: np.zeros(500), 0.9: np.full(500, 1.28)}
+        >>> fig = plot_reliability_diagram(q, y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     # Calculate calibration metrics
     calibration_metrics = expected_calibration_error(
@@ -283,6 +293,15 @@ def plot_residuals(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_residuals
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=200)
+        >>> fig = plot_residuals(y + 0.1 * rng.normal(size=200), y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred_np: np.ndarray = convert_to_tensor(y_pred).detach().cpu().numpy().flatten()
     y_true_np: np.ndarray = convert_to_tensor(y_true).detach().cpu().numpy().flatten()
@@ -524,6 +543,17 @@ def plot_prediction_intervals(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_prediction_intervals
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=50)
+        >>> fig = plot_prediction_intervals(
+        ...     np.zeros(50), -np.ones(50), np.ones(50), y, return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred_np = convert_to_tensor(y_pred).detach().cpu().numpy()
     y_lower_np = convert_to_tensor(y_lower).detach().cpu().numpy()
@@ -606,6 +636,15 @@ def plot_qq_plot(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_qq_plot
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=200)
+        >>> fig = plot_qq_plot(np.zeros(200), y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred = convert_to_tensor(y_pred).detach().cpu().numpy().reshape(-1)
     y_true = convert_to_tensor(y_true).detach().cpu().numpy().reshape(-1)
@@ -708,6 +747,15 @@ def plot_residual_histogram(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_residual_histogram
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=200)
+        >>> fig = plot_residual_histogram(np.zeros(200), y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred = convert_to_tensor(y_pred).detach().cpu().numpy().reshape(-1)
     y_true = convert_to_tensor(y_true).detach().cpu().numpy().reshape(-1)
@@ -970,6 +1018,15 @@ def plot_distribution_comparison(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_distribution_comparison
+        >>> rng = np.random.default_rng(0)
+        >>> samples = rng.normal(size=(100, 10))  # [n_samples, rows]
+        >>> fig = plot_distribution_comparison(samples, rng.normal(size=10), return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     pred_samples = convert_to_tensor(predicted_samples).detach().cpu().numpy()
     y_true = convert_to_tensor(y_true).detach().cpu().numpy().flatten()
@@ -1161,6 +1218,15 @@ def plot_calibration_curve(
     Returns:
         If return_figure=True, returns matplotlib Figure object
         If return_diagnostics=True, returns (figure, diagnostics_dict) tuple
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_calibration_curve
+        >>> rng = np.random.default_rng(0)
+        >>> p = rng.uniform(size=300)
+        >>> fig = plot_calibration_curve(p, rng.uniform(size=300) < p, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred_probs = convert_to_tensor(y_pred_probs).detach().cpu().numpy().flatten()
     y_true = convert_to_tensor(y_true).detach().cpu().numpy().flatten()
@@ -1301,8 +1367,15 @@ def plot_pit_histogram(
     Returns:
         If return_figure=True, returns matplotlib Figure object
 
-    Example:
-        >>> plot_pit_histogram(preds, pred_stds, targets, return_figure=True)
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_pit_histogram
+        >>> rng = np.random.default_rng(0)
+        >>> targets = rng.normal(size=300)
+        >>> preds, stds = np.zeros(300), np.ones(300)
+        >>> fig = plot_pit_histogram(preds, stds, targets, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     from scipy import stats  # type: ignore[import-untyped]
 
@@ -1412,6 +1485,15 @@ def plot_uncertainty_vs_error(
         If return_correlation=True (and return_figure=False), returns the Spearman
         correlation coefficient; with return_figure=True it returns
         (figure, correlation). Default path returns None — TR-VIZ-06..21.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_uncertainty_vs_error
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=200)
+        >>> fig = plot_uncertainty_vs_error(np.zeros(200), np.ones(200), y, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     y_pred = convert_to_tensor(y_pred).detach().cpu().numpy().flatten()
     y_pred_std = convert_to_tensor(y_pred_std).detach().cpu().numpy().flatten()
@@ -1679,9 +1761,15 @@ def plot_binned_metrics(
         If return_figure=True, returns matplotlib Figure object
         If return_metrics=True, returns dict of metrics per bin
 
-    Example:
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_binned_metrics
+        >>> rng = np.random.default_rng(0)
+        >>> targets = rng.normal(size=300)
+        >>> preds, stds = np.zeros(300), np.ones(300)
         >>> metrics = plot_binned_metrics(preds, stds, targets, return_metrics=True)
-        >>> print(metrics)
+        >>> isinstance(metrics, dict)
+        True
     """
     y_pred_np = convert_to_tensor(y_pred).detach().cpu().numpy().flatten()
     y_pred_std_np = convert_to_tensor(y_pred_std).detach().cpu().numpy().flatten()
@@ -1744,8 +1832,15 @@ def plot_gaussian_reliability_diagram(
     Returns:
         If return_figure=True, returns matplotlib Figure object
 
-    Example:
-        >>> plot_gaussian_reliability_diagram(preds, stds, targets, return_figure=True)
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_gaussian_reliability_diagram
+        >>> rng = np.random.default_rng(0)
+        >>> targets = rng.normal(size=300)
+        >>> preds, stds = np.zeros(300), np.ones(300)
+        >>> fig = plot_gaussian_reliability_diagram(preds, stds, targets, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     from scipy import stats
 
@@ -1844,6 +1939,17 @@ def plot_target_density_error_overlap(
 
     Returns:
         If return_figure=True, returns matplotlib Figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_target_density_error_overlap
+        >>> rng = np.random.default_rng(0)
+        >>> y = rng.normal(size=300)
+        >>> fig = plot_target_density_error_overlap(
+        ...     y, y + 0.2 * rng.normal(size=300), return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     from scipy import stats
 
@@ -1958,6 +2064,19 @@ def plot_conditional_density_slices(
         figsize: Figure size (width, height)
         title: Plot title
         return_figure: If True, return figure object
+
+    Examples:
+        >>> import numpy as np
+        >>> from scipy.stats import norm
+        >>> from torchregress.viz import plot_conditional_density_slices
+        >>> def density(x, y):  # p(y | x) = N(x[0], 1), one slice x [D] at a time
+        ...     return norm.pdf(y, loc=x[0])
+        ...
+        >>> x_slices = np.array([[-1.0], [0.0], [1.0]])  # [N, D]
+        >>> grid = np.linspace(-4, 4, 100)
+        >>> fig = plot_conditional_density_slices(density, x_slices, grid, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     x_slices = convert_to_tensor(x_slices).detach().cpu().numpy()
     y_grid = convert_to_tensor(y_grid).detach().cpu().numpy().flatten()
@@ -2027,6 +2146,17 @@ def plot_censored_survival_curves(
         title: Plot title
         return_figure: If True, return figure object
         ax: Optional matplotlib axes
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_censored_survival_curves
+        >>> rng = np.random.default_rng(0)
+        >>> t = np.linspace(0, 5, 50)
+        >>> surv = np.exp(-t)[None, :].repeat(20, 0)  # [rows, times]
+        >>> times, events = rng.exponential(size=20), rng.uniform(size=20) < 0.7
+        >>> fig = plot_censored_survival_curves(surv, t, times, events, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     predicted_survival = convert_to_tensor(predicted_survival).detach().cpu().numpy()
     time_grid = convert_to_tensor(time_grid).detach().cpu().numpy().flatten()
