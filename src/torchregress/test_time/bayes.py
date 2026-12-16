@@ -66,6 +66,19 @@ class BayesianLinearHead(nn.Module):
             :meth:`fit` estimates ``1 / (2·median(pairwise-distances)²)``
             from a random subsample of training points.
         jitter: Diagonal jitter on :math:`\Lambda` before Cholesky solves.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import BayesianLinearHead
+        >>> g = torch.Generator().manual_seed(0)
+        >>> phi = torch.randn(200, 3, generator=g)
+        >>> y = phi @ torch.tensor([1.0, -2.0, 0.5]) + 0.1 * torch.randn(200, generator=g)
+        >>> head = BayesianLinearHead(3, noise_variance=0.01).fit(phi, y)
+        >>> out = head.predict(phi[:5], return_std=True)
+        >>> sorted(out)
+        ['mean', 'std', 'variance']
+        >>> out["mean"].shape
+        torch.Size([5, 1])
     """
 
     _Lambda0: torch.Tensor
@@ -378,6 +391,17 @@ class RecursiveBayesianHead(BayesianLinearHead):
     ``partial_fit`` applies ``forgetting_factor`` to ``Lambda`` (if ``< 1``) then
     adds the new sufficient statistics without clearing prior mass from earlier
     batches (commutative over disjoint batches).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import RecursiveBayesianHead
+        >>> g = torch.Generator().manual_seed(0)
+        >>> phi = torch.randn(100, 2, generator=g)
+        >>> y = phi @ torch.tensor([1.0, -1.0])
+        >>> head = RecursiveBayesianHead(2, forgetting_factor=0.95, noise_variance=0.01)
+        >>> head = head.partial_fit(phi[:50], y[:50]).partial_fit(phi[50:], y[50:])
+        >>> head.predict(phi[:3])["mean"].shape
+        torch.Size([3, 1])
     """
 
     def __init__(

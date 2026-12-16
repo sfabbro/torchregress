@@ -16,6 +16,19 @@ class CausalTTAHarness:
 
     Simulates a real-time stream where prediction happens first, followed by
     optional delayed label observations and adapter state updates.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import PredictiveBatch
+        >>> from torchregress.test_time import CausalTTAHarness
+        >>> def predict(model, x):
+        ...     return PredictiveBatch(mean=x.sum(-1, keepdim=True), std=torch.ones(len(x), 1))
+        ...
+        >>> harness = CausalTTAHarness(delay=1, predict_fn=predict)
+        >>> X, y = torch.randn(20, 2), torch.randn(20, 1)
+        >>> report = harness.evaluate(None, X, y, batch_size=5)
+        >>> isinstance(report, dict)
+        True
     """
 
     def __init__(

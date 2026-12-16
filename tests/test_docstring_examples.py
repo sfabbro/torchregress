@@ -32,6 +32,18 @@ MODULES = (
     "torchregress.models.copula_spline",
     "torchregress.viz.joint",
     "torchregress.viz.results",
+    # Test-time adaptation.
+    "torchregress.test_time.base",
+    "torchregress.test_time.bayes",
+    "torchregress.test_time.benchmark",
+    "torchregress.test_time.cosa",
+    "torchregress.test_time.dynamic",
+    "torchregress.test_time.label_shift",
+    "torchregress.test_time.ot_conformal",
+    "torchregress.test_time.ot_conformal_predictive",
+    "torchregress.test_time.selection",
+    "torchregress.test_time.shift_weights",
+    "torchregress.test_time.subspace",
 )
 
 
