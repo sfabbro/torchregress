@@ -22,12 +22,33 @@ WeightFunction = Callable[..., torch.Tensor]
 
 
 class IRLSBreakdownError(RuntimeError):
-    """Signal that a caller-owned weighted solve cannot produce a valid refit."""
+    """Signal that a caller-owned weighted solve cannot produce a valid refit.
+
+    Examples:
+        >>> from torchregress.algorithms import IRLSBreakdownError
+        >>> issubclass(IRLSBreakdownError, Exception)
+        True
+    """
 
 
 @runtime_checkable
 class IRLSProblem(Protocol[StateT]):
-    """Minimal callback protocol for solver-agnostic IRLS orchestration."""
+    """Minimal callback protocol for solver-agnostic IRLS orchestration.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import IRLSProblem, iteratively_reweighted_fit
+        >>> X = torch.randn(50, 1, dtype=torch.float64)
+        >>> y = 3.0 * X[:, 0]
+        >>> class LeastSquares:
+        ...     def residuals(self, beta):
+        ...         return y - X @ beta
+        ...     def weighted_fit(self, beta, w):
+        ...         return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> isinstance(LeastSquares(), IRLSProblem)
+        True
+    """
 
     def residuals(self, state: StateT) -> torch.Tensor:
         """Return residuals with samples on the first axis."""
@@ -38,7 +59,28 @@ class IRLSProblem(Protocol[StateT]):
 
 @dataclass(frozen=True)
 class IRLSCallbacks(Generic[StateT]):
-    """Functional adapter for :class:`IRLSProblem` callbacks."""
+    """Functional adapter for :class:`IRLSProblem` callbacks.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> problem.residuals(torch.zeros(2, dtype=torch.float64)).shape
+        torch.Size([100])
+    """
 
     residuals_fn: Callable[[StateT], torch.Tensor]
     weighted_fit_fn: Callable[[StateT, torch.Tensor], StateT]
@@ -55,7 +97,35 @@ class IRLSCallbacks(Generic[StateT]):
 
 @dataclass(frozen=True)
 class IRLSContinuationStage:
-    """One robust-loss stage in a continuation schedule."""
+    """One robust-loss stage in a continuation schedule.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> from torchregress.algorithms import IRLSContinuationStage
+        >>> stages = (
+        ...     IRLSContinuationStage(max_iter=10, weight="huber"),
+        ...     IRLSContinuationStage(max_iter=20, weight="tukey"),
+        ... )
+        >>> cfg = IRLSFitConfig(continuation=stages)
+        >>> res = iteratively_reweighted_fit(problem, torch.zeros(2, dtype=f64), cfg)
+        >>> res.state.round(decimals=1)
+        tensor([ 1., -2.], dtype=torch.float64)
+    """
 
     max_iter: int
     weight: RobustWeightName | WeightFunction = "huber"
@@ -69,7 +139,30 @@ class IRLSContinuationStage:
 
 @dataclass(frozen=True)
 class IRLSFitConfig:
-    """Configuration for generic refit-capable IRLS."""
+    """Configuration for generic refit-capable IRLS.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> cfg = IRLSFitConfig(weight="tukey", max_iter=30)
+        >>> res = iteratively_reweighted_fit(problem, torch.zeros(2, dtype=torch.float64), cfg)
+        >>> res.state.round(decimals=1)
+        tensor([ 1., -2.], dtype=torch.float64)
+    """
 
     max_iter: int = 50
     weight: RobustWeightName | WeightFunction = "huber"
@@ -108,7 +201,30 @@ class IRLSFitConfig:
 
 @dataclass(frozen=True)
 class IRLSIteration:
-    """Immutable diagnostics for one robust weight update and refit."""
+    """Immutable diagnostics for one robust weight update and refit.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> res = iteratively_reweighted_fit(problem, torch.zeros(2, dtype=torch.float64))
+        >>> step = res.history[-1]
+        >>> type(step).__name__, step.weights_finite
+        ('IRLSIteration', True)
+    """
 
     iteration: int
     stage: int
@@ -141,7 +257,29 @@ class IRLSIteration:
 
 @dataclass(frozen=True)
 class IRLSFitResult(Generic[StateT]):
-    """Immutable generic IRLS result and convergence history."""
+    """Immutable generic IRLS result and convergence history.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> res = iteratively_reweighted_fit(problem, torch.zeros(2, dtype=torch.float64))
+        >>> type(res).__name__, res.termination, bool(res.weights[:5].max() < 0.2)
+        ('IRLSFitResult', 'converged', True)
+    """
 
     state: StateT
     weights: torch.Tensor
@@ -182,6 +320,12 @@ def robust_weights(
     matrix built from it estimates the Gaussian information ``XᵀΛX``, not the
     ``t_ν`` Fisher information ``(ν+1)/(ν+3) · XᵀΛX``: inverting it does not give
     asymptotic ``t_ν`` standard errors (see :func:`student_t_efficiency`).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import robust_weights
+        >>> robust_weights(torch.tensor([0.5, 1.0, 3.0]), "huber", {"c": 1.0})
+        tensor([1.0000, 1.0000, 0.4483])
     """
     params = dict(weight_params or {})
     value = standardized_residuals.abs()
@@ -226,7 +370,29 @@ def iteratively_reweighted_fit(
     initial_state: StateT,
     config: IRLSFitConfig | None = None,
 ) -> IRLSFitResult[StateT]:
-    """Run solver-agnostic IRLS and refit after every robust weight update."""
+    """Run solver-agnostic IRLS and refit after every robust weight update.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     IRLSCallbacks, IRLSFitConfig, iteratively_reweighted_fit,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> f64 = torch.float64
+        >>> X = torch.randn(100, 2, dtype=f64)
+        >>> y = X @ torch.tensor([1.0, -2.0], dtype=f64) + 0.1 * torch.randn(100, dtype=f64)
+        >>> y[:5] += 20.0  # outliers
+        >>> def weighted_fit(beta, w):  # weighted least squares
+        ...     return torch.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+        ...
+        >>> def residuals(beta):
+        ...     return y - X @ beta
+        ...
+        >>> problem = IRLSCallbacks(residuals_fn=residuals, weighted_fit_fn=weighted_fit)
+        >>> res = iteratively_reweighted_fit(problem, torch.zeros(2, dtype=torch.float64))
+        >>> res.state.round(decimals=1), res.converged
+        (tensor([ 1., -2.], dtype=torch.float64), True)
+    """
     cfg = config or IRLSFitConfig()
     state = initial_state
     residuals = _residuals(problem, state)

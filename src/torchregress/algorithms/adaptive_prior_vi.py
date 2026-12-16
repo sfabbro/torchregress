@@ -19,6 +19,19 @@ from ..prediction import PredictiveBatch
 def sample_synthetic_environments(
     X: torch.Tensor, Y: torch.Tensor, *, bootstrap_fraction: float = 0.3, n_environments: int = 32
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """Draw bootstrap subsets of ``(X, Y)`` as synthetic shifted environments.
+
+    Each of the ``n_environments`` subsets holds ``max(1, int(bootstrap_fraction * N))``
+    rows drawn with replacement (global torch RNG).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import sample_synthetic_environments
+        >>> X, Y = torch.randn(100, 2), torch.randn(100, 1)
+        >>> envs = sample_synthetic_environments(X, Y, n_environments=4)
+        >>> len(envs), envs[0][0].shape[1]
+        (4, 2)
+    """
     N = X.shape[0]
     k = max(1, int(bootstrap_fraction * N))
     environments = []
@@ -49,7 +62,23 @@ class _AdaptivePriorMLP(nn.Module):
 
 
 class AdaptivePriorGuide(nn.Module):
-    """Posterior guide network."""
+    """Posterior guide network: environment summary to a Gaussian over head parameters.
+
+    ``forward(context_X, context_Y)`` takes the per-feature mean and standard
+    deviation of one environment, concatenated (``[2 * in_features]`` and
+    ``[2 * target_dim]``), and returns the mean and log-variance ``[param_dim]``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import AdaptivePriorGuide
+        >>> guide = AdaptivePriorGuide(in_features=3, target_dim=1, param_dim=4)
+        >>> X, Y = torch.randn(10, 3), torch.randn(10, 1)
+        >>> ctx_x = torch.cat([X.mean(0), X.std(0)])  # environment summary [2 * in_features]
+        >>> ctx_y = torch.cat([Y.mean(0), Y.std(0)])  # [2 * target_dim]
+        >>> mu, log_var = guide(ctx_x, ctx_y)
+        >>> mu.shape, log_var.shape
+        (torch.Size([4]), torch.Size([4]))
+    """
 
     def __init__(
         self, in_features: int, target_dim: int, param_dim: int, hidden_dim: int = 64
@@ -86,6 +115,17 @@ class VIDSRegressor(nn.Module):
     ----------
     .. [1] Slavutsky, et al. (2025). VIDS: Variational Inference under Covariate Shift.
        In *NeurIPS 2025*. https://arxiv.org/abs/2506.18283
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.algorithms import VIDSRegressor
+    >>> _ = torch.manual_seed(0)
+    >>> x = torch.randn(200, 3)
+    >>> y = x[:, :1] + 0.1 * torch.randn(200, 1)
+    >>> model = VIDSRegressor(3, hidden_dim=16).fit(x, y, n_environments=4, epochs=2)
+    >>> model.predict_distribution(x[:5]).mean.shape
+    torch.Size([5, 1])
     """
 
     def __init__(

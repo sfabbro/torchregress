@@ -50,6 +50,16 @@ class LatentNN:
         latent_weight_decay: Optional weight decay on latent inputs.
         latent_penalty_weight: Additional multiplier on the latent-input penalty.
         max_grad_norm: Optional gradient clipping threshold.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import LatentNN
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 1)
+        >>> y = 2.0 * x
+        >>> model = LatentNN(model_factory=lambda: torch.nn.Linear(1, 1), sigma_x=0.3, epochs=5)
+        >>> model.fit(x + 0.3 * torch.randn(200, 1), y).predict(x[:4]).shape
+        torch.Size([4, 1])
     """
 
     def __init__(

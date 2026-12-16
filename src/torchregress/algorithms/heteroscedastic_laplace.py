@@ -29,6 +29,13 @@ class NaturalHeteroscedasticHead(nn.Module):
     Transforms them to standard parameters mean and log_var.
     To ensure positivity of precision (variance > 0), a link function
     is used on the outputs representing eta_2.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import NaturalHeteroscedasticHead
+        >>> mean, log_var = NaturalHeteroscedasticHead(8, 1)(torch.randn(4, 8))
+        >>> mean.shape, log_var.shape
+        (torch.Size([4, 1]), torch.Size([4, 1]))
     """
 
     def __init__(self, in_features: int, out_features: int, link_fn: str = "exp") -> None:
@@ -62,6 +69,13 @@ class NaturalHeteroscedasticHead(nn.Module):
 class NaturalReparamHead(nn.Module):
     """
     Reparameterization helper that maps natural parameter vectors f1, f2 to mean and log_var.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import NaturalReparamHead
+        >>> mean, log_var = NaturalReparamHead()(torch.zeros(2, 1), torch.zeros(2, 1))
+        >>> mean.shape
+        torch.Size([2, 1])
     """
 
     def __init__(self, link_fn: str = "exp") -> None:
@@ -94,6 +108,22 @@ class HeteroscedasticLaplaceRegressor(nn.Module):
     ----------
     .. [1] Immer, A., et al. (2023). Effective Bayesian Heteroscedastic Regression.
        In *NeurIPS 2023*. https://openreview.net/forum?id=uN49j3H0tY
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torch.utils.data import DataLoader, TensorDataset
+    >>> from torchregress.algorithms import (
+    ...     HeteroscedasticLaplaceRegressor, NaturalHeteroscedasticHead,
+    ... )
+    >>> _ = torch.manual_seed(0)
+    >>> x = torch.randn(128, 2)
+    >>> y = x.sum(-1, keepdim=True) + 0.1 * torch.randn(128, 1)
+    >>> loader = DataLoader(TensorDataset(x, y), batch_size=32)
+    >>> backbone = torch.nn.Sequential(torch.nn.Linear(2, 16), torch.nn.ReLU())
+    >>> model = HeteroscedasticLaplaceRegressor(backbone, NaturalHeteroscedasticHead(16, 1))
+    >>> model.fit(loader, epochs=2).predict_distribution(x[:5]).mean.shape
+    torch.Size([5, 1])
     """
 
     def __init__(

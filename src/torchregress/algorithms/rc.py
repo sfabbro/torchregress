@@ -58,6 +58,17 @@ class RegressionCalibration:
     .. [1] Carroll, R. J., Ruppert, D., Stefanski, L. A., & Crainiceanu, C. M. (2006).
        *Measurement Error in Nonlinear Models: A Modern Perspective* (2nd ed.).
        Chapman & Hall/CRC. https://doi.org/10.1201/9781420010138
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.algorithms import RegressionCalibration
+    >>> _ = torch.manual_seed(0)
+    >>> x_true = torch.randn(1000, 1)
+    >>> w = x_true + 0.5 * torch.randn(1000, 1)  # observed with noise sd 0.5
+    >>> x_cal = RegressionCalibration(sigma_u=0.5).fit(w).transform(w)
+    >>> bool(((x_cal - x_true) ** 2).mean() < ((w - x_true) ** 2).mean())
+    True
     """
 
     def __init__(self, sigma_u: float | torch.Tensor):

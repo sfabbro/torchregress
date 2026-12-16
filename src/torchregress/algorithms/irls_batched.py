@@ -31,6 +31,35 @@ class IRLSRowStatus(IntEnum):
     ``EMPTY`` is ``"empty"``, ``FAILED`` covers ``"breakdown"`` (a singular or
     failed solve) and ``"non_finite"``; ``STALLED`` (no damped step accepted) has
     no single-problem counterpart.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> from torchregress.algorithms import IRLSRowStatus
+        >>> bool((res.status == IRLSRowStatus.CONVERGED).all())
+        True
     """
 
     CONVERGED = 0
@@ -70,6 +99,35 @@ class BatchedIRLSStep:
             regularised (e.g. :attr:`NormalEquationsSolution.ridge_used`: a
             rank-deficient normal matrix). Accumulated per row into
             :attr:`BatchedIRLSFitResult.ridge_used` so callers can fail closed.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> step = solve(None, torch.ones(B, m, dtype=torch.float64), y, None)
+        >>> step.theta.shape
+        torch.Size([3, 2])
     """
 
     theta: Tensor
@@ -120,6 +178,34 @@ class BatchedIRLSProblem:
             residuals one solve then converges: its result is taken as it is,
             without the decrease test of ``damped_solve`` (the start may be
             infeasible and fit better than any feasible point).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> type(problem).__name__
+        'BatchedIRLSProblem'
     """
 
     predict: Callable[[Tensor, Tensor | None], Tensor]
@@ -152,6 +238,36 @@ class BatchedIRLSFitConfig:
         damping_start: initial damping ``λ``; divided by 10 after every accepted
             step (down to ``damping_min``).
         damping_min: floor of ``λ``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> cfg = BatchedIRLSFitConfig(weight="student_t", weight_params={"nu": 3.0})
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec, config=cfg)
+        >>> res.theta.shape
+        torch.Size([3, 2])
     """
 
     weight: RobustWeightName | WeightFunction = "student_t"
@@ -214,6 +330,34 @@ class BatchedIRLSFitResult:
         ridge_used: ``[B]`` rows for which any ``solve`` reported
             :attr:`BatchedIRLSStep.ridge_used` (a regularised, possibly
             non-identified fit: its ``theta`` and errors are ridge-limited).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> type(res).__name__, res.status.tolist()
+        ('BatchedIRLSFitResult', [0, 0, 0])
     """
 
     theta: Tensor
@@ -341,6 +485,36 @@ def batched_iteratively_reweighted_fit(
 
     Returns:
         :class:`BatchedIRLSFitResult`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     BatchedIRLSFitConfig, BatchedIRLSProblem, BatchedIRLSStep,
+        ...     batched_iteratively_reweighted_fit, solve_normal_equations,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> B, m = 3, 40  # three independent straight-line fits
+        >>> t = torch.linspace(0, 1, m, dtype=torch.float64)
+        >>> A = torch.stack([torch.ones_like(t), t], -1)  # [m, 2]
+        >>> noise = 0.05 * torch.randn(B, m, dtype=torch.float64)
+        >>> y = (A @ torch.tensor([1.0, 2.0], dtype=torch.float64)).expand(B, m) + noise
+        >>> y[:, 0] += 5.0  # one outlier per row
+        >>> def predict(theta, rows):
+        ...     return theta @ A.T
+        ...
+        >>> def solve(theta, w, target, rows):  # weighted least squares per row
+        ...     normal = torch.einsum("bm,mi,mj->bij", w, A, A)
+        ...     sol = solve_normal_equations(normal, (w * target) @ A)
+        ...     return BatchedIRLSStep(theta=sol.solution, standard_errors=sol.standard_errors)
+        ...
+        >>> problem = BatchedIRLSProblem(predict=predict, solve=solve)
+        >>> prec = torch.full((B, m), 400.0, dtype=torch.float64)
+        >>> theta0 = torch.zeros(B, 2, dtype=torch.float64)
+        >>> res = batched_iteratively_reweighted_fit(problem, theta0, y, prec)
+        >>> res.theta.round(decimals=1)
+        tensor([[1.0000, 2.0000],
+                [1.0000, 2.1000],
+                [1.0000, 2.0000]], dtype=torch.float64)
     """
     cfg = config or BatchedIRLSFitConfig()
     _validate(initial_theta, target, precision, mask, initial_weights)

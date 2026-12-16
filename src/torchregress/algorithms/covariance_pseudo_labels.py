@@ -33,6 +33,11 @@ class NeighborhoodCovarianceConfig:
         weighting: Only ``"softmax"`` is supported in v1 (negative distance / temperature).
         regularization: Diagonal jitter on feature precision and on output covariances.
         temperature: Softmax temperature on negative squared distances.
+
+    Examples:
+        >>> from torchregress.algorithms import NeighborhoodCovarianceConfig
+        >>> NeighborhoodCovarianceConfig(n_neighbors=8, metric="euclidean").n_neighbors
+        8
     """
 
     n_neighbors: int = 32
@@ -98,6 +103,18 @@ class NeighborhoodCovariancePseudoLabeler:
     the target dimensions.
 
     This is **not** a statistically calibrated estimator; use for auxiliary supervision only.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import (
+        ...     NeighborhoodCovarianceConfig, NeighborhoodCovariancePseudoLabeler,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> x, y = torch.randn(100, 3), torch.randn(100, 2)
+        >>> cfg = NeighborhoodCovarianceConfig(n_neighbors=8)
+        >>> labeler = NeighborhoodCovariancePseudoLabeler(cfg)
+        >>> labeler.fit_predict(x, y).shape  # one 2 x 2 covariance per row
+        torch.Size([100, 2, 2])
     """
 
     def __init__(

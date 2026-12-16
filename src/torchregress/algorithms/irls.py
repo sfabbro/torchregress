@@ -50,6 +50,12 @@ class IRLSConfig:
         Whether to return intermediate predictions.
     batch_size : int
         Batch size for inference checks.
+
+    Examples
+    --------
+    >>> from torchregress.algorithms import IRLSConfig
+    >>> IRLSConfig(weight_fn="tukey", max_iter=5).weight_fn
+    'tukey'
     """
 
     base_loss: str = "gaussian"
@@ -541,6 +547,16 @@ def reweight_fixed_predictions(
        Meaning Polynomials, Illustrated on Band-Spectroscopic Data.
        In *Technometrics*, 16(2), 147-185.
        https://doi.org/10.1080/00401706.1974.10489171
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.algorithms import reweight_fixed_predictions
+    >>> model = torch.nn.Linear(2, 2)  # outputs [mean, log_var]
+    >>> x, y = torch.randn(20, 2), torch.randn(20, 1)
+    >>> precision, losses, preds = reweight_fixed_predictions(model, x, y)
+    >>> precision.shape
+    torch.Size([20, 2])
     """
     if config is None:
         config = IRLSConfig(**kwargs)

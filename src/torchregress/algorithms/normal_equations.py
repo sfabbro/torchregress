@@ -38,6 +38,14 @@ class NormalEquationsSolution:
         singular: ``[...]`` rows singular even with the ridge, or with non-finite
             input (any ``NaN``/``±inf`` in their ``N`` or ``g``); not solved, and
             ``free`` is ``False`` on them.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import solve_normal_equations
+        >>> N = torch.eye(2, dtype=torch.float64)[None]
+        >>> sol = solve_normal_equations(N, torch.ones(1, 2, dtype=torch.float64))
+        >>> type(sol).__name__, sol.standard_errors
+        ('NormalEquationsSolution', tensor([[1., 1.]], dtype=torch.float64))
     """
 
     solution: Tensor
@@ -133,6 +141,15 @@ def solve_normal_equations(
 
     Returns:
         :class:`NormalEquationsSolution`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import solve_normal_equations
+        >>> N = torch.eye(2, dtype=torch.float64).expand(4, 2, 2)
+        >>> g = torch.tensor([1.0, -1.0], dtype=torch.float64).expand(4, 2)
+        >>> sol = solve_normal_equations(N, g, nonnegative=torch.tensor([False, True]))
+        >>> sol.solution[0]
+        tensor([1., 0.], dtype=torch.float64)
     """
     _validate(normal, rhs, ridge, kkt_tol)
     if not (math.isfinite(rank_tol) and rank_tol >= 0.0):
