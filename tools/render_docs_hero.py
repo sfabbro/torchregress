@@ -76,6 +76,9 @@ def render(x, y, net, scheme: str) -> None:
     fig.subplots_adjust(0, 0, 1, 1)
     out = OUT / f"hero-fan-{scheme}.svg"
     fig.savefig(out, format="svg", transparent=True, metadata={"Date": None})
+    # Strip trailing whitespace and end with one newline, as the pre-commit hooks expect.
+    text = "\n".join(line.rstrip() for line in out.read_text().splitlines())
+    out.write_text(text.rstrip("\n") + "\n")
     plt.close(fig)
     print("wrote", out)
 
