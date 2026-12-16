@@ -5,7 +5,7 @@
 Transform losses apply a target-space mapping before scoring prediction error. They are useful when regression noise is multiplicative, the target is strongly skewed, or variance grows with magnitude.
 
 !!! tip "API reference"
-    [`TransformedTargetLoss`](../api/losses.md) takes the transform by name (`"log"`, `"sqrt"`, `"boxcox"`, `"yeojohnson"`, `"identity"`) or as a `TargetTransform` object.
+    [`TransformedTargetLoss`][torchregress.losses.TransformedTargetLoss] takes the transform by name (`"log"`, `"sqrt"`, `"boxcox"`, `"yeojohnson"`, `"identity"`) or as a `TargetTransform` object.
 
 Core utilities:
 

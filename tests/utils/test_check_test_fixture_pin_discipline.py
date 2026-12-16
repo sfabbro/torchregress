@@ -40,7 +40,7 @@ class TestDirectEyePin:
         src = "torch.eye(3)"
         assert _violations(src) == [
             "<test>:1: torch.eye() missing device= or dtype= kwarg "
-            "(Coverage invariants rule per docs/loss_test_coverage.md, TOR001; "
+            "(Coverage invariants rule per docs/project/loss_test_coverage.md, TOR001; "
             "or wrap the call in `.to(device=..., dtype=...)` as a chain)"
         ]
 

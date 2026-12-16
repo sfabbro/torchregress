@@ -2,7 +2,7 @@
 
 This example compares multiple Error-in-Variables (EIV) loss variants on a shared measurement-error regression task, on either a synthetic dataset or a real tabular dataset with injected measurement error.
 
-→ API: [`FunctionalEIVLoss`](../api/losses.md), [`OrthogonalDistanceRegressionLoss`](../api/losses.md). Guide: [EIV losses](../losses/eiv.md).
+→ API: [`FunctionalEIVLoss`][torchregress.losses.FunctionalEIVLoss], [`OrthogonalDistanceRegressionLoss`][torchregress.losses.OrthogonalDistanceRegressionLoss]. Guide: [EIV losses](../losses/eiv.md).
 
 Script: `examples/eiv_method_comparison.py`
 

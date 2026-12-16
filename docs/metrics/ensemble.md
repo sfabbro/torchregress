@@ -36,7 +36,7 @@ from torchregress.metrics.ensemble import ensemble_statistics
 predictions = torch.randn(5, 100)  # 5 ensemble members, 100 predictions each
 mean, variance = ensemble_statistics(predictions)
 ```
-See also: [ensemble_statistics](../api/metrics.md).
+See also: [ensemble_statistics][torchregress.metrics.ensemble_statistics].
 
 ---
 
@@ -68,7 +68,7 @@ from torchregress.metrics.ensemble import uncertainty_decomposition
 # means: [M, N], variances: [M, N]
 uncertainty = uncertainty_decomposition(means, variances)
 ```
-See also: [uncertainty_decomposition](../api/metrics.md).
+See also: [uncertainty_decomposition][torchregress.metrics.uncertainty_decomposition].
 
 ---
 
@@ -87,7 +87,7 @@ from torchregress.metrics.ensemble import gaussian_nll_ensemble
 
 nll = gaussian_nll_ensemble(means, variances, y_true)
 ```
-See also: [gaussian_nll_ensemble](../api/metrics.md).
+See also: [gaussian_nll_ensemble][torchregress.metrics.gaussian_nll_ensemble].
 
 !!! info "Variance floor (`min_variance`)"
     `gaussian_nll_ensemble`, `GaussianNLLEnsemble`, `ensemble_interval_bounds`,
@@ -120,7 +120,7 @@ from torchregress.metrics.ensemble import ensemble_interval_bounds
 
 lower, upper = ensemble_interval_bounds(means, variances, alpha=0.1)
 ```
-See also: [ensemble_interval_bounds](../api/metrics.md).
+See also: [ensemble_interval_bounds][torchregress.metrics.ensemble_interval_bounds].
 
 ---
 
@@ -133,7 +133,7 @@ from torchregress.metrics.ensemble import ensemble_interval_metrics
 
 metrics = ensemble_interval_metrics(means, variances, y_true, alpha=0.1)
 ```
-See also: [ensemble_interval_metrics](../api/metrics.md).
+See also: [ensemble_interval_metrics][torchregress.metrics.ensemble_interval_metrics].
 
 ---
 
@@ -148,8 +148,8 @@ See also: [ensemble_interval_metrics](../api/metrics.md).
 
 - **Standard ensemble size**: Use $M = 5$ for a good cost-accuracy tradeoff. Increase to $M = 10$ if epistemic uncertainty is mission-critical.
 - **Ensure diversity**: Random initialization + different data order (shuffle seed per member) is the minimum. For stronger diversity, use different architectures or [BatchEnsemble](../methods/ensemble/index.md).
-- **[uncertainty_decomposition](../api/metrics.md)** for heteroscedastic ensembles that output per-member $\mu_m$ and $\sigma_m^2$.
-- **[ensemble_statistics](../api/metrics.md)** for ensembles that output only point predictions $\hat{y}_m$.
+- **[uncertainty_decomposition][torchregress.metrics.uncertainty_decomposition]** for heteroscedastic ensembles that output per-member $\mu_m$ and $\sigma_m^2$.
+- **[ensemble_statistics][torchregress.metrics.ensemble_statistics]** for ensembles that output only point predictions $\hat{y}_m$.
 - **Compare with conformal**: Ensemble intervals are Gaussian approximations. For distribution-free coverage guarantees, wrap with [Conformal prediction](../methods/conformal/index.md).
 
 ## Next steps

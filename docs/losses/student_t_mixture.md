@@ -230,7 +230,7 @@ Forward + backward for the observation, loop and `log_prob` columns; `condition`
 - [Mixture Density Networks](mdn.md) — the network head, `df` and `learn_df`
 - [Multi-source Gaussian](multisource.md) — Gaussian latent with correlated measurement noise
 - [Censored regression](censored.md) — censored Gaussian losses for scalar targets
-- [API reference](../api/losses.md#quantile-expectile-distributional)
+- [API reference](../api/losses-distributional.md)
 
 ---
 

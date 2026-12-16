@@ -2,7 +2,7 @@
 
 This guide demonstrates how to use the bin-based reweighting losses `BalancedMSELoss` and `BinReweightedMSELoss` to tackle target imbalance in regression tasks.
 
-→ Guide: [Imbalanced losses](../losses/imbalanced.md). API: [`BalancedMSELoss`](../api/losses.md), [`BinReweightedMSELoss`](../api/losses.md), [imbalanced loss section](../api/losses.md).
+→ Guide: [Imbalanced losses](../losses/imbalanced.md). API: [`BalancedMSELoss`][torchregress.losses.BalancedMSELoss], [`BinReweightedMSELoss`][torchregress.losses.BinReweightedMSELoss], [imbalanced loss section](../api/losses-distributional.md).
 
 | # | Reference |
 |:-:|:----------|

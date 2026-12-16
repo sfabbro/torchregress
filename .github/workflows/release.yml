@@ -3,7 +3,7 @@ name: Release
 # Pre-release tags vX.Y.ZaN, vX.Y.ZbN, and vX.Y.ZrcN publish to TestPyPI.
 # Final tags vX.Y.Z publish to PyPI.
 # Both use Trusted Publishing: astroai/torchregress, workflow release.yml,
-# environment `testpypi` or `pypi` respectively (see docs/RELEASING.md).
+# environment `testpypi` or `pypi` respectively (see docs/project/releasing.md).
 
 on:
   push:

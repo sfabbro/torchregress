@@ -2,7 +2,7 @@
 
 This guide compares multiple regression loss functions designed to train models on censored data (where some targets are only partially observed).
 
-→ Loss API: [`CensoredGaussianNLLLoss`](../api/losses.md), [`CensoredQuantileLoss`](../api/losses.md), [`AFTLoss`](../api/losses.md). Guide: [Censored losses](../losses/censored.md).
+→ Loss API: [`CensoredGaussianNLLLoss`][torchregress.losses.CensoredGaussianNLLLoss], [`CensoredQuantileLoss`][torchregress.losses.CensoredQuantileLoss], [`AFTLoss`][torchregress.losses.AFTLoss]. Guide: [Censored losses](../losses/censored.md).
 
 | # | Reference |
 |:-:|:----------|

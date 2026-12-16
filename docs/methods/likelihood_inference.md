@@ -15,7 +15,7 @@ For stellar parameters this means metal-poor stars come out too metal-rich. The 
 $p(x \mid \theta)$ does not contain the training prior, so its maximizer and the
 likelihood-ratio intervals around it are free of that pull. A ratio estimator trained with
 [`NeuralRatioLoss`](../losses/nre.md) gives exactly such a score. A grid scan over $\theta$
-([`grid_log_posterior`](../api/inference.md#likelihood-ratio-posterior-reweighting-inferenceratio))
+([`grid_log_posterior`][torchregress.inference.grid_log_posterior])
 works for one parameter. It stops scaling at $P = 3$ to $5$ parameters and $10^5$ to $10^6$
 objects. This module replaces the grid with optimization and root finding.
 
@@ -23,10 +23,10 @@ objects. This module replaces the grid with optimization and root finding.
 
 | Situation | Tool | Why |
 |:----------|:-----|:----|
-| One parameter, a fixed grid is affordable | [`maximum_likelihood_estimate`](../api/inference.md#likelihood-ratio-posterior-reweighting-inferenceratio) on a scan | Exact on the grid, no optimizer |
+| One parameter, a fixed grid is affordable | [`maximum_likelihood_estimate`][torchregress.inference.maximum_likelihood_estimate] on a scan | Exact on the grid, no optimizer |
 | $P \ge 2$ continuous parameters, many objects | `maximize_score` + `profile_interval` | Cost grows with $N$ and polynomially in $P$, not exponentially |
 | Hypothesis test or joint region for all parameters | `likelihood_ratio_statistic` with `wilks_threshold(c, df=P)` | No per-parameter profiling needed |
-| You want posterior samples under a chosen prior | NPE flow or [posterior reweighting](../api/inference.md#likelihood-ratio-posterior-reweighting-inferenceratio) | A posterior answers a different question than the MLE |
+| You want posterior samples under a chosen prior | NPE flow or [posterior reweighting](../api/inference.md) | A posterior answers a different question than the MLE |
 | Only a predictive mean and covariance are available | [WALDO](waldo.md) | Wald regions need no likelihood |
 
 ## Score convention
@@ -186,5 +186,5 @@ nine warm-started inner maximizations per side, most converging in one Newton st
 ## Next steps
 
 - [Neural ratio estimation](../losses/nre.md): train the score
-- [Inference API](../api/inference.md#maximum-likelihood-and-profile-intervals-inferencelikelihood): signatures
+- [Inference API](../api/inference.md): signatures
 - [WALDO Wald regions](waldo.md): confidence sets from predictive moments instead of a likelihood

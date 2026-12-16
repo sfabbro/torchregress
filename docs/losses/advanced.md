@@ -4,7 +4,7 @@
 
 Evidential regression provides **aleatoric + epistemic uncertainty** from a **single forward pass**, without ensembles or Monte Carlo sampling.  It does this by placing a higher-order prior (Normal-Inverse-Gamma) over the Gaussian likelihood parameters.
 
-See the [EvidentialRegressionLoss API](../api/losses.md) for constructor parameters and the NIG loss definition. For ensemble-based decomposition, compare with [`uncertainty_decomposition`](../api/metrics.md).
+See the [EvidentialRegressionLoss API](../api/losses-distributional.md) for constructor parameters and the NIG loss definition. For ensemble-based decomposition, compare with [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition].
 
 !!! abstract "Key idea"
     Instead of predicting just $(\mu, \sigma^2)$, the model predicts the parameters of a **distribution over distributions**: $(\gamma, \nu, \alpha, \beta)$ defining a Normal-Inverse-Gamma prior.
@@ -43,7 +43,7 @@ $$
 \qquad \Omega = 2\beta(1+\nu),
 $$
 
-so the predictive is a Student-$t$ with $2\alpha$ degrees of freedom, location $\gamma$ and squared scale $\Omega/(2\alpha\nu)$ — the quantity `predict_interval` inverts. Using $2\beta$ in place of $\Omega$ gives the Student-$t$ of the *mean* $\mu$, not the predictive of $y$, and under-covers; 0.3.0 fixed that. Matches [`EvidentialRegressionLoss`](../api/losses.md) with regularisation coefficient `coeff_nig`.
+so the predictive is a Student-$t$ with $2\alpha$ degrees of freedom, location $\gamma$ and squared scale $\Omega/(2\alpha\nu)$ — the quantity `predict_interval` inverts. Using $2\beta$ in place of $\Omega$ gives the Student-$t$ of the *mean* $\mu$, not the predictive of $y$, and under-covers; 0.3.0 fixed that. Matches [`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss] with regularisation coefficient `coeff_nig`.
 
 ---
 

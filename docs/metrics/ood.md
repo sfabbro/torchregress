@@ -32,7 +32,7 @@ from torchregress.metrics.ood import mahalanobis_distance
 # cov has shape [n_features, n_features]
 md = mahalanobis_distance(x, mean, cov)
 ```
-See also: [mahalanobis_distance](../api/metrics.md).
+See also: [mahalanobis_distance][torchregress.metrics.mahalanobis_distance].
 
 For numerical stability the covariance is regularised as
 $\Sigma + \epsilon\,\overline{\operatorname{diag}\Sigma}\,I$ with
@@ -65,7 +65,7 @@ from torchregress.metrics.ood import typicality_score
 # Using a tuple of (mean, variance) representing distribution parameters
 ts = typicality_score((mean_pred, var_pred), x_test)
 ```
-See also: [typicality_score](../api/metrics.md).
+See also: [typicality_score][torchregress.metrics.typicality_score].
 
 ---
 
@@ -91,7 +91,7 @@ from torchregress.metrics.ood import entropy_score
 # samples has shape [n_samples, batch_size, ...]
 es = entropy_score(samples)
 ```
-See also: [entropy_score](../api/metrics.md).
+See also: [entropy_score][torchregress.metrics.entropy_score].
 
 ---
 
@@ -114,7 +114,7 @@ from torchregress.metrics.ood import kernel_density_score
 
 kds = kernel_density_score(x_test, x_reference, bandwidth=0.5)
 ```
-See also: [kernel_density_score](../api/metrics.md).
+See also: [kernel_density_score][torchregress.metrics.kernel_density_score].
 
 ---
 
@@ -136,7 +136,7 @@ report = ood_metrics_report(
     samples=pred_samples
 )
 ```
-See also: [ood_metrics_report](../api/metrics.md).
+See also: [ood_metrics_report][torchregress.metrics.ood_metrics_report].
 
 ---
 
@@ -152,7 +152,7 @@ See also: [ood_metrics_report](../api/metrics.md).
 - **Layer multiple OOD scores**: No single OOD metric is universally best. Combine Mahalanobis distance (feature-space), entropy (prediction-space), and KDE score (density-based) for robust detection.
 - **Calibrate uncertainty first**: OOD scores that use predictive uncertainty (entropy, typicality) are only reliable if the model is well-calibrated. Always validate calibration before using uncertainty for OOD. See [Calibration metrics](calibration.md).
 - **OOD-aware training**: The best OOD detection starts at training time. Use [SpectralNormWrapper](../methods/constraints.md) for smoother OOD behaviour, and train with [data augmentations](../losses/transforms.md) to cover plausible shifts.
-- **[ood_metrics_report](../api/metrics.md)** consolidates all OOD metrics into one call.
+- **[ood_metrics_report][torchregress.metrics.ood_metrics_report]** consolidates all OOD metrics into one call.
 
 ## Next steps
 

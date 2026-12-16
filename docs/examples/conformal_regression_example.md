@@ -2,7 +2,7 @@
 
 This example demonstrates how to use the conformal prediction methods in torchregress to obtain prediction intervals with guaranteed coverage.
 
-→ API: [`SplitConformal`](../api/losses.md), [`CQR`](../api/losses.md), [`ConformalLoss`](../api/losses.md). Guide: [Conformal predictors](../methods/conformal/predictors.md).
+→ API: [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalLoss`][torchregress.losses.ConformalLoss]. Guide: [Conformal predictors](../methods/conformal/predictors.md).
 
 **Run the script** [`examples/conformal_regression_example.py`](https://github.com/astroai/torchregress/blob/main/examples/conformal_regression_example.py) (`--mode all` by default runs the three modes in turn):
 
@@ -22,7 +22,7 @@ pixi run python examples/conformal_regression_example.py --mode mondrian  # grou
 
 Use this example when you need **prediction intervals with coverage guarantees**. For
 task-level comparison across conformal, quantile, Gaussian, and ensemble methods, start
-with the [Task-First Method Selection Matrix](../guide/method-selection.md) and
+with the [Task-First Method Selection Matrix](../getting-started/choose.md) and
 the `--mode sweep` comparison of this script.
 
 ## Comparison / Fairness Notes
@@ -386,7 +386,7 @@ interval width, and train/evaluation time.
 
 This guide explains how to perform Mondrian (group-conditional) conformal prediction to guarantee valid coverage independently within subgroups of data using `SplitConformal` with group indicators.
 
-→ API: [`SplitConformal`](../api/losses.md). Guide: [Conformal predictors](../methods/conformal/predictors.md).
+→ API: [`SplitConformal`][torchregress.conformal.SplitConformal]. Guide: [Conformal predictors](../methods/conformal/predictors.md).
 
 | # | Reference |
 |:-:|:----------|

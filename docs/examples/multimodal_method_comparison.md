@@ -1,6 +1,6 @@
 # Multimodal Method Comparison
 
-→ Guide: [Multi-target regression](../guide/multi-target-regression.md). API: [`GaussianNLLLoss`](../api/losses.md), [`MixtureDensityLoss`](../api/losses.md), [`NormalizingFlowLoss`](../api/losses.md), [`marginal_calibration_error`](../api/metrics.md).
+→ Guide: [Multi-target regression](../guide/multi-target-regression.md). API: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss], [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], [`marginal_calibration_error`][torchregress.calibration.marginal_calibration_error].
 
 This example compares shared-budget probabilistic methods on a multimodal, multi-target regression task, either fully synthetic or built on real tabular features.
 
@@ -17,16 +17,16 @@ Select the dataset with `--dataset`. Each dataset keeps its own fixed seed, spli
 
 ## What It Compares
 
-- Diagonal Gaussian NLL baseline ([`GaussianNLLLoss`](../api/losses.md))
-- Mixture Density Network ([`MixtureDensityLoss`](../api/losses.md))
-- Conditional normalizing flow ([`NormalizingFlowLoss`](../api/losses.md))
+- Diagonal Gaussian NLL baseline ([`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss])
+- Mixture Density Network ([`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss])
+- Conditional normalizing flow ([`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss])
 
 ## Metrics Reported
 
 - Point metrics (`MSE`, `MAE`, `R2`) using predictive mean / sample mean
 - Test negative log-likelihood (`NLL`)
 - Multivariate Energy Score (`Energy`)
-- Marginal calibration error from predictive samples (`MCE`) — [`marginal_calibration_error`](../api/metrics.md)
+- Marginal calibration error from predictive samples (`MCE`) — [`marginal_calibration_error`][torchregress.calibration.marginal_calibration_error]
 - Runtime (`train_s`, `eval_s`)
 
 ## Fairness / Comparability Notes

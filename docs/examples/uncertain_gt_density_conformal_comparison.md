@@ -2,7 +2,7 @@
 
 Script: `examples/uncertain_gt_density_conformal_comparison.py`
 
-→ API: [`SplitConformal`](../api/losses.md), [`DensityConformal`](../api/conformal.md), [`NoisyTargetGaussianNLL`](../api/losses.md), [`PseudoLabelNLL`](../api/losses.md).
+→ API: [`SplitConformal`][torchregress.conformal.SplitConformal], [`DensityConformal`][torchregress.conformal.DensityConformal], [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL], [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL].
 
 Compares:
 

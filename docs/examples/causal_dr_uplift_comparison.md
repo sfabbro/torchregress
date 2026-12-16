@@ -2,7 +2,7 @@
 
 This guide demonstrates how to perform doubly robust estimation of Average Treatment Effects (ATE) and Conditional Average Treatment Effects (CATE) under confounded treatment assignment.
 
-→ API: [`dr_ate`](../api/causal.md), [`dr_cate`](../api/causal.md), [`causal_overlap_report`](../api/causal.md).
+→ API: [`dr_ate`][torchregress.causal.dr_ate], [`dr_cate`][torchregress.causal.dr_cate], [`causal_overlap_report`][torchregress.causal.causal_overlap_report].
 
 | # | Reference |
 |:-:|:----------|

@@ -166,7 +166,7 @@ pixi run python tools/audit_docs_quality.py --markdown-out docs/reports/docs_qua
 ## Releasing
 
 PyPI releases are tag-driven and published from GitHub Actions using PyPI Trusted Publishing.
-See [`docs/RELEASING.md`](docs/RELEASING.md) for the maintainer checklist and one-time setup.
+See [`docs/project/releasing.md`](docs/project/releasing.md) for the maintainer checklist and one-time setup.
 
 ## SLS Loss Architecture Guidelines
 

@@ -5,7 +5,7 @@
 SLS regression directly estimates **minimum-volume prediction regions** that target a conditional coverage level, by optimizing a learned level-set boundary under a volume penalty. The learned threshold is not calibrated on held-out data; wrap it with `SLSConformal` for a finite-sample coverage guarantee.
 
 !!! tip "API references"
-    Training loss: [`SLSLoss`](../api/losses.md). Post-hoc coverage wrapper: [`SLSConformal`](../api/conformal.md).
+    Training loss: [`SLSLoss`][torchregress.losses.SLSLoss]. Post-hoc coverage wrapper: [`SLSConformal`][torchregress.conformal.SLSConformal].
 
 !!! abstract "Key insight"
     SLS frames conditional coverage as a **volume minimization** problem: find the smallest prediction set $C(x)$ such that $P(Y \in C(x) \mid X = x) \geq \tau$. The boundary of $C(x)$ is parameterized by a Mahalanobis distance in a learned feature space, with a volume-preserving flow ensuring the learned metric is invertible.

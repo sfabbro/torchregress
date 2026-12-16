@@ -4,8 +4,8 @@
 
 This page formalises the vocabulary used throughout torchregress. The
 treatment is intentionally compact; for derivations see
-[Mathematical Foundations](../guide/math/index.md), and for method-by-method
-guidance see the [Method Selection Matrix](../guide/method-selection.md).
+[Mathematical Foundations](../math/index.md), and for method-by-method
+guidance see the [Method Selection Matrix](choose.md).
 
 ---
 
@@ -168,12 +168,12 @@ replace, likelihood-based losses.
 
 | If you need… | Use | Don't use |
 |:-------------|:----|:----------|
-| Plain regression, no missing data | `torch.nn.MSELoss` (or [`WeightedMSELoss`](../api/losses.md) if you may need masks later) | A complex probabilistic model |
-| Mask support or sample weights | [`WeightedMSELoss`](../api/losses.md) | `torch.nn.MSELoss` |
-| Aleatoric uncertainty (per-sample σ) | [`GaussianNLLLoss`](../api/losses.md) with `learn_variance=True` | Point loss + post-hoc σ estimation |
+| Plain regression, no missing data | `torch.nn.MSELoss` (or [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] if you may need masks later) | A complex probabilistic model |
+| Mask support or sample weights | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] | `torch.nn.MSELoss` |
+| Aleatoric uncertainty (per-sample σ) | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] with `learn_variance=True` | Point loss + post-hoc σ estimation |
 | Epistemic uncertainty | Ensembles, SWAG, BNN, evidential | Single MC-dropout run with no diagnostics |
-| Multimodal conditional | [`MixtureDensityLoss`](../api/losses.md) or [`NormalizingFlowLoss`](../api/losses.md) | A single Gaussian head |
-| Coverage guarantees | [`SplitConformal`](../api/losses.md) / [`CQR`](../api/losses.md) on top of a strong backbone | Conformal *instead of* likelihood |
+| Multimodal conditional | [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] or [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss] | A single Gaussian head |
+| Coverage guarantees | [`SplitConformal`][torchregress.conformal.SplitConformal] / [`CQR`][torchregress.conformal.CQR] on top of a strong backbone | Conformal *instead of* likelihood |
 | Distribution shift at test time | `BayesianLinearHead` or `ShiftFactoredPredictiveTransport` | A model retrained on a single batch |
 | Causal treatment effects | `dr_ate` / `dr_cate` | Naive difference in means |
 | OOD detection | Ensemble + multiple OOD scores | A single OOD score in isolation |
@@ -195,6 +195,6 @@ replace, likelihood-based losses.
 
 ## Next steps
 
-- [Mathematical Foundations](../guide/math/index.md) — derivations of NLL, CRPS, interval score, and decomposition formulas
-- [Method Selection Matrix](../guide/method-selection.md) — task-first guidance with capability matrices
+- [Mathematical Foundations](../math/index.md) — derivations of NLL, CRPS, interval score, and decomposition formulas
+- [Method Selection Matrix](choose.md) — task-first guidance with capability matrices
 - [Quick Start](quickstart.md) — end-to-end workflows for the most common tasks

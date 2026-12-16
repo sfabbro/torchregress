@@ -18,7 +18,7 @@ batched Cholesky factorisation per row, missing dimensions marginalised exactly.
 | 4 | van der Sluis, A. (1969). *Condition numbers and equilibration of matrices*. Numer. Math. 14, 14–23. |
 | 5 | Higham, N. J. (2002). *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM, ch. 10. (backward stability of Cholesky) |
 
-→ API: [`known_covariance_gaussian_nll`, `KnownCovarianceGaussianNLL`, `KnownCovarianceGaussianResult`](../api/losses.md#gaussian-heteroscedastic)
+→ API: [`known_covariance_gaussian_nll`, `KnownCovarianceGaussianNLL`, `KnownCovarianceGaussianResult`](../api/losses-distributional.md)
 
 ---
 

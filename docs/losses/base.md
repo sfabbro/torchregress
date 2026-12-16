@@ -27,15 +27,15 @@ graph TD
 
 | Base Class | Purpose | Model Output |
 |:-----------|:--------|:-------------|
-| [`RegressionLoss`](../api/losses.md) | Point-prediction losses | $\hat{y}$ |
-| [`DistributionLoss`](../api/losses.md) | Distributional losses (NLL) | $(\mu, \log\sigma^2)$ or distribution params |
-| [`WeightedLossWrapper`](../api/losses.md) | Adapts any PyTorch loss | Same as wrapped loss |
+| [`RegressionLoss`][torchregress.losses.RegressionLoss] | Point-prediction losses | $\hat{y}$ |
+| [`DistributionLoss`][torchregress.losses.DistributionLoss] | Distributional losses (NLL) | $(\mu, \log\sigma^2)$ or distribution params |
+| [`WeightedLossWrapper`][torchregress.losses.WeightedLossWrapper] | Adapts any PyTorch loss | Same as wrapped loss |
 
 ---
 
 ## BaseLoss
 
-Root class extending `nn.Module` (see [BaseLoss API](../api/losses.md)). All subclasses inherit:
+Root class extending `nn.Module` (see [BaseLoss API](../api/losses-distributional.md)). All subclasses inherit:
 
 - `reduction`: `"mean"` (default), `"sum"`, or `"none"`
 - `_reduce(loss, mask, weights)`: applies reduction with masking and weighting
@@ -63,7 +63,7 @@ class CustomLoss(BaseLoss):
 
 ## RegressionLoss
 
-For losses that operate on **point predictions** $\hat{y}$ (see [RegressionLoss API](../api/losses.md)):
+For losses that operate on **point predictions** $\hat{y}$ (see [RegressionLoss API](../api/losses-distributional.md)):
 
 ```python
 from torchregress.losses import WeightedMSELoss, WeightedL1Loss, WeightedHuberLoss
@@ -85,7 +85,7 @@ All `RegressionLoss` subclasses accept:
 
 ## DistributionLoss
 
-For losses that model **full probability distributions** (see [DistributionLoss API](../api/losses.md)):
+For losses that model **full probability distributions** (see [DistributionLoss API](../api/losses-distributional.md)):
 
 ```python
 from torchregress.losses import GaussianNLLLoss
@@ -98,7 +98,7 @@ log_var = torch.randn(64, 1)
 loss = loss_fn((mean, log_var), y_true)
 ```
 
-> For the full API contract, see [GaussianNLLLoss API](../api/losses.md).
+> For the full API contract, see [GaussianNLLLoss API](../api/losses-distributional.md).
 
 Key methods:
 
@@ -190,5 +190,5 @@ class AsymmetricLoss(RegressionLoss):
 ## Next steps
 
 - [Loss Functions index](index.md) — every loss family with formulas and use cases
-- [Losses API reference](../api/losses.md) — complete symbol table with signatures
-- [Method Selection Matrix](../guide/method-selection.md) — task-first guidance
+- [Losses API reference](../api/losses-distributional.md) — complete symbol table with signatures
+- [Method Selection Matrix](../getting-started/choose.md) — task-first guidance

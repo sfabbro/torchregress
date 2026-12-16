@@ -28,14 +28,14 @@ $$\mathcal{L}_{\text{standard}} = \frac{1}{N}\sum_{i=1}^N \ell(f(x_i), y_i) \qua
 
 | Loss | Method | Calibration | Pre-fitting | API |
 |:-----|:-------|:-----------:|:-----------:|:----|
-| `BalancedMSELoss` | Inverse **bin** frequency (fixed edges) | ⚠️ Check | `fit(y)` | [Losses API](../api/losses.md) (imbalanced) |
+| `BalancedMSELoss` | Inverse **bin** frequency (fixed edges) | ⚠️ Check | `fit(y)` | [Losses API](../api/losses-distributional.md) (imbalanced) |
 | `BalancedMSEBMC` | True noise-adaptive **Balanced MSE (BMC)** | Batch-coupled; tune/learn $\sigma$ | `fit(y)` | [BMC guide](balanced_mse_bmc.md) |
 | `RankSimLoss` | Feature ranking-similarity regularizer | Add to task loss | — | [RankSim guide](rank_sim.md) |
-| `BinReweightedMSELoss` | Inverse bin frequency + count smoothing | ⚠️ Check | `fit(y)` | [Losses API](../api/losses.md) (imbalanced) |
-| `DensityWeightedLoss` | Inverse kernel-density weights | ⚠️ Tail objective (changes target density) | `fit_density(y)` | [Losses API](../api/losses.md) (imbalanced) |
-| `LDSLoss` | Smoothed label distribution | ⚠️ May break | `fit(y)` | [Losses API](../api/losses.md) (imbalanced) |
-| `PropensityWeightedLoss` | Inverse propensity scores | ✅ With correct scores | None | [Losses API](../api/losses.md) (imbalanced) |
-| `FocalRLoss` | Sigmoid-scaled error emphasis | ✅ Mostly | None | [Losses API](../api/losses.md) (imbalanced) |
+| `BinReweightedMSELoss` | Inverse bin frequency + count smoothing | ⚠️ Check | `fit(y)` | [Losses API](../api/losses-distributional.md) (imbalanced) |
+| `DensityWeightedLoss` | Inverse kernel-density weights | ⚠️ Tail objective (changes target density) | `fit_density(y)` | [Losses API](../api/losses-distributional.md) (imbalanced) |
+| `LDSLoss` | Smoothed label distribution | ⚠️ May break | `fit(y)` | [Losses API](../api/losses-distributional.md) (imbalanced) |
+| `PropensityWeightedLoss` | Inverse propensity scores | ✅ With correct scores | None | [Losses API](../api/losses-distributional.md) (imbalanced) |
+| `FocalRLoss` | Sigmoid-scaled error emphasis | ✅ Mostly | None | [Losses API](../api/losses-distributional.md) (imbalanced) |
 | `FeatureDistributionSmoother` | Feature-statistics (FDS) layer: smooths feature mean/variance across neighbouring target bins with a kernel, then recalibrates batch features | Representation-level; used inside the model | EMA per epoch (`epoch` counter) | [PRIME & ConR](prime_conr.md) |
 
 ---

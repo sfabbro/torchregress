@@ -1,6 +1,6 @@
 # Latent-Label Regression with Measurement and Selection Heads
 
-[`torchregress.experimental.latent`](../api/latent.md) trains a predictive $p(y \mid x)$ when the true label $y$ is never seen directly. Each **label source** (a survey, an annotator, a lab assay, a pipeline) reports $y$ through its own **measurement process** (noise, bias, scale, catastrophic failures) and chooses *which* objects to label through its own **selection process**, which may depend on $y$ itself. Objects of the parent sample that no source labelled still enter the likelihood. A cheap differentiable physics model can act as one more source, with a learned residual kept orthogonal to its Jacobian so that its parameters keep their meaning. Evaluation holds out one source at a time.
+[`torchregress.experimental.latent`][torchregress.experimental.latent] trains a predictive $p(y \mid x)$ when the true label $y$ is never seen directly. Each **label source** (a survey, an annotator, a lab assay, a pipeline) reports $y$ through its own **measurement process** (noise, bias, scale, catastrophic failures) and chooses *which* objects to label through its own **selection process**, which may depend on $y$ itself. Objects of the parent sample that no source labelled still enter the likelihood. A cheap differentiable physics model can act as one more source, with a learned residual kept orthogonal to its Jacobian so that its parameters keep their meaning. Evaluation holds out one source at a time.
 
 Nothing here is specific to a domain: the same structure appears in redshifts and stellar labels (spectroscopic and photometric surveys), in climate (station, satellite and reanalysis products), in chemistry (assays with different protocols and detection limits) and in medical imaging (several readers, referral bias).
 
@@ -22,7 +22,7 @@ $$
 This is the selection-model factorisation of Heckman (1979) and Little & Rubin (2019), with a neural predictive and per-source heads. The training objective is $-\sum_i w_i \log L_i$.
 
 * **Unlabelled rows** are ordinary rows with every observation missing; they contribute $\log \int p_\phi(y \mid x)\{1 - \pi_s(x, y)\}\,dy$. Because they sit in the same batches as labelled rows, each is seen once per pass over the parent sample. (This avoids a known issue of loader-based teacher–student schemes, where unlabelled exposure is tied to the length of the labelled loader.)
-* **EM without an E step.** The integral is a weighted sum over nodes, so its gradient is exact for those nodes; by Fisher's identity it equals the posterior-weighted gradient that (stochastic) EM would use (Dempster et al. 1977). [`LatentLabelNLL.posterior`](../api/latent.md) returns those weights, the denoised label (posterior mean and standard deviation) and per-source outlier probabilities.
+* **EM without an E step.** The integral is a weighted sum over nodes, so its gradient is exact for those nodes; by Fisher's identity it equals the posterior-weighted gradient that (stochastic) EM would use (Dempster et al. 1977). [`LatentLabelNLL.posterior`](../api/experimental.md) returns those weights, the denoised label (posterior mean and standard deviation) and per-source outlier probabilities.
 
 ### Measurement heads
 
@@ -99,7 +99,7 @@ Moments: `mixture_moments` (mean, variance, skewness, excess kurtosis of a mixtu
 
 ## Physics-anchored residual
 
-[`OrthogonalResidualForward`](../api/latent.md) wraps any differentiable cheap model $g(\theta, c)$ (an emulator, a simplified simulator) with a learned residual $r_\psi$:
+[`OrthogonalResidualForward`](../api/experimental.md) wraps any differentiable cheap model $g(\theta, c)$ (an emulator, a simplified simulator) with a learned residual $r_\psi$:
 
 $$
 m(\theta, c) = g(\theta, c) + (I - P_\theta)\, r_\psi(\theta, c),
@@ -118,7 +118,7 @@ The projection is local (first order in $\theta$) and per row. Wrapped in `Forwa
 
 ## Quadrature
 
-The predictive is passed as weighted nodes ([`LatentNodes`](../api/latent.md)): Gauss–Hermite for Gaussian heads, per-component rules for mixtures (`mixture_nodes`), bins for binned heads (`grid_nodes`, exact for the discretised model) and reparametrised samples for flows (`sample_nodes`).
+The predictive is passed as weighted nodes ([`LatentNodes`](../api/experimental.md)): Gauss–Hermite for Gaussian heads, per-component rules for mixtures (`mixture_nodes`), bins for binned heads (`grid_nodes`, exact for the discretised model) and reparametrised samples for flows (`sample_nodes`).
 
 !!! tip "Use `adaptive_nodes` when a source is much more precise than the predictive"
     Prior-centred nodes miss a measurement factor narrower than their spacing (error of 0.1 nats or more once $\sigma/s < 10^{-2}$ at order 12). `LatentLabelNLL.adaptive_nodes` adds narrow rules centred on Gaussian guesses of the posterior (**foci**) and splits the integral between the rules with a flat-topped partition of unity (`focused_nodes`), in the spirit of adaptive Gauss–Hermite quadrature (Liu & Pierce 1994). Three refinements make it exact in the hard cases:

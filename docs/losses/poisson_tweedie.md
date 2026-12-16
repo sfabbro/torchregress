@@ -4,7 +4,7 @@
 
 Loss functions for **count data**, **positive-continuous targets**, and distributions with **power mean-variance relationships**.
 
-See the [count-loss API](../api/losses.md): [`PoissonDevianceLoss`](../api/losses.md), [`TweedieLoss`](../api/losses.md), [`NegativeBinomialNLLLoss`](../api/losses.md), [`ZeroInflatedPoissonNLLLoss`](../api/losses.md).
+See the [count-loss API](../api/losses-distributional.md): [`PoissonDevianceLoss`][torchregress.losses.PoissonDevianceLoss], [`TweedieLoss`][torchregress.losses.TweedieLoss], [`NegativeBinomialNLLLoss`][torchregress.losses.NegativeBinomialNLLLoss], [`ZeroInflatedPoissonNLLLoss`][torchregress.losses.ZeroInflatedPoissonNLLLoss].
 
 ---
 
@@ -28,7 +28,7 @@ $$\boxed{\;\text{Var}(Y) = \phi\,\mu^p\;}$$
 
 ### PoissonDevianceLoss
 
-The Poisson deviance (G-statistic) — measures goodness-of-fit for count data. See [PoissonDevianceLoss API](../api/losses.md).
+The Poisson deviance (G-statistic) — measures goodness-of-fit for count data. See [PoissonDevianceLoss API](../api/losses-distributional.md).
 
 $$D(y, \lambda) = \sum_i\!\left[y_i \log\!\left(\frac{y_i}{\lambda_i}\right) - (y_i - \lambda_i)\right]$$
 
@@ -63,7 +63,7 @@ loss = loss_fn(log_expected, observed_counts)
 
 ### ZeroInflatedPoissonNLLLoss
 
-For count data with **excess zeros** beyond what a standard Poisson would predict. See [ZeroInflatedPoissonNLLLoss API](../api/losses.md).
+For count data with **excess zeros** beyond what a standard Poisson would predict. See [ZeroInflatedPoissonNLLLoss API](../api/losses-distributional.md).
 
 $$P(Y = 0) = \pi + (1 - \pi)\,e^{-\lambda}, \qquad P(Y = k) = (1 - \pi)\,\frac{\lambda^k e^{-\lambda}}{k!}, \; k \geq 1$$
 
@@ -80,7 +80,7 @@ loss = loss_fn(model_output, y_counts)
 
 ### NegativeBinomialNLLLoss
 
-For **overdispersed** count data where $\text{Var}(Y) > \mathbb{E}[Y]$. See [NegativeBinomialNLLLoss API](../api/losses.md).
+For **overdispersed** count data where $\text{Var}(Y) > \mathbb{E}[Y]$. See [NegativeBinomialNLLLoss API](../api/losses-distributional.md).
 
 $$\text{Var}(Y) = \mu + \frac{\mu^2}{\theta}$$
 
@@ -105,7 +105,7 @@ loss = loss_fn(y_pred_mean, y_counts)
 
 ### TweedieLoss
 
-General-purpose Tweedie deviance for any power $p$. See [TweedieLoss API](../api/losses.md).
+General-purpose Tweedie deviance for any power $p$. See [TweedieLoss API](../api/losses-distributional.md).
 
 === "$p = 0$ (Normal)"
 

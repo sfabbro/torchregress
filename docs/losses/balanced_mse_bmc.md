@@ -381,7 +381,7 @@ error is the quantity you care about.
 - [Imbalanced regression](imbalanced.md) — reweighting, LDS, density weighting, and Focal-R
 - [Noisy labels](noisy_labels.md) — target-noise models and robust likelihoods
 - [Base classes](base.md) — reduction, mask, and sample-weight contract
-- [Loss API](../api/losses.md) — constructor signatures
+- [Loss API](../api/losses-distributional.md) — constructor signatures
 - [Tail metrics](../metrics/point.md#tail-metrics) — evaluate the worst regions explicitly
 
 ---

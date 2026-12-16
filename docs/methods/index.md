@@ -177,5 +177,5 @@ behavior.**
 ## Next steps
 
 - [Loss Functions catalogue](../losses/index.md) — every loss with formulas
-- [Method Selection Matrix](../guide/method-selection.md) — task-first capability matrix
+- [Method Selection Matrix](../getting-started/choose.md) — task-first capability matrix
 - [Metrics](../metrics/index.md) — evaluate your results rigorously

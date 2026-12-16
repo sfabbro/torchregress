@@ -289,7 +289,7 @@ def render_comparative_evidence_markdown(rows: list[dict[str, Any]]) -> str:
     lines.append("## Usage")
     lines.append("")
     lines.append(
-        "- Use this page with the [Task-First Method Selection Matrix](../guide/method-selection.md) "
+        "- Use this page with the [Task-First Method Selection Matrix](method_selection_matrix.md) "
         "to distinguish API support from decision-grade comparative evidence."
     )
     lines.append(

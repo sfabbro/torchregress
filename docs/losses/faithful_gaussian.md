@@ -12,7 +12,7 @@ This page covers two specialized Gaussian loss variants:
 
 ### The Problem with Joint NLL
 
-Standard [`GaussianNLLLoss`](../api/losses.md) couples gradients from the variance head into the mean through the residual term:
+Standard [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] couples gradients from the variance head into the mean through the residual term:
 
 $$\mathcal{L}_{\text{NLL}}(y, \mu, \sigma^2) = \frac{1}{2} \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{2\sigma^2}$$
 
@@ -20,7 +20,7 @@ The gradient with respect to $\mu$ is $\frac{\mu - y}{\sigma^2}$, which means th
 
 ### The Faithful Solution
 
-`FaithfulGaussianLoss` decouples the two objectives (see [API: FaithfulGaussianLoss](../api/losses.md)):
+`FaithfulGaussianLoss` decouples the two objectives (see [API: FaithfulGaussianLoss](../api/losses-distributional.md)):
 
 $$\boxed{\;\mathcal{L}_{\text{Faithful}} = \lambda_{\mu} (\mu - y)^2 + \lambda_{v} \cdot \frac{1}{2} \left( \log(2\pi\sigma^2) + \frac{(y - \operatorname{sg}(\mu))^2}{\sigma^2} \right)\;}$$
 
@@ -61,7 +61,7 @@ loss_fn = FaithfulGaussianLoss(mean_weight=[1.0, 1.0, 0.25], mean_loss="huber", 
 
 ### Comparison: Faithful vs Beta-NLL vs Joint NLL
 
-| Feature | [`GaussianNLLLoss`](../api/losses.md) | [`BetaNLLLoss`](../api/losses.md) | [`FaithfulGaussianLoss`](../api/losses.md) |
+| Feature | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss] | [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] |
 |:--------|:-----------------:|:-------------:|:----------------------:|
 | Mean/variance coupling | Coupled | Variance-detached reweighting | Explicitly split |
 | Mean objective | NLL residual | NLL residual (detached variance) | Pure MSE |
@@ -88,7 +88,7 @@ loss_fn = FaithfulGaussianLoss(mean_weight=[1.0, 1.0, 0.25], mean_loss="huber", 
 
 ### Why CRPS Instead of NLL?
 
-The Continuous Ranked Probability Score (CRPS) is a **proper scoring rule** that evaluates the full predictive distribution. See the [GaussianCRPSLoss API](../api/losses.md) for parameters and the closed-form definition.
+The Continuous Ranked Probability Score (CRPS) is a **proper scoring rule** that evaluates the full predictive distribution. See the [GaussianCRPSLoss API](../api/losses-distributional.md) for parameters and the closed-form definition.
 
 Unlike NLL, CRPS:
 
@@ -204,7 +204,7 @@ for epoch in range(100):
 
 - **Use when point accuracy matters more than variance calibration**: `FaithfulGaussianLoss` is ideal for scientific applications where the mean prediction is the primary deliverable.
 - **Prefer NLL for pure uncertainty quantification**: If calibrated variance is your goal, standard `GaussianNLLLoss` or `BetaNLLLoss` are better choices.
-- **Prefer CRPS for interpretability**: `GaussianCRPSLoss` produces loss values in target units, is less sensitive to tail events, and penalises both calibration and sharpness. See [`GaussianCRPSLoss`](../api/losses.md#gaussian-heteroscedastic) in the API reference.
+- **Prefer CRPS for interpretability**: `GaussianCRPSLoss` produces loss values in target units, is less sensitive to tail events, and penalises both calibration and sharpness. See [`GaussianCRPSLoss`][torchregress.losses.GaussianCRPSLoss] in the API reference.
 - **Monitor both objectives separately**: Track MSE and NLL independently during training to diagnose whether one term is dominating.
 
 ## Next steps

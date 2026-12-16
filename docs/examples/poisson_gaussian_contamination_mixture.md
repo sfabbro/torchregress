@@ -2,7 +2,7 @@
 
 This guide demonstrates how to model data affected by both count (Poisson/shot) noise and continuous (Gaussian/readout) noise using `PoissonGaussianContaminationMixtureLoss` and `EnhancedPoissonGaussianContaminationMixtureLoss`.
 
-→ API: [`PoissonGaussianContaminationMixtureLoss`](../api/losses.md).
+→ API: [`PoissonGaussianContaminationMixtureLoss`][torchregress.losses.PoissonGaussianContaminationMixtureLoss].
 
 | # | Reference |
 |:-:|:----------|

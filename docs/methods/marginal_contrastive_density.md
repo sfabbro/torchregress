@@ -1,6 +1,6 @@
 # Marginal Contrastive Discrimination
 
-[`MarginalContrastiveDensity`](../api/models.md#marginalcontrastivedensity) estimates a
+[`MarginalContrastiveDensity`][torchregress.models.MarginalContrastiveDensity] estimates a
 conditional density by splitting it into an unconditional density and a
 classification problem (Meziani, Ndiaye & Riu 2022, ref. 1):
 

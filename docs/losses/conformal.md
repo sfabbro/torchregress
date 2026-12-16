@@ -9,7 +9,7 @@ Conformal prediction produces **prediction intervals with finite-sample coverage
     - **[Predictors](../methods/conformal/predictors.md)** — `SplitConformal`, `CQR`, `DensityConformal`, `MonteCarloConformal`, etc.
     - **[Distributional Conformal](../methods/conformal/distributional.md)** — `DistributionalConformal`, `CTI`
 
-See the [Predictors page](../methods/conformal/predictors.md) for the recommended standalone API. For a quickstart, see [§4 of the Quickstart](../getting-started/quickstart.md#4-conformal-prediction-for-guaranteed-coverage).
+See the [Predictors page](../methods/conformal/predictors.md) for the recommended standalone API. For a quickstart, see [§4 of the Quickstart](../getting-started/quickstart.md).
 
 ## How the guarantee works
 

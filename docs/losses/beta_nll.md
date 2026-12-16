@@ -10,15 +10,15 @@
 
 | Situation | Prefer |
 |:----------|:-------|
-| Stable heteroscedastic training; variance collapse or trivial σ² | [`BetaNLLLoss`](../api/losses.md) with $\beta \in (0, 1)$ (often $0.5$) |
-| Standard NLL baseline; well-tuned optimisation | [`GaussianNLLLoss`](../api/losses.md) |
+| Stable heteroscedastic training; variance collapse or trivial σ² | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss] with $\beta \in (0, 1)$ (often $0.5$) |
+| Standard NLL baseline; well-tuned optimisation | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] |
 | Finite-sample **coverage** guarantees | [Conformal prediction](../methods/conformal/index.md) on top of a calibrated probabilistic model — β-NLL is **not** conformal |
 
 ---
 
 ## Mathematical definition
 
-Let $\sigma^2_i$ be the predicted variance for dimension $i$ (from $\log\sigma^2_i$), and let $\mathcal{L}_{\text{NLL},i}$ be the usual diagonal Gaussian NLL contribution including the $\log(2\pi)$ term (matching [`GaussianNLLLoss`](../api/losses.md)).
+Let $\sigma^2_i$ be the predicted variance for dimension $i$ (from $\log\sigma^2_i$), and let $\mathcal{L}_{\text{NLL},i}$ be the usual diagonal Gaussian NLL contribution including the $\log(2\pi)$ term (matching [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss]).
 
 The **β-NLL** uses a prefactor with **stopped variance**:
 
@@ -32,7 +32,7 @@ $$
 \;}
 $$
 
-where $\big(\max(\sigma_i^2, \varepsilon)\big)^{\beta}$ is computed from **detached** $\sigma_i^2$ (no gradient through the prefactor), i.e. Seitzer et al.'s $\lfloor\sigma^{2\beta}\rfloor\,\mathcal{L}_{\text{NLL}}$: large-variance points are up-weighted relative to plain NLL, counteracting the $1/\sigma^2$ gradient scaling that lets the mean ignore them. The per-sample loss sums these terms over the feature dimension (1-D `[B]` inputs are one scalar target per sample). For $\beta = 0$ the per-element terms are exactly those of [`GaussianNLLLoss`](../api/losses.md) (which averages rather than sums over features under `reduction="mean"`).
+where $\big(\max(\sigma_i^2, \varepsilon)\big)^{\beta}$ is computed from **detached** $\sigma_i^2$ (no gradient through the prefactor), i.e. Seitzer et al.'s $\lfloor\sigma^{2\beta}\rfloor\,\mathcal{L}_{\text{NLL}}$: large-variance points are up-weighted relative to plain NLL, counteracting the $1/\sigma^2$ gradient scaling that lets the mean ignore them. The per-sample loss sums these terms over the feature dimension (1-D `[B]` inputs are one scalar target per sample). For $\beta = 0$ the per-element terms are exactly those of [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] (which averages rather than sums over features under `reduction="mean"`).
 
 ---
 
@@ -49,7 +49,7 @@ loss = loss_fn((mean, log_var), target, mask=mask, weights=w)
 loss = beta_nll_loss((mean, log_var), target, beta=0.5, reduction="mean")
 ```
 
-[create_loss_from_config](../api/losses.md) accepts `"type": "beta_nll"` with optional `"beta"`.
+[create_loss_from_config][torchregress.losses.create_loss_from_config] accepts `"type": "beta_nll"` with optional `"beta"`.
 
 ---
 

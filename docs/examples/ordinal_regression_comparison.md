@@ -2,7 +2,7 @@
 
 This guide compares multiple methods for modeling ordered-target data (where targets are discrete classes with a natural sequence or hierarchy).
 
-→ API: [`CumulativeLinkLoss`](../api/losses.md), [`OrdinalCrossEntropyLoss`](../api/losses.md). Metrics: [`quadratic_weighted_kappa`](../api/metrics.md).
+→ API: [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss], [`OrdinalCrossEntropyLoss`][torchregress.losses.OrdinalCrossEntropyLoss]. Metrics: [`quadratic_weighted_kappa`][torchregress.metrics.quadratic_weighted_kappa].
 
 | # | Reference |
 |:-:|:----------|

@@ -154,4 +154,4 @@ with torch.no_grad():
 * [Imbalanced targets](../../losses/imbalanced.md) — LDS, FDS, Balanced MSE, CVaR.
 * [PRIME & ConR](../../losses/prime_conr.md) — representation-level imbalanced regression.
 * [IRLS](irls.md) — robust reweighting with a different objective.
-* [Imbalanced / rare-target regression](../../guide/method-selection.md) — task-level selection matrix.
+* [Imbalanced / rare-target regression](../../getting-started/choose.md) — task-level selection matrix.

@@ -41,7 +41,7 @@ ece_metrics = expected_calibration_error(quantiles, y_true)
 print(f"Mean Absolute Calibration Error: {ece_metrics['mean_absolute_calibration_error']}")
 print(f"Maximum Calibration Error: {ece_metrics['maximum_calibration_error']}")
 ```
-See also: [expected_calibration_error](../api/metrics.md) and the stateful [`ExpectedCalibrationError`](../api/metrics.md) metric class.
+See also: [expected_calibration_error][torchregress.calibration.expected_calibration_error] and the stateful [`ExpectedCalibrationError`][torchregress.calibration.ExpectedCalibrationError] metric class.
 
 ---
 
@@ -81,7 +81,7 @@ mce_metrics = marginal_calibration_error(y_pred_samples, y_true)
 print(f"Marginal Calibration Error: {mce_metrics['marginal_calibration_error']}")
 print(f"Maximum MCE: {mce_metrics['maximum_marginal_calibration_error']}")
 ```
-See also: [marginal_calibration_error](../api/metrics.md) and the stateful [`MarginalCalibrationError`](../api/metrics.md) metric class.
+See also: [marginal_calibration_error][torchregress.calibration.marginal_calibration_error] and the stateful [`MarginalCalibrationError`][torchregress.calibration.MarginalCalibrationError] metric class.
 
 ---
 
@@ -98,7 +98,7 @@ from torchregress.calibration import bias
 
 mean_bias = bias(y_pred, y_true)
 ```
-See also: [bias](../api/metrics.md).
+See also: [bias][torchregress.calibration.bias].
 
 ---
 
@@ -118,7 +118,7 @@ from torchregress.calibration import calibration_score
 # Get ECE computed over a fine normal quantile grid
 score = calibration_score(y_true, pred_mean, pred_std)
 ```
-See also: [calibration_score](../api/metrics.md).
+See also: [calibration_score][torchregress.calibration.calibration_score].
 
 ---
 
@@ -136,7 +136,7 @@ from torch.distributions import Normal
 dist = Normal(mean_pred, std_pred)
 report = calibration_metrics_report(dist, y_true)
 ```
-See also: [calibration_metrics_report](../api/metrics.md).
+See also: [calibration_metrics_report][torchregress.calibration.calibration_metrics_report].
 
 ---
 
@@ -153,7 +153,7 @@ See also: [calibration_metrics_report](../api/metrics.md).
 - **For fine-grained calibration**: Use `calibration_score` with 19 quantile levels to detect miscalibration at specific probability regions.
 - **Post-hoc correction**: If calibration is poor, apply [Variance Temperature Scaling](../methods/calibration.md) or [Isotonic Calibration](../methods/calibration.md) before deployment.
 - **Layer with distributional metrics**: Calibration metrics tell you if predicted probabilities are reliable. Distributional metrics (CRPS, NLL) tell you if the predictive distribution is sharp. Both are needed. See [Distributional metrics](distribution.md).
-- **[calibration_metrics_report](../api/metrics.md)** consolidates all calibration metrics into one call.
+- **[calibration_metrics_report][torchregress.calibration.calibration_metrics_report]** consolidates all calibration metrics into one call.
 
 ## Next steps
 

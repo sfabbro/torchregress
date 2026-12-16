@@ -1,0 +1,137 @@
+---
+icon: lucide/brackets
+---
+
+<a id="conformal-prediction"></a>
+
+# Conformal prediction
+
+Conformal prediction turns any model into intervals (or sets) with a coverage
+guarantee that needs no assumption on the model or the noise, only that the
+rows are exchangeable ([Vovk et al. 2005](https://doi.org/10.1007/b106715);
+[Angelopoulos and Bates 2023](https://arxiv.org/abs/2107.07511)).
+
+## Split conformal
+
+Fit the model on training rows. On \(n\) calibration rows, compute a
+nonconformity score \(s_i = s(x_i, y_i)\), for example the absolute residual
+\(|y_i - \yhat(x_i)|\). Take the order statistic
+
+<a id="eq-conformal-quantile"></a>
+
+$$
+\hat q = s_{(k)}, \qquad k = \big\lceil (n + 1)(1 - \alpha) \big\rceil ,
+\tag{C1}
+$$
+
+the \(k\)-th smallest score, with \(\hat q = +\infty\) when \(k > n\)
+([`finite_sample_quantile`][torchregress.conformal.finite_sample_quantile]).
+The prediction set for a new \(x\) is \(\{y : s(x, y) \le \hat q\}\); for the
+absolute residual, \([\yhat(x) - \hat q,\; \yhat(x) + \hat q]\)
+([`SplitConformal`][torchregress.conformal.SplitConformal]).
+
+**Guarantee.** If the calibration rows and the test row are exchangeable and
+the scores have no ties,
+
+<a id="eq-conformal-coverage"></a>
+
+$$
+1 - \alpha \;\le\; \Prob\big( y_{n+1} \in C(x_{n+1}) \big) \;<\; 1 - \alpha + \frac{1}{n + 1}
+\tag{C2}
+$$
+
+([Lei et al. 2018](https://arxiv.org/abs/1604.04173)). The probability is over
+the calibration and test draws together: it is **marginal** coverage, an
+average over \(x\), not a promise for each \(x\). For one fixed calibration
+set, the coverage over future test points follows a
+\(\operatorname{Beta}(k, n + 1 - k)\) distribution, so small calibration sets
+give noisy coverage.
+
+## Adaptive widths
+
+**Normalised scores.** Dividing the residual by a difficulty estimate
+\(\hat\sigma(x)\), \(s = |y - \yhat(x)| / \hat\sigma(x)\), gives intervals
+\(\yhat(x) \pm \hat q\, \hat\sigma(x)\) that widen where the model is unsure.
+(C2) still holds.
+
+**Conformalized quantile regression** ([`CQR`][torchregress.conformal.CQR];
+[Romano et al. 2019](https://arxiv.org/abs/1905.03222)) starts from predicted
+quantiles \(\hat q_{\text{lo}}(x), \hat q_{\text{hi}}(x)\):
+
+<a id="eq-cqr"></a>
+
+$$
+s = \max\big( \hat q_{\text{lo}}(x) - y,\; y - \hat q_{\text{hi}}(x) \big),
+\qquad
+C(x) = \big[ \hat q_{\text{lo}}(x) - \hat q,\; \hat q_{\text{hi}}(x) + \hat q \big] .
+\tag{C3}
+$$
+
+\(\hat q\) is negative when the quantile band was too wide, so CQR both widens
+and narrows.
+
+## Group-wise coverage
+
+**Mondrian conformal** applies (C1) separately within each group \(g\)
+(pass `groups=` to `calibrate`), so coverage holds within every group:
+\(\Prob(y \in C(x) \given g) \ge 1 - \alpha\)
+([Vovk 2012](https://proceedings.mlr.press/v25/vovk12.html)). Each group needs
+enough calibration rows: \(n_g \ge 1/\alpha - 1\) for a finite threshold.
+
+## Covariate shift
+
+If test inputs come from \(p_{\text{test}}(x)\) while calibration inputs come
+from \(p_{\text{cal}}(x)\), and \(p(y \given x)\) is unchanged, weight each
+calibration score by \(w(x) = p_{\text{test}}(x)/p_{\text{cal}}(x)\)
+([Tibshirani et al. 2019](https://arxiv.org/abs/1904.06019)). The threshold is
+the \((1-\alpha)\) quantile of the weighted distribution
+
+<a id="eq-weighted-conformal"></a>
+
+$$
+\sum_{i=1}^n p_i(x)\, \delta_{s_i} + p_{n+1}(x)\, \delta_{+\infty},
+\qquad
+p_i(x) = \frac{w(x_i)}{\sum_{j=1}^n w(x_j) + w(x)},
+\tag{C4}
+$$
+
+with \(p_{n+1}(x)\) the test point's own weight. Pass `weights=` to
+`calibrate` and `test_weights=` to `predict_interval`. The weights must be
+known or estimated well; estimating them adds error that (C4) does not
+account for.
+
+## Jackknife+ and CV+
+
+Split conformal spends rows on calibration. CV+ ([`CVPlus`][torchregress.conformal.CVPlus];
+[Barber et al. 2021](https://arxiv.org/abs/1905.02928)) uses \(K\) folds: for
+each row, the out-of-fold model \(\hat\mu_{-k(i)}\) and residual
+\(R_i = |y_i - \hat\mu_{-k(i)}(x_i)|\), and
+
+<a id="eq-cvplus"></a>
+
+$$
+C(x) = \Big[ \hat q^{-}_{\alpha}\big\{ \hat\mu_{-k(i)}(x) - R_i \big\},\;
+\hat q^{+}_{1-\alpha}\big\{ \hat\mu_{-k(i)}(x) + R_i \big\} \Big],
+\tag{C5}
+$$
+
+where \(\hat q^{-}_\alpha\) is the \(\lfloor \alpha(n+1) \rfloor\)-th smallest and
+\(\hat q^{+}_{1-\alpha}\) the \(\lceil (1-\alpha)(n+1) \rceil\)-th smallest value.
+The guarantee is \(1 - 2\alpha\), not \(1 - \alpha\), though in practice
+coverage is usually close to \(1 - \alpha\). Jackknife+ is \(K = n\).
+
+## References
+
+- Vovk, V., Gammerman, A. and Shafer, G. (2005). *Algorithmic Learning in a
+  Random World*. Springer. [doi:10.1007/b106715](https://doi.org/10.1007/b106715)
+- Lei, J. et al. (2018). Distribution-free predictive inference for regression.
+  *JASA* 113, 1094-1111. [arXiv:1604.04173](https://arxiv.org/abs/1604.04173)
+- Romano, Y., Patterson, E. and Candès, E. (2019). Conformalized quantile
+  regression. *NeurIPS*. [arXiv:1905.03222](https://arxiv.org/abs/1905.03222)
+- Tibshirani, R. J. et al. (2019). Conformal prediction under covariate shift.
+  *NeurIPS*. [arXiv:1904.06019](https://arxiv.org/abs/1904.06019)
+- Barber, R. F. et al. (2021). Predictive inference with the jackknife+.
+  *Annals of Statistics* 49, 486-507. [arXiv:1905.02928](https://arxiv.org/abs/1905.02928)
+- Angelopoulos, A. N. and Bates, S. (2023). Conformal prediction: a gentle
+  introduction. *Foundations and Trends in ML* 16, 494-591.
+  [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)

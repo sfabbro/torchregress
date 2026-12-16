@@ -641,7 +641,7 @@ $$
 \log p(\mathbf y \mid \mathbf x) = \sum_{j=1}^d \log f_j(y_j \mid \mathbf x) + \log q(\mathbf z \mid \mathbf x) - \sum_{j=1}^d \log \varphi(z_j)
 $$
 
-is a normalised density ([`SklarJoint`](../api/joint.md#dependence)); when $q$
+is a normalised density ([`SklarJoint`][torchregress.joint.SklarJoint]); when $q$
 has standard-normal marginals the marginals of $p$ are exactly the $F_j$. The
 dependence model $q$ is the lowest rung of a ladder that held-out data supports.
 
@@ -652,8 +652,8 @@ loss:
 
 | Engine | Per target | Trained by | Marginals |
 |:--|:--|:--|:--|
-| [`QuantileNetworkEngine`](../api/joint.md#estimator) | 31 non-crossing quantiles | pinball loss | `QuantileMarginals`: piecewise-linear CDF, exponential tails |
-| [`MixtureNetworkEngine`](../api/joint.md#estimator) | Gaussian mixture, `n_components` (5) components | $-\sum_j \log f_j(y_j \mid \mathbf x)$ | `MixtureMarginals`: closed-form CDF and density |
+| [`QuantileNetworkEngine`][torchregress.joint.QuantileNetworkEngine] | 31 non-crossing quantiles | pinball loss | `QuantileMarginals`: piecewise-linear CDF, exponential tails |
+| [`MixtureNetworkEngine`][torchregress.joint.MixtureNetworkEngine] | Gaussian mixture, `n_components` (5) components | $-\sum_j \log f_j(y_j \mid \mathbf x)$ | `MixtureMarginals`: closed-form CDF and density |
 | `MixtureNetworkEngine(1)` | one Gaussian per target, mean and scale following $\mathbf x$ | $-\sum_j \log f_j(y_j \mid \mathbf x)$ | `MixtureMarginals` with one component |
 
 With `marginals=None` the three (`"quantile"`, `"mixture"`, `"gaussian"`) are fitted

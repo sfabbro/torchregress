@@ -3,8 +3,8 @@
 This example shows how to turn the flow machinery in `torchregress` into a lightweight
 parameter-estimation workflow for nuisance-shifted data.
 
-→ API: [`ContrastiveFlowLoss`](../api/losses.md), [`NormalizingFlowLoss`](../api/losses.md),
-[`NeuralRatioLoss`](../api/losses.md), [`SBC/TARP`](../api/metrics.md).
+→ API: [`ContrastiveFlowLoss`][torchregress.losses.ContrastiveFlowLoss], [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss],
+[`NeuralRatioLoss`][torchregress.losses.NeuralRatioLoss], [`SBC/TARP`](../api/metrics.md).
 
 **Run the script** [`examples/contrastive_flow_parameter_estimation.py`](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py)
 (needs `zuko`; `--mode all` by default runs both modes):
@@ -118,7 +118,7 @@ negative hypotheses accidentally matches the minibatch size.
 ## Related Pages
 
 - See [Normalizing Flows](../losses/nflows.md) for the base conditional flow API.
-- See [Task-First Method Selection Matrix](../guide/method-selection.md) for when to choose
+- See [Task-First Method Selection Matrix](../getting-started/choose.md) for when to choose
   flow-based methods over Gaussian, MDN, or conformal alternatives.
 
 ## See also

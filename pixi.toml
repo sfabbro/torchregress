@@ -45,6 +45,7 @@ pytorch-gpu = ">=2.13,<3"
 
 [feature.docs.pypi-dependencies]
 zensical = ">=0.0.73, <0.0.74"
+mkdocstrings-python = ">=1.18"
 
 [feature.release.pypi-dependencies]
 build = ">=1.6.1, <2"

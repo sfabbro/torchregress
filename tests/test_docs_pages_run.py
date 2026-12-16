@@ -19,7 +19,6 @@ DOCS = Path(__file__).resolve().parents[1] / "docs"
 PAGES = (
     "guide/multi-target-regression.md",
     "guide/joint-regression.md",
-    "api/joint.md",
     "metrics/multivariate.md",
 )
 PYTHON_BLOCK = re.compile(r"^```python\n(.*?)^```", re.DOTALL | re.MULTILINE)

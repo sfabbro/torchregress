@@ -1,6 +1,6 @@
 # Flexible-Shape Distributional Families
 
-> ← [Losses Catalogue](index.md) | [API Reference](../api/losses.md#distribution-families-lossesfamilies) →
+> ← [Losses Catalogue](index.md) | [API Reference](../api/losses-distributional.md) →
 
 Parametric NLL losses for **non-Gaussian** conditional distributions — skew, heavy-tailed, bounded, and extreme-value families. Each loss consumes the raw output matrix of a flexible-shape head (`y_pred[..., k]`) and routes the elementwise NLL through the unified `BaseLoss._reduce` pipeline (mask, sample weights, reduction).
 
@@ -18,14 +18,14 @@ where `y_pred` columns map to distribution parameters and positivity-constrained
 
 | Loss | Distribution | Parameters (`y_pred` columns) | Use Case | API |
 |:-----|:-------------|:-------------------------------|:---------|:----|
-| `SkewNormalNLLLoss` | Skew-normal (Azzalini 1985) | `xi, omega_raw, alpha` → `omega = softplus(omega_raw)+eps` | Asymmetric, unimodal, near-Gaussian skew | [`SkewNormalNLLLoss`](../api/losses.md) |
-| `SkewTLoss` | Skew-t (Azzalini & Capitanio 2003) | `xi, omega_raw, alpha, nu_raw` → `omega, nu > 0` | Heavy-tailed + skew | [`SkewTLoss`](../api/losses.md) |
-| `BetaRegressionNLLLoss` | Beta (Ferrari & Cribari-Neto 2004) | `logit(mu), phi_raw` → `mu=sigmoid(logit), phi=softplus(phi_raw)+eps` | Targets in (0, 1) (rates, proportions) | [`BetaRegressionNLLLoss`](../api/losses.md) |
-| `JohnsonSUNLLLoss` | Johnson SU | `xi, lambda_raw, gamma, delta_raw` → `lambda, delta > 0` | Flexible skew + kurtosis via `(gamma, delta)` | [`JohnsonSUNLLLoss`](../api/losses.md) |
-| `SinhArcsinhNLLLoss` | Sinh-arcsinh (Jones & Pewsey 2009) | `mu, sigma_raw, epsilon, delta_raw` → `sigma, delta > 0` | Tunable skew (`epsilon`) + tail (`delta`); Gaussian at `epsilon=0, delta=1` | [`SinhArcsinhNLLLoss`](../api/losses.md) |
-| `GEVNLLLoss` | GEV (Coles 2001) | `mu, sigma_raw, xi` → `sigma>0`, `xi` free | Block maxima / extremes; analytic Gumbel limit at `xi→0` | [`GEVNLLLoss`](../api/losses.md) |
-| `AsymmetricLaplaceNLLLoss` | Asymmetric Laplace | `mu, sigma_raw, kappa_raw` → `sigma, kappa > 0` | Quantile-like asymmetry; pinball correspondence `tau=1/(1+kappa²)` | [`AsymmetricLaplaceNLLLoss`](../api/losses.md) |
-| `SQRLoss` | Sorted quantiles (SQR, Duan et al. 2020) | `L` quantile levels (sorted via `cummax`) | Distribution-free quantile regression | [`SQRLoss`](../api/losses.md) |
+| `SkewNormalNLLLoss` | Skew-normal (Azzalini 1985) | `xi, omega_raw, alpha` → `omega = softplus(omega_raw)+eps` | Asymmetric, unimodal, near-Gaussian skew | [`SkewNormalNLLLoss`][torchregress.losses.SkewNormalNLLLoss] |
+| `SkewTLoss` | Skew-t (Azzalini & Capitanio 2003) | `xi, omega_raw, alpha, nu_raw` → `omega, nu > 0` | Heavy-tailed + skew | [`SkewTLoss`][torchregress.losses.SkewTLoss] |
+| `BetaRegressionNLLLoss` | Beta (Ferrari & Cribari-Neto 2004) | `logit(mu), phi_raw` → `mu=sigmoid(logit), phi=softplus(phi_raw)+eps` | Targets in (0, 1) (rates, proportions) | [`BetaRegressionNLLLoss`][torchregress.losses.BetaRegressionNLLLoss] |
+| `JohnsonSUNLLLoss` | Johnson SU | `xi, lambda_raw, gamma, delta_raw` → `lambda, delta > 0` | Flexible skew + kurtosis via `(gamma, delta)` | [`JohnsonSUNLLLoss`][torchregress.losses.JohnsonSUNLLLoss] |
+| `SinhArcsinhNLLLoss` | Sinh-arcsinh (Jones & Pewsey 2009) | `mu, sigma_raw, epsilon, delta_raw` → `sigma, delta > 0` | Tunable skew (`epsilon`) + tail (`delta`); Gaussian at `epsilon=0, delta=1` | [`SinhArcsinhNLLLoss`][torchregress.losses.SinhArcsinhNLLLoss] |
+| `GEVNLLLoss` | GEV (Coles 2001) | `mu, sigma_raw, xi` → `sigma>0`, `xi` free | Block maxima / extremes; analytic Gumbel limit at `xi→0` | [`GEVNLLLoss`][torchregress.losses.GEVNLLLoss] |
+| `AsymmetricLaplaceNLLLoss` | Asymmetric Laplace | `mu, sigma_raw, kappa_raw` → `sigma, kappa > 0` | Quantile-like asymmetry; pinball correspondence `tau=1/(1+kappa²)` | [`AsymmetricLaplaceNLLLoss`][torchregress.losses.AsymmetricLaplaceNLLLoss] |
+| `SQRLoss` | Sorted quantiles (SQR, Duan et al. 2020) | `L` quantile levels (sorted via `cummax`) | Distribution-free quantile regression | [`SQRLoss`][torchregress.losses.SQRLoss] |
 
 Functional forms are also exported (`skew_normal_nll`, `skew_t_nll`, `beta_regression_nll`, `johnson_su_nll`, `sinh_arcsinh_nll`, `gev_nll`, `asymmetric_laplace_nll`, `sqr_loss`).
 

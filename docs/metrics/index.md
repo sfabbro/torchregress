@@ -51,7 +51,7 @@ OOD detection, censored/ordinal regression, selective prediction, and more.
   when you want stateful metric accumulation across epochs.
     - Use **torchregress functional metrics** (`mean_squared_error`, `rmse`, `mean_absolute_error`, `r2_score`)
       when you need per-sample outputs, tail-focus, or `sample_weight` support.
-    - Use **torchregress metric classes** ([`ExpectedCalibrationError`](../api/metrics.md), [`MarginalCalibrationError`](../api/metrics.md), …)
+    - Use **torchregress metric classes** ([`ExpectedCalibrationError`][torchregress.calibration.ExpectedCalibrationError], [`MarginalCalibrationError`][torchregress.calibration.MarginalCalibrationError], …)
       for domain-specific evaluation that torchmetrics does not cover.
 
 ---
@@ -137,9 +137,9 @@ Frozen-feature diagnostics — neighbourhood target gap, target ordering, and re
 | Full predictive distributions | `gaussian_nll`, `crps_gaussian`, `energy_score` |
 | Model calibration | `expected_calibration_error`, `marginal_calibration_error`, `calibration_score` |
 | OOD scoring | `mahalanobis_distance`, `typicality_score`, `entropy_score`, `kernel_density_score` |
-| Selective prediction | `RiskCoverageCurve`, `RejectionPolicy`, [`risk_coverage_curve`](../api/metrics.md) |
+| Selective prediction | `RiskCoverageCurve`, `RejectionPolicy`, [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve] |
 
-For detailed guidance on metric selection and interpretation, see the [practical usage guide](../guide/practical-usage.md) and [uncertainty decomposition](../guide/uncertainty-decomposition.md).
+For detailed guidance on metric selection and interpretation, see the [practical usage guide](../getting-started/choose.md) and [uncertainty decomposition](../guide/uncertainty-decomposition.md).
 
 
 The [distribution metrics](distribution.md#binned-cdf-and-pit-helpers) also

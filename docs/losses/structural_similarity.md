@@ -15,7 +15,7 @@ moment.
 | 2 | Knutsson, H. & Westin, C.-F. (1993). *Normalized and differential convolution*. Proc. IEEE CVPR, 515–523. (masked local moments) |
 | 3 | Rybicki, G. B. & Press, W. H. (1992). *Interpolation, realization, and reconstruction of noisy, irregularly sampled data*. ApJ 398, 169–176. (the likelihood alternative, see [below](#when-to-use-which)) |
 
-→ API: [`structural_similarity_1d`, `StructuralSimilarity1dLoss`](../api/losses.md#sequence-shape-losses)
+→ API: [`structural_similarity_1d`, `StructuralSimilarity1dLoss`](../api/losses-distributional.md)
 
 ---
 

@@ -2,12 +2,12 @@
 
 This example demonstrates how to use normalizing flows for multi-target regression with complex, potentially multimodal distributions.
 
-→ API: [`NormalizingFlowLoss`](../api/losses.md). Guide: [Normalizing flows](../losses/nflows.md).
+→ API: [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss]. Guide: [Normalizing flows](../losses/nflows.md).
 
 ## Task-First Context
 
 Use this example when you need **multi-target** and **multimodal/non-Gaussian** predictive
-distributions. Start with the [Task-First Method Selection Matrix](../guide/method-selection.md)
+distributions. Start with the [Task-First Method Selection Matrix](../getting-started/choose.md)
 to compare against `MDN`, multivariate Gaussian (full/low-rank), and ensemble-based options.
 
 ## Comparison / Fairness Notes

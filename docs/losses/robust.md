@@ -12,12 +12,12 @@ To understand robustness, we examine the **influence function** $\psi(r) = \frac
 
 | Loss | Function $\rho(r)$ | Influence $\psi(r)$ | API Reference |
 |:-----|:-------------------|:-------------------|:--------------|
-| **MSE** | $r^2$ | $2r$ (unbounded) | [WeightedMSELoss](../api/losses.md) |
-| **MAE** | $\lvert r\rvert$ | $\text{sgn}(r)$ (bounded) | [WeightedL1Loss](../api/losses.md) |
-| **Huber** | Piecewise $L_2/L_1$ | $\text{clamp}(r, -\delta, \delta)$ | [WeightedHuberLoss](../api/losses.md) |
-| **Cauchy** | $\log(1 + r^2/c^2)$ | $\frac{2r}{c^2 + r^2} \rightarrow 0$ | [CauchyLoss](../api/losses.md) |
-| **Tukey** | Redescending | $0$ for $\lvert r\rvert > c$ | [TukeyBiweightLoss](../api/losses.md) |
-| **Barron** | General robust family | Varies with $\alpha$ | [BarronLoss](../api/losses.md) |
+| **MSE** | $r^2$ | $2r$ (unbounded) | [WeightedMSELoss][torchregress.losses.WeightedMSELoss] |
+| **MAE** | $\lvert r\rvert$ | $\text{sgn}(r)$ (bounded) | [WeightedL1Loss][torchregress.losses.WeightedL1Loss] |
+| **Huber** | Piecewise $L_2/L_1$ | $\text{clamp}(r, -\delta, \delta)$ | [WeightedHuberLoss][torchregress.losses.WeightedHuberLoss] |
+| **Cauchy** | $\log(1 + r^2/c^2)$ | $\frac{2r}{c^2 + r^2} \rightarrow 0$ | [CauchyLoss][torchregress.losses.CauchyLoss] |
+| **Tukey** | Redescending | $0$ for $\lvert r\rvert > c$ | [TukeyBiweightLoss][torchregress.losses.TukeyBiweightLoss] |
+| **Barron** | General robust family | Varies with $\alpha$ | [BarronLoss][torchregress.losses.BarronLoss] |
 
 ---
 
@@ -29,7 +29,7 @@ The **Huber Loss** \[1\] is the "gold standard" for robust regression. It provid
 
 $$\mathcal{L}_{\text{Huber}}(r; \delta) = \begin{cases} \tfrac{1}{2}r^2 & |r| \leq \delta \\ \delta\,|r| - \tfrac{1}{2}\delta^2 & |r| > \delta \end{cases}$$
 
-The **Pseudo-Huber Loss** ([PseudoHuberLoss](../api/losses.md)) is a smooth, $C^\infty$ approximation that is easier to optimise with second-order methods:
+The **Pseudo-Huber Loss** ([PseudoHuberLoss][torchregress.losses.PseudoHuberLoss]) is a smooth, $C^\infty$ approximation that is easier to optimise with second-order methods:
 
 $$\mathcal{L}_{\text{PH}}(r; \delta) = \delta^2 \left( \sqrt{1 + (r/\delta)^2} - 1 \right)$$
 
@@ -49,11 +49,11 @@ loss_fn = PseudoHuberLoss(delta=1.0)
 
 "Redescending" losses are the most aggressive form of robustness. Their influence function $\psi(r)$ actually **returns to zero** for extreme residuals, meaning the model effectively "ignores" outliers once they are confirmed as such.
 
-**Cauchy Loss** ([CauchyLoss](../api/losses.md)):
+**Cauchy Loss** ([CauchyLoss][torchregress.losses.CauchyLoss]):
 
 $$\mathcal{L}_{\text{Cauchy}}(r; c) = \log\left(1 + \left(\frac{r}{c}\right)^2\right)$$
 
-**Tukey Biweight** ([TukeyBiweightLoss](../api/losses.md)):
+**Tukey Biweight** ([TukeyBiweightLoss][torchregress.losses.TukeyBiweightLoss]):
 
 The ultimate outlier rejection tool \[2\]. Samples with $|r| > c$ contribute **zero gradient** to the model.
 
@@ -68,7 +68,7 @@ $$\mathcal{L}_{\text{Tukey}}(r; c) = \begin{cases} \frac{c^2}{6} \left[ 1 - (1 -
 
 ### General Robust Family (Barron & AdaptiveRobust)
 
-[BarronLoss](../api/losses.md) provides a single smooth family that spans several useful robustness regimes through the shape parameter $\alpha$ \[4\]:
+[BarronLoss][torchregress.losses.BarronLoss] provides a single smooth family that spans several useful robustness regimes through the shape parameter $\alpha$ \[4\]:
 
 $$
 \mathcal{L}_{\text{Barron}}(r; \alpha, c) =
@@ -86,7 +86,7 @@ Practical reading:
 - $\alpha \approx 0$: Cauchy-like heavy-tail robustness
 - $\alpha < 0$: increasingly redescending behavior
 
-[AdaptiveRobustLoss](../api/losses.md) keeps the same loss family but makes $\alpha$ and $c$ trainable. This is useful when the tail behavior is unknown up front and you want the optimizer to learn a robust regime jointly with the model.
+[AdaptiveRobustLoss][torchregress.losses.AdaptiveRobustLoss] keeps the same loss family but makes $\alpha$ and $c$ trainable. This is useful when the tail behavior is unknown up front and you want the optimizer to learn a robust regime jointly with the model.
 
 ```python
 import torch
@@ -112,7 +112,7 @@ optimizer = torch.optim.Adam(
 
 When every observation carries a known inverse variance $\lambda_i = 1/\sigma_i^2$ (survey pixels, photometry, instrument noise models), the Student-$t$ likelihood is a robust *likelihood*, not just a robust loss: its normalising constants make deviances comparable across models and data sets \[6\].
 
-[`student_t_nll`](../api/losses.md#robust-losses) is the exact negative log-likelihood of $t_\nu(0, \sigma_i^2)$, masked and summed per row:
+[`student_t_nll`][torchregress.losses.student_t_nll] is the exact negative log-likelihood of $t_\nu(0, \sigma_i^2)$, masked and summed per row:
 
 $$
 -\log p(\mathbf r \mid \nu, \boldsymbol\lambda)
@@ -127,7 +127,7 @@ $$
 
 which is `robust_weights(u, "student_t", {"nu": nu})` at the standardized residual $u_i = r_i\sqrt{\lambda_i}$, times $\lambda_i$.
 
-**Variance model.** [`effective_precision`](../api/losses.md#robust-losses) adds an error proportional to the model $m_i$ (a fractional template or calibration error $\eta$) to the known noise:
+**Variance model.** [`effective_precision`][torchregress.losses.effective_precision] adds an error proportional to the model $m_i$ (a fractional template or calibration error $\eta$) to the known noise:
 
 $$
 \lambda_{\mathrm{eff},i} = \frac{1}{1/\lambda_i + \eta^2 m_i^2} = \frac{\lambda_i}{1 + \eta^2 m_i^2 \lambda_i}.
@@ -135,7 +135,7 @@ $$
 
 `eta` is a float or a tensor broadcastable to the precisions (e.g. one value per row, `[B, 1]`). A tensor `eta` is validated (finite, $\ge 0$) with one value read back to the host, so on a GPU each call synchronises the device; a float `eta` costs no synchronisation.
 
-**Efficiency.** [`student_t_efficiency`](../api/losses.md#robust-losses) returns $E[\psi']^2/E[\psi^2]$ for the score $\psi(z) = (\nu+1)z/(\nu+z^2)$: the information the $t_\nu$ estimator extracts per unit Gaussian information. Under $t_\nu$ noise (`noise="student_t"`) it is the Fisher factor $(\nu+1)/(\nu+3)$; under Gaussian noise (`noise="gaussian"`, the default) it is a closed form in $\operatorname{erfc}$ for $\nu < 3$ and 200-node Gauss–Hermite quadrature above, both within a few $10^{-15}$ (relative) of high-precision quadrature for every $\nu > 0$ ($0.942$ at $\nu = 5$; it falls like $\sqrt\nu$ as $\nu \to 0$). Use it to turn a Gaussian Fisher information into the asymptotic information of a $t_\nu$ fit.
+**Efficiency.** [`student_t_efficiency`][torchregress.losses.student_t_efficiency] returns $E[\psi']^2/E[\psi^2]$ for the score $\psi(z) = (\nu+1)z/(\nu+z^2)$: the information the $t_\nu$ estimator extracts per unit Gaussian information. Under $t_\nu$ noise (`noise="student_t"`) it is the Fisher factor $(\nu+1)/(\nu+3)$; under Gaussian noise (`noise="gaussian"`, the default) it is a closed form in $\operatorname{erfc}$ for $\nu < 3$ and 200-node Gauss–Hermite quadrature above, both within a few $10^{-15}$ (relative) of high-precision quadrature for every $\nu > 0$ ($0.942$ at $\nu = 5$; it falls like $\sqrt\nu$ as $\nu \to 0$). Use it to turn a Gaussian Fisher information into the asymptotic information of a $t_\nu$ fit.
 
 ```python
 import math
@@ -229,6 +229,6 @@ loss_fn = CVaRLoss(alpha=0.05, base_loss="huber", delta=1.5)
 ## Next steps
 
 - [Gaussian losses](gaussian.md) — when you don't need robustness (standard regression)
-- [CVaRLoss](../api/losses.md) — focus on the worst-α fraction instead of ignoring outliers
+- [CVaRLoss][torchregress.losses.CVaRLoss] — focus on the worst-α fraction instead of ignoring outliers
 - [Evaluation with proper scoring rules](../metrics/distribution.md) — CRPS, NLL, energy score
-- [Mathematical Foundations](../guide/math/index.md) — CVaR derivation and scoring rule proofs
+- [Mathematical Foundations](../math/index.md) — CVaR derivation and scoring rule proofs

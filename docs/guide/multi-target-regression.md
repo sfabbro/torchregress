@@ -273,7 +273,7 @@ $\mathbf{\Sigma} = \text{diag}(\boldsymbol\sigma^2)$ is a reasonable
 approximation and reduces the head to $2K$ outputs
 ($[\boldsymbol\mu, \log\boldsymbol\sigma^2]$). This is the
 **independent Gaussian** case: one
-[`GaussianNLLLoss`](../api/losses.md) on a $2K$-output head.
+[`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] on a $2K$-output head.
 
 ```python
 from torchregress.losses import GaussianNLLLoss
@@ -309,7 +309,7 @@ regions built from it are boxes that ignore the correlation.
 When targets are multimodal, skewed, or have bounded support, Gaussian
 assumptions fail. torchregress provides:
 
-### 3.1 Mixture density networks: [`MixtureDensityLoss`](../api/losses.md)
+### 3.1 Mixture density networks: [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss]
 
 A mixture of multivariate Gaussians,
 
@@ -704,6 +704,6 @@ The choice is governed by:
 
 - [Joint Multi-Target Regression](joint-regression.md) — joint predictives, the dependence ladder, joint conformal regions, recalibration and diagnostics.
 - [Uncertainty Decomposition](uncertainty-decomposition.md) — full taxonomy of aleatoric vs. epistemic contracts.
-- [Choosing by Constraint](choosing-by-constraint.md) — latency / coverage / decomposition tradeoffs.
-- [Practical Usage](practical-usage.md) — concrete loss recipes.
-- [Method Selection Matrix](method-selection.md) — task-first capability matrix.
+- [Choosing by Constraint](../getting-started/choose.md) — latency / coverage / decomposition tradeoffs.
+- [Practical Usage](../getting-started/choose.md) — concrete loss recipes.
+- [Method Selection Matrix](../getting-started/choose.md) — task-first capability matrix.

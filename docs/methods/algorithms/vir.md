@@ -363,10 +363,10 @@ graph TD
 
 ## See also
 
-- [`VIRRegressor` / `VIRLoss` API](../../api/algorithms.md#variational-imbalanced-regression-vir)
+- [`VIRRegressor` / `VIRLoss` API](../../api/algorithms.md)
 - [Imbalanced regression losses](../../losses/imbalanced.md) — LDS, FDS, Balanced MSE, Focal-R, density weighting.
 - [Evidential regression](../../losses/advanced.md) — the NIG head and its uncertainty decomposition.
 - [PRIME & ConR](../../losses/prime_conr.md) — representation-level alternatives without predictive uncertainty.
 - [Continuous Group DRO](group_dro.md) — worst-regime rather than worst-sample robustness.
 - [Forward generative inversion](forward_inversion.md) — another route to tail-aware regression when features are noisier than labels.
-- [Method selection](../../guide/method-selection.md) — task-level guidance.
+- [Method selection](../../getting-started/choose.md) — task-level guidance.

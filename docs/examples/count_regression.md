@@ -5,7 +5,7 @@ Poisson-family losses for **counts** (Poisson deviance, likelihood ratio, zero-i
 Poisson, negative binomial) and Tweedie / compound Poisson-Gamma losses for
 **zero-inflated continuous** responses (rainfall, insurance claim sizes).
 
-→ API: [`PoissonDevianceLoss`](../api/losses.md), [`ZeroInflatedPoissonNLLLoss`](../api/losses.md), [`NegativeBinomialNLLLoss`](../api/losses.md), [`TweedieLoss`](../api/losses.md), [`CompoundPoissonLoss`](../api/losses.md). Guide: [Poisson and Tweedie losses](../losses/poisson_tweedie.md).
+→ API: [`PoissonDevianceLoss`][torchregress.losses.PoissonDevianceLoss], [`ZeroInflatedPoissonNLLLoss`][torchregress.losses.ZeroInflatedPoissonNLLLoss], [`NegativeBinomialNLLLoss`][torchregress.losses.NegativeBinomialNLLLoss], [`TweedieLoss`][torchregress.losses.TweedieLoss], [`CompoundPoissonLoss`][torchregress.losses.CompoundPoissonLoss]. Guide: [Poisson and Tweedie losses](../losses/poisson_tweedie.md).
 
 **Run the script** [`examples/count_regression_demo.py`](https://github.com/astroai/torchregress/blob/main/examples/count_regression_demo.py) (`--family all` by default runs both):
 

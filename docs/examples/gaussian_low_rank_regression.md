@@ -7,7 +7,7 @@ of outputs that grows linearly in the number of targets. After training, `as_joi
 a joint predictive; the example checks the learned covariance against the true noise model and
 calibrates a 90% ellipsoid that covers all three targets together.
 
-→ API: [`LowRankGaussianLoss`, `low_rank_output_dim`, `split_low_rank_gaussian_output`](../api/losses.md), [`as_joint`, `JointConformal`](../api/joint.md).
+→ API: [`LowRankGaussianLoss`, `low_rank_output_dim`, `split_low_rank_gaussian_output`](../api/losses-distributional.md), [`as_joint`, `JointConformal`](../api/joint.md).
 Guide: [Multi-target regression](../guide/multi-target-regression.md#23-low-rank-covariance-lowrankgaussianloss).
 
 ## When to use it
