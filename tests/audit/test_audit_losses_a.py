@@ -95,21 +95,28 @@ def test_A_LOSS_019_reduce_weight_collapse_averages(reduction: str) -> None:
     ones_w = torch.ones(4, 3)
     all_true = torch.ones(4, 3, dtype=torch.bool)
     # An all-True mask is a no-op and [B, D] all-ones weights are a no-op.
-    torch.testing.assert_close(fn(m, t, cov, mask=all_true, weights=ones_w), fn(m, t, cov))
+    torch.testing.assert_close(fn((m, cov), t, mask=all_true, weights=ones_w), fn((m, cov), t))
 
-    # [B, D] weights on a per-sample loss are AVERAGED over D (not summed);
-    # a partially masked row is dropped (row-collapse policy).
+    # [B, D] weights on a per-sample loss are AVERAGED over the observed entries
+    # of each row (not summed); a partially masked row is scored by the exact
+    # marginal of its observed entries (identity covariance: drop the masked term).
     w = torch.tensor([[1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [0.5, 0.5, 2.0], [4.0, 0.0, 2.0]])
     mask = all_true.clone()
     mask[1, 0] = False
-    per = MultivariateGaussianLoss(reduction="none")(m, t, cov)
-    w_row = w.mean(dim=-1) * torch.tensor([1.0, 0.0, 1.0, 1.0])
+    per = MultivariateGaussianLoss(reduction="none")((m, cov), t)
+    elem = -torch.distributions.Normal(m, torch.ones_like(m)).log_prob(t)
+    per = per.clone()
+    per[1] = elem[1, 1:].sum()
+    w_row = w.mean(dim=-1)
+    w_row[1] = w[1, 1:].mean()
     expected = {
         "none": per * w_row,
         "sum": (per * w_row).sum(),
         "mean": (per * w_row).sum() / w_row.sum(),
     }[reduction]
-    torch.testing.assert_close(fn(m, t, cov, mask=mask, weights=w), expected)
+    torch.testing.assert_close(
+        fn((m, cov), t, mask=mask, weights=w), expected, rtol=1e-5, atol=1e-5
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -373,9 +380,8 @@ def test_A_LOSS_013_zip_saturation(dtype: torch.dtype) -> None:
     # y > 0 under confident (wrong) zero-inflation: -log(1 - pi) = softplus(logit)
     pi_logit = torch.tensor([25.0], dtype=dtype, requires_grad=True)
     loss = ZeroInflatedPoissonNLLLoss(reduction="none")(
-        torch.tensor([math.log(3.0)], dtype=dtype),
+        (torch.tensor([math.log(3.0)], dtype=dtype), pi_logit),
         torch.tensor([3.0], dtype=dtype),
-        pi_logits=pi_logit,
     )
     ref = 25.0 + math.log1p(math.exp(-25.0)) - st.poisson.logpmf(3, 3.0)
     assert abs(loss.item() - ref) < 1e-3, (loss.item(), ref)
@@ -384,9 +390,8 @@ def test_A_LOSS_013_zip_saturation(dtype: torch.dtype) -> None:
 
     # y = 0 with confident "no inflation" and a large rate
     loss0 = ZeroInflatedPoissonNLLLoss(reduction="none")(
-        torch.tensor([5.0], dtype=dtype),
+        (torch.tensor([5.0], dtype=dtype), torch.tensor([-30.0], dtype=dtype)),
         torch.tensor([0.0], dtype=dtype),
-        pi_logits=torch.tensor([-30.0], dtype=dtype),
     )
     lam = math.exp(5.0)
     ref0 = -np.logaddexp(-math.log1p(math.exp(30.0)), -math.log1p(math.exp(-30.0)) - lam)
@@ -396,9 +401,7 @@ def test_A_LOSS_013_zip_saturation(dtype: torch.dtype) -> None:
     rate = torch.tensor([0.7, 2.0, 5.0], dtype=F64)
     logit = torch.tensor([-1.0, 0.0, 1.5], dtype=F64)
     y = torch.tensor([0.0, 2.0, 0.0], dtype=F64)
-    got = ZeroInflatedPoissonNLLLoss(log_input=False, eps=0.0, reduction="none")(
-        rate, y, pi_logits=logit
-    )
+    got = ZeroInflatedPoissonNLLLoss(log_input=False, eps=0.0, reduction="none")((rate, logit), y)
     pi = 1 / (1 + np.exp(-logit.numpy()))
     pmf = (1 - pi) * st.poisson.pmf(y.numpy(), rate.numpy()) + pi * (y.numpy() == 0)
     np.testing.assert_allclose(got.numpy(), -np.log(pmf), rtol=1e-10)
@@ -409,7 +412,7 @@ def test_A_LOSS_014_nbinom_float32_theta() -> None:
     y = torch.tensor([0.0, 3.0, 7.0, 150.0], dtype=F64)
     th = 20.0
     for theta in (th, torch.tensor(th, dtype=torch.float32)):
-        got = NegativeBinomialNLLLoss(reduction="none", eps=0.0)(mu, y, theta=theta)
+        got = NegativeBinomialNLLLoss(reduction="none", eps=0.0)((mu, theta), y)
         assert got.dtype == F64
         ref = -st.nbinom.logpmf(y.numpy(), th, th / (th + mu.numpy()))
         np.testing.assert_allclose(got.numpy(), ref, rtol=0, atol=1e-10)

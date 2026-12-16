@@ -14,11 +14,14 @@ inputs in the form of (y_pred, target, ...).
 """
 
 import copy
-from typing import Any, Callable, Optional, Union, cast
+from typing import Any, Callable, Optional, Tuple, Union, cast
 
 import torch
 import torch.nn as nn
+from torch.distributions import Distribution, Independent
 
+from ..distributions.crps import crps_closed_form, crps_from_draws
+from ..distributions.masking import match_target, observed_log_prob
 from ..utils.reduction import REDUCERS
 from ..utils.validation import validate_reduction, validate_weights
 from .loss_registry import register_regression_loss
@@ -244,80 +247,190 @@ class RegressionLoss(BaseLoss):
 
 class DistributionLoss(BaseLoss):
     """
-    Base class for distributional losses.
+    Base class for losses of predictive distributions.
 
-    This class supports losses that estimate full probability
-    distributions rather than just point predictions.
+    ``loss(pred, target, mask=None, weights=None)`` takes ``pred`` as either a
+    :class:`torch.distributions.Distribution` or the loss's packed head output
+    (a tensor or tuple). The packed form is turned into the same distribution by
+    :meth:`distribution`, so both forms run one code path. Floors such as
+    ``min_variance`` apply to the packed form only: a distribution you build is
+    scored as given.
+
+    Subclasses set ``accepts`` (the distribution types they score; empty means
+    any type) and implement :meth:`distribution` for their packed form.
+
+    Shapes: ``target`` matches ``dist.batch_shape + dist.event_shape`` and the
+    unreduced loss has shape ``dist.batch_shape``. For a vector event (joint
+    targets), a partially masked row is scored by the exact marginal of its
+    observed entries; see :func:`torchregress.distributions.masking.observed_log_prob`.
 
     Args:
-        reduction: Specifies the reduction to apply to the output:
-            'none' | 'mean' | 'sum'. Default: 'mean'
+        reduction: ``'none'`` | ``'mean'`` | ``'sum'``. Default: ``'mean'``.
 
     Example:
-        >>> class GaussianNLL(DistributionLoss):
-        ...     def forward(self, y_pred, target, mask=None, weights=None):
-        ...         # y_pred contains [mean, log_var]
-        ...         mean, log_var = self._extract_distribution_parameters(y_pred)
-        ...         loss = 0.5 * (log_var + (target - mean)**2 / torch.exp(log_var))
-        ...         return self._reduce(loss, mask, weights)
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.losses import GaussianNLLLoss
+        >>> loss_fn = GaussianNLLLoss()
+        >>> mean, log_var = torch.zeros(4), torch.zeros(4)
+        >>> a = loss_fn((mean, log_var), torch.zeros(4))  # packed head output
+        >>> b = loss_fn(Normal(mean, log_var.exp().sqrt()), torch.zeros(4))  # distribution
+        >>> torch.allclose(a, b)
+        True
     """
+
+    accepts: Tuple[type, ...] = ()
 
     def __init__(self, reduction: str = "mean") -> None:
         super().__init__(reduction)
 
-    def _extract_distribution_parameters(self, y_pred: Any) -> Any:
+    def distribution(self, y_pred: Any) -> Distribution:
+        """The predictive distribution encoded by a packed head output ``y_pred``."""
+        raise NotImplementedError(f"{type(self).__name__} has no packed form; pass a Distribution")
+
+    def _resolve(self, pred: Any) -> Distribution:
+        """``pred`` as a distribution: checked against ``accepts`` or built from packed output."""
+        if isinstance(pred, Distribution):
+            if self.accepts:
+                base = pred.base_dist if isinstance(pred, Independent) else pred
+                if not isinstance(base, self.accepts):
+                    names = ", ".join(t.__name__ for t in self.accepts)
+                    raise TypeError(
+                        f"{type(self).__name__} scores {names} predictions, got "
+                        f"{type(pred).__name__}; use DistributionNLLLoss for any distribution"
+                    )
+            return pred
+        return self.distribution(pred)
+
+    def _reduce_rows(
+        self,
+        loss: torch.Tensor,
+        mask: Optional[torch.Tensor],
+        row_mask: Optional[torch.Tensor],
+        weights: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Reduce a per-row loss after a partial-mask marginal.
+
+        ``[B, D]`` weights average over each row's observed entries.
         """
-        Extract distribution parameters from model outputs.
+        if (
+            weights is not None
+            and mask is not None
+            and row_mask is not None
+            and weights.dim() > loss.dim()
+            and weights.shape == mask.shape
+        ):
+            valid = mask.to(dtype=torch.bool, device=weights.device)
+            w_valid = torch.where(valid, weights, torch.zeros_like(weights))
+            weights = w_valid.sum(dim=-1) / valid.sum(dim=-1).clamp_min(1).to(weights.dtype)
+        return self._reduce(loss, row_mask, weights)
 
-        Args:
-            y_pred: Model predictions containing distribution parameters
-
-        Returns:
-            Dictionary of parameter names and tensors
-
-        Raises:
-            NotImplementedError: If not implemented by subclass
-        """
-        raise NotImplementedError("Subclasses must implement this method")
-
-    def _calculate_nll(self, *args: Any, **kwargs: Any) -> torch.Tensor:
-        """
-        Calculate negative log likelihood.
-
-        Args:
-            y_pred: Model predictions containing distribution parameters
-            target: Ground truth target values
-            mask: Optional boolean mask
-
-        Returns:
-            Negative log likelihood tensor
-
-        Raises:
-            NotImplementedError: If not implemented by subclass
-        """
-        raise NotImplementedError("Subclasses must implement this method")
+    def _nll(
+        self,
+        dist: Distribution,
+        target: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        weights: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Reduced negative log density of ``target`` under ``dist``."""
+        log_prob, row_mask = observed_log_prob(dist, target, mask)
+        return self._reduce_rows(-log_prob, mask, row_mask, weights)
 
     def forward(
         self,
-        *args: Any,
-        **kwargs: Any,
+        pred: Any,
+        target: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        weights: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """
-        Calculate distributional loss.
+        """Negative log-likelihood of ``target`` under ``pred``.
 
         Args:
-            y_pred: Model predictions containing distribution parameters
-            target: Ground truth target values
-            mask: Optional boolean mask for indicating valid values
-            weights: Optional sample weights
+            pred: A :class:`~torch.distributions.Distribution` or the packed head output.
+            target: Observations, shaped ``batch_shape + event_shape``.
+            mask: Optional boolean validity mask (``True`` = observed).
+            weights: Optional non-negative per-sample or per-element weights.
 
         Returns:
-            Loss value according to the specified reduction
-
-        Raises:
-            NotImplementedError: If not implemented by subclass
+            The loss, reduced according to ``reduction``.
         """
-        raise NotImplementedError("Subclasses must implement this method")
+        return self._nll(self._resolve(pred), target, mask, weights)
+
+
+class DistributionNLLLoss(DistributionLoss):
+    """
+    Negative log-likelihood ``-dist.log_prob(target)`` of any distribution.
+
+    Takes any :class:`torch.distributions.Distribution`, including mixtures,
+    transformed distributions, those in :mod:`torchregress.distributions` and
+    your own subclasses. Masks and weights follow :class:`DistributionLoss`.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Categorical, MixtureSameFamily, Normal
+        >>> from torchregress.losses import DistributionNLLLoss
+        >>> mix = MixtureSameFamily(Categorical(logits=torch.zeros(3, 2)),
+        ...                         Normal(torch.tensor([[-1.0, 1.0]]).expand(3, 2), torch.ones(3, 2)))
+        >>> DistributionNLLLoss()(mix, torch.zeros(3))
+        tensor(1.4189)
+    """
+
+    def distribution(self, y_pred: Any) -> Distribution:
+        raise TypeError(
+            f"DistributionNLLLoss needs a torch Distribution, got {type(y_pred).__name__}"
+        )
+
+
+@register_regression_loss("crps")
+class CRPSLoss(DistributionLoss):
+    """
+    Continuous ranked probability score of a univariate predictive distribution.
+
+    Uses the closed form registered for the distribution type
+    (:func:`torchregress.distributions.register_crps`: Normal, Laplace,
+    Student-t, Normal mixtures, :class:`~torchregress.distributions.Empirical`,
+    :class:`~torchregress.distributions.QuantileDistribution`). Other types need
+    ``n_samples``: the fair sample estimator on ``n_samples`` reparameterised
+    draws. Without it they raise; there is no silent fallback.
+
+    Args:
+        n_samples: Draws for types without a closed form. Default ``None``.
+        reduction: ``'none'`` | ``'mean'`` | ``'sum'``.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.losses import CRPSLoss
+        >>> CRPSLoss()(Normal(torch.zeros(2), torch.ones(2)), torch.zeros(2))
+        tensor(0.2337)
+    """
+
+    def __init__(self, n_samples: Optional[int] = None, reduction: str = "mean") -> None:
+        super().__init__(reduction)
+        self.n_samples = n_samples
+
+    def distribution(self, y_pred: Any) -> Distribution:
+        raise TypeError(f"CRPSLoss needs a torch Distribution, got {type(y_pred).__name__}")
+
+    def forward(
+        self,
+        pred: Any,
+        target: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        weights: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        dist = self._resolve(pred)
+        target = match_target(dist, target)
+        if mask is not None:
+            target = torch.where(mask.to(torch.bool), target, torch.zeros_like(target))
+        score = crps_closed_form(dist, target)
+        if score is None:
+            if self.n_samples is None:
+                raise NotImplementedError(
+                    f"no closed-form CRPS for {type(dist).__name__}; pass n_samples="
+                )
+            score = crps_from_draws(dist, target, self.n_samples)
+        return self._reduce(score, mask, weights)
 
 
 class WeightedLossWrapper(BaseLoss):

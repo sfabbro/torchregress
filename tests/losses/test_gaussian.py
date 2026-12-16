@@ -220,19 +220,19 @@ class TestGaussianLosses(unittest.TestCase):
 
         # Test with mask
         loss = loss_fn(
-            self.x_cov, self.x_cov_reconstructed, self.covariance_matrices, self.mask_cov
+            (self.x_cov, self.covariance_matrices), self.x_cov_reconstructed, self.mask_cov
         )
         self.assertTrue(torch.is_tensor(loss))
         self.assertFalse(torch.isnan(loss).any())
 
         # Test without mask
-        loss_no_mask = loss_fn(self.x_cov, self.x_cov_reconstructed, self.covariance_matrices)
+        loss_no_mask = loss_fn((self.x_cov, self.covariance_matrices), self.x_cov_reconstructed)
         self.assertTrue(torch.is_tensor(loss_no_mask))
         self.assertFalse(torch.isnan(loss_no_mask).any())
 
         # Test with single shared covariance matrix
         single_cov = self.covariance_matrices[0]
-        loss_single_cov = loss_fn(self.x_cov, self.x_cov_reconstructed, single_cov)
+        loss_single_cov = loss_fn((self.x_cov, single_cov), self.x_cov_reconstructed)
         self.assertTrue(torch.is_tensor(loss_single_cov))
         self.assertFalse(torch.isnan(loss_single_cov).any())
 
@@ -240,7 +240,7 @@ class TestGaussianLosses(unittest.TestCase):
         adj_loss_fn = MultivariateGaussianLoss(
             n_features=self.n_features_cov, learnable_adjustment=True
         ).to(self.device)
-        adj_loss = adj_loss_fn(self.x_cov, self.x_cov_reconstructed, self.covariance_matrices)
+        adj_loss = adj_loss_fn((self.x_cov, self.covariance_matrices), self.x_cov_reconstructed)
         self.assertTrue(torch.is_tensor(adj_loss))
         self.assertFalse(torch.isnan(adj_loss).any())
 
@@ -254,7 +254,7 @@ class TestGaussianLosses(unittest.TestCase):
             with self.subTest(jitter=jitter):
                 jitter_loss_fn = MultivariateGaussianLoss(jitter=jitter).to(self.device)
                 jitter_loss = jitter_loss_fn(
-                    self.x_cov, self.x_cov_reconstructed, self.covariance_matrices
+                    (self.x_cov, self.covariance_matrices), self.x_cov_reconstructed
                 )
                 self.assertTrue(torch.is_tensor(jitter_loss))
                 self.assertFalse(torch.isnan(jitter_loss).any())
@@ -269,23 +269,23 @@ class TestGaussianLosses(unittest.TestCase):
 
         loss_fn = LowRankGaussianLoss().to(self.device)
 
-        loss = loss_fn(self.x_cov, self.x_cov_reconstructed, cov_factor, cov_diag, self.mask_cov)
+        loss = loss_fn((self.x_cov, cov_factor, cov_diag), self.x_cov_reconstructed, self.mask_cov)
         self.assertTrue(torch.is_tensor(loss))
         self.assertFalse(torch.isnan(loss).any())
 
-        loss_no_mask = loss_fn(self.x_cov, self.x_cov_reconstructed, cov_factor, cov_diag)
+        loss_no_mask = loss_fn((self.x_cov, cov_factor, cov_diag), self.x_cov_reconstructed)
         self.assertTrue(torch.is_tensor(loss_no_mask))
         self.assertFalse(torch.isnan(loss_no_mask).any())
 
         shared_factor = torch.randn(self.n_features_cov, rank, device=self.device)
         shared_diag = torch.ones(self.n_features_cov, device=self.device) * 0.5
-        loss_shared = loss_fn(self.x_cov, self.x_cov_reconstructed, shared_factor, shared_diag)
+        loss_shared = loss_fn((self.x_cov, shared_factor, shared_diag), self.x_cov_reconstructed)
         self.assertTrue(torch.is_tensor(loss_shared))
         self.assertFalse(torch.isnan(loss_shared).any())
 
         for reduction in ["none", "mean", "sum"]:
             test_loss_fn = LowRankGaussianLoss(reduction=reduction).to(self.device)
-            red_loss = test_loss_fn(self.x_cov, self.x_cov_reconstructed, cov_factor, cov_diag)
+            red_loss = test_loss_fn((self.x_cov, cov_factor, cov_diag), self.x_cov_reconstructed)
             if reduction == "none":
                 self.assertEqual(red_loss.shape[0], self.batch_size)
             else:
@@ -294,7 +294,7 @@ class TestGaussianLosses(unittest.TestCase):
         # Test with weights
         weights = torch.rand(self.batch_size, device=self.device)
         weighted_loss = loss_fn(
-            self.x_cov, self.x_cov_reconstructed, cov_factor, cov_diag, weights=weights
+            (self.x_cov, cov_factor, cov_diag), self.x_cov_reconstructed, weights=weights
         )
         self.assertTrue(torch.is_tensor(weighted_loss))
         self.assertFalse(torch.isnan(weighted_loss).any())
@@ -380,7 +380,7 @@ class TestGaussianLosses(unittest.TestCase):
                 cov = cov @ cov.T  # Ensure symmetric positive definite
 
                 cov_loss_fn = MultivariateGaussianLoss().to(self.device)
-                cond_loss = cov_loss_fn(self.x_cov[0:1], self.x_cov_reconstructed[0:1], cov)
+                cond_loss = cov_loss_fn((self.x_cov[0:1], cov), self.x_cov_reconstructed[0:1])
                 self.assertFalse(
                     torch.isnan(cond_loss).any(),
                     f"Loss should be stable with condition number scale {scale}",
@@ -420,12 +420,14 @@ class TestGaussianLosses(unittest.TestCase):
         cov_nan = self.covariance_matrices.clone()
         cov_nan[0, 0, 0] = float("nan")
         with self.assertRaises(RuntimeError):
-            _ = m_loss_fn(self.x_cov, self.x_cov_reconstructed, cov_nan)
+            _ = m_loss_fn((self.x_cov, cov_nan), self.x_cov_reconstructed)
 
         # Test infinity in mask (should be handled by casting)
         mask_inf = torch.ones_like(self.mask_cov).float()
         mask_inf[0, 0] = float("inf")
-        m_loss = m_loss_fn(self.x_cov, self.x_cov_reconstructed, self.covariance_matrices, mask_inf)
+        m_loss = m_loss_fn(
+            (self.x_cov, self.covariance_matrices), self.x_cov_reconstructed, mask_inf
+        )
         self.assertFalse(torch.isnan(m_loss).any(), "Loss should handle inf in mask")
 
 

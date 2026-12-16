@@ -19,7 +19,7 @@ from torchregress.joint import (
     ProjectedJoint,
     SampleJoint,
 )
-from torchregress.losses import StudentTMixture
+from torchregress.distributions import StudentTMixture
 from torchregress.losses.nflows import NormalizingFlowLoss, create_flow_model
 
 F64 = torch.float64

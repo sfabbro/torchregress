@@ -3,7 +3,7 @@ Mixture Density Network (MDN) loss functions.
 
 This module provides loss functions for Mixture Density Networks,
 which model outputs as mixtures of Gaussian or multivariate Student-t
-distributions (both evaluated by :class:`~torchregress.losses.StudentTMixture`;
+distributions (both evaluated by :class:`~torchregress.distributions.StudentTMixture`;
 the Gaussian is its ``df = inf`` case).
 
 Reference: Bishop, C. M. (1994). Mixture Density Networks. Neural Computing
@@ -11,15 +11,15 @@ Research Group Report NCRG/94/004, Aston University.
 """
 
 import math
-from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.distributions import Distribution, MixtureSameFamily
 
+from ..distributions.student_t_mixture import StudentTMixture, _work_dtype
 from .base import DistributionLoss
 from .loss_registry import register_regression_loss
-from .student_t_mixture import StudentTMixture, _work_dtype
 
 TensorTriplet = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
@@ -110,6 +110,8 @@ class MixtureDensityLoss(DistributionLoss):
         >>> loss.shape  # mean negative log-likelihood over the batch
         torch.Size([])
     """
+
+    accepts = (StudentTMixture, MixtureSameFamily)
 
     def __init__(
         self,
@@ -386,7 +388,7 @@ class MixtureDensityLoss(DistributionLoss):
         return StudentTMixture(log_weights, means, scale_tril=factor, df=df)
 
     def distribution(self, y_pred: torch.Tensor) -> StudentTMixture:
-        """The predicted mixture as a :class:`~torchregress.losses.StudentTMixture`.
+        """The predicted mixture as a :class:`~torchregress.distributions.StudentTMixture`.
 
         Gives exact log densities of partially observed targets, marginal CDFs and
         quantiles, conditioning and linear-observation likelihoods for the head.
@@ -416,17 +418,18 @@ class MixtureDensityLoss(DistributionLoss):
 
     def forward(
         self,
-        y_pred: torch.Tensor,
+        y_pred: torch.Tensor | Distribution,
         target: torch.Tensor,
         mask: torch.Tensor | None = None,
         weights: torch.Tensor | None = None,
-        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate mixture density negative log-likelihood loss.
 
         Args:
-            y_pred (torch.Tensor): Model predictions (format depends on covariance_type)
+            y_pred: Raw head output (format depends on covariance_type), or a
+                :class:`~torchregress.distributions.StudentTMixture` or
+                :class:`~torch.distributions.MixtureSameFamily`.
             target (torch.Tensor): Ground truth values [..., n_features]
             mask (torch.Tensor, optional): Boolean validity mask, per feature
                 ``[..., n_features]`` or per sample ``[...]``. With a feature mask a
@@ -444,6 +447,8 @@ class MixtureDensityLoss(DistributionLoss):
         Raises:
             ValueError: If target shape doesn't match expected features
         """
+        if isinstance(y_pred, Distribution):
+            return self._nll(self._resolve(y_pred), target, mask, weights)
         # Basic input validation
         if target.shape[-1] != self.n_features:
             raise ValueError(

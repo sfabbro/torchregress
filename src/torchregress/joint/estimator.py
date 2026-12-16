@@ -47,7 +47,7 @@ from torch import Tensor, nn
 from ..ensemble.density import _em_mixture_weights
 from ..losses.mdn import MixtureDensityLoss
 from ..losses.nflows import NormalizingFlowLoss, create_flow_model, recommended_tail_bound
-from ..losses.student_t_mixture import StudentTMixture
+from ..distributions.student_t_mixture import StudentTMixture
 from ..metrics.distribution import energy_score
 from ..utils.distributions import inverse_softplus
 from ..utils.quantile import pinball_residual

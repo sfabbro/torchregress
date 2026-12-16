@@ -33,7 +33,7 @@ import pytest
 import scipy.stats as st
 import torch
 
-import torchregress.losses.families as fam
+import torchregress.distributions._special as fam
 from torchregress.losses import SkewTLoss, skew_t_nll
 
 F64 = torch.float64

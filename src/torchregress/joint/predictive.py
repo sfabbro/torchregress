@@ -589,7 +589,7 @@ class GaussianJoint(JointPredictive):
 class DistributionJoint(JointPredictive):
     """Adapter for a ``torch.distributions.Distribution`` with batch ``[n]`` and event ``[d]``.
 
-    Covers :class:`~torchregress.losses.StudentTMixture` (the MDN predictive,
+    Covers :class:`~torchregress.distributions.StudentTMixture` (the MDN predictive,
     with exact missing-target densities), ``MultivariateNormal`` and
     ``LowRankMultivariateNormal``, and zuko flow distributions (which also give
     the latent map).

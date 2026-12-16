@@ -54,6 +54,11 @@ def _elementwise_reduction(base_loss: Any) -> Iterator[None]:
         base_loss.reduction = previous
 
 
+def _none_kwarg(base_loss: Any) -> dict[str, str]:
+    """``reduction="none"`` as a kwarg for plain callables only (losses switch the attribute)."""
+    return {} if isinstance(getattr(base_loss, "reduction", None), str) else {"reduction": "none"}
+
+
 def _require_elementwise(losses: torch.Tensor, owner: str) -> None:
     if losses.dim() == 0:
         raise ValueError(
@@ -531,8 +536,8 @@ class InputNoiseAugmentationLoss(RegressionLoss):
                                 prediction,
                                 target,
                                 mask=mask,
-                                reduction="none",
                                 **kwargs_no_red,
+                                **_none_kwarg(self.base_loss),
                             ),
                         )
                     )
@@ -559,8 +564,8 @@ class InputNoiseAugmentationLoss(RegressionLoss):
                 flat_preds,
                 flat_target,
                 mask=flat_mask,
-                reduction="none",
                 **kwargs_no_red,
+                **_none_kwarg(self.base_loss),
             )
         _require_elementwise(flat_losses, type(self).__name__)
 
@@ -767,8 +772,8 @@ class LatentMarginalizationLoss(BaseEIVLoss):
                 flat_predictions,
                 flat_target,
                 mask=flat_mask,
-                reduction="none",
                 **kwargs_no_red,
+                **_none_kwarg(self.base_loss),
             )
         _require_elementwise(flat_losses, type(self).__name__)
 

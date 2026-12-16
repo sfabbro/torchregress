@@ -1019,7 +1019,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="StudentTMixture",
         family="mdn",
-        public_path="torchregress.losses.StudentTMixture",
+        public_path="torchregress.distributions.StudentTMixture",
         task_tags=("multimodal", "non_gaussian", "multi_target", "missing_labels", "censored"),
         maturity="Available",
         multimodal="yes",
