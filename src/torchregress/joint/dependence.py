@@ -228,6 +228,14 @@ class Dependence(ABC):
     ``fit(z, x)`` learns from scores ``z [N, d]`` (and optionally covariates
     ``x [N, p]``); ``predictive(n, x)`` returns a :class:`JointPredictive`
     over the scores of ``n`` new rows, to be passed to :class:`SklarJoint`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import Dependence, GaussianCopula
+        >>> _ = torch.manual_seed(0)
+        >>> copula = GaussianCopula().fit(torch.randn(500, 2))  # a Dependence subclass
+        >>> isinstance(copula, Dependence), copula.predictive(4).sample(10).shape
+        (True, torch.Size([4, 10, 2]))
     """
 
     #: Short name used in the selection table.

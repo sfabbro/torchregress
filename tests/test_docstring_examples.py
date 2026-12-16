@@ -7,7 +7,39 @@ import importlib
 
 import pytest
 
-MODULES = (
+# Packages whose every export carries a runnable example. ``losses`` and ``metrics``
+# join once their 0.6 signatures land.
+FULLY_EXAMPLED = (
+    "algorithms",
+    "calibration",
+    "causal",
+    "comparison",
+    "conformal",
+    "constraints",
+    "ensemble",
+    "estimators",
+    "inference",
+    "joint",
+    "models",
+    "prediction",
+    "test_time",
+    "utils",
+    "viz",
+)
+
+
+def _exports(package: str) -> list[tuple[str, object]]:
+    import inspect
+
+    mod = importlib.import_module(f"torchregress.{package}")
+    return [
+        (name, inspect.unwrap(getattr(mod, name)))
+        for name in mod.__all__
+        if not inspect.ismodule(getattr(mod, name))
+    ]
+
+
+_LISTED = (
     "torchregress.conformal",
     "torchregress.conformal.predictors",
     "torchregress.calibration.posthoc",
@@ -93,6 +125,7 @@ MODULES = (
     "torchregress.viz.diagnostic",
     "torchregress.viz.monitoring",
     "torchregress.viz.utils",
+    "torchregress.calibration.multisource",
     # Test-time adaptation.
     "torchregress.test_time.base",
     "torchregress.test_time.bayes",
@@ -106,6 +139,10 @@ MODULES = (
     "torchregress.test_time.shift_weights",
     "torchregress.test_time.subspace",
 )
+# Plus every module that defines an export of a fully exampled package.
+MODULES = tuple(
+    sorted(set(_LISTED) | {obj.__module__ for pkg in FULLY_EXAMPLED for _, obj in _exports(pkg)})
+)
 
 
 @pytest.mark.parametrize("name", MODULES)
@@ -114,3 +151,17 @@ def test_docstring_examples_run(name: str) -> None:
     result = doctest.testmod(module, optionflags=doctest.ELLIPSIS, verbose=False)
     assert result.attempted > 0, f"{name} has no docstring examples"
     assert result.failed == 0, f"{result.failed} docstring example(s) failed in {name}"
+
+
+@pytest.mark.parametrize("package", FULLY_EXAMPLED)
+def test_every_export_has_a_tested_example(package: str) -> None:
+    import inspect
+
+    missing, untested = [], []
+    for name, obj in _exports(package):
+        if ">>>" not in (inspect.getdoc(obj) or ""):
+            missing.append(name)
+        elif getattr(obj, "__module__", None) not in MODULES:
+            untested.append(f"{name} ({obj.__module__})")
+    assert missing == [], f"exports without a docstring example: {missing}"
+    assert untested == [], f"examples whose module is not in MODULES: {untested}"

@@ -29,10 +29,13 @@ class VariationalLinear(nn.Module):
         prior_sigma: Prior standard deviation (default: 1.0)
         bias: Whether to include bias (default: True)
 
-    Example:
-        >>> layer = VariationalLinear(64, 32)
-        >>> output = layer(x)  # Different output each call due to sampling
-        >>> kl_div = layer.kl_divergence()  # For ELBO loss
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import VariationalLinear
+        >>> layer = VariationalLinear(8, 4)
+        >>> x = torch.randn(5, 8)
+        >>> bool((layer(x) != layer(x)).any())  # a fresh weight draw on every call
+        True
 
     References
     ----------
@@ -149,15 +152,23 @@ class BayesianNeuralNetwork(nn.Module):
         prior_sigma: Prior standard deviation for weights
         n_samples: Number of MC samples for inference (default: 30)
 
-    Example:
-        >>> model = BayesianNeuralNetwork(input_dim=10, hidden_dims=[64, 32], output_dim=1)
-        >>> # Training
-        >>> pred = model(x)
-        >>> nll_loss = F.mse_loss(pred, y)
-        >>> kl_loss = model.kl_divergence()
-        >>> total_loss = nll_loss + kl_loss / n_train  # ELBO
-        >>> # Inference
-        >>> mean, std = model.predict_with_uncertainty(x_test)
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BayesianNeuralNetwork
+        >>> _ = torch.manual_seed(0)
+        >>> x, y = torch.randn(64, 3), torch.randn(64, 1)
+        >>> model = BayesianNeuralNetwork(
+        ...     input_dim=3, hidden_dims=[16], output_dim=1, n_samples=10
+        ... )
+        >>> opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+        >>> for _ in range(5):
+        ...     opt.zero_grad()
+        ...     model.elbo_loss(model(x), y, n_data=64).backward()
+        ...     opt.step()
+        ...
+        >>> mean, std = model.predict_with_uncertainty(x[:4])
+        >>> mean.shape, bool((std > 0).all())
+        (torch.Size([4, 1]), True)
 
     References
     ----------
@@ -312,9 +323,15 @@ class HeteroscedasticBNN(nn.Module):
         prior_sigma: Prior standard deviation for weights
         n_samples: Number of MC samples for inference
 
-    Example:
-        >>> model = HeteroscedasticBNN(input_dim=10, hidden_dims=[64, 32], output_dim=1)
-        >>> mean, aleatoric, epistemic = model.predict_with_decomposition(x_test)
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import HeteroscedasticBNN
+        >>> model = HeteroscedasticBNN(
+        ...     input_dim=3, hidden_dims=[16], output_dim=1, n_samples=10
+        ... )
+        >>> mean, aleatoric, epistemic = model.predict_with_decomposition(torch.randn(4, 3))
+        >>> mean.shape, aleatoric.shape, epistemic.shape
+        (torch.Size([4, 1]), torch.Size([4, 1]), torch.Size([4, 1]))
 
     References
     ----------

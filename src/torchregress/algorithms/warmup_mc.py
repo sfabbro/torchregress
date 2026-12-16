@@ -42,23 +42,21 @@ class WarmupMCTrainer:
         batch_size: Mini-batch size.
         n_mc_samples: Number of MC perturbation samples for the MC phase.
 
-    Example:
+    Examples:
         >>> import torch
+        >>> from torch import nn
         >>> from torchregress.algorithms import WarmupMCTrainer
-        >>>
+        >>> _ = torch.manual_seed(0)
+        >>> X = torch.randn(128, 3)
+        >>> y = X.sum(-1, keepdim=True)
         >>> def make_model():
-        ...     return nn.Sequential(nn.Linear(6, 32), nn.ReLU(),
-        ...                          nn.Linear(32, 32), nn.ReLU(),
-        ...                          nn.Linear(32, 1))
-        >>>
+        ...     return nn.Sequential(nn.Linear(3, 16), nn.ReLU(), nn.Linear(16, 1))
+        ...
         >>> trainer = WarmupMCTrainer(
-        ...     model_factory=make_model,
-        ...     sigma_x=1.0,
-        ...     total_epochs=60,
-        ...     warmup_epochs=20,
+        ...     model_factory=make_model, sigma_x=0.1, total_epochs=4, warmup_epochs=2
         ... )
-        >>> trainer.fit(X_train, y_train)
-        >>> preds = trainer.predict(X_test)
+        >>> trainer.fit(X + 0.1 * torch.randn_like(X), y).predict(X[:5]).shape
+        torch.Size([5, 1])
     """
 
     def __init__(

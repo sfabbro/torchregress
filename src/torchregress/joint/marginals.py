@@ -75,6 +75,15 @@ class Marginals(ABC):
 
     Subclasses implement :meth:`cdf`, :meth:`icdf`, :meth:`log_prob` and
     :meth:`select_targets`; the normal-score maps are derived from them.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import GaussianMarginals, Marginals
+        >>> m = GaussianMarginals(
+        ...     mean=torch.zeros(1, 2), std=torch.ones(1, 2)
+        ... )  # a Marginals subclass
+        >>> isinstance(m, Marginals), m.normal_scores(torch.tensor([[0.0, 1.0]]))
+        (True, tensor([[0., 1.]]))
     """
 
     # ------------------------------------------------------------- required

@@ -41,36 +41,30 @@ class SWAG(nn.Module):
         var_clamp: Minimum value to clamp variance to avoid numerical issues.
             Default: 1e-30
 
-    Example:
-        >>> import torch.nn as nn
-        >>> from torchregress.ensemble.swag import SWAG
-        >>>
-        >>> # Create base model
-        >>> model = nn.Sequential(nn.Linear(10, 50), nn.ReLU(), nn.Linear(50, 1))
-        >>>
-        >>> # Wrap with SWAG
-        >>> swag_model = SWAG(model, max_num_models=20)
-        >>>
-        >>> # Normal training for warmup
-        >>> for epoch in range(warmup_epochs):
-        >>>     train_epoch(model, optimizer, train_loader)
-        >>>
-        >>> # SWAG collection phase (after warmup)
-        >>> for epoch in range(swag_epochs):
-        >>>     train_epoch(model, optimizer, train_loader)
-        >>>     swag_model.collect_model(model)  # Collect model snapshot
-        >>>
-        >>> # Sample from posterior for predictions
-        >>> predictions = []
-        >>> for _ in range(n_samples):
-        >>>     swag_model.sample(scale=0.5)  # Sample weights from posterior
-        >>>     with torch.no_grad():
-        >>>         pred = swag_model(x_test)
-        >>>     predictions.append(pred)
-        >>>
-        >>> # Compute mean and uncertainty
-        >>> mean = torch.stack(predictions).mean(0)
-        >>> variance = torch.stack(predictions).var(0)
+    Examples:
+        >>> import torch
+        >>> from torch import nn
+        >>> from torchregress.ensemble import SWAG
+        >>> _ = torch.manual_seed(0)
+        >>> x, y = torch.randn(64, 3), torch.randn(64, 1)
+        >>> model = nn.Linear(3, 1)
+        >>> swag = SWAG(model, max_num_models=5)
+        >>> opt = torch.optim.SGD(model.parameters(), lr=0.05)
+        >>> for epoch in range(10):  # the first epochs are warm-up, then collect snapshots
+        ...     opt.zero_grad()
+        ...     nn.functional.mse_loss(model(x), y).backward()
+        ...     opt.step()
+        ...     if epoch >= 5:
+        ...         swag.collect_model(model)
+        ...
+        >>> preds = []
+        >>> for _ in range(20):
+        ...     swag.sample(scale=0.5)  # draw weights from the SWAG posterior
+        ...     with torch.no_grad():
+        ...         preds.append(swag(x[:4]))
+        ...
+        >>> torch.stack(preds).std(0).shape
+        torch.Size([4, 1])
 
     Notes:
         - SWAG requires a warmup phase of regular training before collection
@@ -149,17 +143,6 @@ class SWAG(nn.Module):
 
         Args:
             model: Model with current weights (typically after an SGD step)
-
-        Example:
-            >>> # After warmup training
-            >>> for epoch in range(swag_epochs):
-            >>>     for batch in train_loader:
-            >>>         # Training step
-            >>>         loss = criterion(model(x), y)
-            >>>         loss.backward()
-            >>>         optimizer.step()
-            >>>     # Collect model at end of epoch
-            >>>     swag_model.collect_model(model)
         """
         # Update running mean and second moment
         n = int(cast(torch.Tensor, self.n_models).item())
@@ -222,15 +205,6 @@ class SWAG(nn.Module):
 
         Raises:
             ValueError: If no models have been collected yet
-
-        Example:
-            >>> # Sample 30 predictions from posterior
-            >>> predictions = []
-            >>> for _ in range(30):
-            >>>     swag_model.sample(scale=0.5)
-            >>>     with torch.no_grad():
-            >>>         pred = swag_model(x_test)
-            >>>     predictions.append(pred)
         """
         if int(cast(torch.Tensor, self.n_models).item()) == 0:
             raise ValueError("No models collected yet. Call collect_model() first.")
@@ -327,31 +301,26 @@ class MultiSWAG(nn.Module):
         n_models: Number of independent SWAG models. Default: 5
         max_num_models: Maximum snapshots per SWAG. Default: 20
 
-    Example:
-        >>> from torchregress.ensemble.swag import MultiSWAG
-        >>>
-        >>> # Create MultiSWAG with 5 independent models
-        >>> multi_swag = MultiSWAG(MyModel(), n_models=5, max_num_models=20)
-        >>>
-        >>> # Train each SWAG independently with different seeds
-        >>> for swag_idx in range(5):
-        >>>     model = MyModel()
-        >>>     torch.manual_seed(swag_idx)  # Different initialization
-        >>>     model.apply(init_weights)
-        >>>
-        >>>     # Warmup training
-        >>>     for epoch in range(warmup_epochs):
-        >>>         train_epoch(model, optimizer, train_loader)
-        >>>
-        >>>     # SWAG collection
-        >>>     for epoch in range(swag_epochs):
-        >>>         train_epoch(model, optimizer, train_loader)
-        >>>         multi_swag.swag_models[swag_idx].collect_model(model)
-        >>>
-        >>> # Predict with uncertainty decomposition
-        >>> mean, epistemic, aleatoric = multi_swag.predict_with_uncertainty(
-        >>>     x_test, n_samples=30
-        >>> )
+    Examples:
+        >>> import torch
+        >>> from torch import nn
+        >>> from torchregress.ensemble import MultiSWAG
+        >>> _ = torch.manual_seed(0)
+        >>> x, y = torch.randn(64, 3), torch.randn(64, 1)
+        >>> multi = MultiSWAG(nn.Linear(3, 1), n_models=2, max_num_models=5)
+        >>> for swag in multi.swag_models:  # train and collect each member independently
+        ...     model = nn.Linear(3, 1)
+        ...     opt = torch.optim.SGD(model.parameters(), lr=0.05)
+        ...     for epoch in range(8):
+        ...         opt.zero_grad()
+        ...         nn.functional.mse_loss(model(x), y).backward()
+        ...         opt.step()
+        ...         if epoch >= 4:
+        ...             swag.collect_model(model)
+        ...
+        >>> mean, epistemic, aleatoric = multi.predict_with_uncertainty(x[:4], n_samples=10)
+        >>> mean.shape
+        torch.Size([4, 1])
 
     Notes:
         - Each SWAG should be trained independently with different random seeds
@@ -498,13 +467,6 @@ class MultiSWAG(nn.Module):
 
         Returns:
             Tensor of predictions [n_models * n_samples, batch_size, output_dim]
-
-        Example:
-            >>> samples = multi_swag.predict_with_samples(x_test, n_samples=50)
-            >>> mean = samples.mean(0)
-            >>> std = samples.std(0)
-            >>> # Calculate custom statistics
-            >>> quantiles = torch.quantile(samples, q=torch.tensor([0.05, 0.95]), dim=0)
         """
         all_samples = []
 

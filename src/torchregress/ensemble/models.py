@@ -284,8 +284,8 @@ class BinnedPDFEnsembleModel(BaseEnsembleModel):
         ...     out_features=5,
         ... )
         >>> out = ens.predict(torch.randn(4, 2))
-        >>> out["probabilities"].sum(-1)
-        tensor([1.0000, 1.0000, 1.0000, 1.0000])
+        >>> torch.allclose(out["probabilities"].sum(-1), torch.ones(4))
+        True
     """
 
     def __init__(

@@ -32,7 +32,20 @@ def bspline_basis_with_derivative(
     *,
     boundary: Literal["linear", "constant", "error"] = "linear",
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Compute spline values and derivatives in at least float32, outside AMP."""
+    """Compute spline values and derivatives in at least float32, outside AMP.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import bspline_basis_with_derivative
+        >>> knots = torch.tensor(
+        ...     [-2.0, -2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0, 2.0]
+        ... )  # clamped, cubic
+        >>> basis, derivative, outside = bspline_basis_with_derivative(
+        ...     torch.tensor([-1.0, 0.5, 3.0]), knots
+        ... )
+        >>> basis.shape, outside
+        (torch.Size([3, 5]), tensor([False, False,  True]))
+    """
     if not x.is_floating_point():
         raise ValueError("Spline inputs must be floating point")
     with torch.autocast(device_type=x.device.type, enabled=False):
@@ -179,6 +192,18 @@ class RelativeSurveySplineHead(_SplineBase):
     Weights are fixed, nonnegative and normalized across comparable sources for
     each output dimension. Entries with zero weight are unavailable; they are
     zeroed rather than presented as calibrated estimates.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import RelativeSurveySplineHead
+        >>> knots = torch.tensor(
+        ...     [-2.0, -2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0, 2.0]
+        ... )  # clamped, cubic
+        >>> weights = torch.tensor([[1.0], [1.0], [2.0]])  # three sources, one output
+        >>> head = RelativeSurveySplineHead([knots], weights)
+        >>> values, jacobian = head(torch.zeros(4, 1))
+        >>> values.shape  # [rows, sources, outputs], weighted sum zero per output
+        torch.Size([4, 3, 1])
     """
 
     weights: Tensor
@@ -241,7 +266,19 @@ class RelativeSurveySplineHead(_SplineBase):
 
 
 class CommonScaleSplineHead(_SplineBase):
-    """Unconstrained common correction: only fit with independent anchors."""
+    """Unconstrained common correction: only fit with independent anchors.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import CommonScaleSplineHead
+        >>> knots = torch.tensor(
+        ...     [-2.0, -2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0, 2.0]
+        ... )  # clamped, cubic
+        >>> head = CommonScaleSplineHead([knots, knots])  # one spline per output
+        >>> value, jacobian = head(torch.zeros(4, 2))
+        >>> value.shape, jacobian.shape
+        (torch.Size([4, 2]), torch.Size([4, 2, 2]))
+    """
 
     def __init__(
         self,
@@ -281,7 +318,20 @@ class CommonScaleSplineHead(_SplineBase):
 
 
 class ConditionBiasHead(_SplineBase):
-    """Quality-conditioned source biases exactly zero at source reference q."""
+    """Quality-conditioned source biases exactly zero at source reference q.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import ConditionBiasHead
+        >>> knots = torch.tensor(
+        ...     [-2.0, -2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0, 2.0]
+        ... )  # clamped, cubic
+        >>> head = ConditionBiasHead([knots], reference_conditions=torch.tensor([[1.0], [2.0]]))
+        >>> ref = head.reference_conditions[None]  # [1, sources, conditions]
+        >>> bias, jacobian = head(torch.zeros(1, 1), ref)
+        >>> bool((bias == 0).all())  # biases vanish at each source's reference condition
+        True
+    """
 
     reference_conditions: Tensor
 
