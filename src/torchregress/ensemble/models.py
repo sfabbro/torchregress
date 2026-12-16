@@ -149,6 +149,16 @@ class HeteroscedasticEnsembleModel(BaseEnsembleModel):
         base_model: Base model class or instance to ensemble
         ensemble_size: Number of ensemble members
         device: Device to use
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import HeteroscedasticEnsembleModel
+        >>> ens = HeteroscedasticEnsembleModel(
+        ...     torch.nn.Linear, ensemble_size=3, in_features=2, out_features=2
+        ... )
+        >>> out = ens.predict(torch.randn(4, 2))  # members output [mean, log_var]
+        >>> out["mean"].shape, sorted(out)[:3]
+        (torch.Size([4, 1]), ['aleatoric_variance', 'epistemic_variance', 'mean'])
     """
 
     @predicts_in_eval_mode
@@ -261,6 +271,21 @@ class BinnedPDFEnsembleModel(BaseEnsembleModel):
     Each member predicts bin logits. The ensemble predictive distribution is the
     arithmetic mean of the member probabilities, which is the natural model average
     in distribution space.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BinnedPDFEnsembleModel
+        >>> support = torch.linspace(0, 1, 5)
+        >>> ens = BinnedPDFEnsembleModel(
+        ...     torch.nn.Linear,
+        ...     ensemble_size=3,
+        ...     support_values=support,
+        ...     in_features=2,
+        ...     out_features=5,
+        ... )
+        >>> out = ens.predict(torch.randn(4, 2))
+        >>> out["probabilities"].sum(-1)
+        tensor([1.0000, 1.0000, 1.0000, 1.0000])
     """
 
     def __init__(
@@ -305,6 +330,21 @@ class RandomPartitionEnsembleModel(BaseEnsembleModel):
     common evaluation grid and averaging those CDFs. This avoids the incoherent
     averaging that would come from directly combining logits defined on different
     bin edges.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import RandomPartitionEnsembleModel
+        >>> edges = [torch.tensor([0.0, 0.3, 0.6, 1.0]), torch.tensor([0.0, 0.5, 0.8, 1.0])]
+        >>> ens = RandomPartitionEnsembleModel(
+        ...     torch.nn.Linear,
+        ...     ensemble_size=2,
+        ...     member_bin_edges=edges,
+        ...     in_features=2,
+        ...     out_features=3,
+        ... )
+        >>> out = ens.predict(torch.randn(4, 2))
+        >>> sorted(out)[:3]
+        ['bin_edges', 'cdf_at_edges', 'log_probabilities']
     """
 
     _evaluation_bin_edges: torch.Tensor
@@ -413,6 +453,13 @@ class BatchEnsembleMLPBackbone(nn.Module):
     rank-1 perturbations throughout the hidden stack, rather than only in the
     output layer. It is a practical shared-backbone ensemble path that maps
     cleanly to tabular architectures such as TabM-like efficient ensembles.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BatchEnsembleMLPBackbone
+        >>> net = BatchEnsembleMLPBackbone(3, 16, ensemble_size=4)
+        >>> net(torch.randn(8, 3)).shape
+        torch.Size([8, 4, 16])
     """
 
     def __init__(
@@ -493,7 +540,18 @@ class BatchEnsembleMLPBackbone(nn.Module):
 
 
 class CumulativeLinkEnsembleModel(BaseEnsembleModel):
-    """Deep-ensemble averaging for cumulative-link / ordinal heads."""
+    """Deep-ensemble averaging for cumulative-link / ordinal heads.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import CumulativeLinkEnsembleModel
+        >>> ens = CumulativeLinkEnsembleModel(
+        ...     torch.nn.Linear, ensemble_size=3, in_features=2, out_features=3
+        ... )
+        >>> out = ens.predict(torch.randn(4, 2))  # 3 cumulative logits -> 4 classes
+        >>> sorted(out)[:3]
+        ['log_probabilities', 'mean', 'probabilities']
+    """
 
     def __init__(
         self,
@@ -540,6 +598,20 @@ class MDNEnsembleModel(BaseEnsembleModel):
     concatenation of each member's mixture components with a ``1 / ensemble_size``
     weight factor. This avoids label-switching issues that make naive parameter
     averaging unstable for MDNs.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import MDNEnsembleModel
+        >>> k = 2  # components; head emits logits, means, log-scales
+        >>> ens = MDNEnsembleModel(
+        ...     torch.nn.Linear,
+        ...     ensemble_size=3,
+        ...     n_components=k,
+        ...     in_features=2,
+        ...     out_features=3 * k,
+        ... )
+        >>> ens.sample(torch.randn(4, 2), n_samples=10).shape
+        torch.Size([10, 4, 1])
     """
 
     def __init__(
@@ -646,6 +718,15 @@ class HeteroscedasticBatchEnsembleModel(nn.Module):
         output_size: Size of output features (half will be used for variance)
         ensemble_size: Number of ensemble members
         device: Device to use
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import HeteroscedasticBatchEnsembleModel
+        >>> backbone = torch.nn.Sequential(torch.nn.Linear(3, 16), torch.nn.ReLU())
+        >>> backbone.feature_dim = 16  # the backbone must state its output width
+        >>> ens = HeteroscedasticBatchEnsembleModel(backbone, output_size=1, ensemble_size=4)
+        >>> ens.predict(torch.randn(5, 3))["mean"].shape
+        torch.Size([5, 1])
     """
 
     def __init__(

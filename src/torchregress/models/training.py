@@ -58,6 +58,18 @@ class TabularFit:
         Offset ``b0`` the loss adds to the raw scale output before taking its
         absolute value (``AdaptiveQuantileLoss.scale_offset``; 0 otherwise). The
         ``"location_scale"`` layout needs it to rescale ``|raw + b0|`` exactly.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.losses import GaussianNLLLoss
+    >>> from torchregress.models import TabularMLP, fit_tabular
+    >>> rng = np.random.default_rng(0)
+    >>> X = rng.normal(size=(300, 4)).astype("float32")
+    >>> y = (X[:, 0] + 0.1 * rng.normal(size=300)).astype("float32")
+    >>> fit = fit_tabular(TabularMLP(4, 2), GaussianNLLLoss(), X, y, epochs=5)
+    >>> type(fit).__name__, fit.predict(X[:3]).shape
+    ('TabularFit', torch.Size([3, 2]))
     """
 
     model: nn.Module
@@ -138,6 +150,20 @@ class TabularEnsembleFit:
     ----------
     members : list of TabularFit
         The individual fits.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.losses import GaussianNLLLoss
+    >>> from torchregress.models import TabularMLP, fit_tabular_ensemble
+    >>> rng = np.random.default_rng(0)
+    >>> X = rng.normal(size=(300, 4)).astype("float32")
+    >>> y = (X[:, 0] + 0.1 * rng.normal(size=300)).astype("float32")
+    >>> ens = fit_tabular_ensemble(
+    ...     lambda d: TabularMLP(d, 2), GaussianNLLLoss(), X, y, n_members=2, epochs=5
+    ... )
+    >>> type(ens).__name__, len(ens.members)
+    ('TabularEnsembleFit', 2)
     """
 
     members: list[TabularFit]
@@ -526,6 +552,20 @@ def fit_tabular_ensemble(
     -------
     TabularEnsembleFit
         Members with :meth:`TabularEnsembleFit.predict`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.losses import GaussianNLLLoss
+    >>> from torchregress.models import TabularMLP, fit_tabular_ensemble
+    >>> rng = np.random.default_rng(0)
+    >>> X = rng.normal(size=(300, 4)).astype("float32")
+    >>> y = (X[:, 0] + 0.1 * rng.normal(size=300)).astype("float32")
+    >>> ens = fit_tabular_ensemble(
+    ...     lambda d: TabularMLP(d, 2), GaussianNLLLoss(), X, y, n_members=2, epochs=5
+    ... )
+    >>> ens.predict_members(X[:3]).shape  # [members, rows, outputs]
+    torch.Size([2, 3, 2])
     """
     if n_members < 1:
         raise ValueError("n_members must be >= 1")

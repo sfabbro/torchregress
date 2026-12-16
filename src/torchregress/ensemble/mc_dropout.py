@@ -16,7 +16,16 @@ from torch import Tensor
 
 
 def enable_dropout(model: nn.Module) -> None:
-    """Enable dropout layers in a model for MC-Dropout inference."""
+    """Enable dropout layers in a model for MC-Dropout inference.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import enable_dropout
+        >>> net = torch.nn.Sequential(torch.nn.Linear(2, 8), torch.nn.Dropout(0.5)).eval()
+        >>> enable_dropout(net)
+        >>> net[1].training
+        True
+    """
     for module in model.modules():
         if isinstance(module, nn.Dropout):
             module.train()
@@ -59,7 +68,10 @@ class MCDropoutWrapper(nn.Module):
         n_samples: Number of MC samples for inference (default: 30)
         dropout_rate: If provided, replaces existing dropout rates
 
-    Example:
+    Examples:
+        >>> import torch
+        >>> from torch import nn
+        >>> from torchregress.ensemble import MCDropoutWrapper
         >>> base_model = nn.Sequential(
         ...     nn.Linear(10, 64),
         ...     nn.ReLU(),
@@ -67,7 +79,9 @@ class MCDropoutWrapper(nn.Module):
         ...     nn.Linear(64, 1)
         ... )
         >>> mc_model = MCDropoutWrapper(base_model, n_samples=50)
-        >>> mean, std = mc_model.predict_with_uncertainty(x)
+        >>> mean, std = mc_model.predict_with_uncertainty(torch.randn(4, 10))
+        >>> mean.shape, bool((std > 0).all())
+        (torch.Size([4, 1]), True)
 
     References
     ----------

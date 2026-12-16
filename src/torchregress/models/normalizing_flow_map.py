@@ -134,6 +134,14 @@ class NormalizingFlowMap(nn.Module):
         map_weight: Weight of the pointwise flow-map regression term in
             :meth:`training_loss`.
         nll_weight: Weight of the endpoint NLL term.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import NormalizingFlowMap
+        >>> flow = NormalizingFlowMap(n_features=2, context_dim=3, n_layers=2, hidden=(16,))
+        >>> ctx, y = torch.randn(8, 3), torch.randn(8, 2)
+        >>> flow.log_prob(ctx, y).shape, flow.sample(ctx[:2], n_samples=4).shape
+        (torch.Size([8]), torch.Size([2, 4, 2]))
     """
 
     def __init__(

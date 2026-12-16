@@ -24,6 +24,15 @@ class FlowMatchingMLP(nn.Module):
 
     Joint API: ``torchregress.joint.as_joint(model, context)`` gives a draws-only
     :class:`~torchregress.joint.SampleJoint`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import FlowMatchingMLP, cfm_loss, sample_cfm
+        >>> v = FlowMatchingMLP(n_features=2, context_dim=3, hidden=(32,))
+        >>> ctx, y = torch.randn(16, 3), torch.randn(16, 2)
+        >>> loss = cfm_loss(v, ctx, y)
+        >>> sample_cfm(v, ctx[:4], n_samples=8, steps=4).shape
+        torch.Size([4, 8, 2])
     """
 
     time_frequencies: Tensor
@@ -75,6 +84,13 @@ def cfm_loss(
 
     At time ``t ~ U(eps, 1-eps)`` interpolate ``x_t=(1-t)x0+t x1`` and regress
     the velocity ``x1-x0``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import FlowMatchingMLP, cfm_loss
+        >>> v = FlowMatchingMLP(n_features=1, context_dim=2, hidden=(16,))
+        >>> cfm_loss(v, torch.randn(8, 2), torch.randn(8, 1)).shape
+        torch.Size([])
     """
     if target.dim() == 1:
         target = target.unsqueeze(-1)
@@ -103,6 +119,13 @@ def sample_cfm(
     """Euler-integrate the learned conditional flow.
 
     Returns ``[B, n_samples, D]`` samples from the conditional density.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import FlowMatchingMLP, sample_cfm
+        >>> v = FlowMatchingMLP(n_features=1, context_dim=2, hidden=(16,))
+        >>> sample_cfm(v, torch.randn(3, 2), n_samples=5, steps=4).shape  # [B, n_samples, D]
+        torch.Size([3, 5, 1])
     """
     if context.dim() != 2:
         raise ValueError("context must be [B, C]")

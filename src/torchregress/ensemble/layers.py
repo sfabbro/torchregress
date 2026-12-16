@@ -33,6 +33,13 @@ class BatchEnsembleLinear(nn.Module):
         bias: Whether to use bias
         device: Device to use
         dtype: Data type
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BatchEnsembleLinear
+        >>> layer = BatchEnsembleLinear(3, 2, ensemble_size=4)
+        >>> layer(torch.randn(8, 3)).shape  # [rows, members, out]
+        torch.Size([8, 4, 2])
     """
 
     def __init__(

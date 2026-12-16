@@ -41,7 +41,23 @@ def _scale_batch_ensemble_factors(module: nn.Module, alpha: float) -> None:
 
 @dataclass
 class BatchEnsembleOutput:
-    """Structured prediction from :meth:`BatchEnsembleRegressor.predict_output`."""
+    """Structured prediction from :meth:`BatchEnsembleRegressor.predict_output`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BatchEnsembleOutput
+        >>> z = torch.zeros(3, 1)
+        >>> out = BatchEnsembleOutput(
+        ...     mean=z,
+        ...     member_means=torch.zeros(4, 3, 1),
+        ...     epistemic_variance=z,
+        ...     aleatoric_variance=None,
+        ...     predictive_variance=z,
+        ...     std_epistemic=z,
+        ... )
+        >>> out.mean.shape
+        torch.Size([3, 1])
+    """
 
     mean: torch.Tensor
     member_means: torch.Tensor
