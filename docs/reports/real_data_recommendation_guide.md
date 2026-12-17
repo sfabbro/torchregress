@@ -50,7 +50,7 @@ _Generated date_: `2026-12-12`
 
 ## Usage
 
-- Start with [Task-First Method Selection](../guide/method-selection.md) to shortlist viable APIs.
+- Start with [Task-First Method Selection](../getting-started/choose.md) to shortlist viable APIs.
 - Use this guide to set claim boundaries (`synthetic`, `real proxy`, `decision-grade real-data`).
 - For deployment-facing decisions, require at least `Decision-grade real-data` evidence.
 

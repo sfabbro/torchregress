@@ -59,5 +59,5 @@ for row in rows:
 
 ## Usage
 
-- Use this page with the [Task-First Method Selection Matrix](../guide/method-selection.md) to distinguish API support from decision-grade comparative evidence.
+- Use this page with the [Task-First Method Selection Matrix](method_selection_matrix.md) to distinguish API support from decision-grade comparative evidence.
 - Prioritize filling `Missing` and `Demo-only` rows before making strong performance or method-selection claims in docs.

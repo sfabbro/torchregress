@@ -65,6 +65,16 @@ class OptimalTransportCoverageGap:
     Computes a coarse ``L_2`` gap between uniform-weight calibration and target
     empirical CDFs on a shared 1-D grid, plus a simple Kolmogorov--Smirnov-style
     maximum absolute deviation proxy.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import OptimalTransportCoverageGap
+        >>> _ = torch.manual_seed(0)
+        >>> gap = OptimalTransportCoverageGap().estimate(
+        ...     calibration_scores=torch.rand(200), target_score_summary=torch.rand(200) ** 2
+        ... )
+        >>> sorted(gap)
+        ['ks_max_abs', 'l2_cdf_gap', 'n_calibration', 'n_target']
     """
 
     def __init__(self, n_grid: int = 129) -> None:
@@ -112,6 +122,16 @@ class ScoreCDFReweighter:
         n_grid: Number of grid points for the CDF ``L_2`` term.
         n_steps: Adam steps for the inner optimisation.
         learning_rate: Adam learning rate.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import ScoreCDFReweighter
+        >>> _ = torch.manual_seed(0)
+        >>> cal, tgt = torch.rand(100), torch.rand(100) ** 2
+        >>> rw = ScoreCDFReweighter(n_steps=50).fit(cal, tgt)
+        >>> w = rw.weights_
+        >>> w.shape, round(float(w.sum()), 4)
+        (torch.Size([100]), 1.0)
     """
 
     def __init__(
@@ -185,6 +205,17 @@ class WeightedSplitConformalAdapter:
 
     ``predict_from_test_scores`` expects per-example, per-class nonconformity scores
     ``[batch, n_classes]`` and returns a boolean mask of included labels.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import WeightedSplitConformalAdapter
+        >>> _ = torch.manual_seed(0)
+        >>> cal_scores = torch.rand(200)
+        >>> adapter = WeightedSplitConformalAdapter(alpha=0.1)
+        >>> adapter = adapter.calibrate(cal_scores, torch.ones(200))
+        >>> sets = adapter.predict_from_test_scores(torch.rand(5, 3))
+        >>> sets.shape, sets.dtype
+        (torch.Size([5, 3]), torch.bool)
     """
 
     def __init__(self, alpha: float = 0.1) -> None:
@@ -266,6 +297,19 @@ class WeightedConformalRegressionAdapter:
 
     The default classifier needs scikit-learn, which is not a core dependency
     of torchregress; any classifier with ``fit`` and ``predict_proba`` works.
+
+    Examples:
+        >>> import torch
+        >>> from sklearn.linear_model import LogisticRegression
+        >>> from torchregress.test_time import WeightedConformalRegressionAdapter
+        >>> _ = torch.manual_seed(0)
+        >>> x_cal, x_tgt = torch.randn(200, 2), torch.randn(50, 2) + 0.5
+        >>> y_cal = x_cal.sum(-1) + 0.3 * torch.randn(200)
+        >>> adapter = WeightedConformalRegressionAdapter(alpha=0.1, classifier=LogisticRegression())
+        >>> adapter = adapter.calibrate(x_cal.sum(-1), y_cal, x_cal, x_tgt)
+        >>> lo, hi = adapter.predict_interval(x_tgt.sum(-1), x_tgt)
+        >>> lo.shape, bool((hi > lo).all())
+        (torch.Size([50]), True)
     """
 
     def __init__(

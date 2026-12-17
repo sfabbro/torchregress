@@ -2,7 +2,7 @@
 
 This example uses implemented robust losses for regression with corrupted targets.
 
-→ API: [`WeightedHuberLoss`](../api/losses.md), [`CauchyLoss`](../api/losses.md), [`TukeyBiweightLoss`](../api/losses.md). Guide: [Noisy labels](../losses/noisy_labels.md).
+→ API: [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss], [`CauchyLoss`][torchregress.losses.CauchyLoss], [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss]. Guide: [Noisy labels](../losses/noisy_labels.md).
 
 ## Code
 

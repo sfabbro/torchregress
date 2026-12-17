@@ -174,4 +174,4 @@ for _ in range(200):
 * [EIV losses](eiv.md) — the other measurement-error losses.
 * [Forward generative inversion](../methods/algorithms/forward_inversion.md) — the $y \to x$ alternative.
 * [Regression Calibration](../methods/algorithms/rc.md) and [SIMEX](../methods/algorithms/simex.md) — algorithm-level corrections.
-* [Noisy features / measurement error](../guide/method-selection.md) — method-selection matrix.
+* [Noisy features / measurement error](../getting-started/choose.md) — method-selection matrix.

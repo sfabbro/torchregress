@@ -39,6 +39,19 @@ class FullNetworkLaplace(nn.Module):
         last_layer_name: Dotted module name of the head (e.g. ``"head"``).
             If None, the last ``nn.Linear`` submodule in iteration order
             is used.
+
+    Examples:
+        >>> import torch
+        >>> from torch.utils.data import DataLoader, TensorDataset
+        >>> from torchregress.ensemble import FullNetworkLaplace
+        >>> x = torch.randn(64, 2)
+        >>> loader = DataLoader(TensorDataset(x, x.sum(-1, keepdim=True)), batch_size=16)
+        >>> la = FullNetworkLaplace(torch.nn.Linear(2, 1), n_samples=20).fit(
+        ...     loader, torch.nn.MSELoss(reduction="none")
+        ... )
+        >>> mean, std = la.predict_with_uncertainty(x[:4])
+        >>> mean.shape, bool((std > 0).all())
+        (torch.Size([4, 1]), True)
     """
 
     def __init__(

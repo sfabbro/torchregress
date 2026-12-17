@@ -78,7 +78,7 @@ on a skewed population), it over-covers some regions and under-covers others.
 | `smooth_conditional_coverage(theta, covered, nominal=...)` | Logistic-regression estimate of $P(\text{covered} \mid \theta)$ with a Scheffé simultaneous band. |
 
 All live in `torchregress.inference` (see the
-[Inference API](../api/inference.md#neyman-confidence-sets-lf2i)).
+[Inference API](../api/inference.md)).
 
 ### Critical-value estimators
 

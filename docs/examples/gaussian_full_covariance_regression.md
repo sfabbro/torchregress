@@ -7,7 +7,7 @@ every tool of `torchregress.joint` accepts. The example checks the learned
 covariance against the true noise model and calibrates a 90% ellipsoid that
 covers both targets together.
 
-→ API: [`MultivariateGaussianLoss`](../api/losses.md), [`as_joint`, `JointConformal`, `MahalanobisScore`](../api/joint.md).
+→ API: [`MultivariateGaussianLoss`][torchregress.losses.MultivariateGaussianLoss], [`as_joint`, `JointConformal`, `MahalanobisScore`](../api/joint.md).
 Guide: [Multi-target regression](../guide/multi-target-regression.md#21-full-covariance-multivariategaussianloss).
 
 ## When to use it

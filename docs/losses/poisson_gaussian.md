@@ -13,7 +13,7 @@ and says which one to use.
 | `PoissonGaussianLikelihoodRatioLoss` | Average of a Poisson deviance and a scaled squared error | Not a likelihood of either model |
 
 !!! tip "API reference"
-    See [`PoissonGaussianLoss`](../api/losses.md) and the other classes in the
+    See [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] and the other classes in the
     API reference for full signatures.
 
 ## Detector model: `PoissonGaussianLoss`

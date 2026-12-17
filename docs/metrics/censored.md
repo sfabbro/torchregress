@@ -65,7 +65,7 @@ mae_obs = tr.metrics.observed_mae(pred, target, censoring)
 c_index = tr.metrics.concordance_index(pred, target, censoring)
 ```
 
-See the [censored metrics API](../api/metrics.md): [`censoring_rate`](../api/metrics.md), [`observed_mae`](../api/metrics.md), [`concordance_index`](../api/metrics.md), and [`interval_overlap_rate`](../api/metrics.md).
+See the [censored metrics API](../api/metrics.md): [`censoring_rate`][torchregress.metrics.censoring_rate], [`observed_mae`][torchregress.metrics.observed_mae], [`concordance_index`][torchregress.metrics.concordance_index], and [`interval_overlap_rate`][torchregress.metrics.interval_overlap_rate].
 
 ---
 

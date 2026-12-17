@@ -33,7 +33,7 @@ Modern neural networks are notoriously **overconfident** \[1\]. A model might pr
 
 **torchregress** provides four main calibrators, each targeting a different type of miscalibration.
 
-### 1. Variance Temperature Scaling ([VarianceTemperatureScaler](../api/calibration.md))
+### 1. Variance Temperature Scaling ([VarianceTemperatureScaler][torchregress.calibration.VarianceTemperatureScaler])
 
 Rescales the predicted variance $\sigma^2$ by a single learned "temperature" $T$. This is the most popular method for fixing over/under-confidence while preserving the model's heteroscedasticity.
 
@@ -101,7 +101,7 @@ optimisation over $\log T$ (and $\log f$).
     * **Small-set risks**: Non-parametric calibrators (`IsotonicMeanCalibrator`, `PITCalibrator`) can **overfit** the calibration set when it is small ($n < 500$), producing jagged mappings that don't generalize. For small calibration sets, prefer `VarianceTemperatureScaler` (1 parameter).
 
 
-### 2. Isotonic Mean Calibration ([IsotonicMeanCalibrator](../api/calibration.md))
+### 2. Isotonic Mean Calibration ([IsotonicMeanCalibrator][torchregress.calibration.IsotonicMeanCalibrator])
 
 Corrects systematic **bias** in point predictions. If your model consistently over-predicts in some regions and under-predicts in others, isotonic regression learns a monotone mapping to fix it.
 
@@ -124,7 +124,7 @@ cal.fit(mu_cal, y_cal)
 calibrated_mu = cal.transform(mu_test)
 ```
 
-### 3. PIT Calibration ([PITCalibrator](../api/calibration.md))
+### 3. PIT Calibration ([PITCalibrator][torchregress.calibration.PITCalibrator])
 
 The most flexible non-parametric method \[2\]. It learns a monotone mapping from **PIT values** (how far predictive ranks deviate from uniform) to better-calibrated ranks. This can fix distributional miscalibration that a single global temperature cannot.
 
@@ -140,7 +140,7 @@ pit_test = PITCalibrator.pit_from_gaussian(pred_mean_test, pred_std_test, y_test
 calibrated_pit = cal.transform(pit_test)
 ```
 
-#### Binned PIT calibration ([BinnedPITCalibrator](../api/calibration.md))
+#### Binned PIT calibration ([BinnedPITCalibrator][torchregress.calibration.BinnedPITCalibrator])
 
 One global PIT map fixes the *marginal* PIT histogram. When the predictor is too
 wide in one region and too narrow in another, it trades one against the other.
@@ -172,7 +172,7 @@ u = cal.transform(pit_test, c_test)
 coverage = ((u >= 0.16) & (u <= 0.84)).float().mean()
 ```
 
-### 4. Variance-Restoring / Distribution-Matching Calibration ([VarianceRestoringCalibrator](../api/calibration.md))
+### 4. Variance-Restoring / Distribution-Matching Calibration ([VarianceRestoringCalibrator][torchregress.calibration.VarianceRestoringCalibrator])
 
 The first three calibrators adjust **conditional** quantities: the mean, the variance, or the PIT distribution of an individual prediction given its input. None of them restores the **marginal** distribution of the targets. Yet a predictor trained with mean-squared error estimates $\mathbb E[y\mid x]$, and by the law of total variance
 
@@ -219,11 +219,11 @@ print(restorer.describe(pred_test, y_test))
 
 | Method | Target | Parameters | API Reference | Best For |
 |:-------|:-------|:-----------|:--------------|:---------|
-| **Temperature** | Variance | 1 (Scalar) | [VarianceTemperatureScaler](../api/calibration.md) | Heteroscedastic Gaussian models |
-| **Isotonic** | Mean Bias | Non-parametric | [IsotonicMeanCalibrator](../api/calibration.md) | Systematic point-prediction errors |
-| **PIT** | PIT ranks | Non-parametric | [PITCalibrator](../api/calibration.md) | Any model with CDF / Gaussian predictive std |
-| **Binned PIT** | PIT ranks per covariate cell | Non-parametric per cell | [BinnedPITCalibrator](../api/calibration.md) | Miscalibration that changes with predictive width or other covariates |
-| **Variance-restoring** | Marginal distribution | 2 (affine) / non-parametric (quantile) | [VarianceRestoringCalibrator](../api/calibration.md) | Population/tail distribution, attenuated predictions |
+| **Temperature** | Variance | 1 (Scalar) | [VarianceTemperatureScaler][torchregress.calibration.VarianceTemperatureScaler] | Heteroscedastic Gaussian models |
+| **Isotonic** | Mean Bias | Non-parametric | [IsotonicMeanCalibrator][torchregress.calibration.IsotonicMeanCalibrator] | Systematic point-prediction errors |
+| **PIT** | PIT ranks | Non-parametric | [PITCalibrator][torchregress.calibration.PITCalibrator] | Any model with CDF / Gaussian predictive std |
+| **Binned PIT** | PIT ranks per covariate cell | Non-parametric per cell | [BinnedPITCalibrator][torchregress.calibration.BinnedPITCalibrator] | Miscalibration that changes with predictive width or other covariates |
+| **Variance-restoring** | Marginal distribution | 2 (affine) / non-parametric (quantile) | [VarianceRestoringCalibrator][torchregress.calibration.VarianceRestoringCalibrator] | Population/tail distribution, attenuated predictions |
 
 ---
 
@@ -273,7 +273,7 @@ print(restorer.describe(pred_test, y_test))
 
 ## Next Steps
 - [Joint Multi-Target Regression](../guide/joint-regression.md) — multivariate counterparts (`ScaleRecalibrator`, `LatentRecalibrator`, `MarginalRecalibrator`) that keep the dependence between targets
-- [Calibration Metrics](../metrics/calibration.md) — [`expected_calibration_error`](../api/metrics.md), [`marginal_calibration_error`](../api/metrics.md)
+- [Calibration Metrics](../metrics/calibration.md) — [`expected_calibration_error`][torchregress.calibration.expected_calibration_error], [`marginal_calibration_error`][torchregress.calibration.marginal_calibration_error]
 - [Conformal Prediction](../methods/conformal/index.md) (coverage guarantees vs post-hoc calibration)
 - [Calibration comparison example](../examples/constraints_calibration_comparison.md)
 - [Calibration API](../api/calibration.md) (calibrator classes)

@@ -52,6 +52,13 @@ class SoftmaxModelCombiner(nn.Module):
     Softmax-weighted model combiner for ensemble regression.
 
     Combines predictions from multiple models using a learned softmax weighting.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import SoftmaxModelCombiner
+        >>> combiner = SoftmaxModelCombiner([torch.nn.Linear(2, 1), torch.nn.Linear(2, 1)])
+        >>> combiner.get_model_weights()
+        tensor([0.5000, 0.5000], grad_fn=<SoftmaxBackward0>)
     """
 
     def __init__(
@@ -106,6 +113,16 @@ class StackingEnsemble(nn.Module):
     Stacking ensemble with meta-learner for regression.
 
     Uses a meta-learner to combine base model predictions.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import StackingEnsemble
+        >>> stack = StackingEnsemble(
+        ...     [torch.nn.Linear(2, 1), torch.nn.Linear(2, 1)],
+        ...     meta_learner=torch.nn.Linear(2, 1),
+        ... )
+        >>> stack(torch.randn(4, 2)).shape
+        torch.Size([4, 1])
     """
 
     def __init__(

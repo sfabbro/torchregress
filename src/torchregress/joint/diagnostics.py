@@ -129,6 +129,14 @@ class PreRankHistograms:
         expected: ``[n_bins]`` expected count per bin under uniformity.
         p_values: ``[P]`` chi-square uniformity p-values.
         p_values_holm: ``[P]`` Holm-adjusted p-values across the pre-ranks.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import prerank_histograms
+        >>> _ = torch.manual_seed(0)
+        >>> res = prerank_histograms(torch.randn(200, 49, 2), torch.randn(200, 2))
+        >>> type(res).__name__, res.counts.shape[0] == len(res.names)
+        ('PreRankHistograms', True)
     """
 
     names: tuple[str, ...]
@@ -304,6 +312,15 @@ class NEESConsistency:
             the smallest (complete rows only; NaN if there are none).  Each should
             be near one; a value above one flags under-estimated variance along
             those directions.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import nees_consistency
+        >>> _ = torch.manual_seed(0)
+        >>> cov = torch.eye(2).expand(300, 2, 2)
+        >>> res = nees_consistency(torch.zeros(300, 2), cov, torch.randn(300, 2))
+        >>> type(res).__name__, res.verdict
+        ('NEESConsistency', 'consistent')
     """
 
     nees: Tensor
@@ -412,6 +429,14 @@ class HPDCalibration:
         within_band: Whether the empirical curve stays inside the band.
         ks_statistic: Kolmogorov-Smirnov distance to the uniform distribution.
         p_value: Kolmogorov-Smirnov p-value.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import hpd_calibration
+        >>> _ = torch.manual_seed(0)
+        >>> res = hpd_calibration(torch.rand(500))  # HPD levels, uniform when calibrated
+        >>> type(res).__name__, bool(res.within_band.all())
+        ('HPDCalibration', True)
     """
 
     nominal: Tensor
@@ -488,6 +513,15 @@ class CoverageByMask:
         counts: ``[k]`` rows per pattern.
         coverage: ``[k]`` coverage per pattern.
         standard_error: ``[k]`` binomial standard error per pattern.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import coverage_by_mask
+        >>> covered = torch.tensor([True, False, True, True])
+        >>> mask = torch.tensor([[1, 1], [1, 0], [1, 0], [1, 1]]).bool()
+        >>> res = coverage_by_mask(covered, mask)
+        >>> type(res).__name__, res.counts
+        ('CoverageByMask', tensor([2, 2]))
     """
 
     patterns: Tensor
@@ -547,6 +581,15 @@ class WorstSlabCoverage:
             (optimistically low, since it was minimised there).
         direction: ``[p]`` unit direction (on standardised features).
         bounds: ``[2]`` slab bounds on the projected standardised features.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import worst_slab_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(1000, 2)
+        >>> res = worst_slab_coverage(x, torch.rand(1000) < 0.9, delta=0.2, n_directions=50)
+        >>> type(res).__name__, res.direction.shape
+        ('WorstSlabCoverage', torch.Size([2]))
     """
 
     coverage: Tensor
@@ -668,6 +711,15 @@ class CoverageGap:
         absolute_se: Its standard error.
         p_value: One-sided normal p-value of ``brier > 0``.
         probability: ``[n]`` out-of-fold predicted coverage probabilities.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import conditional_coverage_gap
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(500, 2)
+        >>> gap = conditional_coverage_gap(x, torch.rand(500) < 0.9, alpha=0.1)
+        >>> type(gap).__name__, gap.probability.shape
+        ('CoverageGap', torch.Size([500]))
     """
 
     brier: Tensor
@@ -804,6 +856,14 @@ class DependenceError:
         predicted: ``[d, d]`` average over rows of the predictive correlation.
         empirical: ``[d, d]`` correlation of the standardised residuals.
         frobenius: Frobenius norm of their difference.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.joint import dependence_error
+        >>> _ = torch.manual_seed(0)
+        >>> res = dependence_error(torch.randn(200, 100, 2), torch.randn(200, 2))
+        >>> type(res).__name__, res.predicted.shape
+        ('DependenceError', torch.Size([2, 2]))
     """
 
     predicted: Tensor

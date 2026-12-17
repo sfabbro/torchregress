@@ -21,7 +21,7 @@ loss_fn(y_pred, target, mask=None, weights=None)   # mask: True = valid, False =
 `mask` removes missing entries from the denominator and `weights` scales samples; `reduction="mean"` is always the *weighted mean over valid entries* (see [Base Classes](base.md) for the exact zero-fill rule).
 
 !!! tip "Where to start?"
-    Use the [Task-First Method Selection Matrix](../guide/method-selection.md) to shortlist losses by problem type.  For prediction intervals with coverage guarantees, see [Conformal Prediction](../methods/conformal/index.md).
+    Use the [Task-First Method Selection Matrix](../getting-started/choose.md) to shortlist losses by problem type.  For prediction intervals with coverage guarantees, see [Conformal Prediction](../methods/conformal/index.md).
 
     Reading order: start with [Standard Losses](#standard-losses) and [Gaussian Losses](#gaussian-losses), then jump to the section matching your data's pathology (outliers, censoring, imbalance, measurement error, etc.).
 
@@ -55,14 +55,14 @@ redundant — each adds mask/weight support that native losses lack:
 
 | torchregress | PyTorch nearest | Why torchregress exists | API |
 |:-------------|:---------------|:------------------------|:----|
-| `WeightedMSELoss` | `nn.MSELoss` | Adds **mask** (missing-data) and per-sample **weight** support | [`WeightedMSELoss`](../api/losses.md) |
-| `WeightedL1Loss` | `nn.L1Loss` | Same mask + weight pattern | [`WeightedL1Loss`](../api/losses.md) |
-| `WeightedHuberLoss` | `nn.HuberLoss` | Same mask + weight pattern | [`WeightedHuberLoss`](../api/losses.md) |
-| `WeightedLossWrapper` | any `nn.Module` | Generic wrapper adding mask/weight to any PyTorch loss | [`WeightedLossWrapper`](../api/losses.md) |
-| `WeightedCrossEntropyLoss` | `nn.CrossEntropyLoss` | Mask + weight for regression-as-classification workflows | [`WeightedCrossEntropyLoss`](../api/losses.md) |
-| `WeightedNLLLoss` | `nn.NLLLoss` | Mask + weight for regression-as-classification workflows | [`WeightedNLLLoss`](../api/losses.md) |
-| `GaussianNLLLoss` | `nn.GaussianNLLLoss` | Adds **covariance-type dispatch** (diagonal / full / low-rank) via `create_gaussian_nll()`, mask support, and self-agreement contracts | [`GaussianNLLLoss`](../api/losses.md) |
-| `PseudoHuberLoss` | `nn.HuberLoss` | Continuous second derivative (C² smooth) vs native Huber's C¹; mask support | [`PseudoHuberLoss`](../api/losses.md) |
+| `WeightedMSELoss` | `nn.MSELoss` | Adds **mask** (missing-data) and per-sample **weight** support | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] |
+| `WeightedL1Loss` | `nn.L1Loss` | Same mask + weight pattern | [`WeightedL1Loss`][torchregress.losses.WeightedL1Loss] |
+| `WeightedHuberLoss` | `nn.HuberLoss` | Same mask + weight pattern | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] |
+| `WeightedLossWrapper` | any `nn.Module` | Generic wrapper adding mask/weight to any PyTorch loss | [`WeightedLossWrapper`][torchregress.losses.WeightedLossWrapper] |
+| `WeightedCrossEntropyLoss` | `nn.CrossEntropyLoss` | Mask + weight for regression-as-classification workflows | [`WeightedCrossEntropyLoss`][torchregress.losses.WeightedCrossEntropyLoss] |
+| `WeightedNLLLoss` | `nn.NLLLoss` | Mask + weight for regression-as-classification workflows | [`WeightedNLLLoss`][torchregress.losses.WeightedNLLLoss] |
+| `GaussianNLLLoss` | `nn.GaussianNLLLoss` | Adds **covariance-type dispatch** (diagonal / full / low-rank) via `create_gaussian_nll()`, mask support, and self-agreement contracts | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] |
+| `PseudoHuberLoss` | `nn.HuberLoss` | Continuous second derivative (C² smooth) vs native Huber's C¹; mask support | [`PseudoHuberLoss`][torchregress.losses.PseudoHuberLoss] |
 
 **Every other loss in torchregress has no PyTorch-native equivalent** — they are
 domain-specific formulations for uncertainty quantification, robust regression,
@@ -78,11 +78,11 @@ censored/ordinal targets, error-in-variables, conformal prediction, etc.
 
 | Loss | Formula (per sample) | Implied Distribution | API |
 |:-----|:---------------------|:---------------------|:----|
-| `WeightedMSELoss` | $(y - \hat{y})^2$ | Gaussian (fixed $\sigma$) | [`WeightedMSELoss`](../api/losses.md) |
-| `WeightedL1Loss` | $\lvert y - \hat{y}\rvert$ | Laplace | [`WeightedL1Loss`](../api/losses.md) |
-| `WeightedHuberLoss` | Quadratic core + linear tails | Gaussian-Laplace hybrid | [`WeightedHuberLoss`](../api/losses.md) |
-| `GaussianNLLLoss` | Heteroscedastic NLL wrapper | Gaussian | [`GaussianNLLLoss`](../api/losses.md) |
-| `WeightedCrossEntropyLoss` | Classification wrapper | Categorical | [Losses API](../api/losses.md) (weighted wrappers) |
+| `WeightedMSELoss` | $(y - \hat{y})^2$ | Gaussian (fixed $\sigma$) | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] |
+| `WeightedL1Loss` | $\lvert y - \hat{y}\rvert$ | Laplace | [`WeightedL1Loss`][torchregress.losses.WeightedL1Loss] |
+| `WeightedHuberLoss` | Quadratic core + linear tails | Gaussian-Laplace hybrid | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] |
+| `GaussianNLLLoss` | Heteroscedastic NLL wrapper | Gaussian | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] |
+| `WeightedCrossEntropyLoss` | Classification wrapper | Categorical | [Losses API](../api/losses-distributional.md) (weighted wrappers) |
 
 See [Base Classes](base.md) for foundations.
 
@@ -94,14 +94,14 @@ Parametric losses for the Gaussian family — supporting **heteroscedastic** (in
 
 | Loss | Outputs Predicted | Use Case | API |
 |:-----|:-----------------|:---------|:----|
-| `GaussianNLLLoss` | $\mu, \log\sigma^2$ | Heteroscedastic uncertainty per sample | [`GaussianNLLLoss`](../api/losses.md) |
-| `BetaNLLLoss` | $\mu, \log\sigma^2$ | Heteroscedastic NLL with detached variance rescaling (β-NLL) | [`BetaNLLLoss`](../api/losses.md) |
-| `GaussianWassersteinBoundLoss` | $\mu$, covariance params | Mean + matrix-root Frobenius surrogate vs target covariance | [`GaussianWassersteinBoundLoss`](../api/losses.md) |
-| `GaussianNLLLoss(fixed_variance=σ²)` | $\mu$ only | Homoscedastic (reduces to scaled MSE) | [`GaussianNLLLoss`](../api/losses.md) |
-| `MultivariateGaussianLoss` | $\boldsymbol{\mu}, \mathbf{L}$ | Correlated multi-output regression | [`MultivariateGaussianLoss`](../api/losses.md) |
-| `LowRankGaussianLoss` | $\boldsymbol{\mu}, \mathbf{U}, \mathbf{d}$ | Scalable multivariate ($\Sigma = UU^\top + \text{diag}(d)$) | [`LowRankGaussianLoss`](../api/losses.md) |
-| `MarginalizedNuisanceGaussianNLLLoss` | $\hat{\mathbf{y}}$ (known noise $\lambda$, nuisance basis $U$) | Sequences with a continuum / baseline / calibration marginalised exactly ($\Sigma = \Lambda^{-1} + U P^{-1} U^\top$) | [`MarginalizedNuisanceGaussianNLLLoss`](../api/losses.md#sequence-shape-losses) |
-| `KnownCovarianceGaussianNLL`, `known_covariance_gaussian_nll` | $\hat{\mathbf{y}}$ (known per-row covariance; learned or predicted model scatter) | Published per-object covariances plus a learned fractional / low-rank model covariance ($\Sigma = C_{\text{known}} + \operatorname{diag}(s^2) + UU^\top$), exact masking, $\chi^2$ diagnostics | [`KnownCovarianceGaussianNLL`](../api/losses.md#gaussian-heteroscedastic) |
+| `GaussianNLLLoss` | $\mu, \log\sigma^2$ | Heteroscedastic uncertainty per sample | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] |
+| `BetaNLLLoss` | $\mu, \log\sigma^2$ | Heteroscedastic NLL with detached variance rescaling (β-NLL) | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss] |
+| `GaussianWassersteinBoundLoss` | $\mu$, covariance params | Mean + matrix-root Frobenius surrogate vs target covariance | [`GaussianWassersteinBoundLoss`][torchregress.losses.GaussianWassersteinBoundLoss] |
+| `GaussianNLLLoss(fixed_variance=σ²)` | $\mu$ only | Homoscedastic (reduces to scaled MSE) | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] |
+| `MultivariateGaussianLoss` | $\boldsymbol{\mu}, \mathbf{L}$ | Correlated multi-output regression | [`MultivariateGaussianLoss`][torchregress.losses.MultivariateGaussianLoss] |
+| `LowRankGaussianLoss` | $\boldsymbol{\mu}, \mathbf{U}, \mathbf{d}$ | Scalable multivariate ($\Sigma = UU^\top + \text{diag}(d)$) | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss] |
+| `MarginalizedNuisanceGaussianNLLLoss` | $\hat{\mathbf{y}}$ (known noise $\lambda$, nuisance basis $U$) | Sequences with a continuum / baseline / calibration marginalised exactly ($\Sigma = \Lambda^{-1} + U P^{-1} U^\top$) | [`MarginalizedNuisanceGaussianNLLLoss`][torchregress.losses.MarginalizedNuisanceGaussianNLLLoss] |
+| `KnownCovarianceGaussianNLL`, `known_covariance_gaussian_nll` | $\hat{\mathbf{y}}$ (known per-row covariance; learned or predicted model scatter) | Published per-object covariances plus a learned fractional / low-rank model covariance ($\Sigma = C_{\text{known}} + \operatorname{diag}(s^2) + UU^\top$), exact masking, $\chi^2$ diagnostics | [`KnownCovarianceGaussianNLL`][torchregress.losses.KnownCovarianceGaussianNLL] |
 | `create_gaussian_nll()` | — | Factory: picks the right variant |
 
 !!! info "GaussianNLL ↔ WeightedMSE continuum"
@@ -135,8 +135,8 @@ For `[..., N]` sequences — spectra, light curves, profiles — where the *shap
 
 | Loss | Objective | Noise model | API |
 |:-----|:----------|:------------|:----|
-| `StructuralSimilarity1dLoss`, `structural_similarity_1d` | $1 - \overline{\mathrm{SSIM}}$ over windows; masked/weighted local moments | none (similarity index) | [`StructuralSimilarity1dLoss`](../api/losses.md#sequence-shape-losses) |
-| `MarginalizedNuisanceGaussianNLLLoss`, `marginalize_linear_nuisance` | $-\log\mathcal N(y-\hat y;\,0,\,\Lambda^{-1} + U P^{-1}U^\top)$ | known per-sample precision | [`MarginalizedNuisanceGaussianNLLLoss`](../api/losses.md#sequence-shape-losses) |
+| `StructuralSimilarity1dLoss`, `structural_similarity_1d` | $1 - \overline{\mathrm{SSIM}}$ over windows; masked/weighted local moments | none (similarity index) | [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss] |
+| `MarginalizedNuisanceGaussianNLLLoss`, `marginalize_linear_nuisance` | $-\log\mathcal N(y-\hat y;\,0,\,\Lambda^{-1} + U P^{-1}U^\top)$ | known per-sample precision | [`MarginalizedNuisanceGaussianNLLLoss`][torchregress.losses.MarginalizedNuisanceGaussianNLLLoss] |
 
 SSIM is insensitive to local gain and offset but is not a likelihood; the marginalised nuisance likelihood is exactly invariant to the distortions in the span of $U$ and keeps the noise model. Read [1-D structural similarity](structural_similarity.md) and [Linear-nuisance marginal likelihood](linear_nuisance.md).
 

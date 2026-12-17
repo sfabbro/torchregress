@@ -124,7 +124,7 @@ per anchor.
 
 ## Generic cumulative-CDF objective
 
-[`CumulativeCDFLoss`](../api/losses.md) and `cumulative_cdf_loss` retain the
+[`CumulativeCDFLoss`][torchregress.losses.CumulativeCDFLoss] and `cumulative_cdf_loss` retain the
 generic binned objective independently of an astronomy-specific recipe. For
 ordered centers $c_j$, bin probabilities $p_j=\operatorname{softmax}(a)_j$,
 and cumulative masses $C_j=\sum_{k\le j}p_k$, the objective is

@@ -10,9 +10,9 @@ heteroscedastic Gaussian, or quantile intervals.
 !!! abstract "What it is"
     Three small pieces:
 
-    - [`TabularPreprocessor`](../api/models.md#tabularpreprocessor) — median/IQR scaling, smooth clipping, NaN imputation with missing-indicator columns.
-    - [`TabularMLP`](../api/models.md#tabularmlp) — optional [`PeriodicEmbedding`](../api/models.md#periodicembedding) of every column followed by `Linear → activation → Dropout` blocks and a linear head of width `out_features`.
-    - [`fit_tabular`](../api/models.md#fit_tabular) — the training recipe, returning a [`TabularFit`](../api/models.md#tabularfit) with restore-best-weights and a `predict` method that undoes target standardisation.
+    - [`TabularPreprocessor`][torchregress.models.TabularPreprocessor] — median/IQR scaling, smooth clipping, NaN imputation with missing-indicator columns.
+    - [`TabularMLP`][torchregress.models.TabularMLP] — optional [`PeriodicEmbedding`][torchregress.models.PeriodicEmbedding] of every column followed by `Linear → activation → Dropout` blocks and a linear head of width `out_features`.
+    - [`fit_tabular`][torchregress.models.fit_tabular] — the training recipe, returning a [`TabularFit`][torchregress.models.TabularFit] with restore-best-weights and a `predict` method that undoes target standardisation.
 
 ---
 
@@ -23,7 +23,7 @@ heteroscedastic Gaussian, or quantile intervals.
 | Tabular data, a few thousand to a few hundred thousand rows, smooth targets | `TabularMLP` (this page) |
 | Need `mean + log-variance`, quantiles or any loss with `forward(y_pred, target)` on a tabular input | `TabularMLP` with the matching `out_features` |
 | Sharp axis-aligned thresholds, many categorical-like columns, tiny data | Gradient boosting is still the safer baseline; try both |
-| Epistemic uncertainty | [`fit_tabular_ensemble`](../api/models.md#fit_tabular_ensemble), or the [ensemble methods](ensemble/index.md) |
+| Epistemic uncertainty | [`fit_tabular_ensemble`][torchregress.models.fit_tabular_ensemble], or the [ensemble methods](ensemble/index.md) |
 | Need coverage guarantees | Wrap the fitted predictor in [conformal prediction](conformal/index.md) |
 
 !!! warning "Evidence"

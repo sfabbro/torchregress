@@ -54,6 +54,12 @@ class LabelShiftEMConfig:
         overlapping classes (fine regression bins), where the prior iterate
         drifts too slowly for the ``tol`` criterion while the fit has stopped
         improving. ``None`` (default) keeps the ``tol`` criterion only.
+
+    Examples
+    --------
+    >>> from torchregress.test_time import LabelShiftEMConfig
+    >>> LabelShiftEMConfig(max_iter=50).max_iter
+    50
     """
 
     max_iter: int = 100
@@ -81,6 +87,15 @@ class LabelShiftEstimate:
         Number of EM iterations executed.
     converged : bool
         Whether the estimation converged within tolerance.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import estimate_target_prior_em
+    >>> p = np.tile([0.7, 0.3], (100, 1))
+    >>> est = estimate_target_prior_em(p, source_prior=np.array([0.5, 0.5]))
+    >>> type(est).__name__, est.converged
+    ('LabelShiftEstimate', True)
     """
 
     source_prior: np.ndarray
@@ -96,7 +111,17 @@ def apply_label_shift_correction(
     target_prior: np.ndarray,
     eps: float = 1.0e-8,
 ) -> np.ndarray:
-    """Apply posterior correction under label shift using prior ratios."""
+    """Apply posterior correction under label shift using prior ratios.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.test_time import apply_label_shift_correction
+        >>> p = np.array([[0.5, 0.5]])
+        >>> apply_label_shift_correction(
+        ...     p, source_prior=np.array([0.5, 0.5]), target_prior=np.array([0.8, 0.2])
+        ... )
+        array([[0.8, 0.2]])
+    """
     probs = _normalize_rows(probabilities, eps)
     src = np.clip(np.asarray(source_prior, dtype=float), eps, None)
     tgt = np.clip(np.asarray(target_prior, dtype=float), eps, None)
@@ -169,6 +194,16 @@ def estimate_target_prior_em(
     .. [1] Saerens, M., Latinne, P., & Decaestecker, C. (2002). Adjusting the
        outputs of a classifier to new a priori probabilities: a simple
        procedure. *Neural Computation*, 14(1), 21-41.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import estimate_target_prior_em
+    >>> rng = np.random.default_rng(0)
+    >>> p_tgt = rng.dirichlet([4.0, 1.0], size=400)
+    >>> est = estimate_target_prior_em(p_tgt, source_prior=np.array([0.5, 0.5]))
+    >>> bool(est.target_prior[0] > 0.5), est.converged
+    (True, True)
     """
     if source_prior is None:
         raise ValueError("source_prior must be explicitly provided for EM label-shift correction.")
@@ -239,6 +274,17 @@ class PosteriorLabelShiftAdapter:
     .. [1] Lipton, Z. C., Wang, Y. X., & Smola, A. J. (2018). Detecting and Correcting
        for Label Shift with Black Box Predictors. In *ICML 2018*.
        https://arxiv.org/abs/1802.03916
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import PosteriorLabelShiftAdapter
+    >>> rng = np.random.default_rng(0)
+    >>> p_tgt = rng.dirichlet([4.0, 1.0], size=400)
+    >>> adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
+    >>> est = adapter.estimate(p_tgt)
+    >>> adapter.transform(p_tgt, target_prior=est.target_prior).shape
+    (400, 2)
     """
 
     def __init__(
@@ -306,6 +352,13 @@ def gaussian_bin_edges_from_targets(targets: np.ndarray, n_bins: int) -> np.ndar
     -------
     np.ndarray
         Sorted array of unique bin edges.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import gaussian_bin_edges_from_targets
+    >>> gaussian_bin_edges_from_targets(np.arange(100.0), n_bins=4)
+    array([ 0.  , 24.75, 49.5 , 74.25, 99.  ])
     """
     values = np.asarray(targets, dtype=np.float64).reshape(-1)
     if values.size == 0:
@@ -349,6 +402,15 @@ def gaussian_bin_probabilities(
     -------
     np.ndarray
         Bin probabilities of shape [batch, n_bins].
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import gaussian_bin_probabilities
+    >>> p = gaussian_bin_probabilities(np.zeros(2), np.ones(2), np.array([-np.inf, 0.0, np.inf]))
+    >>> p.round(3)
+    array([[0.5, 0.5],
+           [0.5, 0.5]])
     """
     mu = np.asarray(mean, dtype=np.float64).reshape(-1, 1)
     sigma = np.clip(np.asarray(std, dtype=np.float64).reshape(-1, 1), eps, None)
@@ -383,6 +445,15 @@ def gaussian_moments_from_binned_probabilities(
         Reconstructed mean and standard deviation, in the promoted dtype of
         ``probabilities`` and ``bin_edges`` (float64 for float64 edges; never
         down-cast to float32, which loses sub-0.03 resolution at offsets ~3e5).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import gaussian_moments_from_binned_probabilities
+    >>> edges = np.array([-1.0, 0.0, 1.0])
+    >>> mean, std = gaussian_moments_from_binned_probabilities(np.array([[0.5, 0.5]]), edges)
+    >>> mean.round(3)
+    array([0.])
     """
     probs = _normalize_rows(probabilities, eps)
     centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
@@ -411,6 +482,12 @@ class GaussianLabelShiftConfig:
         Random seed for reproducibility.
     eps : float
         Small positive constant.
+
+    Examples
+    --------
+    >>> from torchregress.test_time import GaussianLabelShiftConfig
+    >>> GaussianLabelShiftConfig(n_bins=16).n_bins
+    16
     """
 
     n_bins: int = 32
@@ -453,6 +530,19 @@ def correct_gaussian_predictions_for_label_shift(
     -------
     tuple[np.ndarray, np.ndarray, dict[str, object]]
         Corrected mean, corrected standard deviation, and metadata dictionary.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import correct_gaussian_predictions_for_label_shift
+    >>> rng = np.random.default_rng(0)
+    >>> y_src = rng.normal(size=500)
+    >>> mean, std = rng.normal(1.0, 0.5, size=200), np.full(200, 1.0)
+    >>> new_mean, new_std, info = correct_gaussian_predictions_for_label_shift(
+    ...     mean=mean, std=std, source_targets=y_src
+    ... )
+    >>> new_mean.shape, new_std.shape
+    ((200,), (200,))
     """
     cfg = config or GaussianLabelShiftConfig()
     bin_edges = gaussian_bin_edges_from_targets(source_targets, cfg.n_bins)
@@ -534,6 +624,16 @@ def estimate_target_prior_bbse(
         ``C[i, j] = P(pred=j | y=i)`` and ``mu`` is the target distribution of
         predicted labels. Entries may be negative or exceed 1 — BBSE is an
         unbiased but unconstrained moment estimate.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.test_time import estimate_target_prior_bbse
+        >>> rng = np.random.default_rng(0)
+        >>> y_src = rng.integers(0, 2, 500)
+        >>> p_src = np.where(y_src[:, None] == np.arange(2), 0.8, 0.2)
+        >>> p_tgt = np.tile([0.8, 0.2], (500, 1))
+        >>> estimate_target_prior_bbse(p_src, y_src, p_tgt).round(2)
+        array([1., 0.])
     """
     probs_src = _normalize_rows(probabilities_source, eps=1e-12)
     probs_tgt = _normalize_rows(probabilities_target, eps=1e-12)

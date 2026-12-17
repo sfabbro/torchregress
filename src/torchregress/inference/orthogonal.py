@@ -52,7 +52,19 @@ _RIDGE_GRID = tuple(10.0 ** (-k / 2.0) for k in range(0, 25))
 
 @dataclass(frozen=True)
 class OrthogonalEstimate:
-    """Point estimate and influence-function inference for ``theta``."""
+    """Point estimate and influence-function inference for ``theta``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import orthogonal_partially_linear
+        >>> _ = torch.manual_seed(0)
+        >>> z = torch.randn(500)
+        >>> x = z**2 + 0.5 * torch.randn(500)
+        >>> y = 1.5 * x + 2.0 * z**2 + 0.1 * torch.randn(500)  # z confounds x and y
+        >>> est = orthogonal_partially_linear(y, x, z)
+        >>> type(est).__name__, sorted(est.to_dict())[:3]
+        ('OrthogonalEstimate', ['ci_high', 'ci_low', 'cross_fitted'])
+    """
 
     theta: float
     sigma: float
@@ -128,6 +140,14 @@ def median_heuristic_bandwidth(
     ------
     ValueError
         If ``z`` contains NaN or infinite values.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import median_heuristic_bandwidth
+    >>> _ = torch.manual_seed(0)
+    >>> round(median_heuristic_bandwidth(torch.randn(500, 1)), 1)
+    1.0
     """
     if n_subsample < 2:
         raise ValueError("n_subsample must be at least 2")
@@ -205,6 +225,13 @@ def random_fourier_features(
     Tensor
         ``float64`` feature matrix of shape ``[N, n_features + K * polynomial_degree]`` (or
         ``[N, n_features]`` with ``polynomial_degree=0``).
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.inference import random_fourier_features
+    >>> random_fourier_features(torch.randn(100, 2), n_features=64).shape
+    torch.Size([100, 70])
     """
     if n_features < 1:
         raise ValueError("n_features must be at least 1")
@@ -379,6 +406,17 @@ def orthogonal_partially_linear(
     Returns:
         :class:`OrthogonalEstimate` with the point estimate, influence-function
         standard error, and interval.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import orthogonal_partially_linear
+        >>> _ = torch.manual_seed(0)
+        >>> z = torch.randn(500)
+        >>> x = z**2 + 0.5 * torch.randn(500)
+        >>> y = 1.5 * x + 2.0 * z**2 + 0.1 * torch.randn(500)  # z confounds x and y
+        >>> est = orthogonal_partially_linear(y, x, z)
+        >>> round(est.theta, 1)
+        1.5
     """
     y_vec = _to_1d("y", y)
     x_vec = _to_1d("x", x)
@@ -468,6 +506,17 @@ def naive_linear_estimate(
 
     Provided as the biased baseline that the orthogonal estimator must beat on
     confounded problems.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import naive_linear_estimate
+        >>> _ = torch.manual_seed(0)
+        >>> z = torch.randn(500)
+        >>> x = z**2 + 0.5 * torch.randn(500)
+        >>> y = 1.5 * x + 2.0 * z**2 + 0.1 * torch.randn(500)  # z confounds x and y
+        >>> est = naive_linear_estimate(y, x)  # biased: ignores z
+        >>> bool(est.theta > 1.6)
+        True
     """
     y_vec = _to_1d("y", y)
     x_vec = _to_1d("x", x)

@@ -39,6 +39,18 @@ def weighted_split_classification_predictive_batch(
     Returns:
         ``PredictiveBatch`` with ``point`` / ``mean`` equal to **set size** per row (float),
         ``std`` zeros, and ``extra`` containing ``label_inclusion_mask``, ``alpha``, ``threshold``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import (
+        ...     WeightedSplitConformalAdapter,
+        ...     weighted_split_classification_predictive_batch,
+        ... )
+        >>> adapter = WeightedSplitConformalAdapter(alpha=0.1)
+        >>> adapter = adapter.calibrate(torch.rand(100), torch.ones(100))
+        >>> batch = weighted_split_classification_predictive_batch(adapter, torch.rand(4, 3))
+        >>> type(batch).__name__
+        'PredictiveBatch'
     """
     if candidate_scores.dim() != 2:
         raise ValueError("candidate_scores must be 2-D [batch, n_classes]")

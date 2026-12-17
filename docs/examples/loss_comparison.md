@@ -19,7 +19,7 @@ pixi run python examples/loss_comparison.py --suite comprehensive  # MLP, Adam, 
     losses (an MAE value and an MSE value are on different scales). Use the `comprehensive`
     suite's common point metrics when ranking losses.
 
-→ API: [Losses](../api/losses.md) (`WeightedMSELoss`, `WeightedHuberLoss`, `CauchyLoss`, `GaussianNLLLoss`, `MixtureDensityLoss`, …).
+→ API: [Losses](../api/losses-distributional.md) (`WeightedMSELoss`, `WeightedHuberLoss`, `CauchyLoss`, `GaussianNLLLoss`, `MixtureDensityLoss`, …).
 
 | # | Reference |
 |:-:|:----------|
@@ -555,5 +555,5 @@ Is your data clean (no outliers)?
 ## Further Reading
 
 - [Basic Usage Examples](basic_usage.md) - Step-by-step tutorials
-- [Learn more about the mathematical formulations of these losses →](../guide/math/index.md) - Theory behind each loss
+- [Learn more about the mathematical formulations of these losses →](../math/index.md) - Theory behind each loss
 - [Robust Losses](../losses/robust.md) - Detailed robust loss documentation

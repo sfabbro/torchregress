@@ -11,10 +11,10 @@ slightly worse calibration but uncertainty that ranks errors correctly.
 
 The two primitives in this module are
 
-- [RiskCoverageCurve](../api/metrics.md) —
+- [RiskCoverageCurve][torchregress.metrics.RiskCoverageCurve] —
   the full risk-vs-coverage trajectory, with the **Area Under the
   Risk-Coverage Curve** (AURC) as a scalar summary.
-- [RejectionPolicy](../api/metrics.md) —
+- [RejectionPolicy][torchregress.metrics.RejectionPolicy] —
   the per-decision evaluation at a fixed **threshold** or
   **rejection fraction**.
 
@@ -279,6 +279,6 @@ tradeoff in the deployment-relevant regime.
 ## Next steps
 
 - [Uncertainty Decomposition](../guide/uncertainty-decomposition.md) — full taxonomy of the four uncertainty contracts.
-- [Choosing by Constraint](../guide/choosing-by-constraint.md) — when to escalate to selective prediction.
-- [Method Selection Matrix](../guide/method-selection.md) — task-first capability matrix.
+- [Choosing by Constraint](../getting-started/choose.md) — when to escalate to selective prediction.
+- [Method Selection Matrix](../getting-started/choose.md) — task-first capability matrix.
 - [Visualization Methods](../methods/visualization.md) — risk-coverage and selective-prediction plots.

@@ -44,6 +44,13 @@ class PeriodicEmbedding(nn.Module):
     frequency_scale : float
         Standard deviation :math:`\\sigma` of the frequency initialisation. Inputs are
         expected to be robust-scaled to roughly unit range.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.models import PeriodicEmbedding
+    >>> PeriodicEmbedding(3, n_frequencies=4, embedding_dim=8)(torch.randn(5, 3)).shape
+    torch.Size([5, 27])
     """
 
     def __init__(

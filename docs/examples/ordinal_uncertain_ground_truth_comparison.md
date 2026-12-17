@@ -2,7 +2,7 @@
 
 Script: `examples/ordinal_uncertain_ground_truth_comparison.py`
 
-→ API: [`OrdinalCrossEntropyLoss`](../api/losses.md), [`CumulativeLinkLoss`](../api/losses.md), [`PseudoLabelConsistencyLoss`](../api/losses.md).
+→ API: [`OrdinalCrossEntropyLoss`][torchregress.losses.OrdinalCrossEntropyLoss], [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss], [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss].
 
 Compares regression-as-classification methods when ordered labels are ambiguous and represented as soft bin probabilities.
 

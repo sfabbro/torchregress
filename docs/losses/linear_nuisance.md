@@ -18,7 +18,7 @@ exact and costs one $m\times m$ Cholesky factorisation per row.
 | 4 | Woodbury, M. A. (1950). *Inverting modified matrices*. Memorandum Rept. 42, Statistical Research Group, Princeton. |
 | 5 | Harville, D. A. (1997). *Matrix Algebra From a Statistician's Perspective*. Springer. (matrix determinant lemma) |
 
-→ API: [`marginalize_linear_nuisance`, `MarginalizedNuisanceGaussianNLLLoss`, `LinearNuisanceMarginal`](../api/losses.md#sequence-shape-losses)
+→ API: [`marginalize_linear_nuisance`, `MarginalizedNuisanceGaussianNLLLoss`, `LinearNuisanceMarginal`](../api/losses-distributional.md)
 
 ---
 

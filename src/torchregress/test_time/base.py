@@ -13,7 +13,19 @@ from torchregress.prediction import PredictiveBatch
 
 @runtime_checkable
 class SupportsPredictiveBatch(Protocol):
-    """Protocol for objects that can generate predictive batches."""
+    """Protocol for objects that can generate predictive batches.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import PredictiveBatch
+        >>> from torchregress.test_time import SupportsPredictiveBatch
+        >>> class Model:
+        ...     def predict_distribution(self, X, **kwargs):
+        ...         return PredictiveBatch(mean=torch.zeros(len(X), 1))
+        ...
+        >>> isinstance(Model(), SupportsPredictiveBatch)
+        True
+    """
 
     def predict_distribution(
         self,
@@ -24,7 +36,15 @@ class SupportsPredictiveBatch(Protocol):
 
 @dataclass(frozen=True)
 class AdaptationBatch:
-    """Batch container for unlabeled target-time adaptation utilities."""
+    """Batch container for unlabeled target-time adaptation utilities.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import AdaptationBatch
+        >>> batch = AdaptationBatch(x=torch.randn(8, 3))
+        >>> batch.x.shape
+        torch.Size([8, 3])
+    """
 
     x: np.ndarray | torch.Tensor
     predictions: PredictiveBatch | None = None
@@ -47,6 +67,15 @@ def flatten_adaptation_parameters(
     -------
     list[torch.nn.Parameter]
         A flat list of unique parameters.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.test_time import flatten_adaptation_parameters
+    >>> net = torch.nn.Linear(2, 1)
+    >>> params = flatten_adaptation_parameters({"all": net.parameters(), "bias": [net.bias]})
+    >>> len(params)
+    2
     """
     seen: set[int] = set()
     params: list[torch.nn.Parameter] = []

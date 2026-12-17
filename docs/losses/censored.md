@@ -60,7 +60,7 @@ The loss is the negative log-likelihood under this log-normal model, with censor
 
 ### CensoredGaussianNLLLoss
 
-Full Gaussian NLL with right/left censoring support. See [CensoredGaussianNLLLoss API](../api/losses.md).
+Full Gaussian NLL with right/left censoring support. See [CensoredGaussianNLLLoss API](../api/losses-distributional.md).
 
 ```python
 import torch
@@ -81,7 +81,7 @@ loss = loss_fn((mean, log_var), target, censoring=censoring)
 
 ### CensoredQuantileLoss
 
-Quantile regression adapted for censored data — provides non-parametric intervals without assuming Gaussian noise. See [CensoredQuantileLoss API](../api/losses.md).
+Quantile regression adapted for censored data — provides non-parametric intervals without assuming Gaussian noise. See [CensoredQuantileLoss API](../api/losses-distributional.md).
 
 ```python
 from torchregress.losses import CensoredQuantileLoss
@@ -92,7 +92,7 @@ loss = loss_fn(y_pred, target, censoring=censoring)
 
 ### AFTLoss
 
-Log-normal Accelerated Failure Time model for survival analysis. See [AFTLoss API](../api/losses.md).
+Log-normal Accelerated Failure Time model for survival analysis. See [AFTLoss API](../api/losses-distributional.md).
 
 ```python
 from torchregress.losses import AFTLoss

@@ -16,6 +16,21 @@ class DelayedLabelResidualAdapter:
 
     Adapts predictions and/or standard deviations in a streaming fashion,
     incorporating delayed label feedback.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import PredictiveBatch
+        >>> from torchregress.test_time import DelayedLabelResidualAdapter
+        >>> class Base:
+        ...     def predict_distribution(self, X):
+        ...         X = torch.as_tensor(X)
+        ...         return PredictiveBatch(mean=X[:, :1], std=torch.ones(len(X), 1))
+        ...
+        >>> adapter = DelayedLabelResidualAdapter(Base())
+        >>> X = torch.randn(10, 2)
+        >>> adapter.partial_fit(X, X[:, :1] + 1.0)  # labels arrive late; the base is off by 1
+        >>> adapter.predict_distribution(X).mean.shape
+        torch.Size([10, 1])
     """
 
     def __init__(

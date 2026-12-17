@@ -2,7 +2,7 @@
 
 > ← [LatentNN](latentnn.md) | [Regression Calibration](rc.md) → [SIMEX](simex.md)
 
-[`ForwardInversionRegressor`](../../api/algorithms.md) estimates regression in the **forward** direction: a decoder $g_\theta(y) \to x$ is trained to reproduce the observed features from the labels under an explicit measurement-error model, and the labels of a new object are then recovered by solving a weighted least-squares problem at test time. It addresses one specific failure mode of discriminative regression — attenuation when the features are much noisier than the labels — and it has known costs and failure modes of its own.
+[`ForwardInversionRegressor`][torchregress.algorithms.ForwardInversionRegressor] estimates regression in the **forward** direction: a decoder $g_\theta(y) \to x$ is trained to reproduce the observed features from the labels under an explicit measurement-error model, and the labels of a new object are then recovered by solving a weighted least-squares problem at test time. It addresses one specific failure mode of discriminative regression — attenuation when the features are much noisier than the labels — and it has known costs and failure modes of its own.
 
 This page documents the estimator's assumptions, the statistical literature it belongs to, what the unit tests in this repository do and do not establish, and the practical hazards of test-time optimization.
 
@@ -301,4 +301,4 @@ y_hat = robust.predict(X_with_defects, mask=defect_mask)
 * [SIMEX](simex.md) — simulation-extrapolation correction.
 * [Split-measurement & corrected-score losses](../../losses/split_eiv.md) — attenuation-free EIV objectives.
 * [EIV losses](../../losses/eiv.md) — losses that consume noisy inputs directly.
-* [Noisy features / measurement error](../../guide/method-selection.md) — method-selection matrix.
+* [Noisy features / measurement error](../../getting-started/choose.md) — method-selection matrix.

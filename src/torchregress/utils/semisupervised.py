@@ -21,6 +21,17 @@ def generate_pseudo_labels(
 
     The returned confidence is in ``[0, 1]`` and can be passed directly to
     pseudo-label losses or weighting logic.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import generate_pseudo_labels
+        >>> pred = torch.tensor([1.0, 2.0, 3.0])
+        >>> log_var = torch.tensor([-2.0, 0.0, 2.0])
+        >>> labels, confidence, mask = generate_pseudo_labels(
+        ...     pred, log_variance=log_var, max_std=1.5, confidence_threshold=0.1
+        ... )
+        >>> confidence.round(decimals=2), mask
+        (tensor([0.7500, 0.3300, 0.0000]), tensor([ True,  True, False]))
     """
 
     pseudo_target = prediction.detach()
@@ -46,7 +57,14 @@ def update_ema_teacher_(
     *,
     momentum: float = 0.99,
 ) -> None:
-    """Update teacher parameters in-place using student parameters."""
+    """Update teacher parameters in-place using student parameters.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import update_ema_teacher_
+        >>> student, teacher = torch.nn.Linear(2, 1), torch.nn.Linear(2, 1)
+        >>> update_ema_teacher_(teacher, student, momentum=0.9)
+    """
 
     if not 0.0 <= momentum < 1.0:
         raise ValueError("momentum must lie in [0, 1)")

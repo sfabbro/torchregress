@@ -64,7 +64,14 @@ def class_probs_to_levels(
 
 
 def cumulative_probs_to_pmf(cumulative_probs: Tensor, eps: float = 1e-8) -> Tensor:
-    """Convert cumulative ordinal probabilities to per-class PMF probabilities."""
+    """Convert cumulative ordinal probabilities to per-class PMF probabilities.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import cumulative_probs_to_pmf
+        >>> cumulative_probs_to_pmf(torch.tensor([[0.8, 0.3]]))  # P(y > 0), P(y > 1)
+        tensor([[0.2000, 0.5000, 0.3000]])
+    """
     if cumulative_probs.shape[-1] < 1:
         raise ValueError("cumulative_probs last dimension must be >= 1")
 
@@ -83,7 +90,14 @@ def cumulative_probs_to_pmf(cumulative_probs: Tensor, eps: float = 1e-8) -> Tens
 
 
 def cumulative_logits_to_pmf(logits: Tensor) -> Tensor:
-    """Convert cumulative logits (e.g. CORAL/cumulative-link heads) to class PMF."""
+    """Convert cumulative logits (e.g. CORAL/cumulative-link heads) to class PMF.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import cumulative_logits_to_pmf
+        >>> cumulative_logits_to_pmf(torch.tensor([[2.0, -1.0]])).sum(-1)
+        tensor([1.])
+    """
     return cumulative_probs_to_pmf(torch.sigmoid(logits))
 
 
@@ -107,6 +121,12 @@ def ordinal_predict(
         strategy: ``argmax`` over PMF or thresholded cumulative decoding.
         num_classes: Optional expected number of classes for validation.
         return_pmf: If True, return ``(labels, pmf)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import ordinal_predict
+        >>> ordinal_predict(torch.tensor([[3.0, 2.0], [3.0, -2.0], [-3.0, -4.0]]))
+        tensor([2, 1, 0])
     """
     if num_classes is not None:
         _validate_num_classes(num_classes)
@@ -194,6 +214,14 @@ class CORALHead(nn.Module):
         Input feature dimension (output of the backbone network).
     num_classes : int
         Total number of ordinal classes ``K``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.utils import CORALHead
+    >>> head = CORALHead(in_features=8, num_classes=5)
+    >>> head(torch.randn(3, 8)).shape  # K - 1 cumulative logits
+    torch.Size([3, 4])
     """
 
     def __init__(self, in_features: int, num_classes: int) -> None:

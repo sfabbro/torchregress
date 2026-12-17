@@ -43,6 +43,16 @@ class DomainClassifierRatioEstimator:
         epochs: Full-batch Adam steps.
         lr: Adam learning rate.
         clip: Clip bound applied to the density ratio (and its inverse).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import DomainClassifierRatioEstimator
+        >>> _ = torch.manual_seed(0)
+        >>> x_src, x_tgt = torch.randn(200, 2), torch.randn(200, 2) + 1.0
+        >>> est = DomainClassifierRatioEstimator(epochs=50).fit(x_src, x_tgt)
+        >>> w = est.weights_for(x_src)
+        >>> w.shape, bool((w > 0).all())
+        (torch.Size([200]), True)
     """
 
     def __init__(
@@ -218,6 +228,16 @@ def estimate_label_shift_weights(
         ``(w_target, label_shift_estimate)`` where ``w_target`` has shape
         ``[n_target]`` and the second element is the EM
         :class:`~torchregress.test_time.label_shift.LabelShiftEstimate`.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.test_time import estimate_label_shift_weights
+        >>> rng = np.random.default_rng(0)
+        >>> p_src = rng.dirichlet([2.0, 2.0], size=300)
+        >>> p_tgt = rng.dirichlet([4.0, 1.0], size=300)
+        >>> w, prior = estimate_label_shift_weights(p_src, p_tgt)
+        >>> w.shape
+        (300,)
     """
     src = np.asarray(mu_source_probs, dtype=float)
     tgt = np.asarray(mu_target_probs, dtype=float)

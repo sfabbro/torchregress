@@ -300,7 +300,7 @@ class TestMixtureDensityLossFullCovBackward:
 
     def test_full_covariance_L_version_zero(self) -> None:
         """Runtime discriminator for the pre-fix H2 in-place bug surface,
-        applying recipe steps 1-3 of the docs/loss_test_coverage.md 4-step
+        applying recipe steps 1-3 of the docs/project/loss_test_coverage.md 4-step
         recipe (``L._version`` snapshot before vs after the in-place
         scatter).
 

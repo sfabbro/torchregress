@@ -78,6 +78,26 @@ class SIMEX:
     .. [1] Cook, J. R., & Stefanski, L. A. (1994). Simulation-Extrapolation Estimation
        in Parametric Measurement Error Models. In *JASA*, 89(428), 1314-1328.
        https://www.jstor.org/stable/2290994
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.algorithms import SIMEX
+    >>> _ = torch.manual_seed(0)
+    >>> x = torch.randn(300, 1)
+    >>> y = 2.0 * x + 0.1 * torch.randn(300, 1)
+    >>> w = x + 0.5 * torch.randn(300, 1)
+    >>> def train(model, X, Y):
+    ...     opt = torch.optim.Adam(model.parameters(), lr=0.05)
+    ...     for _ in range(100):
+    ...         opt.zero_grad()
+    ...         torch.nn.functional.mse_loss(model(X), Y).backward()
+    ...         opt.step()
+    ...     return model
+    ...
+    >>> simex = SIMEX(lambda: torch.nn.Linear(1, 1), train, sigma_u=0.5, n_simulations=2)
+    >>> simex.fit(w, y).predict(torch.tensor([[1.0]])).shape
+    torch.Size([1, 1])
     """
 
     def __init__(

@@ -8,15 +8,15 @@ This section contains practical examples of using torchregress for various regre
 
 If you are choosing a method for a hard regression problem (outliers, multimodal targets,
 calibration, OOD robustness, noisy features, imbalance), start with the
-[Task-First Method Selection Matrix](../guide/method-selection.md) and then come
+[Task-First Method Selection Matrix](../getting-started/choose.md) and then come
 back to this page for runnable examples. For budget/latency/coverage constraints, use
-[Choosing Methods by Constraint](../guide/choosing-by-constraint.md) before selecting an example.
+[Choosing Methods by Constraint](../getting-started/choose.md) before selecting an example.
 Use the [Comparative Evidence Matrix](../reports/comparative_evidence_matrix.md) to see which hard
 tasks currently have decision-grade comparisons vs demo-only examples.
 
 ## Getting Started
 
-**New to torchregress?** Start with the [Concepts Guide](../getting-started/concepts.md) to learn key concepts, then use the [Task-First Method Selection Matrix](../guide/method-selection.md) to pick a method family.
+**New to torchregress?** Start with the [Concepts Guide](../getting-started/concepts.md) to learn key concepts, then use the [Task-First Method Selection Matrix](../getting-started/choose.md) to pick a method family.
 
 ## Example Reading Guide (Audit Priority)
 
@@ -153,7 +153,7 @@ losses = {
 ### [Beta-NLL heteroscedastic demo](heteroscedastic_beta_nll.md)
 
 - Small Gaussian-head MLP on synthetic heteroscedastic noise (scale grows with $|x|$).
-- Trains with [`GaussianNLLLoss`](../api/losses.md) vs [`BetaNLLLoss`](../api/losses.md) from the **same** initial weights; reports validation RMSE and validation Gaussian NLL.
+- Trains with [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] vs [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss] from the **same** initial weights; reports validation RMSE and validation Gaussian NLL.
 - Script: [`examples/heteroscedastic_beta_nll_demo.py`](https://github.com/astroai/torchregress/blob/main/examples/heteroscedastic_beta_nll_demo.py).
 
 ### [Ensemble Methods](ensemble_methods.md) 🆕
@@ -173,7 +173,7 @@ ensemble_models = train_heteroscedastic_ensemble(n_models=5)
 epistemic, aleatoric = ensemble_variance_decomposition(means, log_vars)
 ```
 
-→ See [`uncertainty_decomposition`](../api/metrics.md) and [Ensemble API](../api/ensemble.md).
+→ See [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition] and [Ensemble API](../api/ensemble.md).
 
 ### [Ordinal Regression Comparison](ordinal_regression_comparison.md)
 
@@ -228,7 +228,7 @@ epistemic, aleatoric = ensemble_variance_decomposition(means, log_vars)
 
 ### [Conformal Regression](conformal_regression_example.md)
 
-- Using conformal prediction to obtain prediction intervals with guaranteed coverage ([`SplitConformal`](../api/losses.md), [`CQR`](../api/losses.md)).
+- Using conformal prediction to obtain prediction intervals with guaranteed coverage ([`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR]).
 - `--mode tour` walks through every predictor, `--mode sweep` compares coverage-vs-width tradeoffs across $\alpha$, and `--mode mondrian` shows group-conditional (Mondrian) calibration.
 
 ### [Count and Zero-Inflated Regression](count_regression.md)
@@ -238,7 +238,7 @@ epistemic, aleatoric = ensemble_variance_decomposition(means, log_vars)
 
 ### [Evidential Regression](evidential_regression.md)
 
-- Decomposing uncertainty into aleatoric and epistemic components ([`EvidentialRegressionLoss`](../api/losses.md)).
+- Decomposing uncertainty into aleatoric and epistemic components ([`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss]).
 
 ### [Imbalanced Regression](imbalanced_regression.md)
 

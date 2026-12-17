@@ -10,7 +10,7 @@ maximum-likelihood estimation. The training prior cancels in the ratio, which ma
 simulator-based parameter inference, likelihood-ratio tests, and amortized regression heads on
 problems where a normalized likelihood is unavailable or expensive.
 
-The implementation is in [`torchregress.losses.nre`](../api/losses.md): `NeuralRatioLoss` wraps any
+The implementation is in [`torchregress.losses.nre`](../api/losses-distributional.md): `NeuralRatioLoss` wraps any
 `nn.Module` scorer, `build_ratio_classifier` constructs the usual MLP, and
 `neural_ratio_logits` / `neural_ratio_loss` are the functional forms, and `in_batch_negative_index`
 draws negatives from the batch itself. [`MarginalRatioEstimator`](#marginal-ratio-estimation)
@@ -331,7 +331,7 @@ $r_M(\vartheta, x) = p(\vartheta \mid x) / p(\vartheta)$; the other parameters a
 by the simulator, because $(\vartheta_i, x_i)$ is already a draw of
 $p(\vartheta, x) = \int p(\theta, x)\, d\theta_{-M}$ (Miller et al. 2021).
 
-[`MarginalRatioEstimator`](../api/inference.md#marginal-ratio-estimation) holds one embedding
+[`MarginalRatioEstimator`][torchregress.inference.MarginalRatioEstimator] holds one embedding
 $e(x)$ shared by all marginals and one head $s_M(\vartheta, e(x))$ per requested marginal, and
 minimises, for a batch of $N$ simulations,
 
@@ -342,7 +342,7 @@ $$
 $$
 
 the CNRE loss above with $\gamma = 1$, where $J_i$ holds $K$ other rows of the batch
-([`in_batch_negative_index`](../api/losses.md): never row $i$, so the negatives are prior draws
+([`in_batch_negative_index`][torchregress.losses.in_batch_negative_index]: never row $i$, so the negatives are prior draws
 independent of $x_i$). $K$ defaults to half the batch, the large-$K$ regime CNRE recommends; all
 marginals are scored on the same pairs. A head scores $B(K + 1)$ pairs per batch of $B$ rows, so
 $K$ sets the training cost: `n_negatives=16` trained 4 to 10 times faster on the harness
@@ -360,7 +360,7 @@ parameters and takes 17 ms per step for $P = 4$, 16 and 64; a head on all $P$ pa
 6 593, 7 361 and 10 433.
 
 **Posterior and normalisation.** `estimator.posterior(x, prior_draws, marginal, prior_log_prob)`
-returns a [`RatioPosterior`](../api/inference.md#marginal-ratio-estimation), a
+returns a [`RatioPosterior`][torchregress.inference.RatioPosterior], a
 `JointPredictive` over $\vartheta$, so [joint regions, diagnostics](../guide/joint-regression.md)
 and `plot_corner_plot` apply. From $M$ prior draws $\vartheta_k$ it samples by
 sampling-importance-resampling with weights $r(\vartheta_k, x)/\sum_j r(\vartheta_j, x)$, gives
@@ -460,7 +460,7 @@ absolute error of 0.11–0.12 on joint pairs; posterior means are within 0.08–
 standard deviations (root mean square over 200 observations), standard deviations within 1.5%,
 and the mean $\hat Z$ is 1.02–1.04. For $P = 4$, SBC ranks of 500 fresh simulations (99 draws,
 10 bins, chi-square) give p-values 0.07 and 0.53, the HPD expected-coverage curve passes a KS test
-($p = 0.26$), and a [`JointConformal`](../api/joint.md) density region calibrated on 500
+($p = 0.26$), and a [`JointConformal`][torchregress.joint.JointConformal] density region calibrated on 500
 simulations covers 80.3% of 1 000 fresh ones at nominal 80% (finite-sample coverage over the
 simulated population).
 
@@ -509,7 +509,7 @@ c = \sum_j \frac{r_j F_j}{D_j^2},\;
 D_j = 1 + \kappa(r_j - 1).
 $$
 
-[`WifiRatioEnsemble`](../api/inference.md#wifi-ensembles) works on stacked member outputs, so the
+[`WifiRatioEnsemble`][torchregress.inference.WifiRatioEnsemble] works on stacked member outputs, so the
 members can be `NeuralRatioLoss` classifiers, plain binary classifiers, or flow log-density
 differences.
 

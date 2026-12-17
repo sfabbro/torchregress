@@ -5,7 +5,7 @@
 These losses target settings where labels are noisy, partially trusted, weakly supervised, or augmented with pseudo labels.
 
 !!! tip "API references"
-    [`NoisyTargetGaussianNLL`](../api/losses.md) — noise-aware NLL with known target variance. [`PseudoLabelNLL`](../api/losses.md) — probabilistic self-training. [`ConsistencyRegLoss`](../api/losses.md) — student-teacher agreement. [`PseudoLabelConsistencyLoss`](../api/losses.md) — combined point-regression semi-supervision.
+    [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL] — noise-aware NLL with known target variance. [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL] — probabilistic self-training. [`ConsistencyRegLoss`][torchregress.losses.ConsistencyRegLoss] — student-teacher agreement. [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss] — combined point-regression semi-supervision.
 
 Available losses:
 
@@ -23,10 +23,10 @@ Related utilities:
 
 | Loss | Start here when | Main signal | API |
 |:-----|:----------------|:------------|:----|
-| `NoisyTargetGaussianNLL` | labels come with reported variance/error bars | explicit target-noise variance | [`NoisyTargetGaussianNLL`](../api/losses.md) |
-| `PseudoLabelNLL` | Gaussian head + pseudo labels + confidence weights | probabilistic self-training | [`PseudoLabelNLL`](../api/losses.md) |
-| `ConsistencyRegLoss` | you already have a trusted teacher prediction | student-teacher agreement | [`ConsistencyRegLoss`](../api/losses.md) |
-| `PseudoLabelConsistencyLoss` | you want pseudo labels plus teacher consistency in one point-regression loss | supervised + pseudo-label + teacher consistency | [`PseudoLabelConsistencyLoss`](../api/losses.md) |
+| `NoisyTargetGaussianNLL` | labels come with reported variance/error bars | explicit target-noise variance | [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL] |
+| `PseudoLabelNLL` | Gaussian head + pseudo labels + confidence weights | probabilistic self-training | [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL] |
+| `ConsistencyRegLoss` | you already have a trusted teacher prediction | student-teacher agreement | [`ConsistencyRegLoss`][torchregress.losses.ConsistencyRegLoss] |
+| `PseudoLabelConsistencyLoss` | you want pseudo labels plus teacher consistency in one point-regression loss | supervised + pseudo-label + teacher consistency | [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss] |
 
 ## Objectives
 
@@ -172,7 +172,7 @@ report = uncertain_gt_metrics_report(
 1. **Confirmation bias in pseudo-labeling**: Pseudo-labeling is prone to confirmation bias — the model repeatedly fits its own incorrect but confident predictions, amplifying errors over epochs. Use an EMA teacher (`update_ema_teacher_`), apply threshold gating on `pseudo_confidence` via `generate_pseudo_labels`, and never include pseudo-labeled samples in held-out validation/test splits.
 2. **Hyperparameter sensitivity**: `confidence_threshold` gates which pseudo-labels are trusted — too low admits noise, too high rejects most unlabeled data. Tune on a small held-out labeled set, not the unlabeled data.
 3. **Target variance quality** (`NoisyTargetGaussianNLL`): If `target_variance` is poorly estimated (e.g., guessed rather than measured), performance can be worse than standard `GaussianNLLLoss`. Only use when variance estimates are trusted more than the model's ability to learn them.
-4. **PseudoLabelConsistencyLoss is intentionally narrow**: It covers one common pattern (labeled subset + pseudo labels + teacher consistency). For richer semi-supervised workflows with multiple views, augmentation, or density-based weighting, use `TeacherStudentTrainer` from [Semi-supervised API](../api/semi_supervised.md).
+4. **PseudoLabelConsistencyLoss is intentionally narrow**: It covers one common pattern (labeled subset + pseudo labels + teacher consistency). For richer semi-supervised workflows with multiple views, augmentation, or density-based weighting, use `TeacherStudentTrainer` from [Semi-supervised API](../api/experimental.md).
 
 ## Practical Notes
 

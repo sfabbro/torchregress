@@ -2,7 +2,7 @@
 
 This guide explains how to use predictive uncertainty to perform selective prediction (abstaining on high-risk inputs) and detect Out-of-Distribution (OOD) covariate shifts.
 
-→ API: [`uncertainty_decomposition`](../api/metrics.md), [`mahalanobis_distance`](../api/metrics.md), [`RiskCoverageCurve`](../api/metrics.md). Guide: [OOD metrics](../metrics/ood.md).
+→ API: [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition], [`mahalanobis_distance`][torchregress.metrics.mahalanobis_distance], [`RiskCoverageCurve`][torchregress.metrics.RiskCoverageCurve]. Guide: [OOD metrics](../metrics/ood.md).
 
 | # | Reference |
 |:-:|:----------|
@@ -79,8 +79,8 @@ The remaining (non-OOD) rows are shuffled with the fixed seed and split into tra
 - `DeepEnsemble` (independently seeded point MLPs; member std as uncertainty)
 - `HeteroscedasticEnsemble` (mean + log-variance heads; epistemic + aleatoric decomposition)
 - `MCDropoutWrapper (proxy)` (dropout kept on at inference)
-- [`SWAG`](../api/ensemble.md)
-- [`BayesianNeuralNetwork`](../api/ensemble.md)
+- [`SWAG`][torchregress.ensemble.SWAG]
+- [`BayesianNeuralNetwork`][torchregress.ensemble.BayesianNeuralNetwork]
 
 ### Metrics Reported
 

@@ -53,4 +53,4 @@ pixi run python scripts/release/verify_version.py --tag v0.1.0
 - Canonical version lives in [`pyproject.toml`](../../pyproject.toml).
 - Runtime `torchregress.__version__` is read from installed package metadata.
 - Local publish is intentionally not used; CI publishes via PyPI Trusted Publishing.
-- Full maintainer setup and troubleshooting: [`docs/RELEASING.md`](../../docs/RELEASING.md).
+- Full maintainer setup and troubleshooting: [`docs/project/releasing.md`](../../docs/project/releasing.md).

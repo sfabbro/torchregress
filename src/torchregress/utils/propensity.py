@@ -22,6 +22,12 @@ def ipw_weights(
     - observed=0 -> 1 / (1 - p)
 
     If `observed` is omitted, returns 1 / p.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import ipw_weights
+        >>> ipw_weights(torch.tensor([0.5, 0.25]), normalize=False)
+        tensor([2., 4.])
     """
     if not (0.0 < clip_min < clip_max < 1.0):
         raise ValueError("clip_min/clip_max must satisfy 0 < clip_min < clip_max < 1")

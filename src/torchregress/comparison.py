@@ -23,12 +23,29 @@ __all__ = [
 
 
 def set_comparison_seed(seed: int) -> None:
-    """Set Python/NumPy/PyTorch RNGs for reproducible comparisons."""
+    """Set Python/NumPy/PyTorch RNGs for reproducible comparisons.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.comparison import set_comparison_seed
+        >>> set_comparison_seed(0)
+        >>> a = torch.rand(1)
+        >>> set_comparison_seed(0)
+        >>> bool(torch.equal(a, torch.rand(1)))
+        True
+    """
     set_all_seeds(seed)
 
 
 def timed_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[Any, float]:
-    """Run ``fn`` and return ``(result, elapsed_seconds)``."""
+    """Run ``fn`` and return ``(result, elapsed_seconds)``.
+
+    Examples:
+        >>> from torchregress.comparison import timed_call
+        >>> result, seconds = timed_call(sum, [1, 2, 3])
+        >>> result, seconds >= 0
+        (6, True)
+    """
     start = perf_counter()
     result = fn(*args, **kwargs)
     elapsed = perf_counter() - start
@@ -54,6 +71,14 @@ def compute_point_metrics(y_pred: torch.Tensor, y_true: torch.Tensor) -> dict[st
         output (around that output's own target mean) and uniformly averaged over
         outputs, as in ``sklearn.metrics.r2_score``.  ``R2`` is NaN when any output
         has zero target variance.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.comparison import compute_point_metrics
+    >>> m = compute_point_metrics(torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 4.0]))
+    >>> sorted(m)
+    ['MAE', 'MSE', 'R2']
     """
     y_pred_t = y_pred.detach()
     y_true_t = y_true.detach().to(y_pred_t.device)
@@ -79,7 +104,22 @@ def print_fairness_notes(
     train_budget: str,
     metric_policy: str,
 ) -> None:
-    """Print a compact comparability statement for example outputs."""
+    """Print a compact comparability statement for example outputs.
+
+    Examples:
+        >>> from torchregress.comparison import print_fairness_notes
+        >>> print_fairness_notes(
+        ...     title="demo",
+        ...     seed_policy="seed 0",
+        ...     train_budget="100 steps",
+        ...     metric_policy="test MSE",
+        ... )
+        <BLANKLINE>
+        [demo | comparison fairness]
+          seeds:   seed 0
+          budget:  100 steps
+          metrics: test MSE
+    """
     print(f"\n[{title} | comparison fairness]")
     print(f"  seeds:   {seed_policy}")
     print(f"  budget:  {train_budget}")
@@ -91,7 +131,19 @@ def print_comparison_summary(
     rows: list[dict[str, Any]],
     metric_order: list[str] | None = None,
 ) -> None:
-    """Print an aligned summary table for comparison examples."""
+    """Print an aligned summary table for comparison examples.
+
+    Examples:
+        >>> from torchregress.comparison import print_comparison_summary
+        >>> rows = [{"Method": "a", "MSE": 1.0}, {"Method": "b", "MSE": 0.5}]
+        >>> print_comparison_summary("demo", rows)  # doctest: +NORMALIZE_WHITESPACE
+        <BLANKLINE>
+        demo
+        Method | MSE
+        -------+-------
+        a      | 1.0000
+        b      | 0.5000
+    """
     if not rows:
         print(f"\n{title}\n(no rows)")
         return
@@ -142,7 +194,19 @@ def write_comparison_summary_json(
     rows: list[dict[str, Any]],
     notes: list[str] | None = None,
 ) -> Path:
-    """Write a machine-readable summary artifact for comparison examples."""
+    """Write a machine-readable summary artifact for comparison examples.
+
+    Examples:
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> from torchregress.comparison import write_comparison_summary_json
+        >>> out = Path(tempfile.mkdtemp()) / "summary.json"
+        >>> path = write_comparison_summary_json(
+        ...     out, example="demo", task="toy", config={}, rows=[]
+        ... )
+        >>> path.exists()
+        True
+    """
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 

@@ -42,7 +42,7 @@ In **standard regression**, conditional normalizing flows act as a drop-in repla
 - **Beyond Fixed Components**: Unlike `MixtureDensityLoss` (which requires choosing a fixed number $K$ of Gaussian mixture modes and can suffer from mode collapse during training), flows transform a continuous base space smoothly, providing stable likelihood gradients.
 - **Fast Sampling at Inference**: Given a new input spectrum $\mathbf{x}_{\text{test}}$, evaluating context $\mathbf{c} = c_\theta(\mathbf{x}_{\text{test}})$ enables drawing $N = 5,000$ exact joint posterior samples $\mathbf{y}^{(s)} \sim p(\mathbf{y} \mid \mathbf{x}_{\text{test}})$ in milliseconds to produce full 1D and 2D corner plots.
 
-See the [NormalizingFlowLoss API](../api/losses.md) for the training contract and `create_flow_loss` helper.
+See the [NormalizingFlowLoss API](../api/losses-distributional.md) for the training contract and `create_flow_loss` helper.
 
 ### Choosing a flow family
 
@@ -151,7 +151,7 @@ density-calibration objective. Two regimes matter:
     The learned ratio is relative to the distribution the negative contexts are drawn from.
     If candidates are drawn from the prior (or the scan grid), then argmax over candidates is
     the maximum-likelihood estimate and is independent of the training label frequency; for
-    posterior weights use [`posterior_log_weights`](../api/inference.md) with the correct
+    posterior weights use [`posterior_log_weights`][torchregress.inference.posterior_log_weights] with the correct
     `log_prior` / `log_reference` corrections. Arbitrary negative banks give rankings, not
     posterior probabilities.
 
@@ -593,7 +593,7 @@ the mixture: one affine map per block cannot split a mode.
 
 A single flow captures aleatoric spread, not the uncertainty in its own fit. Train $M$ flows
 independently (different seeds or bootstraps) and combine them with
-[`DensityEnsemble`](../api/ensemble.md), the equal-weight mixture
+[`DensityEnsemble`][torchregress.ensemble.DensityEnsemble], the equal-weight mixture
 
 $$
 p(y \mid x) = \frac{1}{M}\sum_{m=1}^{M} p_m(y \mid x),
@@ -610,7 +610,7 @@ $$
 Unlike a variance decomposition, this holds for multimodal and multi-target densities.
 
 Per-dimension PIT and interval coverage cannot detect a wrong *joint* shape (for example, a
-wrong correlation between targets). [`sample_hpd_level`](../api/metrics.md) works on joint
+wrong correlation between targets). [`sample_hpd_level`][torchregress.metrics.sample_hpd_level] works on joint
 highest-density regions instead. For each target it counts how many predictive draws have a
 higher density than the observed $y$:
 
@@ -620,7 +620,7 @@ $$
 $$
 
 For a calibrated model $\ell$ is uniform on $[0, 1]$ in any dimension, and
-[`sample_hpd_coverage`](../api/metrics.md) reports the coverage of the nominal 50/68/90/95%
+[`sample_hpd_coverage`][torchregress.metrics.sample_hpd_coverage] reports the coverage of the nominal 50/68/90/95%
 regions. Values pile up near 1 when the model is over-confident and near 0 when it is
 under-confident.
 

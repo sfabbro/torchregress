@@ -220,7 +220,7 @@ plot_simex_extrapolation(lambdas, coefficient_estimates, extrapolated_coef)
 
 Two functions plot the joint predictive distributions of
 [`torchregress.joint`](../guide/joint-regression.md) (any
-[`JointPredictive`](../api/joint.md), or plain draws `[S, d]`):
+[`JointPredictive`][torchregress.joint.JointPredictive], or plain draws `[S, d]`):
 
 | Function | What it shows | When to use |
 |:---------|:-------------|:------------|
@@ -287,7 +287,7 @@ A $k\sigma$ ellipse of a 2-D Gaussian encloses $1 - e^{-k^2/2}$ of the mass,
 not the 1-D value: the 1σ 2-D contour holds 39.3%, not 68.3%.
 
 !!! warning "A conformal region is not a density contour"
-    `region=` overlays a [`JointRegion`](../api/joint.md) of the same row with a
+    `region=` overlays a [`JointRegion`][torchregress.joint.JointRegion] of the same row with a
     black dash-dot line: the exact ellipse (Mahalanobis score) or box
     (max-residual score) projections, otherwise the outline of the projection of
     accepted draws. Its level is a *calibrated coverage* $P(Y \in R(X)) \ge 1-\alpha$

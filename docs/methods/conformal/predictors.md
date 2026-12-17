@@ -49,7 +49,7 @@ cp.calibrate(y_pred_cal, y_cal)
 lower, upper = cp.predict_interval(y_pred_test)
 ```
 
-→ See [SplitConformal API](../../api/losses.md).
+→ See [SplitConformal API](../../api/losses-distributional.md).
 
 !!! tip "When to use"
     Use as a **baseline**.  If residuals are roughly homoscedastic, SplitConformal works well.
@@ -79,7 +79,7 @@ cqr.calibrate(y_pred_cal, y_cal)
 lower, upper = cqr.predict_interval(y_pred_test)
 ```
 
-→ See [CQR API](../../api/losses.md).
+→ See [CQR API](../../api/losses-distributional.md).
 
 !!! tip "When to use"
     Whenever you have a **quantile regression** model (e.g., `MultiQuantileLoss` with quantiles $[\alpha/2, 1-\alpha/2]$).  CQR inherits the model's adaptive width and adds the coverage guarantee.
@@ -94,7 +94,7 @@ lower, upper = cqr.predict_interval(y_pred_test)
 
 ## UACQR
 
-**Uncertainty-aware CQR** — same CQR score and interval construction as [CQR](../../api/conformal.md), but nonconformity scores are divided by the predicted quantile band width \((\hat{q}_{\mathrm{hi}} - \hat{q}_{\mathrm{lo}})\) (clamped), so calibration respects the model’s own uncertainty scale. Implemented as a thin subclass; training uses the same pinball loss as CQR via [`ConformalLoss(method="uacqr")`](../../api/conformal.md).
+**Uncertainty-aware CQR** — same CQR score and interval construction as [CQR][torchregress.conformal.CQR], but nonconformity scores are divided by the predicted quantile band width \((\hat{q}_{\mathrm{hi}} - \hat{q}_{\mathrm{lo}})\) (clamped), so calibration respects the model’s own uncertainty scale. Implemented as a thin subclass; training uses the same pinball loss as CQR via [`ConformalLoss(method="uacqr")`][torchregress.losses.ConformalLoss].
 
 ```python
 from torchregress.conformal import UACQR

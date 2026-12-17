@@ -77,6 +77,15 @@ def grid_expectation(
     Rows of ``prob`` are probability masses at the grid points (non-negative, summing
     to one within ``atol``).  Returns ``[N, Q]``.  For a density, pass masses
     (density times quadrature weight), not density values.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import grid_expectation
+        >>> from torchregress.utils import CDFBasis
+        >>> grid = torch.linspace(0, 1, 11)
+        >>> prob = torch.full((2, 11), 1 / 11)
+        >>> grid_expectation(prob, grid, CDFBasis(torch.tensor([0.5]))).squeeze(-1)
+        tensor([0.5455, 0.5455], dtype=torch.float64)
     """
     prob = torch.as_tensor(prob).to(_DTYPE)
     grid = torch.as_tensor(grid, device=prob.device).to(_DTYPE).reshape(-1)
@@ -170,6 +179,17 @@ def cross_fit_density_ratio(
     A logistic ratio is log-linear in ``x``: pass richer features (polynomials,
     embeddings) for a more flexible ratio.  Separable samples (no overlap) raise
     instead of returning unbounded weights.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import block_folds, cross_fit_density_ratio
+        >>> _ = torch.manual_seed(0)
+        >>> x_gold, x_tgt = torch.randn(200, 1), torch.randn(400, 1) + 0.5
+        >>> r = cross_fit_density_ratio(
+        ...     x_gold, x_tgt, block_folds(torch.arange(200), 2), block_folds(torch.arange(400), 2)
+        ... )
+        >>> r.shape, bool((r > 0).all())
+        (torch.Size([200]), True)
     """
     xg = torch.as_tensor(x_gold).to(_DTYPE)
     xt = torch.as_tensor(x_target, device=xg.device).to(_DTYPE)
@@ -249,6 +269,20 @@ class DistributionEstimate:
             Where it is small (an empty bin) the gold term carries no information
             and ``se`` can be near zero: the variance is then not trustworthy.
         ppi: The underlying :class:`PPIEstimate` over the free coordinates.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import DistributionPPI
+        >>> from torchregress.utils import HistogramBasis
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.rand(300)
+        >>> pred_lab = (y + 0.05 * torch.randn(300)).clamp(0, 1)
+        >>> pred_unl = torch.rand(3000)
+        >>> basis = HistogramBasis(torch.linspace(0, 1, 5))
+        >>> ppi = DistributionPPI(basis, y, basis.evaluate(pred_lab), basis.evaluate(pred_unl))
+        >>> est = ppi.fit()
+        >>> type(est).__name__, est.sum_to_one
+        ('DistributionEstimate', True)
     """
 
     theta: Tensor
@@ -324,6 +358,20 @@ class DistributionPPI:
             set, every feature row (true and predicted) must sum to one within
             ``atol``, so labels outside the basis support fail.
         atol: Tolerance of that check.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import DistributionPPI
+        >>> from torchregress.utils import HistogramBasis
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.rand(300)
+        >>> pred_lab = (y + 0.05 * torch.randn(300)).clamp(0, 1)
+        >>> pred_unl = torch.rand(3000)
+        >>> basis = HistogramBasis(torch.linspace(0, 1, 5))
+        >>> ppi = DistributionPPI(basis, y, basis.evaluate(pred_lab), basis.evaluate(pred_unl))
+        >>> est = ppi.fit()
+        >>> est.theta.shape, round(float(est.theta.sum()), 4)
+        (torch.Size([4]), 1.0)
     """
 
     def __init__(

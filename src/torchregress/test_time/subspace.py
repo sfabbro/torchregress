@@ -49,6 +49,16 @@ class SubspaceAlignmentState:
         Calculated feature significance weights.
     rank : int
         Subspace rank (dimension of the projection).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import WeightedSubspaceMomentAligner
+    >>> rng = np.random.default_rng(0)
+    >>> aligner = WeightedSubspaceMomentAligner(rank=2).fit(rng.normal(size=(200, 4)))
+    >>> _ = aligner.transform(rng.normal(size=(200, 4)))
+    >>> aligner.state_.rank
+    2
     """
 
     source_mean: np.ndarray
@@ -69,6 +79,17 @@ class WeightedSubspaceMomentAligner:
     .. [1] Fernando, B., Habrard, A., Sebban, M., & Tuytelaars, T. (2013). Unsupervised
        Visual Domain Adaptation Using Subspace Alignment. In *ICCV 2013*.
        https://arxiv.org/abs/1409.5241
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import WeightedSubspaceMomentAligner
+    >>> rng = np.random.default_rng(0)
+    >>> x_src, x_tgt = rng.normal(size=(300, 4)), rng.normal(size=(300, 4)) + 1.0
+    >>> y_src = x_src[:, 0]
+    >>> aligner = WeightedSubspaceMomentAligner(rank=2)
+    >>> aligner.fit_transform(x_src, x_tgt, y_src).shape
+    (300, 4)
     """
 
     def __init__(
@@ -162,7 +183,18 @@ class WeightedSubspaceMomentAligner:
 
 
 class FeatureStatNormalizer:
-    """Low-risk test-time feature-stat alignment."""
+    """Low-risk test-time feature-stat alignment.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.test_time import FeatureStatNormalizer
+        >>> rng = np.random.default_rng(0)
+        >>> x_src = rng.normal(size=(500, 3))
+        >>> x_tgt = 2.0 * rng.normal(size=(500, 3)) + 5.0
+        >>> z = FeatureStatNormalizer().fit(x_src).transform(x_tgt)
+        >>> z.mean(0).round(1), z.std(0).round(1)
+        (array([-0.1,  0.1,  0. ]), array([1., 1., 1.]))
+    """
 
     def __init__(
         self,

@@ -2,13 +2,13 @@
 
 This example demonstrates how to use `DensityWeightedLoss` and `LDSLoss` for imbalanced regression tasks.
 
-→ API: [`DensityWeightedLoss`](../api/losses.md), [`LDSLoss`](../api/losses.md) (imbalanced section). Guide: [Imbalanced losses](../losses/imbalanced.md).
+→ API: [`DensityWeightedLoss`][torchregress.losses.DensityWeightedLoss], [`LDSLoss`][torchregress.losses.LDSLoss] (imbalanced section). Guide: [Imbalanced losses](../losses/imbalanced.md).
 
 ## Task-First Context
 
 Use this example when your main problem is **rare-target / tail performance**. For method
 selection across other hard tasks (calibration, OOD, multimodal, noisy features), start
-with the [Task-First Method Selection Matrix](../guide/method-selection.md).
+with the [Task-First Method Selection Matrix](../getting-started/choose.md).
 
 ## Comparison / Fairness Notes
 

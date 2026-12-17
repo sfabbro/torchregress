@@ -106,6 +106,13 @@ def parse_heteroscedastic_output(
 
     Backward-compatible wrapper around :func:`split_mean_log_variance` that also
     accepts legacy 2-D tensors ``[batch, 2 * n_outputs]``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import parse_heteroscedastic_output
+        >>> mean, log_var = parse_heteroscedastic_output(torch.randn(4, 2))
+        >>> mean.shape, log_var.shape
+        (torch.Size([4, 1]), torch.Size([4, 1]))
     """
     if isinstance(output, torch.Tensor) and output.ndim == 2 and output.shape[1] % 2 == 0:
         dim = output.shape[1] // 2

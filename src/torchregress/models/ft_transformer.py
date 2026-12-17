@@ -9,7 +9,14 @@ from torch import Tensor, nn
 
 
 class FeatureTokenizer(nn.Module):
-    """Map each numeric feature to a token with its own scale and bias."""
+    """Map each numeric feature to a token with its own scale and bias.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import FeatureTokenizer
+        >>> FeatureTokenizer(5, d_token=8)(torch.randn(4, 5)).shape
+        torch.Size([4, 5, 8])
+    """
 
     def __init__(self, n_features: int, d_token: int) -> None:
         super().__init__()
@@ -25,7 +32,15 @@ class FeatureTokenizer(nn.Module):
 
 
 class FTTransformer(nn.Module):
-    """Feature-tokenizer Transformer for tabular regression/classification."""
+    """Feature-tokenizer Transformer for tabular regression/classification.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import FTTransformer
+        >>> model = FTTransformer(5, d_token=16, n_layers=1, n_heads=2, out_dim=2)
+        >>> model(torch.randn(4, 5)).shape
+        torch.Size([4, 2])
+    """
 
     def __init__(
         self,

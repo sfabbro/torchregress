@@ -62,6 +62,21 @@ class MixtureFractionEstimate:
             learned ratio (Gong-Samaniego term).
         at_boundary: ``True`` when the estimate sits on the edge of the
             feasible interval (asymptotic normality then does not hold).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WifiRatioEnsemble
+        >>> _ = torch.manual_seed(0)
+        >>> num, den = torch.randn(500) + 1.0, torch.randn(500)
+        >>> members = [lambda x: x - 0.5]
+        >>> ens = WifiRatioEnsemble().fit(
+        ...     WifiRatioEnsemble.member_features(members, num),
+        ...     WifiRatioEnsemble.member_features(members, den),
+        ... )
+        >>> mix = torch.cat([torch.randn(300) + 1.0, torch.randn(700)])
+        >>> est = ens.mixture_fraction(WifiRatioEnsemble.member_features(members, mix))
+        >>> type(est).__name__, 0.0 <= est.fraction <= 1.0
+        ('MixtureFractionEstimate', True)
     """
 
     fraction: float
@@ -110,6 +125,18 @@ class WifiRatioEnsemble:
         kappa = wifi.mixture_fraction(f_mixture)
 
     Use :meth:`member_features` to stack member outputs into ``[N, M]``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import WifiRatioEnsemble
+        >>> _ = torch.manual_seed(0)
+        >>> num, den = torch.randn(500) + 0.5, torch.randn(500)
+        >>> members = [lambda x: 0.5 * x - 0.125, lambda x: 0.4 * x - 0.1]
+        >>> f_num = WifiRatioEnsemble.member_features(members, num)
+        >>> f_den = WifiRatioEnsemble.member_features(members, den)
+        >>> ens = WifiRatioEnsemble().fit(f_num, f_den)
+        >>> ens.log_ratio(f_num).shape
+        torch.Size([500])
     """
 
     def __init__(self, *, max_iter: int = 100, tol: float = 1e-12, rcond: float = 1e-10) -> None:

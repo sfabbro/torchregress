@@ -1,6 +1,6 @@
 # Noisy Label Comparison
 
-→ Guide: [Noisy labels](../losses/noisy_labels.md), [Robust losses](../losses/robust.md). API: [Robust loss section](../api/losses.md), [interval metrics](../api/metrics.md).
+→ Guide: [Noisy labels](../losses/noisy_labels.md), [Robust losses](../losses/robust.md). API: [Robust loss section](../api/losses-distributional.md), [interval metrics](../api/metrics.md).
 
 This example provides a dedicated runnable comparison for label-corrupted regression with both robustness and calibration metrics.
 One script covers two datasets, selected with `--dataset`:
@@ -14,12 +14,12 @@ Script: `examples/noisy_label_comparison.py`
 
 ## What It Compares
 
-- [`WeightedMSELoss`](../api/losses.md) baseline
-- [`WeightedHuberLoss`](../api/losses.md)
-- [`CauchyLoss`](../api/losses.md)
-- [`TukeyBiweightLoss`](../api/losses.md) (`synthetic` only)
-- [`GaussianNLLLoss`](../api/losses.md)
-- [`MultiQuantileLoss`](../api/losses.md) (90% interval head, `Quantile90`)
+- [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] baseline
+- [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss]
+- [`CauchyLoss`][torchregress.losses.CauchyLoss]
+- [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss] (`synthetic` only)
+- [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss]
+- [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss] (90% interval head, `Quantile90`)
 
 ## Metrics Reported
 

@@ -543,6 +543,18 @@ class RatioPosterior(JointPredictive):
             posterior has no density (``has_density`` is ``False``).
         n_proposals: Draws taken from a sampler.
         min_ess: Effective sample size below which ``sample`` warns.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.inference import RatioPosterior
+        >>> _ = torch.manual_seed(0)
+        >>> def log_ratio(theta, x):  # exact log r for x ~ N(theta, 1), theta ~ N(0, 1)
+        ...     Normal = torch.distributions.Normal
+        ...     return (Normal(theta, 1.0).log_prob(x) - Normal(0.0, 2**0.5).log_prob(x)).sum(-1)
+        ...
+        >>> post = RatioPosterior(log_ratio, torch.tensor([[1.0]]), torch.randn(4096, 1))
+        >>> round(float(post.mean(n_samples=2000).squeeze()), 1)  # exact posterior mean 0.5
+        0.5
     """
 
     has_latent = False

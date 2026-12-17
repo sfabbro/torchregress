@@ -23,6 +23,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   torch-uncertainty, Lightning-UQ-Box, sbi, TabICL, scikit-learn, statsmodels and others) on
   tabular, image and simulation-based tasks. The pages are generated from the benchmark
   harness parity report, and each one states the run's dates, torchregress version and seeds.
+- Docs rework (part 1): new layout with Get started, Cookbook, Guide, Math, Examples,
+  Benchmarks, API and Project tabs. A runnable Quick start on a real dataset, a "Choose a
+  method" page that replaces six selection pages, "Coming from scikit-learn / MAPIE /
+  torchmetrics" pages, and a Cookbook whose recipes sit side by side with the other
+  library's code and run in `tests/test_docs_recipes.py`.
+- Docs: a **Math** section (notation, likelihood losses, scoring rules, quantiles, robust
+  estimation, uncertainty, conformal, special targets) with numbered, linkable equations.
+- Docs: the API reference is generated from docstrings (mkdocstrings) by
+  `scripts/gen_api_pages.py` from each package's `__all__`, replacing 19 hand-written
+  pages; `tests/test_docs_api_reference.py` fails when a page is stale. Math renders with a
+  local copy of KaTeX instead of MathJax from a CDN.
+
+### Removed
+
+- Docs pages folded into others (old → new): `guide/method-selection.md` →
+  `reports/method_selection_matrix.md`; `guide/choosing-by-constraint.md`,
+  `guide/practical-usage.md` and `getting-started/index.md` → `getting-started/choose.md`
+  and `getting-started/quickstart.md`; `guide/math/index.md` → `math/`; `RELEASING.md` →
+  `project/releasing.md`; `loss_test_coverage.md` → `project/loss_test_coverage.md`;
+  hand-written `api/*.md` (including `api/latent.md`, `api/semi_supervised.md`,
+  `api/losses.md`) → generated `api/` pages.
+- `tools/audit_api_coverage.py`: the generated API reference covers every exported name.
 
 ### Fixed
 

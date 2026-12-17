@@ -71,6 +71,23 @@ class MarginalContrastiveDensity(nn.Module):
     repeated calls use the same normalizer for the same context, and the
     effective sample size describes the bank that :meth:`sample` resampled.
     Switching to train mode, or calling :meth:`refresh_bank`, discards them.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.models import MarginalContrastiveDensity
+        >>> class Marginal(torch.nn.Module):  # p(y) = N(0, 1)
+        ...     def forward(self):
+        ...         return torch.distributions.Independent(
+        ...             torch.distributions.Normal(torch.zeros(1), 1.0), 1
+        ...         )
+        ...
+        >>> classifier = torch.nn.Sequential(
+        ...     torch.nn.Linear(3, 16), torch.nn.Tanh(), torch.nn.Linear(16, 1)
+        ... )
+        >>> model = MarginalContrastiveDensity(Marginal(), classifier)
+        >>> x, y = torch.randn(8, 2), torch.randn(8, 1)
+        >>> model.loss(x, y).shape, model.log_prob(x, y, n_samples=256).shape
+        (torch.Size([]), torch.Size([8]))
     """
 
     def __init__(

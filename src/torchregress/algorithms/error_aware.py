@@ -65,6 +65,13 @@ class ErrorAwareFeatureEncoder(nn.Module):
     The quality gate is a learnable sigmoid threshold over ``log(sigma_x)``,
     which keeps the module lightweight while still letting the network adapt
     how aggressively low-SNR inputs are downweighted.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import ErrorAwareFeatureEncoder
+        >>> enc = ErrorAwareFeatureEncoder(3, hidden_dim=16)
+        >>> enc(torch.randn(5, 3), torch.full((5, 3), 0.1)).shape
+        torch.Size([5, 16])
     """
 
     def __init__(
@@ -128,6 +135,13 @@ class NoiseAwareRegressor(nn.Module):
         dropout: Dropout applied in the encoder/backbone.
         encoder: Optional custom encoder. If supplied, ``input_dim`` and
             ``encoder_hidden_dim`` are used only for validation.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import NoiseAwareRegressor
+        >>> model = NoiseAwareRegressor(3, 2, encoder_hidden_dim=16, backbone_hidden_dims=(16,))
+        >>> model(torch.randn(5, 3), 0.1).shape
+        torch.Size([5, 2])
     """
 
     def __init__(

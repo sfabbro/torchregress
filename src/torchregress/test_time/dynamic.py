@@ -9,7 +9,20 @@ import torch
 
 @dataclass
 class ParameterEMA:
-    """Exponential moving average over model parameters."""
+    """Exponential moving average over model parameters.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.test_time import ParameterEMA
+        >>> model = torch.nn.Linear(2, 1)
+        >>> ema = ParameterEMA(decay=0.9)
+        >>> ema.initialize(model)
+        >>> with torch.no_grad():
+        ...     _ = model.weight.add_(1.0)
+        ...
+        >>> ema.update(model)
+        >>> ema.copy_to(model)  # model now holds the averaged weights
+    """
 
     decay: float = 0.99
 

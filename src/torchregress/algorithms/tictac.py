@@ -30,6 +30,17 @@ class TaylorInducedCovarianceHead(nn.Module):
     .. [1] Shukla, S., et al. (2024). TIC-TAC: A Framework For Improved Covariance
        Estimation In Deep Heteroscedastic Regression. In *ICML 2024*.
        https://arxiv.org/abs/2310.18953
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.algorithms import TaylorInducedCovarianceHead
+    >>> nn = torch.nn
+    >>> backbone = nn.Sequential(nn.Linear(3, 8), nn.Tanh(), nn.Linear(8, 2))
+    >>> head = TaylorInducedCovarianceHead(backbone, target_dim=2, input_dim=3)
+    >>> mean, cov = head(torch.randn(4, 3))
+    >>> mean.shape, cov.shape
+    (torch.Size([4, 2]), torch.Size([4, 2, 2]))
     """
 
     def __init__(

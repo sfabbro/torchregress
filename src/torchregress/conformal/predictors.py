@@ -462,6 +462,17 @@ class ConformalPredictor:
         normalize_fn: Optional callable ``(y_pred, x) -> difficulty`` that
             returns per-sample difficulty estimates.  Scores are divided by
             difficulty to produce adaptive intervals.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.conformal import ConformalPredictor, SplitConformal
+        >>> _ = torch.manual_seed(0)
+        >>> cp = SplitConformal(alpha=0.1)  # a ConformalPredictor subclass
+        >>> y = torch.randn(200, 1)
+        >>> cp.calibrate(torch.zeros(200, 1), y)
+        >>> lo, hi = cp.predict_interval(torch.zeros(3, 1))
+        >>> isinstance(cp, ConformalPredictor), (hi - lo).shape
+        (True, torch.Size([3, 1]))
     """
 
     def __init__(
@@ -725,6 +736,20 @@ class LevelSetConformalPredictor(ConformalPredictor):
 
     Subclasses must override :meth:`_build_intervals` and may accept additional
     keyword arguments beyond ``difficulty``.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.conformal import (
+        ...     DistributionalConformal,
+        ...     LevelSetConformalPredictor,
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> dcp = DistributionalConformal(alpha=0.1)  # a LevelSetConformalPredictor subclass
+        >>> y = torch.randn(200, 1)
+        >>> dcp.calibrate(Normal(0.0, 1.0).cdf(y), y)
+        >>> isinstance(dcp, LevelSetConformalPredictor)
+        True
     """
 
     @staticmethod
@@ -2957,6 +2982,23 @@ class ContrastiveFlowConformal(ConformalizedDensity):
         grid_size: Grid size for scalar interval inversion.
         chunk_size: Maximum number of ``(context, y)`` rows per ``log_prob``
             call; see :class:`ConformalizedDensity`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.conformal import ContrastiveFlowConformal
+        >>> class GaussianFlow:  # anything with log_prob(context, target)
+        ...     def log_prob(self, context, target):
+        ...         return torch.distributions.Normal(context, 1.0).log_prob(target).sum(-1)
+        ...
+        >>> _ = torch.manual_seed(0)
+        >>> ctx = torch.randn(300, 1)
+        >>> y = ctx + torch.randn(300, 1)
+        >>> cp = ContrastiveFlowConformal(GaussianFlow(), alpha=0.1, grid_size=200)
+        >>> cp.calibrate(ctx, y)
+        >>> lo, hi = cp.predict_interval(torch.zeros(2, 1), y_min=-6.0, y_max=6.0)
+        >>> (hi - lo).round(decimals=1)
+        tensor([[3.4000],
+                [3.4000]])
     """
 
     def __init__(

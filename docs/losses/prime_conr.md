@@ -182,4 +182,4 @@ for _ in range(50):
 * [Imbalanced targets](imbalanced.md) — LDS, FDS, Balanced MSE, Focal-R.
 * [Rank-N-Contrast](imbalanced.md) — pairwise label-order regularizer.
 * [Post-hoc calibration](../methods/calibration.md) — re-calibrate after changing the objective.
-* [Imbalanced / rare-target regression](../guide/method-selection.md) — task-level selection matrix.
+* [Imbalanced / rare-target regression](../getting-started/choose.md) — task-level selection matrix.

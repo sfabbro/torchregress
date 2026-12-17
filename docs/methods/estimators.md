@@ -3,7 +3,7 @@
 `torchregress.estimators` puts conformal intervals and post-hoc calibration on top
 of **any** base model, plus a one-call calibrated deep-ensemble recipe. The
 wrappers are small, sklearn-style and delegate all the maths to the library's
-existing classes ([`SplitConformal`](../api/conformal.md), `CQR`, `CVPlus`,
+existing classes ([`SplitConformal`][torchregress.conformal.SplitConformal], `CQR`, `CVPlus`,
 [`VarianceTemperatureScaler`](calibration.md), `IsotonicMeanCalibrator`).
 
 !!! warning "Experimental API, may change in 0.4"
@@ -12,9 +12,9 @@ existing classes ([`SplitConformal`](../api/conformal.md), `CQR`, `CVPlus`,
     conformal and calibration classes are unchanged.
 
 !!! abstract "What it is"
-    - [`ConformalRegressor`](../api/estimators.md#conformalregressor): split, normalized, CQR, CV+ or Jackknife+ intervals for a scikit-learn or LightGBM model, a quantile model, a torch module with a training callable, or a fitted [`TabularFit`](../api/models.md#tabularfit).
-    - [`CalibratedRegressor`](../api/estimators.md#calibratedregressor): variance temperature (optionally preceded by an isotonic mean map) for any model with a mean and a variance output.
-    - [`calibrated_deep_ensemble`](../api/estimators.md#calibrated_deep_ensemble): Gaussian [`TabularMLP`](tabular_mlp.md) ensemble, mixture moments, variance temperature on a held-out carve and conformal intervals on top.
+    - [`ConformalRegressor`][torchregress.estimators.ConformalRegressor]: split, normalized, CQR, CV+ or Jackknife+ intervals for a scikit-learn or LightGBM model, a quantile model, a torch module with a training callable, or a fitted [`TabularFit`][torchregress.models.TabularFit].
+    - [`CalibratedRegressor`][torchregress.estimators.CalibratedRegressor]: variance temperature (optionally preceded by an isotonic mean map) for any model with a mean and a variance output.
+    - [`calibrated_deep_ensemble`][torchregress.estimators.calibrated_deep_ensemble]: Gaussian [`TabularMLP`](tabular_mlp.md) ensemble, mixture moments, variance temperature on a held-out carve and conformal intervals on top.
 
 ---
 

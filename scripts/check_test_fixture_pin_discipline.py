@@ -2,7 +2,7 @@
 """Pre-commit hook: enforce ``torch.eye`` / ``torch.diag`` pin discipline in
 ``tests/``, ``examples/``, ``notebooks/``, and ``src/``.
 
-The Coverage invariants rule (see ``docs/loss_test_coverage.md``) requires every
+The Coverage invariants rule (see ``docs/project/loss_test_coverage.md``) requires every
 ad-hoc ``torch.eye(...)`` / ``torch.diag(...)`` / ``torch.diag_embed(...)``
 literal in ``tests/**/*.py``, ``examples/**/*.py``, and ``notebooks/**/*.py``
 to pin at least one of ``device=`` / ``dtype=`` so the fixture does not
@@ -223,7 +223,7 @@ def check_source_with_rule_id(source: str, filename: str) -> list[tuple[str, str
                 rule_id,
                 f"{filename}:{node.lineno}: "
                 f"torch.{attr_name}() missing device= or dtype= kwarg "
-                f"(Coverage invariants rule per docs/loss_test_coverage.md, {rule_id}; "
+                f"(Coverage invariants rule per docs/project/loss_test_coverage.md, {rule_id}; "
                 f"or wrap the call in `.to(device=..., dtype=...)` as a chain)",
             )
         )
@@ -253,7 +253,7 @@ def main(argv: list[str]) -> int:
             f"\n{len(all_errors)} violation(s) of fixture pin discipline "
             f"({', '.join(rule_ids)}). Pin device=/dtype= on every "
             "torch.eye/torch.diag/torch.diag_embed literal under tests/, "
-            "examples/, notebooks/, or src/. See docs/loss_test_coverage.md "
+            "examples/, notebooks/, or src/. See docs/project/loss_test_coverage.md "
             "§ Coverage invariants. Inline opt-out: `# noqa: TOR001` "
             "(tests/), `# noqa: TOR002` (examples/, notebooks/), or "
             "`# noqa: TOR003` (src/).",

@@ -24,7 +24,7 @@ from torchregress.metrics.interval import interval_score
 # lower_bound and upper_bound typically represent a 90% prediction interval
 score = interval_score(lower_bound, upper_bound, y_true, alpha=0.1)
 ```
-See also: [interval_score](../api/metrics.md).
+See also: [interval_score][torchregress.metrics.interval_score].
 
 ---
 
@@ -44,7 +44,7 @@ from torchregress.metrics.interval import prediction_interval_coverage_probabili
 # Calculate basic PICP
 picp = prediction_interval_coverage_probability(lower_bound, upper_bound, y_true)
 ```
-See also: [prediction_interval_coverage_probability](../api/metrics.md).
+See also: [prediction_interval_coverage_probability][torchregress.metrics.prediction_interval_coverage_probability].
 
 ---
 
@@ -73,7 +73,7 @@ mpiw_metric.update(lower_bound, upper_bound)
 width = mpiw_metric.compute()
 ```
 
-See also: [`MeanPredictionIntervalWidth`](../api/metrics.md) and [prediction_interval_coverage_probability](../api/metrics.md) (`return_diagnostics=True`).
+See also: [`MeanPredictionIntervalWidth`][torchregress.metrics.MeanPredictionIntervalWidth] and [prediction_interval_coverage_probability][torchregress.metrics.prediction_interval_coverage_probability] (`return_diagnostics=True`).
 
 ---
 
@@ -95,7 +95,7 @@ predictions = {
 # Generate comprehensive report
 report = interval_metrics_report(predictions, y_true, alpha=0.1)
 ```
-See also: [interval_metrics_report](../api/metrics.md).
+See also: [interval_metrics_report][torchregress.metrics.interval_metrics_report].
 
 ---
 
@@ -135,7 +135,7 @@ print(f"Upper miss rate: {coverage['miss_rate_high']}")
 - **Always report PICP + MPIW together**: Coverage without width is meaningless, and width without coverage is misleading.
 - **Use `return_diagnostics=True`**: The `prediction_interval_coverage_probability` function returns miss rates, MPIW, and per-sample flags when diagnostics are enabled.
 - **For conformal intervals**: Conformal prediction guarantees finite-sample coverage. Evaluate with the same interval metrics to confirm the guarantee holds empirically. See [Conformal prediction](../methods/conformal/index.md).
-- **[interval_metrics_report](../api/metrics.md)** consolidates interval score, PICP, MPIW, and miss-rate diagnostics into one call.
+- **[interval_metrics_report][torchregress.metrics.interval_metrics_report]** consolidates interval score, PICP, MPIW, and miss-rate diagnostics into one call.
 
 ## Next steps
 

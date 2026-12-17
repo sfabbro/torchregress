@@ -32,6 +32,13 @@ def entropy_scores(probabilities: np.ndarray, *, eps: float = 1.0e-8) -> np.ndar
     -------
     np.ndarray
         1D array of Shannon entropy values per sample.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import entropy_scores
+    >>> entropy_scores(np.array([[1.0, 0.0], [0.5, 0.5]])).round(3)
+    array([0.   , 0.693])
     """
     probs = np.asarray(probabilities, dtype=float)
     probs = np.clip(probs, eps, None)
@@ -52,6 +59,13 @@ def confidence_scores(probabilities: np.ndarray) -> np.ndarray:
     -------
     np.ndarray
         1D array of maximum probabilities per sample.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import confidence_scores
+    >>> confidence_scores(np.array([[0.9, 0.1], [0.4, 0.6]]))
+    array([0.9, 0.6])
     """
     probs = np.asarray(probabilities, dtype=float)
     return probs.max(axis=1)
@@ -70,6 +84,14 @@ def pseudo_label_targets(probabilities: np.ndarray) -> tuple[np.ndarray, np.ndar
     -------
     tuple[np.ndarray, np.ndarray]
         A tuple of (predicted_class_labels, max_probability_weights).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import pseudo_label_targets
+    >>> labels, weights = pseudo_label_targets(np.array([[0.9, 0.1], [0.3, 0.7]]))
+    >>> labels, weights
+    (array([0, 1]), array([0.9, 0.7]))
     """
     probs = np.asarray(probabilities, dtype=float)
     labels = probs.argmax(axis=1)
@@ -114,6 +136,14 @@ def select_high_confidence(
     -------
     np.ndarray
         A boolean mask indicating selected instances.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from torchregress.test_time import select_high_confidence
+    >>> p = np.array([[0.95, 0.05], [0.55, 0.45], [0.2, 0.8]])
+    >>> select_high_confidence(p, min_confidence=0.7)
+    array([ True, False,  True])
     """
     probs = np.asarray(probabilities, dtype=float)
     rank_scores = confidence_scores(probs) if scores is None else np.asarray(scores, dtype=float)
@@ -164,6 +194,12 @@ class LocalConsistencyConfig:
         Random seed.
     eps : float
         Small positive constant.
+
+    Examples
+    --------
+    >>> from torchregress.test_time import LocalConsistencyConfig
+    >>> LocalConsistencyConfig(k=10).k
+    10
     """
 
     k: int = 5
@@ -180,7 +216,17 @@ def local_consistency_weights(
     probabilities: np.ndarray,
     config: LocalConsistencyConfig | None = None,
 ) -> np.ndarray:
-    """Compute FTAT-style neighborhood consistency weights from feature space."""
+    """Compute FTAT-style neighborhood consistency weights from feature space.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.test_time import local_consistency_weights
+        >>> rng = np.random.default_rng(0)
+        >>> feats = rng.normal(size=(50, 3))
+        >>> probs = rng.dirichlet([1.0, 1.0], size=50)
+        >>> local_consistency_weights(feats, probs).shape
+        (50,)
+    """
     if config is None:
         config = LocalConsistencyConfig()
     x = np.asarray(features, dtype=float)

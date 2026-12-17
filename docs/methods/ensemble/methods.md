@@ -21,7 +21,7 @@ from torchregress.ensemble import BaseEnsembleModel
 # Subclasses (HeteroscedasticEnsembleModel, …) wrap this pattern.
 ```
 
-→ Full API: [BaseEnsembleModel](../../api/ensemble.md).
+→ Full API: [BaseEnsembleModel][torchregress.ensemble.BaseEnsembleModel].
 
 ---
 
@@ -147,7 +147,7 @@ from torchregress.ensemble import BatchEnsembleLinear
 layer = BatchEnsembleLinear(in_features=10, out_features=64, ensemble_size=4)
 ```
 
-→ API: [BatchEnsembleLinear](../../api/ensemble.md).
+→ API: [BatchEnsembleLinear][torchregress.ensemble.BatchEnsembleLinear].
 
 ---
 
@@ -168,7 +168,7 @@ backbone = BatchEnsembleMLPBackbone(
 features = backbone(x)  # (batch, ensemble_size, feature_dim)
 ```
 
-→ API: [BatchEnsembleMLPBackbone](../../api/ensemble.md).
+→ API: [BatchEnsembleMLPBackbone][torchregress.ensemble.BatchEnsembleMLPBackbone].
 
 ---
 
@@ -212,7 +212,7 @@ result = ensemble.predict(x_test)
 # result: "probabilities", "cdf_at_edges", "bin_edges", "mean", "variance", ...
 ```
 
-→ API: [RandomPartitionEnsembleModel](../../api/ensemble.md).
+→ API: [RandomPartitionEnsembleModel][torchregress.ensemble.RandomPartitionEnsembleModel].
 
 ---
 

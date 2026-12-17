@@ -18,6 +18,17 @@ class Augmentation(nn.Module):
 
     Args:
         probability: Probability of applying the augmentation
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import Augmentation
+        >>> class AddNoise(Augmentation):
+        ...     def augment(self, x, y):
+        ...         return x + 0.01 * torch.randn_like(x), y
+        ...
+        >>> x, y = AddNoise(probability=1.0)(torch.zeros(4, 2), torch.zeros(4, 1))
+        >>> x.shape
+        torch.Size([4, 2])
     """
 
     def __init__(self, probability: float = 0.5):
@@ -48,6 +59,15 @@ class Augmentation(nn.Module):
 class Adversarial(Augmentation):
     """
     Generate adversarial examples for regression.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import Adversarial
+        >>> model = torch.nn.Linear(2, 1)
+        >>> aug = Adversarial(model, torch.nn.MSELoss(), epsilon=0.1, probability=1.0)
+        >>> x_adv, y = aug(torch.randn(4, 2), torch.randn(4, 1))
+        >>> x_adv.shape
+        torch.Size([4, 2])
     """
 
     def __init__(
@@ -106,6 +126,13 @@ class Adversarial(Augmentation):
 class EnsemblePerturbationAugmenter(nn.Module):
     """
     Generate multiple perturbed versions of inputs for ensemble-style EIV losses.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.utils import EnsemblePerturbationAugmenter
+        >>> views = EnsemblePerturbationAugmenter(n_samples=5, sigma=0.1)(torch.zeros(4, 2))
+        >>> len(views), views[0].shape
+        (5, torch.Size([4, 2]))
     """
 
     def __init__(

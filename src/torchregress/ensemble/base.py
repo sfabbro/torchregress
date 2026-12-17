@@ -94,6 +94,19 @@ class EnsembleFitConfig:
         Whether to print training progress.
     device : Optional[Union[str, torch.device]]
         The device to use for training.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torch.utils.data import DataLoader, TensorDataset
+    >>> from torchregress.ensemble import BaseEnsembleModel, EnsembleFitConfig
+    >>> x = torch.randn(64, 2)
+    >>> loader = DataLoader(TensorDataset(x, x.sum(-1, keepdim=True)), batch_size=16)
+    >>> ens = BaseEnsembleModel(
+    ...     torch.nn.Linear, ensemble_size=2, in_features=2, out_features=1
+    ... )
+    >>> cfg = EnsembleFitConfig(epochs=2, verbose=False)
+    >>> _ = ens.fit(loader, torch.nn.MSELoss(), **vars(cfg))  # fit takes the same fields
     """
 
     epochs: int = 10
@@ -120,6 +133,16 @@ class BaseEnsembleModel(nn.Module):
             inside :func:`torch.random.fork_rng`, so the caller's global RNG state is
             left unchanged.
         reset_parameters: Re-initialise deep copies of an ``nn.Module`` ``base_model``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.ensemble import BaseEnsembleModel
+        >>> ens = BaseEnsembleModel(
+        ...     torch.nn.Linear, ensemble_size=3, in_features=2, out_features=1
+        ... )
+        >>> out = ens.predict(torch.randn(4, 2))
+        >>> sorted(out)[:2], out["mean"].shape
+        (['mean', 'variance'], torch.Size([4, 1]))
     """
 
     def __init__(

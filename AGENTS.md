@@ -130,7 +130,7 @@ All documentation must stay **synchronized with the codebase**. When modifying c
 ### Build & Publish
 
 PyPI releases are automated from annotated git tags via GitHub Actions. See
-[`docs/RELEASING.md`](docs/RELEASING.md) for the full maintainer runbook.
+[`docs/project/releasing.md`](docs/project/releasing.md) for the full maintainer runbook.
 
 ```bash
 # Prepare a release locally (bump, CI checks, build, commit, tag)

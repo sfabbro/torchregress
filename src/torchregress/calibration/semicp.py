@@ -23,6 +23,18 @@ class SemiConformalCalibrator:
     .. [2] Cauchois, M., Gupta, S., & Duchi, J. C. (2021). Knowing what you know: valid
        and validated confidence sets in multiclass and multilabel prediction. *JMLR*
        22(81). https://arxiv.org/abs/2004.10181
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.calibration import SemiConformalCalibrator
+    >>> _ = torch.manual_seed(0)
+    >>> cal = SemiConformalCalibrator().fit(torch.rand(200))
+    >>> lo, hi = cal.calibrate_interval(
+    ...     torch.zeros(3), torch.zeros(3), weights_target=1.0, alpha=0.1
+    ... )
+    >>> bool((hi > lo).all())
+    True
     """
 
     def __init__(

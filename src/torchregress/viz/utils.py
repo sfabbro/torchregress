@@ -70,6 +70,10 @@ def set_style(
 
     Raises:
         ValueError: If ``style`` is not one of the recognized names.
+
+    Examples:
+        >>> from torchregress.viz import set_style
+        >>> set_style("default", context="paper")
     """
     # ponytail: matplotlib styling, no seaborn dependency.
     if style not in _VALID_STYLES:
@@ -257,6 +261,18 @@ def save_figure(
 
     Returns:
         Paths of the files that were written.
+
+    Examples:
+        >>> import tempfile
+        >>> import matplotlib.pyplot as plt
+        >>> from torchregress.viz import save_figure
+        >>> fig, ax = plt.subplots()
+        >>> paths = save_figure(
+        ...     fig, "demo", directory=tempfile.mkdtemp(), formats=("png",), dpi=50
+        ... )
+        Saved figure to .../demo.png
+        >>> [p.endswith("demo.png") for p in paths]
+        [True]
     """
     # Create directory if it doesn't exist
     os.makedirs(directory, exist_ok=True)

@@ -22,7 +22,16 @@ def causal_overlap_report(
     trim_threshold: float = 0.05,
     eps: float = 1e-6,
 ) -> Dict[str, float]:
-    """Summarize overlap quality for binary-treatment causal estimation."""
+    """Summarize overlap quality for binary-treatment causal estimation.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.causal import causal_overlap_report
+        >>> p = torch.tensor([0.02, 0.3, 0.5, 0.7, 0.99])
+        >>> t = torch.tensor([0.0, 0.0, 1.0, 1.0, 1.0])
+        >>> sorted(causal_overlap_report(p, t))[:3]
+        ['control_ess', 'min_group_ess', 'n_control']
+    """
     p = propensity.reshape(-1).float().clamp(min=eps, max=1.0 - eps)
     t = treatment.reshape(-1).float()
     if p.shape != t.shape:

@@ -1,6 +1,6 @@
 # Task-First Method Selection Matrix
 
-> ← [Guide Overview](index.md) | [Choosing by Constraint](choosing-by-constraint.md) →
+> ← [Guide Overview](../guide/index.md) | [Choosing by Constraint](../getting-started/choose.md) →
 
 This guide is the user-facing version of the adoption audit capability matrix.
 
@@ -23,7 +23,7 @@ Design intent:
    - OOD scoring
 
 For constructor signatures, scoring rules, and parameter definitions, cross-check
-symbols against the [Losses API](../api/losses.md) and [Metrics API](../api/metrics.md).
+symbols against the [Losses API](../api/losses-distributional.md) and [Metrics API](../api/metrics.md).
 Generated tables below use plain symbol names for readability.
 
 ```python
@@ -82,7 +82,7 @@ _Generated date_: `2026-12-16`
     For a joint predictive distribution over several targets (stacked Gaussian,
     mixture, flow and copula heads), conformal regions with a **joint** coverage
     guarantee, missing targets and multivariate calibration checks, start from
-    `JointRegressor` and the [Joint Multi-Target Regression](joint-regression.md)
+    `JointRegressor` and the [Joint Multi-Target Regression](../guide/joint-regression.md)
     guide.
 
 ## Method Capability Matrix (Peer Framing)
@@ -151,9 +151,9 @@ public catalog metadata API:
 To shortlist by capability (for example OOD tasks with an epistemic signal), filter
 the capability columns of the generated catalog below.
 
-Generated snapshot (from code): [`method_catalog_generated.md`](../reports/method_catalog_generated.md)
+Generated snapshot (from code): [`method_catalog_generated.md`](method_catalog_generated.md)
 
-Next step for operational tradeoffs: [Choosing Methods by Constraint](choosing-by-constraint.md)
+Next step for operational tradeoffs: [Choosing Methods by Constraint](../getting-started/choose.md)
 
 <!-- BEGIN:METHOD_CATALOG_GENERATED_SECTION -->
 ### Catalog-Backed Peer Method Snapshot (Generated)
@@ -431,7 +431,7 @@ benchmarks:
 - Hard-task examples: `examples/imbalanced_regression.py`,
   `examples/conformal_regression_example.py --mode sweep`,
   `examples/normalizing_flows_multitarget.py`
-- Comparative coverage tracker: [Comparative Evidence Matrix](../reports/comparative_evidence_matrix.md)
+- Comparative coverage tracker: [Comparative Evidence Matrix](comparative_evidence_matrix.md)
 - Performance smoke/sweep baselines: `tools/benchmark_smoke.py` and reports under
   `reports/benchmark_thresholds/`
 
@@ -509,6 +509,6 @@ It does **not** separate epistemic and aleatoric uncertainty.
 
 Use conformal for calibrated intervals.
 Use heteroscedastic ensemble-style approaches when you need explicit decomposition.
-Use [`MixtureDensityLoss`](../api/losses.md), [`NormalizingFlowLoss`](../api/losses.md), [`QuantileLoss`](../api/losses.md), or binned-PDF heads when you need richer predictive
-distributions. See [Uncertainty Decomposition](uncertainty-decomposition.md)
+Use [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss], [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], [`QuantileLoss`][torchregress.losses.QuantileLoss], or binned-PDF heads when you need richer predictive
+distributions. See [Uncertainty Decomposition](../guide/uncertainty-decomposition.md)
 for the difference, including quantile ensembles.

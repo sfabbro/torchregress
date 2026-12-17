@@ -31,6 +31,17 @@ class SnapshotEnsemble(nn.Module):
 
     Reference: Huang et al., "Snapshot Ensembles: Train 1, Get M for Free"
     (ICLR 2017).
+
+    Examples:
+        >>> import torch
+        >>> from torch.utils.data import DataLoader, TensorDataset
+        >>> from torchregress.ensemble import SnapshotEnsemble
+        >>> x = torch.randn(64, 2)
+        >>> loader = DataLoader(TensorDataset(x, x.sum(-1, keepdim=True)), batch_size=16)
+        >>> snap = SnapshotEnsemble(torch.nn.Linear(2, 1), n_snapshots=2, cycle_epochs=2)
+        >>> snap = snap.fit(loader, loss_fn=torch.nn.MSELoss())
+        >>> snap.mc_forward(x[:4]).shape  # [snapshots, rows, 1]
+        torch.Size([2, 4, 1])
     """
 
     def __init__(

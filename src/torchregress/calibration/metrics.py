@@ -47,6 +47,19 @@ class ExpectedCalibrationError(Metric):
     .. [1] Naeini, M. P., Cooper, G. F., & Hauskrecht, M. (2015). Obtaining Well-Calibrated
        Probabilities Using Bayesian Binning. In *AAAI 2015*.
        https://ojs.aaai.org/index.php/AAAI/article/view/9602
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.calibration import ExpectedCalibrationError
+    >>> _ = torch.manual_seed(0)
+    >>> y = torch.randn(500)
+    >>> q = {0.1: torch.full((500,), -1.2816), 0.9: torch.full((500,), 1.2816)}
+    >>> metric = ExpectedCalibrationError()
+    >>> metric.update(q, y)
+    >>> out = metric.compute()
+    >>> float(out["mean_absolute_calibration_error"]) < 0.05
+    True
     """
 
     is_differentiable = False
@@ -112,6 +125,16 @@ class ExpectedCalibrationError(Metric):
 class MarginalCalibrationError(Metric):
     """
     Calculate Marginal Calibration Error (MCE) for probabilistic regression.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import MarginalCalibrationError
+        >>> _ = torch.manual_seed(0)
+        >>> metric = MarginalCalibrationError(n_bins=10)
+        >>> metric.update(torch.randn(100, 300), torch.randn(300))  # samples [n_samples, batch]
+        >>> out = metric.compute()
+        >>> float(out["marginal_calibration_error"]) < 0.05
+        True
     """
 
     is_differentiable = False
@@ -196,6 +219,16 @@ def expected_calibration_error(
 ) -> Dict[str, Union[torch.Tensor, float, np.ndarray]]:
     """
     Functional Expected Calibration Error (ECE) for quantile regression.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import expected_calibration_error
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(1000)
+        >>> q = {0.1: torch.full((1000,), -1.2816), 0.9: torch.full((1000,), 1.2816)}
+        >>> res = expected_calibration_error(q, y)
+        >>> float(res["mean_absolute_calibration_error"]) < 0.05
+        True
     """
     y_true_t = convert_to_tensor(y_true)
     device = y_true_t.device
@@ -253,6 +286,15 @@ def marginal_calibration_error(
 ) -> Dict[str, Union[torch.Tensor, float, np.ndarray]]:
     """
     Functional Marginal Calibration Error (MCE) for probabilistic regression.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import marginal_calibration_error
+        >>> _ = torch.manual_seed(0)
+        >>> samples = torch.randn(200, 500)  # [n_samples, batch]
+        >>> res = marginal_calibration_error(samples, torch.randn(500))
+        >>> float(res["marginal_calibration_error"]) < 0.05
+        True
     """
     y_true_t = convert_to_tensor(y_true)
     y_pred_samples_t = convert_to_tensor(y_pred_samples)
@@ -342,6 +384,15 @@ def calibration_score(
 
     Builds quantile predictions from ``pred_mean`` and ``pred_std`` and then computes
     quantile calibration errors via :func:`expected_calibration_error`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import calibration_score
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(1000)
+        >>> res = calibration_score(y, torch.zeros(1000), torch.ones(1000))
+        >>> sorted(res)[:2]
+        ['maximum_calibration_error', 'mean_absolute_calibration_error']
     """
     mean_t = convert_to_tensor(pred_mean)
     std_t = convert_to_tensor(pred_std).to(mean_t.device).clamp(min=1e-8)
@@ -366,6 +417,12 @@ def bias(
 ) -> Union[torch.Tensor, float, np.ndarray]:
     """
     Compute mean prediction bias (mean of y_pred - y_true).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import bias
+        >>> bias(torch.tensor([1.0, 2.0]), torch.tensor([0.5, 1.5]))
+        0.5
     """
     y_pred_t = convert_to_tensor(y_pred)
     y_true_t = convert_to_tensor(y_true)
@@ -398,6 +455,15 @@ def calibration_metrics_report(
 ) -> Dict[str, Union[torch.Tensor, float, np.ndarray]]:
     """
     Generate a calibration report from distributions, samples, or quantiles.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.calibration import calibration_metrics_report
+        >>> _ = torch.manual_seed(0)
+        >>> samples = torch.randn(100, 200)  # [n_samples, batch]
+        >>> report = calibration_metrics_report(samples, torch.randn(200))
+        >>> isinstance(report, dict)
+        True
     """
     results: Dict[str, Union[torch.Tensor, float, np.ndarray]] = {}
 

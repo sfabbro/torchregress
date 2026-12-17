@@ -125,6 +125,13 @@ def build_decoder_mlp(
     Returns:
         A ``torch.nn.Sequential`` mapping ``(N, n_labels)`` to
         ``(N, n_observables)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.algorithms import build_decoder_mlp
+        >>> decoder = build_decoder_mlp(n_labels=3, n_observables=10, hidden_dims=(32,))
+        >>> decoder(torch.randn(4, 3)).shape
+        torch.Size([4, 10])
     """
     n_labels = int(n_labels)
     n_observables = int(n_observables)
@@ -242,21 +249,18 @@ class ForwardInversionRegressor:
         validation_history_: Validation loss per epoch (empty without a
             validation split).
 
-    Example:
+    Examples:
         >>> import torch
         >>> from torchregress.algorithms import ForwardInversionRegressor
-        >>>
-        >>> torch.manual_seed(0)
+        >>> _ = torch.manual_seed(0)
         >>> y = torch.rand(256, 2) * 4 - 2                      # labels
         >>> A = torch.randn(2, 8)                              # y -> 8 pixels
         >>> X = y @ A + 0.05 * torch.randn(256, 8)             # noisy fluxes
-        >>>
         >>> reg = ForwardInversionRegressor(
         ...     n_labels=2, n_observables=8, hidden_dims=(32,),
         ...     sigma_x=0.05, epochs=100, batch_size=64, seed=0,
         ... )
-        >>> reg.fit(X, y)
-        ForwardInversionRegressor(...)
+        >>> reg = reg.fit(X, y)
         >>> y_hat = reg.predict(X)
         >>> y_hat.shape
         torch.Size([256, 2])

@@ -67,6 +67,15 @@ def quantiles_to_density_grid(
     ValueError
         If the quantiles are non-finite or not 2-D, the levels do not match the
         columns or are not strictly increasing, or ``n_support < 2``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.prediction import quantiles_to_density_grid
+    >>> q = torch.tensor([[-1.64, 0.0, 1.64]])
+    >>> grid, density = quantiles_to_density_grid(q, [0.05, 0.5, 0.95], n_support=50)
+    >>> grid.shape, density.shape
+    (torch.Size([1, 50]), torch.Size([1, 50]))
     """
     q = torch.as_tensor(quantiles)
     if torch.is_grad_enabled():
@@ -134,6 +143,14 @@ def bars_to_density_grid(
     The grid spans ``[edges[0], edges[-1]]`` widened by ``range_margin`` times the
     edge range on each side; the density is zero outside the bin edges (bars have no
     mass there) and is renormalised to integrate to one on the grid.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import bars_to_density_grid
+        >>> edges = torch.linspace(0.0, 1.0, 5)
+        >>> grid, density = bars_to_density_grid(torch.zeros(2, 4), edges, n_support=50)
+        >>> grid.shape, density.shape
+        (torch.Size([2, 50]), torch.Size([2, 50]))
     """
     logits = torch.as_tensor(bar_logits)
     if torch.is_grad_enabled():
@@ -178,7 +195,15 @@ def samples_to_density_grid(
     n_support: int = 200,
     range_margin: float = 0.05,
 ) -> tuple[Tensor, Tensor]:
-    """Convert scalar predictive samples to a regular density grid."""
+    """Convert scalar predictive samples to a regular density grid.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import samples_to_density_grid
+        >>> grid, density = samples_to_density_grid(torch.randn(2, 500), n_support=50)
+        >>> grid.shape, density.shape
+        (torch.Size([2, 50]), torch.Size([2, 50]))
+    """
     draws = torch.as_tensor(samples)
     if torch.is_grad_enabled():
         draws = draws.detach()
@@ -225,7 +250,15 @@ def samples_to_density_grid(
 
 @dataclass(frozen=True)
 class PredictiveBatch:
-    """Normalized predictive container across regression/test-time tooling."""
+    """Normalized predictive container across regression/test-time tooling.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.prediction import PredictiveBatch
+        >>> batch = PredictiveBatch(mean=torch.zeros(3, 1), std=torch.ones(3, 1))
+        >>> batch.mean.shape
+        torch.Size([3, 1])
+    """
 
     point: np.ndarray | torch.Tensor | None = None
     mean: np.ndarray | torch.Tensor | None = None

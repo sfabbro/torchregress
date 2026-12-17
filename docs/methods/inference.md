@@ -292,10 +292,10 @@ in $\theta$).
 
 | Utility | Use |
 |:--|:--|
-| [`posterior_log_weights`](../api/inference.md) | normalize candidate log ratios with prior/proposal corrections |
-| [`effective_sample_size`](../api/inference.md) | Kish ESS of the candidate bank; gate posterior means/quantiles on it |
-| [`grid_log_posterior`](../api/inference.md) | the same for likelihood scans on a parameter grid |
-| [`maximum_likelihood_estimate`](../api/inference.md) | MLE/MAP point estimate and winning index |
+| [`posterior_log_weights`][torchregress.inference.posterior_log_weights] | normalize candidate log ratios with prior/proposal corrections |
+| [`effective_sample_size`][torchregress.inference.effective_sample_size] | Kish ESS of the candidate bank; gate posterior means/quantiles on it |
+| [`grid_log_posterior`][torchregress.inference.grid_log_posterior] | the same for likelihood scans on a parameter grid |
+| [`maximum_likelihood_estimate`][torchregress.inference.maximum_likelihood_estimate] | MLE/MAP point estimate and winning index |
 
 !!! warning "Caveats"
     * A ratio model is only as good as its reference distribution: scores are relative to the

@@ -40,7 +40,7 @@ loss = crps_gaussian(mu, y_true, sigma)
 loss = energy_score(y_samples, y_true)
 ```
 
-→ See [Mathematical Foundations](../guide/math/index.md) for the Gaussian closed-form derivation. API Reference: [crps_gaussian](../api/metrics.md).
+→ See [Mathematical Foundations](../math/index.md) for the Gaussian closed-form derivation. API Reference: [crps_gaussian][torchregress.metrics.crps_gaussian].
 
 ### Estimators and conventions
 
@@ -92,7 +92,7 @@ score = energy_score(y_samples, y_true)
     (pre-rank histograms, NEES, HPD calibration) see
     [Joint Multi-Target Regression](../guide/joint-regression.md).
 
-API Reference: [energy_score](../api/metrics.md).
+API Reference: [energy_score][torchregress.metrics.energy_score].
 
 ---
 
@@ -119,7 +119,7 @@ from torchregress.viz import plot_pit_histogram
 plot_pit_histogram(y_pred, y_pred_std, y_true, n_bins=20)
 ```
 
-API Reference: [plot_pit_histogram](../api/viz.md).
+API Reference: [plot_pit_histogram][torchregress.viz.plot_pit_histogram].
 
 ---
 
@@ -293,10 +293,10 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 
 | Metric | Best For | Proper? | API Reference |
 |:-------|:---------|:-------:|:--------------|
-| **NLL** | Parametric models | ✅ | [gaussian_nll](../api/metrics.md) |
-| **CRPS** | Univariate uncertainty | ✅ | [crps_gaussian](../api/metrics.md) |
-| **Energy Score** | Multivariate uncertainty | ✅ | [energy_score](../api/metrics.md) |
-| **PIT** | Calibration check | — | [plot_pit_histogram](../api/viz.md) |
+| **NLL** | Parametric models | ✅ | [gaussian_nll][torchregress.metrics.gaussian_nll] |
+| **CRPS** | Univariate uncertainty | ✅ | [crps_gaussian][torchregress.metrics.crps_gaussian] |
+| **Energy Score** | Multivariate uncertainty | ✅ | [energy_score][torchregress.metrics.energy_score] |
+| **PIT** | Calibration check | — | [plot_pit_histogram][torchregress.viz.plot_pit_histogram] |
 
 ---
 
@@ -323,7 +323,7 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 - **For Gaussian models**: Always use `crps_gaussian` (analytic, exact) over `crps_from_samples`.
 - **For multivariate targets**: Use `energy_score` ($\beta=1$) as the multivariate CRPS analogue.
 - **PIT bin count**: Use 20–50 bins for the PIT histogram. Too few bins hide miscalibration patterns; too many create noise.
-- **[distribution_metrics_report](../api/metrics.md)** consolidates CRPS, NLL, PIT, and coverage into a single call.
+- **[distribution_metrics_report][torchregress.metrics.distribution_metrics_report]** consolidates CRPS, NLL, PIT, and coverage into a single call.
 
 ## Next Steps
 - Learn about [Calibration Metrics](calibration.md)

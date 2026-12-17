@@ -36,7 +36,7 @@ from torchregress.metrics.point import mean_squared_error
 
 mse = mean_squared_error(y_pred, y_true, sample_weight=weights)
 ```
-See also: [mean_squared_error](../api/metrics.md).
+See also: [mean_squared_error][torchregress.metrics.mean_squared_error].
 
 ### Mean Absolute Error (MAE)
 
@@ -51,7 +51,7 @@ from torchregress.metrics.point import mean_absolute_error
 
 mae = mean_absolute_error(y_pred, y_true, sample_weight=weights)
 ```
-See also: [mean_absolute_error](../api/metrics.md).
+See also: [mean_absolute_error][torchregress.metrics.mean_absolute_error].
 
 ### Root Mean Squared Error (RMSE)
 
@@ -66,7 +66,7 @@ from torchregress.metrics.point import rmse
 
 y_rmse = rmse(y_pred, y_true, sample_weight=weights)
 ```
-See also: [rmse](../api/metrics.md).
+See also: [rmse][torchregress.metrics.rmse].
 
 ### R² (Coefficient of Determination)
 
@@ -83,7 +83,7 @@ from torchregress.metrics.point import r2_score
 
 r2 = r2_score(y_pred, y_true)
 ```
-See also: [r2_score](../api/metrics.md).
+See also: [r2_score][torchregress.metrics.r2_score].
 
 ### MAPE, MSLE and Explained Variance
 
@@ -126,7 +126,7 @@ from torchregress.metrics.point import median_absolute_error
 median_ae = median_absolute_error(y_pred, y_true)
 per_output = median_absolute_error(y_pred, y_true, multioutput="raw_values")
 ```
-See also: [median_absolute_error](../api/metrics.md).
+See also: [median_absolute_error][torchregress.metrics.median_absolute_error].
 
 ### Huber Loss
 
@@ -146,7 +146,7 @@ from torchregress.metrics.point import huber_loss
 # delta controls the transition point from quadratic to linear error
 hl = huber_loss(y_pred, y_true, delta=1.0, sample_weight=weights)
 ```
-See also: [huber_loss](../api/metrics.md).
+See also: [huber_loss][torchregress.metrics.huber_loss].
 
 ### Trimmed Mean Squared Error
 
@@ -167,7 +167,7 @@ from torchregress.metrics.point import trimmed_mean_squared_error
 # trim 10% of data from each end (keeps the middle 80%)
 tmse = trimmed_mean_squared_error(y_pred, y_true, proportion=0.1)
 ```
-See also: [trimmed_mean_squared_error](../api/metrics.md).
+See also: [trimmed_mean_squared_error][torchregress.metrics.trimmed_mean_squared_error].
 
 ### Median Absolute Deviation (MAD)
 
@@ -188,7 +188,7 @@ from torchregress.metrics.point import median_absolute_deviation
 
 mad = median_absolute_deviation(y_pred, y_true, scale=1.482602218505602)
 ```
-See also: [median_absolute_deviation](../api/metrics.md).
+See also: [median_absolute_deviation][torchregress.metrics.median_absolute_deviation].
 
 ### Normalized RMSE
 
@@ -205,7 +205,7 @@ from torchregress.metrics.point import normalized_rmse
 
 nrmse = normalized_rmse(y_pred, y_true, normalization='std')
 ```
-See also: [normalized_rmse](../api/metrics.md).
+See also: [normalized_rmse][torchregress.metrics.normalized_rmse].
 
 ### Normalized Median Absolute Deviation
 
@@ -226,7 +226,7 @@ nmad = NormalizedMedianAbsoluteDeviation(normalization="relative")
 nmad.update(z_pred, z_true)
 print(nmad.compute())
 ```
-See also: [NormalizedMedianAbsoluteDeviation](../api/metrics.md).
+See also: [NormalizedMedianAbsoluteDeviation][torchregress.metrics.NormalizedMedianAbsoluteDeviation].
 
 ---
 
@@ -251,7 +251,7 @@ of = OutlierFraction(threshold=0.15, mode="relative")
 of.update(y_pred, y_true)
 print(of.compute())
 ```
-See also: [OutlierFraction](../api/metrics.md).
+See also: [OutlierFraction][torchregress.metrics.OutlierFraction].
 
 ### Tail Metrics
 
@@ -274,7 +274,7 @@ from torchregress.metrics import tail_mae, tail_rmse
 mae_tail = tail_mae(y_pred, y_true, quantile=0.9, tail="upper")
 rmse_tail = tail_rmse(y_pred, y_true, quantile=0.9, tail="upper")
 ```
-See also: [tail_mae](../api/metrics.md) and [tail_rmse](../api/metrics.md).
+See also: [tail_mae][torchregress.metrics.tail_mae] and [tail_rmse][torchregress.metrics.tail_rmse].
 
 ---
 
@@ -291,7 +291,7 @@ See also: [tail_mae](../api/metrics.md) and [tail_rmse](../api/metrics.md).
 - **For outlier-heavy data**: Report median absolute error and MAD alongside mean-based metrics.
 - **For imbalanced targets**: Use tail metrics (`tail_mae`, `tail_rmse`) to evaluate performance on extreme target regions. See [Imbalanced regression](../losses/imbalanced.md).
 - **For sequences (spectra, light curves)**: per-element metrics ignore shape. [`structural_similarity_1d`](../losses/structural_similarity.md) scores windowed shape agreement with masks and weights; it is a similarity index, not a likelihood.
-- **[regression_metrics_report](../api/metrics.md)** provides a comprehensive dict of all point metrics in one call.
+- **[regression_metrics_report][torchregress.metrics.regression_metrics_report]** provides a comprehensive dict of all point metrics in one call.
 
 ## References
 
@@ -322,4 +322,4 @@ from torchregress.metrics.point import regression_metrics_report
 
 report = regression_metrics_report(y_pred, y_true, sample_weight=weights)
 ```
-See also: [regression_metrics_report](../api/metrics.md).
+See also: [regression_metrics_report][torchregress.metrics.regression_metrics_report].

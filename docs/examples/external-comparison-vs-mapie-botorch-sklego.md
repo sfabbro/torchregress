@@ -7,7 +7,7 @@ are on the [Benchmarks](../benchmarks/index.md) pages. Until 0.3.0 they were scr
 in `examples/`; keeping them in the harness keeps comparator dependencies out of this
 repository.
 
-→ API: [`SplitConformal`](../api/losses.md), [`CQR`](../api/losses.md), [`BayesianLinearHead`](../api/test_time.md).
+→ API: [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead].
 
 | Task | External library | Comparison focus | Harness suite |
 |---|---|---|---|

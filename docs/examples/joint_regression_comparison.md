@@ -1,6 +1,6 @@
 # Joint Regression Comparison
 
-→ Guide: [Joint multi-target regression](../guide/joint-regression.md). API: [`JointRegressor`](../api/joint.md), [`GaussianJoint`](../api/joint.md), [`energy_score`](../api/metrics.md), [`variogram_score`](../api/metrics.md).
+→ Guide: [Joint multi-target regression](../guide/joint-regression.md). API: [`JointRegressor`][torchregress.joint.JointRegressor], [`GaussianJoint`][torchregress.joint.GaussianJoint], [`energy_score`][torchregress.metrics.energy_score], [`variogram_score`][torchregress.metrics.variogram_score].
 
 This example fits every head of `JointRegressor` on one three-target problem whose true conditional density is known, and scores them on the same test rows next to the oracle and to "independent targets" (the Gaussian head's per-target means and variances with the correlations dropped).
 

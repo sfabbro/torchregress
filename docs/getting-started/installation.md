@@ -1,6 +1,6 @@
 # Installation
 
-> ← [Getting Started](index.md) | [Quick Start](quickstart.md) →
+> ← [Getting Started](quickstart.md) | [Quick Start](quickstart.md) →
 
 torchregress needs Python 3.12 or newer (tested on 3.12, 3.13 and 3.14;
 3.13 recommended) and PyTorch 2.13 or newer.

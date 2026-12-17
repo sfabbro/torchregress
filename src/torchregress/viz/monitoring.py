@@ -73,6 +73,15 @@ def plot_learning_curves(
 
     Returns:
         Matplotlib Figure object if return_figure=True
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_learning_curves
+        >>> rng = np.random.default_rng(0)
+        >>> hist = {"loss": [1.0, 0.6, 0.4, 0.35]}
+        >>> fig = plot_learning_curves(hist, {"loss": [1.1, 0.7, 0.5, 0.5]}, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     # Check for empty data
     if not train_history or all(len(v) == 0 for v in train_history.values()):
@@ -309,6 +318,16 @@ def plot_validation_metrics(
 
     Returns:
         Matplotlib Figure object if return_figure=True
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_validation_metrics
+        >>> rng = np.random.default_rng(0)
+        >>> fig = plot_validation_metrics(
+        ...     [1, 2, 3], {"rmse": [1.0, 0.8, 0.7]}, return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     # Create figure and axes
     n_metrics = len(metrics)
@@ -461,6 +480,16 @@ def plot_early_stopping(
 
     Returns:
         Matplotlib Figure object if return_figure=True
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_early_stopping
+        >>> rng = np.random.default_rng(0)
+        >>> fig = plot_early_stopping(
+        ...     [1.0, 0.7, 0.5, 0.4], [1.1, 0.8, 0.7, 0.75], patience=1, return_figure=True
+        ... )
+        >>> type(fig).__name__
+        'Figure'
     """
     # Create figure and axes
     fig, ax = plt.subplots(figsize=figsize)
@@ -647,6 +676,16 @@ def plot_lr_find_results(
     Returns:
         Tuple of (Figure, suggested_lr) if return_figure=True; ``suggested_lr`` is
         None when no suggestion could be determined.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.viz import plot_lr_find_results
+        >>> rng = np.random.default_rng(0)
+        >>> lrs = list(np.logspace(-5, 0, 30))
+        >>> losses = list(1.0 / (1 + np.arange(30)) + np.linspace(0, 1, 30) ** 4)
+        >>> fig, suggested = plot_lr_find_results(lrs, losses, return_figure=True)
+        >>> type(fig).__name__
+        'Figure'
     """
     # Convert to numpy arrays
     lrs_arr = np.array(learning_rates)
