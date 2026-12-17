@@ -1019,7 +1019,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
     MethodMetadata(
         name="StudentTMixture",
         family="mdn",
-        public_path="torchregress.losses.StudentTMixture",
+        public_path="torchregress.distributions.StudentTMixture",
         task_tags=("multimodal", "non_gaussian", "multi_target", "missing_labels", "censored"),
         maturity="Available",
         multimodal="yes",
@@ -1861,7 +1861,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
             "Mixture of independently trained conditional flows; entropy decomposition "
             "(member entropy + member mutual information); fit_weights gives ML weights "
             "with a sandwich covariance and log_prob_std error bars. Check joint "
-            "calibration with sample_hpd_coverage."
+            "calibration with ConditionalModelJoint.hpd_level."
         ),
     ),
     MethodMetadata(

@@ -2,13 +2,14 @@ import pytest
 import torch
 
 from torchregress.calibration import ExpectedCalibrationError, expected_calibration_error
+from torchregress.distributions import QuantileDistribution
 from torchregress.metrics import (
     ContinuousRankedProbabilityScore,
+    Coverage,
     MedianAbsoluteDeviation,
-    PredictionIntervalCoverageProbability,
-    continuous_ranked_probability_score,
+    coverage,
+    crps,
     median_absolute_deviation,
-    prediction_interval_coverage_probability,
 )
 
 
@@ -104,16 +105,16 @@ def test_interval_coverage_consistency():
     upper = lower + torch.abs(torch.randn(100))  # Ensure upper > lower
     target = (lower + upper) / 2  # Targets in middle
 
-    metric = PredictionIntervalCoverageProbability()
-    metric.update(lower, upper, target)
+    metric = Coverage()
+    metric.update((lower, upper), target)
     score = metric.compute()
 
     # All targets are inside, so coverage should be 1.0
     assert torch.isclose(score, torch.tensor(1.0))
 
     # Functional
-    score_func = prediction_interval_coverage_probability(lower, upper, target)
-    assert torch.isclose(score, torch.tensor(score_func))
+    score_func = coverage((lower, upper), target)
+    assert torch.isclose(score, score_func)
 
 
 def test_crps_consistency():
@@ -125,11 +126,10 @@ def test_crps_consistency():
     q50 = y_true
     q90 = y_true + 1.0
 
-    y_pred_quantiles = {0.1: q10, 0.5: q50, 0.9: q90}
+    pred = QuantileDistribution([0.1, 0.5, 0.9], torch.stack([q10, q50, q90], dim=-1))
 
     metric = ContinuousRankedProbabilityScore()
-    metric.update(y_pred_quantiles, y_true)
+    metric.update(pred, y_true)
     score = metric.compute()
 
-    score_func = continuous_ranked_probability_score(y_pred_quantiles, y_true)
-    assert torch.isclose(score, torch.tensor(float(score_func)))
+    assert torch.isclose(score, crps(pred, y_true))

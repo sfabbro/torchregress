@@ -204,7 +204,7 @@ class TestSpecialCases:
         residual, known, _, _ = _problem()
         res = known_covariance_gaussian_nll(residual, known)
         ref = MultivariateGaussianLoss(jitter=0.0, eps=0.0, reduction="none")(
-            torch.zeros_like(residual), residual, known
+            (torch.zeros_like(residual), known), residual
         )
         torch.testing.assert_close(res.nll, ref, atol=1e-12, rtol=0)
 
@@ -229,7 +229,7 @@ class TestSpecialCases:
         torch.testing.assert_close(res.nll, woodbury.nll, atol=1e-11, rtol=0)
         if not masked:
             low_rank = LowRankGaussianLoss(min_variance=0.0, jitter=0.0, reduction="none")(
-                torch.zeros_like(residual), residual, factor, known_var + scale.square()
+                (torch.zeros_like(residual), factor, known_var + scale.square()), residual
             )
             torch.testing.assert_close(res.nll, low_rank, atol=1e-11, rtol=0)
 

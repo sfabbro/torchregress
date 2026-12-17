@@ -79,7 +79,7 @@ canonical way a contract break shows up in CI.
 | `MultiExpectileLoss` | `expectile.py` | `tests/losses/test_non_gaussian_consistency.py` | `TestExpectileContract` | Average across expectile levels per sample |
 | `ExpectileCrossoverLoss` | `expectile.py` | `tests/losses/test_non_gaussian_consistency.py` | `TestExpectileContract` | Crossover penalty on pairs of predictands |
 | `FaithfulGaussianLoss` | `faithful_gaussian.py` | `tests/losses/test_faithful_gaussian.py` | (per-class) | Mean / variance decoupled layers |
-| `GaussianCRPSLoss` | `gaussian.py` | `tests/losses/test_gaussian.py` | `TestGaussianLosses::test_gaussian_crps_loss_matches_metric` | Analytic CRPS matches shared `crps_gaussian` metric |
+| `GaussianCRPSLoss` | `gaussian.py` | `tests/losses/test_gaussian.py` | `TestGaussianLosses::test_gaussian_crps_loss_matches_metric` | Analytic CRPS matches the shared `crps` metric on a `Normal` |
 | `GaussianNLLLoss` | `gaussian.py` | `tests/losses/test_gaussian.py` | `TestGaussianLosses::test_gaussian_nll_loss` + `test_gaussian_consistency.py` | Accepts tuple / concat / mean-only formats; reduction modes |
 | `LowRankGaussianLoss` | `gaussian.py` | `tests/losses/test_gaussian.py` | `TestGaussianLosses::test_low_rank_gaussian_loss` | `cov_factor @ cov_factor.T + diag(cov_diag)` NLL |
 | `MultivariateGaussianLoss` | `gaussian.py` | `tests/losses/test_gaussian.py` + consistency suite | `TestGaussianLosses::test_multivariate_gaussian_loss` | Cholesky NLL with jitter; respects shape contracts |

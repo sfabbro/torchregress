@@ -213,7 +213,7 @@ def SLSLossFactory():
 
 def test_a7_zip_requires_pi_logits() -> None:
     fn = ZeroInflatedPoissonNLLLoss(log_input=False)
-    with pytest.raises(ValueError, match="pi_logits must be provided"):
+    with pytest.raises(TypeError, match="rate, pi_logits"):
         fn(torch.ones(4, 1), torch.zeros(4, 1))
 
 
@@ -238,7 +238,7 @@ def test_a7_negative_binomial_logitsigmoid_matches_manual() -> None:
     target = torch.randint(0, 8, (5, 1)).float()
     theta = torch.tensor(2.0)
     fn = NegativeBinomialNLLLoss()
-    got = fn(mu, target, theta=float(theta))
+    got = fn((mu, float(theta)), target)
 
     lgamma = torch.lgamma(target + theta) - torch.lgamma(target + 1.0) - torch.lgamma(theta)
     logit_p = math.log(theta) - torch.log(mu)
@@ -259,7 +259,7 @@ def test_a7_zip_extreme_lambda_finite() -> None:
     fn = ZeroInflatedPoissonNLLLoss(log_input=True)
     y = torch.tensor([[200.0]])  # exp overflow guard
     pi = torch.tensor([[-1.0]])
-    out = fn(y, torch.zeros(1, 1), pi_logits=pi)
+    out = fn((y, pi), torch.zeros(1, 1))
     assert torch.isfinite(out)
 
 

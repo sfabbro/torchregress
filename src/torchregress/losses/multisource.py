@@ -37,6 +37,13 @@ class PackedObservations:
     Unobserved entries may contain NaNs; only the selected subproblem is read.
     The covariance may include cross-source or anchor correlations. Duplicate
     measurements with unknown dependencies must be resolved by the caller.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import PackedObservations
+        >>> 'jacobian' in PackedObservations.__dataclass_fields__
+        True
     """
 
     values: Tensor
@@ -167,6 +174,13 @@ class MarginalizedMultiSourceGaussianNLLLoss(nn.Module):
         method: ``direct``, ``information``, or ``auto`` (information if K > D).
         jitter: Initial nonnegative measurement-covariance diagonal addition.
         max_jitter: Maximum allowed addition; defaults to no adaptive retry.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import MarginalizedMultiSourceGaussianNLLLoss
+        >>> issubclass(MarginalizedMultiSourceGaussianNLLLoss, torch.nn.Module)
+        True
     """
 
     def __init__(

@@ -91,7 +91,7 @@ Train a network that outputs both a mean $\mu(x)$ and log-variance $\log\sigma^2
 import torch
 import torch.nn as nn
 from torchregress.losses import GaussianNLLLoss
-from torchregress.metrics import crps_gaussian
+from torchregress.metrics import crps
 
 # Toy data with input-dependent noise
 torch.manual_seed(0)
@@ -115,7 +115,7 @@ model.eval()
 with torch.no_grad():
     out = model(x_val)
 mu, std = out[:, :1], torch.exp(0.5 * out[:, 1:])
-print(f"Validation CRPS: {float(crps_gaussian(mu, y_val, std)):.4f}")
+print(f"Validation CRPS: {float(crps(torch.distributions.Normal(mu, std), y_val)):.4f}")
 ```
 
 ### 2. Non-Parametric Quantile Regression

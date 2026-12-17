@@ -28,7 +28,7 @@ runs. What torchregress adds are the probabilistic scores.
 | `MeanAbsoluteError` | [`mean_absolute_error`][torchregress.metrics.mean_absolute_error] |
 | `R2Score` | [`r2_score`][torchregress.metrics.r2_score] (wraps it) |
 | `NormalizedRootMeanSquaredError` | [`NormalizedRMSE`][torchregress.metrics.NormalizedRMSE] |
-| `ContinuousRankedProbabilityScore` (ensemble draws) | [`crps_from_samples`][torchregress.metrics.crps_from_samples]; closed form for a Gaussian with [`crps_gaussian`][torchregress.metrics.crps_gaussian] |
+| `ContinuousRankedProbabilityScore` (ensemble draws) | [`crps`][torchregress.metrics.crps]; closed form for a Gaussian with [`crps`][torchregress.metrics.crps] |
 | `TweedieDevianceScore` | [`TweedieLoss`][torchregress.losses.TweedieLoss] as a loss |
 
 ## Only in torchregress

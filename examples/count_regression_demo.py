@@ -119,15 +119,15 @@ def train_and_eval(loss_name, loss_fn, x_train, y_train, x_test, y_test, epochs=
             out = model(bx)
 
             if loss_name == "ZIP":
-                # ZeroInflatedPoissonNLLLoss expects rate_logits and pi_logits (zero-inflation logits)
+                # ZeroInflatedPoissonNLLLoss takes a (rate_logits, pi_logits) pair
                 rate_logits = out[:, 0:1]
                 pi_logits = out[:, 1:2]
-                loss = loss_fn(rate_logits, by, pi_logits=pi_logits)
+                loss = loss_fn((rate_logits, pi_logits), by)
             elif loss_name == "NegativeBinomial":
-                # NegativeBinomialNLLLoss expects predicted mean (mu) and dispersion (theta)
+                # NegativeBinomialNLLLoss takes a (mean, dispersion) pair
                 mu = torch.exp(out[:, 0:1])
                 theta = torch.exp(out[:, 1:2]).clamp(min=1e-5)
-                loss = loss_fn(mu, by, theta=theta)
+                loss = loss_fn((mu, theta), by)
             else:
                 # PoissonDeviance / LikelihoodRatio expects predicted mean rate (positive)
                 rate = torch.exp(out[:, 0:1])

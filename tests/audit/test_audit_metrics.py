@@ -15,10 +15,11 @@ import torch
 from scipy.spatial.distance import mahalanobis
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import median_absolute_error as sk_medae
+from torch.distributions import Normal
 
 import torchregress.metrics as M
 from torchregress.calibration import IsotonicMeanCalibrator, VarianceTemperatureScaler
-from torchregress.metrics.distribution import _pit_from_quantiles
+from torchregress.distributions import Empirical, QuantileDistribution
 
 
 def _crps_normal_np(y: np.ndarray, mu: float, sigma: float) -> np.ndarray:
@@ -38,43 +39,42 @@ def _normal_samples(n: int = 5000, s: int = 200):
 
 def test_M_MET_001_report_crps_uses_sample_estimator():
     y, samples = _normal_samples()
-    rep = M.distribution_metrics_report(y_true=y, samples=samples)
-    assert rep["crps"] == pytest.approx(M.crps_from_samples(samples, y), rel=1e-12)
+    rep = M.distribution_metrics_report(Empirical(samples), y)
+    assert rep["crps"] == pytest.approx(float(M.crps(Empirical(samples), y)), rel=1e-12)
     analytic = float(_crps_normal_np(y.numpy(), 0.0, 1.0).mean())
-    assert rep["crps"] == pytest.approx(analytic, rel=1e-2)  # 7-quantile version: -3%
-    assert {"coverage_90", "interval_width_90"} <= set(rep)
+    assert rep["crps"] == pytest.approx(analytic, rel=1e-2)
+    assert {"coverage", "interval_width"} <= set(rep)
 
 
 def test_M_MET_001_report_crps_closed_form_for_normal_dist():
     y, _ = _normal_samples()
-    rep = M.distribution_metrics_report(
-        dist={"loc": torch.zeros_like(y), "scale": torch.ones_like(y)}, y_true=y
-    )
+    rep = M.distribution_metrics_report(Normal(torch.zeros_like(y), torch.ones_like(y)), y)
     analytic = float(_crps_normal_np(y.numpy(), 0.0, 1.0).mean())
     assert rep["crps"] == pytest.approx(analytic, rel=1e-10)
 
 
-def test_M_MET_001_report_crps_quantile_inputs_unchanged():
-    y, _ = _normal_samples(n=200)
-    q = {lv: torch.full_like(y, float(st.norm.ppf(lv))) for lv in (0.1, 0.5, 0.9)}
-    rep = M.distribution_metrics_report(y_true=y, y_pred_quantiles=q)
-    assert rep["crps"] == pytest.approx(M.continuous_ranked_probability_score(q, y))
+def test_M_MET_001_types_without_closed_form_need_n_samples():
+    y, _ = _normal_samples(n=50)
+    gumbel = torch.distributions.Gumbel(torch.zeros_like(y), torch.ones_like(y))
+    with pytest.raises(NotImplementedError, match="n_samples"):
+        M.crps(gumbel, y)
+    assert float(M.crps(gumbel, y, n_samples=64)) > 0.0
+    assert "crps" not in M.distribution_metrics_report(gumbel, y)
 
 
 # --------------------------------------------------------------------------- M-MET-002
 
 
 def test_M_MET_002_quantile_pit_ks_for_calibrated_forecast():
-    levels = [round(x, 2) for x in np.arange(0.05, 0.951, 0.05)]
+    levels = torch.arange(0.05, 0.951, 0.05, dtype=torch.float64)
     n = 20000
     y = torch.randn(n, generator=torch.Generator().manual_seed(1), dtype=torch.float64)
-    q = {lv: torch.full((n,), float(st.norm.ppf(lv)), dtype=torch.float64) for lv in levels}
-    rep = M.distribution_metrics_report(y_true=y, y_pred_quantiles=q)
+    values = Normal(0.0, 1.0).icdf(levels).expand(n, -1)
+    pred = QuantileDistribution(levels, values)
+    pit = M.pit(pred, y)
     # 1% KS critical value for n=20000 is ~0.0115; end-point PIT gave ~0.05 (= tau_min).
-    assert float(rep["pit_ks"]) < 0.0115
-    pit = _pit_from_quantiles(q, y)
+    assert float(M.kolmogorov_smirnov_uniform_statistic(pit)) < 0.0115
     assert float(pit.min()) > 0.0 and float(pit.max()) < 1.0
-    torch.testing.assert_close(pit, _pit_from_quantiles(q, y))  # deterministic default
 
 
 # --------------------------------------------------------------------------- M-MET-003
@@ -84,10 +84,10 @@ def test_M_MET_003_energy_and_kernel_float32_offset():
     rng = np.random.default_rng(3)
     ens = torch.tensor((20 + rng.normal(size=(200, 50, 2)) * 0.01).astype(np.float32))
     y = torch.tensor((20 + rng.normal(size=(50, 2)) * 0.01).astype(np.float32))
-    ref = M.energy_score(ens.double(), y.double())
-    assert M.energy_score(ens, y) == pytest.approx(ref, rel=1e-4)
+    ref = float(M.energy_score(Empirical(ens.double(), event_dims=1), y.double()))
+    assert float(M.energy_score(Empirical(ens, event_dims=1), y)) == pytest.approx(ref, rel=1e-4)
     metric = M.EnergyScore()
-    metric.update(ens, y)
+    metric.update(Empirical(ens, event_dims=1), y)
     assert float(metric.compute()) == pytest.approx(ref, rel=1e-4)
 
     x_test, x_ref = ens[0], ens[1]
@@ -100,24 +100,21 @@ def test_M_MET_003_energy_and_kernel_float32_offset():
 
 
 def test_M_MET_004_single_sample_is_dirac():
-    got = M.crps_from_samples(torch.tensor([1.0, 2.0]), torch.tensor([0.0, 0.0]))
-    assert got == pytest.approx(1.5)  # CRPS of a Dirac = absolute error
-    assert M.vario_score(torch.tensor([[1.0, 2.0]]), torch.tensor([0.0, 0.0])) == pytest.approx(
-        -1.5
-    )
-    assert M.vario_score(
-        torch.tensor([[1.0, 2.0]]), torch.tensor([0.0, 0.0]), rho=0.5
-    ) == pytest.approx(-(1.0 + math.sqrt(2.0)) / 2)
+    one = Empirical(torch.tensor([[1.0, 2.0]]))
+    y = torch.tensor([0.0, 0.0])
+    assert float(M.crps(one, y)) == pytest.approx(1.5)  # CRPS of a Dirac = absolute error
+    assert float(M.energy_score(one, y)) == pytest.approx(1.5)
+    assert float(M.energy_score(one, y, beta=0.5)) == pytest.approx((1.0 + math.sqrt(2.0)) / 2)
 
 
 # --------------------------------------------------------------------------- M-MET-005
 
 
-def test_M_MET_005_vario_higher_is_better():
+def test_M_MET_005_scores_are_lower_is_better():
     y = torch.zeros(10)
     good = torch.randn(50, 10, generator=torch.Generator().manual_seed(0)) * 0.1
-    assert M.vario_score(good, y) > M.vario_score(good + 5.0, y)
-    assert M.VarioScore.higher_is_better is True
+    assert M.energy_score(Empirical(good), y) < M.energy_score(Empirical(good + 5.0), y)
+    assert M.EnergyScore.higher_is_better is False
 
 
 # --------------------------------------------------------------------------- M-MET-006/007
@@ -148,7 +145,7 @@ def test_M_MET_007_even_n_median():
     assert float(M.median_absolute_deviation(torch.tensor(yp), torch.tensor(yt))) == pytest.approx(
         mad_ref, rel=1e-12
     )
-    nmad = M.NormalizedMedianAbsoluteDeviation()
+    nmad = M.MedianAbsoluteDeviation()
     nmad.update(torch.tensor(yp), torch.tensor(yt))
     assert float(nmad.compute()) == pytest.approx(
         1.482602218505602 * st.median_abs_deviation(yp - yt), rel=1e-12
@@ -196,7 +193,7 @@ def test_M_MET_009_ensemble_interval_reset():
     fresh.update(*b)
     got, exp = m.compute(), fresh.compute()
     assert float(got["interval_score"]) == pytest.approx(float(exp["interval_score"]))
-    assert float(got["picp"]) == pytest.approx(float(exp["picp"]))
+    assert float(got["coverage"]) == pytest.approx(float(exp["coverage"]))
 
 
 # --------------------------------------------------------------------------- M-MET-010
@@ -208,20 +205,15 @@ def test_M_MET_010_small_scale_variances_not_floored():
     ref = float(-st.norm.logpdf(y.numpy(), 0, s).mean())
     mu = torch.zeros(5, 100, dtype=torch.float64)
     v = torch.full((5, 100), s**2, dtype=torch.float64)
-    assert float(M.gaussian_nll_ensemble(mu, v, y)) == pytest.approx(ref, rel=1e-5)
+    assert float(M.nll(M.ensemble_mixture(mu, v), y)) == pytest.approx(ref, rel=1e-5)
     lo, hi = M.ensemble_interval_bounds(mu, v)
     assert float((hi - lo).mean()) == pytest.approx(2 * st.norm.ppf(0.95) * s, rel=1e-6)
 
     s = 1e-5
     y = y * 0.1
     ref = float(-st.norm.logpdf(y.numpy(), 0, s).mean())
-    var = torch.full((100,), s**2, dtype=torch.float64)
-    assert M.gaussian_nll(torch.zeros(100, dtype=torch.float64), y, var) == pytest.approx(
-        ref, rel=1e-10
-    )
-    # the explicit argument restores a regularising floor
-    floored = M.gaussian_nll(torch.zeros(100, dtype=torch.float64), y, var, min_variance=1e-8)
-    assert floored > ref + 1.0
+    pred = Normal(torch.zeros(100, dtype=torch.float64), torch.full((100,), s, dtype=torch.float64))
+    assert float(M.nll(pred, y)) == pytest.approx(ref, rel=1e-10)
 
 
 # --------------------------------------------------------------------------- M-MET-011

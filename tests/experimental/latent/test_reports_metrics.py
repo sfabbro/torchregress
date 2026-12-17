@@ -6,6 +6,7 @@ import math
 
 import pytest
 import torch
+from torch.distributions import Normal
 
 from torchregress.experimental.latent import (
     GaussianMeasurement,
@@ -24,7 +25,7 @@ from torchregress.experimental.latent import (
     report_from_samples,
     stacked_moments,
 )
-from torchregress.metrics import crps_gaussian, kolmogorov_smirnov_uniform_statistic
+from torchregress.metrics import crps, kolmogorov_smirnov_uniform_statistic
 
 
 def _lp(x, mu, v):
@@ -151,7 +152,7 @@ def test_mixture_crps_matches_gaussian_closed_form():
         torch.tensor([0.3, -1.0, 2.0]),
     )
     got = gaussian_mixture_crps(torch.ones(3, 1), m[:, None], s[:, None], y)
-    torch.testing.assert_close(got, crps_gaussian(m, y, s, reduction="none"))
+    torch.testing.assert_close(got, crps(Normal(m, s), y, reduction="none"))
 
 
 def test_distribution_distances_match_gaussian_closed_forms():
@@ -189,7 +190,7 @@ def test_label_scores_are_calibrated_for_the_true_predictive():
     v = sd[ok] ** 2 + sig[ok] ** 2
     exact = 0.5 * (lab[ok] - mu[ok] - 0.1) ** 2 / v + 0.5 * torch.log(2 * math.pi * v)
     torch.testing.assert_close(sc["log_score"][ok], exact, rtol=1e-6, atol=1e-6)
-    ref = crps_gaussian(mu[ok] + 0.1, lab[ok], v.sqrt(), reduction="none")
+    ref = crps(Normal(mu[ok] + 0.1, v.sqrt()), lab[ok], reduction="none")
     torch.testing.assert_close(
         sc["crps"][ok], torch.as_tensor(ref, dtype=sc["crps"].dtype), rtol=1e-6, atol=1e-8
     )

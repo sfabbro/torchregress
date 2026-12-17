@@ -44,10 +44,11 @@ from typing import Any, Literal, Optional, Union, cast
 import torch
 from torch import Tensor, nn
 
+from ..distributions import Empirical
+from ..distributions.student_t_mixture import StudentTMixture
 from ..ensemble.density import _em_mixture_weights
 from ..losses.mdn import MixtureDensityLoss
 from ..losses.nflows import NormalizingFlowLoss, create_flow_model, recommended_tail_bound
-from ..losses.student_t_mixture import StudentTMixture
 from ..metrics.distribution import energy_score
 from ..utils.distributions import inverse_softplus
 from ..utils.quantile import pinball_residual
@@ -331,9 +332,7 @@ def _masked_energy_score(draws: Tensor, y: Tensor, mask: Optional[Tensor]) -> Te
     if mask is not None:
         m = mask.to(draws.dtype)
         draws, y = draws * m.unsqueeze(1), y * m
-    out = energy_score(draws.movedim(1, 0), y, reduction="none")
-    assert isinstance(out, Tensor)
-    return out
+    return energy_score(Empirical(draws, sample_dim=1, event_dims=1), y, reduction="none")
 
 
 class _EnergyHead(_Head):

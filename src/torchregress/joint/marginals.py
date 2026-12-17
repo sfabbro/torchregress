@@ -50,7 +50,7 @@ from typing import Optional, Union
 import torch
 from torch import Tensor
 
-from ..losses.student_t_mixture import _mixture_tail_quantile, _work_dtype
+from ..distributions.student_t_mixture import _mixture_tail_quantile, _work_dtype
 from ..utils.distributions import normal_cdf, normal_icdf, normal_log_cdf
 from ._common import target_index
 
@@ -617,7 +617,7 @@ class MixtureMarginals(Marginals):
       :math:`1 - F` in the upper one.
     * :meth:`icdf` solves :math:`F(y) = u` by the safeguarded Newton--bisection
       iteration of :meth:`StudentTMixture.marginal_quantile
-      <torchregress.losses.StudentTMixture.marginal_quantile>` (shared code): a
+      <torchregress.distributions.StudentTMixture.marginal_quantile>` (shared code): a
       bracket from Gaussian tail bounds of every component, Newton steps with
       the exact density, bisection whenever a step leaves the bracket or does
       not halve the previous one, at most ``max_iter`` iterations, vectorised

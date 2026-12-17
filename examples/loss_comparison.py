@@ -47,6 +47,7 @@ from torchregress.comparison import (
     set_comparison_seed,
     timed_call,
 )
+from torchregress.distributions import Empirical
 from torchregress.losses import (
     AdaptiveRobustLoss,
     BarronLoss,
@@ -60,7 +61,7 @@ from torchregress.losses import (
     WeightedMSELoss,
     create_loss_from_config,
 )
-from torchregress.metrics import ContinuousRankedProbabilityScore
+from torchregress.metrics import crps as crps_metric
 
 SUITES = ("basic", "comprehensive")
 
@@ -337,10 +338,7 @@ def run_comprehensive() -> list[dict[str, object]]:
                 crps = None
                 ece = None
                 if samples is not None:
-                    quantiles = {
-                        q: torch.quantile(samples, q, dim=0) for q in np.arange(0.1, 1.0, 0.1)
-                    }
-                    crps = ContinuousRankedProbabilityScore()(quantiles, y).item()
+                    crps = crps_metric(Empirical(samples), y.reshape(samples.shape[1:])).item()
                     ece_quantiles = {
                         q: torch.quantile(samples, q, dim=0) for q in np.arange(0.05, 1.0, 0.05)
                     }

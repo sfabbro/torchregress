@@ -240,13 +240,16 @@ class TestDistributionLoss:
         loss = DistributionLoss()
 
         with pytest.raises(NotImplementedError):
-            loss._extract_distribution_parameters(torch.tensor([1.0]))
-
-        with pytest.raises(NotImplementedError):
-            loss._calculate_nll(torch.tensor([1.0]), torch.tensor([1.0]))
+            loss.distribution(torch.tensor([1.0]))
 
         with pytest.raises(NotImplementedError):
             loss(torch.tensor([1.0]), torch.tensor([1.0]))
+
+        # Any distribution is accepted when ``accepts`` is empty.
+        normal = torch.distributions.Normal(torch.zeros(2), torch.ones(2))
+        torch.testing.assert_close(
+            loss(normal, torch.zeros(2)), -normal.log_prob(torch.zeros(2)).mean()
+        )
 
     def test_implementation(self):
         loss = SimpleDistributionLoss(reduction="mean")

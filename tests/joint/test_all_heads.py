@@ -168,7 +168,7 @@ def _gaussian_full() -> Case:
         loss,
         _cov_inputs,
         lambda mc: GaussianJoint.from_covariance(mc[0], mc[1] + loss.jitter * eye),
-        own=lambda mc, y: -loss(mc[0], y, mc[1]),
+        own=lambda mc, y: -loss((mc[0], mc[1]), y),
         flags=(True, True, True),
     )
 
@@ -188,7 +188,7 @@ def _gaussian_low_rank() -> Case:
 
     def own(out: Tensor, y: Tensor) -> Tensor:
         mean, factor, diag = split_low_rank_gaussian_output(out, D, rank)
-        return -loss(mean, y, factor, diag)
+        return -loss((mean, factor, diag), y)
 
     return Case(loss, inputs, explicit, own=own, kwargs={"rank": rank}, flags=(True, True, True))
 

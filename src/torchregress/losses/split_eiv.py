@@ -257,6 +257,16 @@ def split_measurement_loss(
 
     Returns:
         Reduced loss tensor.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import split_measurement_loss
+        >>> model = torch.nn.Linear(2, 1)
+        >>> x = torch.randn(16, 2)
+        >>> first, second = x + 0.1 * torch.randn(16, 2), x + 0.1 * torch.randn(16, 2)
+        >>> split_measurement_loss(model, first, torch.randn(16, 1), second).shape
+        torch.Size([])
     """
     loss_fn = SplitMeasurementLoss(model=model, reduction=reduction)
     return loss_fn(x_first, target, y_pred_second=x_second)
@@ -524,6 +534,17 @@ def corrected_score_eiv_loss(
 
     Returns:
         Reduced loss tensor.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import corrected_score_eiv_loss
+        >>> model = torch.nn.Linear(2, 1)
+        >>> x, y = torch.randn(16, 2), torch.randn(16, 1)
+        >>> corrected_score_eiv_loss(
+        ...     model, x, y, sigma_x=0.1
+        ... ).shape  # model inputs in place of y_pred
+        torch.Size([])
     """
     loss_fn = CorrectedScoreEIVLoss(
         model=model,

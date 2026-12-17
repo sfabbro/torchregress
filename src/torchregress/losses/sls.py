@@ -118,7 +118,16 @@ class VolumePreservingCouplingLayer(nn.Module):
 
 
 class VolumePreservingFlow(nn.Module):
-    """A strictly volume-preserving conditional normalizing flow."""
+    """A strictly volume-preserving conditional normalizing flow.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import VolumePreservingFlow
+        >>> flow = VolumePreservingFlow(d=2)
+        >>> isinstance(flow, torch.nn.Module)
+        True
+    """
 
     def __init__(
         self,
@@ -165,7 +174,17 @@ class VolumePreservingFlow(nn.Module):
 
 
 class MahalanobisFrontier(nn.Module):
-    """Mahalanobis boundary function for SLS regression using volume-preserving flows."""
+    """Mahalanobis boundary function for SLS regression using volume-preserving flows.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import MahalanobisFrontier
+        >>> frontier = MahalanobisFrontier(d=2)
+        >>> out = frontier(torch.randn(8, 2))
+        >>> len(out), out[0].shape
+        (2, torch.Size([8]))
+    """
 
     def __init__(
         self,
@@ -306,7 +325,15 @@ class MahalanobisFrontier(nn.Module):
 
 
 class UnionFrontier(nn.Module):
-    """Union of multiple normalizing flow regions for multimodal level sets."""
+    """Union of multiple normalizing flow regions for multimodal level sets.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import UnionFrontier
+        >>> issubclass(UnionFrontier, torch.nn.Module)
+        True
+    """
 
     beta: Tensor
 

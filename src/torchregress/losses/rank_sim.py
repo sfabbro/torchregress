@@ -403,14 +403,14 @@ class RankSimLoss(BaseLoss):
 
     Example:
         >>> import torch
-        >>> from torchregress.losses.rank_sim import RankSimLoss
-        >>>
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import RankSimLoss
         >>> rank_sim = RankSimLoss(gamma=0.5, interpolation_strength=2.0)
-        >>> loss = torch.nn.MSELoss()
-        >>> features = encoder(x)                    # [B, D]
-        >>> pred = head(features).squeeze(-1)        # [B]
-        >>> total = loss(pred, y) + rank_sim(features, y)
-        >>> total.backward()
+        >>> features = torch.randn(16, 8, requires_grad=True)  # encoder output
+        >>> y = torch.rand(16)
+        >>> rank_sim(features, y).backward()
+        >>> features.grad.shape
+        torch.Size([16, 8])
 
     Raises:
         ValueError: For malformed shapes, non-finite valid inputs, invalid

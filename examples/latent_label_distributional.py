@@ -55,7 +55,7 @@ from torchregress.experimental.latent import (
     report_from_samples,
     stacked_moments,
 )
-from torchregress.metrics import crps_gaussian, kolmogorov_smirnov_uniform_statistic
+from torchregress.metrics import crps, kolmogorov_smirnov_uniform_statistic
 
 GRID = torch.linspace(-4.0, 5.0, 300)
 PRIOR = (0.3, 1.2)
@@ -233,7 +233,7 @@ def truth_scores(model: GaussianMLP, data) -> dict[str, float]:
         "hellinger_to_truth": float(dist["hellinger"].mean()),
         "kl_truth_to_pred": float(dist["kl_qp"].mean()),
         "pit_ks": float(kolmogorov_smirnov_uniform_statistic(pit)),
-        "crps_true_y": float(crps_gaussian(mean, y, std)),
+        "crps_true_y": float(crps(torch.distributions.Normal(mean, std), y)),
         "logscore_true_y": float(
             (0.5 * (y - mean).square() / var + 0.5 * torch.log(2 * math.pi * var)).mean()
         ),

@@ -59,41 +59,16 @@ class EvidentialRegressionLoss(DistributionLoss):
 
     Example:
         >>> import torch
-        >>> import torch.nn as nn
+        >>> _ = torch.manual_seed(0)
         >>> from torchregress.losses import EvidentialRegressionLoss
-        >>>
-        >>> # Model must output 4 parameters per target dimension
-        >>> class EvidentialModel(nn.Module):
-        >>>     def __init__(self):
-        >>>         super().__init__()
-        >>>         self.net = nn.Sequential(
-        >>>             nn.Linear(10, 64),
-        >>>             nn.ReLU(),
-        >>>             nn.Linear(64, 4)  # Output: gamma, nu, alpha, beta
-        >>>         )
-        >>>
-        >>>     def forward(self, x):
-        >>>         out = self.net(x)
-        >>>         gamma = out[:, 0:1]  # mean
-        >>>         nu = F.softplus(out[:, 1:2]) + 0.01  # > 0
-        >>>         alpha = F.softplus(out[:, 2:3]) + 1.01  # > 1
-        >>>         beta = F.softplus(out[:, 3:4]) + 0.01  # > 0
-        >>>         return torch.cat([gamma, nu, alpha, beta], dim=1)
-        >>>
-        >>> model = EvidentialModel()
+        >>> model = torch.nn.Linear(10, 4)  # raw [gamma, nu, alpha, beta] per target
         >>> loss_fn = EvidentialRegressionLoss(coeff_nig=0.01)
-        >>>
-        >>> # Training
-        >>> x = torch.randn(32, 10)
-        >>> y = torch.randn(32, 1)
-        >>> y_pred = model(x)
-        >>> loss = loss_fn(y_pred, y)
-        >>>
-        >>> # Inference with uncertainty
-        >>> model.eval()
-        >>> with torch.no_grad():
-        >>>     params = model(x_test)
-        >>>     mean, ale_unc, epi_unc = loss_fn.predict_with_uncertainty(params)
+        >>> x, y = torch.randn(32, 10), torch.randn(32, 1)
+        >>> loss_fn(model(x), y).shape
+        torch.Size([])
+        >>> mean, aleatoric, epistemic = loss_fn.predict_with_uncertainty(model(x))
+        >>> mean.shape
+        torch.Size([32, 1])
 
         - Constraints: nu > 0, alpha > 1, beta > 0
         - With ``unconstrained_inputs=True`` (default), raw network outputs
@@ -354,18 +329,13 @@ class EvidentialRegressionLoss(DistributionLoss):
                 - epistemic_uncertainty: Var[μ] = β/(ν(α-1)) (model uncertainty)
 
         Example:
-            >>> model.eval()
-            >>> with torch.no_grad():
-            >>>     params = model(x_test)
-            >>>     mean, ale, epi = loss_fn.predict_with_uncertainty(params)
-            >>>
-            >>> # Total uncertainty
-            >>> total_unc = ale + epi
-            >>>
-            >>> # Prediction intervals (assuming Gaussian)
-            >>> std_total = torch.sqrt(total_unc)
-            >>> lower = mean - 1.96 * std_total  # 95% CI
-            >>> upper = mean + 1.96 * std_total
+            >>> import torch
+            >>> from torchregress.losses import EvidentialRegressionLoss
+            >>> loss_fn = EvidentialRegressionLoss()
+            >>> mean, ale, epi = loss_fn.predict_with_uncertainty(torch.randn(8, 4))
+            >>> total_std = (ale + epi).sqrt()
+            >>> total_std.shape
+            torch.Size([8, 1])
         """
         gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
 
@@ -396,14 +366,12 @@ class EvidentialRegressionLoss(DistributionLoss):
             Samples [n_samples, batch_size, n_features]
 
         Example:
-            >>> with torch.no_grad():
-            >>>     params = model(x_test)
-            >>>     samples = loss_fn.sample_predictions(params, n_samples=1000)
-            >>>
-            >>> # Compute statistics
-            >>> mean = samples.mean(0)
-            >>> std = samples.std(0)
-            >>> percentiles = torch.quantile(samples, torch.tensor([0.05, 0.95]), dim=0)
+            >>> import torch
+            >>> from torchregress.losses import EvidentialRegressionLoss
+            >>> loss_fn = EvidentialRegressionLoss()
+            >>> samples = loss_fn.sample_predictions(torch.randn(8, 4), n_samples=1000)
+            >>> samples.shape
+            torch.Size([1000, 8, 1])
         """
         gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
 
@@ -463,14 +431,13 @@ class EvidentialRegressionLoss(DistributionLoss):
             Tuple of (lower, upper) bounds, each [batch_size, n_features]
 
         Example:
-            >>> model.eval()
-            >>> with torch.no_grad():
-            >>>     params = model(x_test)
-            >>>     lower, upper = loss_fn.predict_interval(params, confidence=0.95)
-            >>>
-            >>> # Check coverage
-            >>> in_interval = (y_test >= lower) & (y_test <= upper)
-            >>> coverage = in_interval.float().mean()  # Should be ~0.95
+            >>> import torch
+            >>> from torchregress.losses import EvidentialRegressionLoss
+            >>> loss_fn = EvidentialRegressionLoss()
+            >>> params = torch.randn(8, 4)  # raw network output
+            >>> lower, upper = loss_fn.predict_interval(params, confidence=0.95)
+            >>> bool((lower < upper).all())
+            True
 
         Notes:
             - For α close to 1, the Student-t has very heavy tails

@@ -15,12 +15,30 @@ from torchregress.utils.tensor_ops import float_dtype
 
 
 def censoring_rate(censoring: Tensor) -> Tensor:
-    """Fraction of censored samples (non-zero censoring codes)."""
+    """Fraction of censored samples (non-zero censoring codes).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import censoring_rate
+        >>> censoring_rate(torch.tensor([0, 1, 0, -1]))
+        tensor(0.5000)
+    """
     return (censoring != 0).to(float_dtype(censoring)).mean()
 
 
 def observed_mae(y_pred: Tensor, target: Tensor, censoring: Tensor | None = None) -> Tensor:
-    """MAE over observed samples only (`censoring == 0`)."""
+    """MAE over observed samples only (`censoring == 0`).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import observed_mae
+        >>> observed_mae(
+        ...     torch.tensor([1.0, 2.0, 5.0]),
+        ...     torch.tensor([1.5, 2.0, 3.0]),
+        ...     torch.tensor([0, 0, 1]),
+        ... )
+        tensor(0.2500)
+    """
     if y_pred.shape != target.shape:
         raise ValueError("y_pred and target must have identical shape")
 
@@ -53,6 +71,13 @@ def concordance_index(y_pred: Tensor, target: Tensor, censoring: Tensor | None =
 
     Assumes larger `y_pred` indicates larger target value (e.g., survival time).
     Ties in prediction contribute 0.5.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import concordance_index
+        >>> times = torch.tensor([1.0, 2.0, 3.0, 4.0])
+        >>> concordance_index(times, times, torch.tensor([0, 0, 1, 0]))  # perfect ranking
+        tensor(1.)
     """
     y_hat = y_pred.reshape(-1)
     y = target.reshape(-1)
@@ -100,7 +125,15 @@ def interval_overlap_rate(
     lower_bound: Tensor,
     upper_bound: Tensor,
 ) -> Tensor:
-    """Fraction of samples where predicted interval overlaps censor interval bounds."""
+    """Fraction of samples where predicted interval overlaps censor interval bounds.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import interval_overlap_rate
+        >>> interval_overlap_rate(torch.tensor([0.0, 5.0]), torch.tensor([1.0, 6.0]),
+        ...                       torch.tensor([0.5, 0.0]), torch.tensor([2.0, 1.0]))
+        tensor(0.5000)
+    """
     if not (pred_lower.shape == pred_upper.shape == lower_bound.shape == upper_bound.shape):
         raise ValueError("all interval tensors must share identical shapes")
 

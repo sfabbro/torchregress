@@ -104,6 +104,15 @@ def symmetric_spd_matrix_sqrt(sigma: torch.Tensor, *, eps: float = 1e-8) -> torc
     -------
     torch.Tensor
         Symmetric PSD square roots, same shape, dtype and device as ``sigma``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import symmetric_spd_matrix_sqrt
+    >>> symmetric_spd_matrix_sqrt(torch.diag(torch.tensor([4.0, 9.0])))
+    tensor([[2., 0.],
+            [0., 3.]])
     """
     return cast(torch.Tensor, _SymmetricSqrt.apply(sigma, eps))
 
@@ -160,6 +169,15 @@ class GaussianWassersteinBoundLoss(BaseLoss):
         eps: Floor inside diagonal square roots.
         jitter: Added to the diagonal of full matrices before ``matrix_sqrt``.
         reduction: ``"mean"``, ``"sum"``, ``"none"``, ``"min"``, or ``"max"``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GaussianWassersteinBoundLoss
+        >>> loss = GaussianWassersteinBoundLoss()
+        >>> mean, cov = torch.zeros(4, 2), torch.eye(2).expand(4, 2, 2)
+        >>> loss(mean, mean, cov, cov)  # identical Gaussians
+        tensor(0.)
     """
 
     def __init__(
@@ -271,7 +289,16 @@ def gaussian_wasserstein_bound_loss(
     mask: Optional[torch.Tensor] = None,
     weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Functional form of :class:`GaussianWassersteinBoundLoss`."""
+    """Functional form of :class:`GaussianWassersteinBoundLoss`.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import gaussian_wasserstein_bound_loss
+        >>> mean, cov = torch.zeros(4, 2), torch.eye(2).expand(4, 2, 2)
+        >>> gaussian_wasserstein_bound_loss(mean, mean + 1.0, cov, cov)  # squared mean gap 2
+        tensor(2.)
+    """
     fn = GaussianWassersteinBoundLoss(
         covariance_parameterization=covariance_parameterization,
         mean_weight=mean_weight,

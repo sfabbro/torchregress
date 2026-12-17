@@ -55,7 +55,7 @@ loss = beta_nll_loss((mean, log_var), target, beta=0.5, reduction="mean")
 
 ## Runnable example
 
-See the [Beta-NLL heteroscedastic demo](../examples/heteroscedastic_beta_nll.md) and the script `examples/heteroscedastic_beta_nll_demo.py` in the repository.
+See the [Beta-NLL heteroscedastic demo](https://github.com/astroai/torchregress/blob/main/examples/heteroscedastic_beta_nll_demo.py) and the script `examples/heteroscedastic_beta_nll_demo.py` in the repository.
 
 ---
 

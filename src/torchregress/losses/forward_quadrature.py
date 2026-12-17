@@ -69,6 +69,13 @@ class GaussianLatentForwardObservationNLLLoss(nn.Module):
     batch-norm statistics updates). ``mean`` reduction averages over
     positive-weight observed rows, ``sum`` sums weighted NLLs, and ``none``
     returns [B], zero at missing or zero-weight entries.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GaussianLatentForwardObservationNLLLoss
+        >>> issubclass(GaussianLatentForwardObservationNLLLoss, torch.nn.Module)
+        True
     """
 
     nodes: Tensor

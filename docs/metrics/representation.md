@@ -30,8 +30,9 @@ report = representation_geometry_report(features, z, k=10)
 #  'ols_RMSE': ..., 'knn_NMAD': ...}
 ```
 
-`nmad(y_pred, y_true)` is the normalized median absolute deviation
-$1.482602218505602\,\mathrm{median}|r|$ and is used in the readout metrics.
+The readout metrics report the normalized median absolute deviation
+$1.482602218505602\,\mathrm{median}|r|$
+([`median_absolute_deviation`][torchregress.metrics.median_absolute_deviation]).
 
 !!! warning "Descriptor, not a benchmark"
     The readout split here is a quick deterministic diagnostic.  A manuscript

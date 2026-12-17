@@ -152,13 +152,13 @@ Or branch out:
 
 - [Robust losses](robust.md) — when Gaussian assumptions fail due to outliers
 - [Ensemble methods](../methods/ensemble/index.md) — decompose into aleatoric + epistemic
-- [Multivariate example](../examples/normalizing_flows_multitarget.md) — correlated multi-output in practice
+- [Multivariate example](https://github.com/astroai/torchregress/blob/main/examples/normalizing_flows_multitarget.py) — correlated multi-output in practice
 
 ## Recommendations
 
 - **Start simple**: Begin with `WeightedMSELoss` (homoscedastic) or `GaussianNLLLoss` (heteroscedastic). Move to `FaithfulGaussianLoss` only if you observe variance inflation distorting mean predictions.
 - **Low-rank for high-dimensional targets**: For $K > 5$ correlated targets, use `LowRankGaussianLoss`. For $K \le 5$, `MultivariateGaussianLoss` is simpler and more interpretable.
 - **Stable training recipe**: Initialise `log_var` $\approx 0$ (variance $\approx 1$), set `min_variance = 1e-6`, and apply higher weight decay to the variance head (2–5× the mean head).
-- **Monitor with CRPS**: Track `crps_gaussian` alongside NLL during training. CRPS is in target units and less sensitive to tail events than NLL. See [Distribution metrics](../metrics/distribution.md).
+- **Monitor with CRPS**: Track `crps(Normal(mean, std), y)` alongside NLL during training. CRPS is in target units and less sensitive to tail events than NLL. See [Distribution metrics](../metrics/distribution.md).
 - **Variance calibration**: After training, validate with a PIT histogram or calibration error (ECE). If variance is systematically over- or under-estimated, apply post-hoc [Variance Temperature Scaling](../methods/calibration.md). See [FaithfulGaussianLoss demo](../losses/faithful_gaussian.md).
 - **For coverage guarantees**: Gaussian likelihood losses provide no coverage guarantees. For finite-sample prediction intervals, wrap with [SplitConformal or CQR](../methods/conformal/predictors.md).

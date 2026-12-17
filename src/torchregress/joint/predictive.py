@@ -32,7 +32,7 @@ import torch
 from torch import Tensor
 
 from ..losses.known_covariance import KnownCovarianceGaussianNLL, _total_covariance
-from ..metrics.distribution import sample_hpd_level
+from ..metrics.distribution import _rank_level
 from ._common import (
     MOMENT_SEED,
     masked_gaussian_quadratic,
@@ -174,11 +174,9 @@ class JointPredictive(ABC):
     def sample(self, n_samples: int) -> Tensor:
         """Draws ``[n, S, d]`` (batch first).
 
-        :func:`~torchregress.metrics.energy_score`,
-        :func:`~torchregress.metrics.variogram_score` and
-        :func:`~torchregress.metrics.crps_from_samples` take draws sample-first,
-        ``[S, n, d]``: pass ``samples.movedim(1, 0)``.  With ``S == n`` a wrong
-        layout is not detected by their shape checks.
+        Wrap them as ``Empirical(samples, sample_dim=1, event_dims=1)`` to score
+        them with :func:`~torchregress.metrics.energy_score` or
+        :func:`~torchregress.metrics.variogram_score`.
         """
 
     # ------------------------------------------------------------- optional
@@ -324,8 +322,8 @@ class JointPredictive(ABC):
         .. math::
             h(x, y) = P_{Y' \sim p(\cdot \mid x)}\big[p(Y' \mid x) > p(y \mid x)\big],
 
-        estimated from ``n_samples`` draws (ties count one half) by
-        :func:`~torchregress.metrics.sample_hpd_level`, which requires finite
+        estimated from ``n_samples`` draws (ties count one half), as
+        :func:`~torchregress.metrics.hpd_level` does; it requires finite
         log-densities.  With ``[n, S, d]`` candidates, the ``S`` points of a row
         share one set of reference draws.  Uniform on ``[0, 1]`` for a
         calibrated predictive.
@@ -335,7 +333,7 @@ class JointPredictive(ABC):
             target = self.log_prob(y)
             draws = self.log_prob(self.sample(n_samples))
         if y.dim() == 2:
-            return sample_hpd_level(target, draws)
+            return _rank_level(target, draws.T)
         n, s = target.shape
         m = draws.shape[1]
         chunk = max(1, _HPD_CHUNK_ELEMS // max(1, n * m))
@@ -344,7 +342,7 @@ class JointPredictive(ABC):
             block = target[:, start : start + chunk]  # [n, c]
             c = block.shape[1]
             ref = draws.unsqueeze(1).expand(n, c, m).reshape(n * c, m)
-            parts.append(sample_hpd_level(block.reshape(n * c), ref).reshape(n, c))
+            parts.append(_rank_level(block.reshape(n * c), ref.T).reshape(n, c))
         return torch.cat(parts, dim=1)
 
     # -------------------------------------------------------------- helpers
@@ -589,7 +587,7 @@ class GaussianJoint(JointPredictive):
 class DistributionJoint(JointPredictive):
     """Adapter for a ``torch.distributions.Distribution`` with batch ``[n]`` and event ``[d]``.
 
-    Covers :class:`~torchregress.losses.StudentTMixture` (the MDN predictive,
+    Covers :class:`~torchregress.distributions.StudentTMixture` (the MDN predictive,
     with exact missing-target densities), ``MultivariateNormal`` and
     ``LowRankMultivariateNormal``, and zuko flow distributions (which also give
     the latent map).
@@ -757,8 +755,7 @@ class ConditionalModelJoint(JointPredictive):
     (and :class:`~torchregress.losses.ContrastiveFlowLoss`),
     :class:`~torchregress.ensemble.DensityEnsemble`,
     :class:`~torchregress.models.MarginalContrastiveDensity` and
-    :class:`~torchregress.models.NormalizingFlowMap`, the same one
-    :func:`~torchregress.metrics.model_hpd_level` uses.  Densities of
+    :class:`~torchregress.models.NormalizingFlowMap`.  Densities of
     ``[n, S, d]`` candidates are computed by repeating each context ``S``
     times.  There is no latent map and no missing-target mask; marginals are
     by sampling.  For a :class:`~torchregress.losses.NormalizingFlowLoss`,

@@ -60,6 +60,13 @@ class LinearNuisanceMarginal(NamedTuple):
             cannot reach the gradients of observed samples).
         residual: Conditional residual ``target - y_pred - nuisance`` ``[..., N]``;
             masked entries carry whatever the inputs held there.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import LinearNuisanceMarginal
+        >>> sorted(LinearNuisanceMarginal._fields)
+        ['coefficient_covariance', 'coefficients', 'nll', 'nuisance', 'residual']
     """
 
     nll: Tensor
@@ -166,6 +173,19 @@ def marginalize_linear_nuisance(
     The computation runs in at least float32 with autocast disabled: an outer
     AMP context does not demote the Gram products and solves, and float16 /
     bfloat16 inputs return float32 results.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import marginalize_linear_nuisance
+        >>> n, k = 50, 2
+        >>> basis = torch.randn(n, k)
+        >>> target = basis @ torch.tensor([1.0, -1.0]) + 0.1 * torch.randn(n)
+        >>> out = marginalize_linear_nuisance(
+        ...     torch.zeros(n), target, torch.full((n,), 100.0), basis
+        ... )
+        >>> out.coefficients
+        tensor([ 0.9922, -0.9711])
     """
     # An outer AMP context must not demote the Gram products and Cholesky solves.
     with torch.autocast(device_type=y_pred.device.type, enabled=False):
@@ -443,6 +463,13 @@ class MarginalizedNuisanceGaussianNLLLoss(DistributionLoss):
 
     Use :func:`marginalize_linear_nuisance` directly for the fitted nuisance
     (posterior mean coefficients) and conditional residuals.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import MarginalizedNuisanceGaussianNLLLoss
+        >>> issubclass(MarginalizedNuisanceGaussianNLLLoss, torch.nn.Module)
+        True
     """
 
     def __init__(self, reduction: str = "mean") -> None:

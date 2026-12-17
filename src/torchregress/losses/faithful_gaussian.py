@@ -8,13 +8,15 @@ heteroscedastic likelihood, a common failure mode of joint Gaussian NLL training
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from typing import Any, Literal, Optional, Tuple, Union
 
 import torch
 import torch.nn.functional as F
+from torch.distributions import Distribution, Independent, Normal
 
+from ..distributions.masking import match_target
+from .base import reject_kwargs
 from .gaussian import GaussianNLLLoss
 from .loss_registry import register_regression_loss
 
@@ -64,6 +66,15 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
     --------
     GaussianNLLLoss : Joint NLL without decoupling.
     BetaNLLLoss : Variance-detached *reweighting* of the joint NLL.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import FaithfulGaussianLoss
+    >>> loss = FaithfulGaussianLoss()
+    >>> loss(torch.randn(8, 2), torch.randn(8, 1)).shape  # [mean, log_var]
+    torch.Size([])
     """
 
     mean_weight: torch.Tensor
@@ -111,14 +122,18 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
 
     def forward(
         self,
-        y_pred: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
+        y_pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
         **kwargs: Any,
     ) -> torch.Tensor:
-        mean, var = self._extract_distribution_parameters(y_pred)
-        self._validate_inputs(mean, target, mask)
+        reject_kwargs(self, kwargs)
+        dist = self._resolve(y_pred)
+        if isinstance(dist, Independent):  # elementwise terms; rows are summed below
+            dist = dist.base_dist
+        target = match_target(dist, target)
+        mean = dist.mean
 
         # Avoid `0.0 * term` when a weight is zero — that can still attach `term` to the graph.
         # Read from the buffer on every call (not cached at __init__): the
@@ -143,12 +158,8 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
             mse_part = torch.zeros_like(mean)
 
         if self.variance_weight > 0.0:
-            mean_detached = mean.detach()
-            nll_var = 0.5 * (
-                math.log(2 * math.pi)
-                + torch.log(var + self.eps)
-                + (target - mean_detached) ** 2 / (var + self.eps)
-            )
+            # NLL with the mean detached: only the scale learns from it.
+            nll_var = -Normal(mean.detach(), dist.stddev, validate_args=False).log_prob(target)
             var_part = self.variance_weight * nll_var
         else:
             var_part = torch.zeros_like(mean)

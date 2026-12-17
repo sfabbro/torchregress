@@ -19,7 +19,6 @@ the ``XFAIL_*`` tables rather than being fixed here.
 from __future__ import annotations
 
 import copy
-import math
 import os
 from collections.abc import Callable
 from typing import Any
@@ -33,6 +32,7 @@ import torchregress.conformal as CP
 import torchregress.inference as INF
 import torchregress.losses as L
 import torchregress.metrics as M
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.models import GaussianCopulaSplineHead
 
 pytestmark = pytest.mark.cuda
@@ -397,16 +397,16 @@ def _faithful(r: _Rng) -> Built:
 def _mvn(r: _Rng) -> Built:
     return (
         L.MultivariateGaussianLoss(),
-        (r.normal(N, D), r.normal(N, D)),
-        {"covariance_matrices": r.spd(N, D)},
+        ((r.normal(N, D), r.spd(N, D)), r.normal(N, D)),
+        {},
     )
 
 
 def _lowrank(r: _Rng) -> Built:
     return (
         L.LowRankGaussianLoss(),
-        (r.normal(N, D), r.normal(N, D)),
-        {"cov_factor": 0.5 * r.normal(N, D, 2), "cov_diag": r.positive(N, D)},
+        ((r.normal(N, D), 0.5 * r.normal(N, D, 2), r.positive(N, D)), r.normal(N, D)),
+        {},
     )
 
 
@@ -456,8 +456,8 @@ def _evidential_tuple(r: _Rng) -> Built:
 def _zip(r: _Rng) -> Built:
     return (
         L.ZeroInflatedPoissonNLLLoss(),
-        (0.5 * r.normal(N, 2), r.counts(N, 2)),
-        {"pi_logits": r.normal(N, 2)},
+        ((0.5 * r.normal(N, 2), r.normal(N, 2)), r.counts(N, 2)),
+        {},
     )
 
 
@@ -898,38 +898,122 @@ def _interval(r: _Rng) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return centre - width, centre + width, y
 
 
-def _pit_case(r: _Rng) -> Built:
-    def run(loc: torch.Tensor, scale: torch.Tensor, y: torch.Tensor) -> Any:
-        dist = torch.distributions.Normal(loc, scale)
-        return M.probability_integral_transform(dist.cdf, y, n_bins=5, return_histogram=True)
+class _WithDist(nn.Module):
+    """Call ``fn(ctor(*params), *args)``: distributions are rebuilt from moved tensors."""
 
-    return run, (r.normal(N), r.positive(N), r.normal(N)), {}
+    def __init__(self, fn: Callable[..., Any], ctor: Callable[..., Any]) -> None:
+        super().__init__()
+        self.fn = fn
+        self.ctor = ctor
+
+    def forward(self, params: tuple[torch.Tensor, ...], *args: Any, **kwargs: Any) -> Any:
+        return self.fn(self.ctor(*params), *args, **kwargs)
+
+
+def _normal(loc: torch.Tensor, scale: torch.Tensor) -> torch.distributions.Distribution:
+    return torch.distributions.Normal(loc, scale)
+
+
+def _indep_normal(loc: torch.Tensor, scale: torch.Tensor) -> torch.distributions.Distribution:
+    return torch.distributions.Independent(torch.distributions.Normal(loc, scale), 1)
+
+
+def _empirical(samples: torch.Tensor) -> torch.distributions.Distribution:
+    return Empirical(samples, event_dims=samples.dim() - 2)
+
+
+def _quantiles(values: torch.Tensor) -> torch.distributions.Distribution:
+    return QuantileDistribution([0.1, 0.25, 0.5, 0.75, 0.9], values)
+
+
+def _histogram(edges: torch.Tensor, probs: torch.Tensor) -> torch.distributions.Distribution:
+    return Histogram(edges, probs)
+
+
+def _normal_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    return r.normal(N), r.positive(N)
+
+
+def _normal_params_nd(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    return r.normal(N, D), r.positive(N, D)
+
+
+def _sample_params(r: _Rng) -> tuple[torch.Tensor]:
+    return (r.normal(16, N),)
+
+
+def _sample_params_nd(r: _Rng) -> tuple[torch.Tensor]:
+    return (r.normal(16, N, D),)
+
+
+def _quantile_params(r: _Rng) -> tuple[torch.Tensor]:
+    y = r.normal(N)
+    q = _quantile_dict(r, y)
+    return (torch.stack([q[k] for k in sorted(q)], dim=-1),)
+
+
+def _histogram_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    edges = torch.linspace(-4.0, 4.0, 21, dtype=torch.float64)
+    mids = 0.5 * (edges[1:] + edges[:-1])
+    centers = r.normal(N, 1)
+    probs = torch.exp(-0.5 * (mids[None, :] - centers) ** 2) + 1e-3
+    return edges, probs
+
+
+def _dmetric(
+    fn: Callable[..., Any],
+    ctor: Callable[..., Any],
+    params: Callable[[_Rng], tuple[torch.Tensor, ...]],
+    *make: Callable[[_Rng], Any],
+    **kwargs: Any,
+) -> Builder:
+    """Function metric whose first argument is a distribution built from ``params``."""
+
+    def build(r: _Rng) -> Built:
+        return _WithDist(fn, ctor), (params(r), *(m(r) for m in make)), kwargs
+
+    return build
+
+
+def _dcls(
+    cls: Callable[..., Any],
+    ctor: Callable[..., Any],
+    params: Callable[[_Rng], tuple[torch.Tensor, ...]],
+    *make: Callable[[_Rng], Any],
+    **init: Any,
+) -> Builder:
+    """Stateful metric updated with a distribution built from ``params``."""
+
+    def build(r: _Rng) -> Built:
+        runner = _MetricRunner(cls(**init))
+        return _WithDist(runner, ctor), (params(r), *(m(r) for m in make)), {}
+
+    return build
+
+
+def _wasserstein2(r: _Rng) -> Built:
+    def run(p: tuple[torch.Tensor, torch.Tensor], q: tuple[torch.Tensor, torch.Tensor]) -> Any:
+        return M.wasserstein2(_normal(*p), _normal(*q))
+
+    return run, (_normal_params(r), _normal_params(r)), {}
+
+
+def _mixture(r: _Rng) -> Built:
+    def run(means: torch.Tensor, variances: torch.Tensor, y: torch.Tensor) -> Any:
+        return M.nll(M.ensemble_mixture(means, variances), y)
+
+    return run, (*_ensemble_mv(r), r.normal(N)), {}
+
+
+def _distribution_report(r: _Rng) -> Built:
+    def run(values: torch.Tensor, y: torch.Tensor) -> Any:
+        return M.distribution_metrics_report(_quantiles(values), y)
+
+    return run, (*_quantile_params(r), r.normal(N)), {}
 
 
 def _ks_uniform(r: _Rng) -> Built:
     return M.kolmogorov_smirnov_uniform_statistic, (r.uniform(32),), {}
-
-
-def _grid(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
-    support = torch.linspace(-4.0, 4.0, 41, dtype=torch.float64)
-    centers = r.normal(N, 1)
-    density = torch.exp(-0.5 * (support[None, :] - centers) ** 2) / math.sqrt(2 * math.pi)
-    return support, density
-
-
-def _hpd_cov(r: _Rng) -> Built:
-    support, density = _grid(r)
-    return M.highest_posterior_density_coverage, (support, density, r.normal(N)), {"alpha": 0.2}
-
-
-def _hpd_level(r: _Rng) -> Built:
-    support, density = _grid(r)
-    return M.highest_posterior_density_level, (support, density, r.normal(N)), {}
-
-
-def _cde_loss(r: _Rng) -> Built:
-    support, density = _grid(r)
-    return M.conditional_density_estimation_loss, (support, density, r.normal(N)), {}
 
 
 def _calibration_report(r: _Rng) -> Built:
@@ -942,45 +1026,9 @@ def _calibration_report(r: _Rng) -> Built:
     )
 
 
-def _distribution_report(r: _Rng) -> Built:
-    y = r.normal(N)
-    support, density = _grid(r)
-    return (
-        M.distribution_metrics_report,
-        (),
-        {
-            "y_true": y,
-            "y_pred_quantiles": _quantile_dict(r, y),
-            "samples": r.normal(16, N),
-            "support": support,
-            "density": density,
-        },
-    )
-
-
 def _ece_qdict(r: _Rng) -> Built:
     y = r.normal(N)
     return C.expected_calibration_error, (_quantile_dict(r, y), y), {}
-
-
-def _crps_q(r: _Rng) -> Built:
-    y = r.normal(N)
-    return M.continuous_ranked_probability_score, (_quantile_dict(r, y), y), {}
-
-
-def _pinball_q(r: _Rng) -> Built:
-    y = r.normal(N)
-    return M.pinball_metric, (_quantile_dict(r, y), y), {}
-
-
-def _crps_cls(r: _Rng) -> Built:
-    y = r.normal(N)
-    return _MetricRunner(M.ContinuousRankedProbabilityScore()), (_quantile_dict(r, y), y), {}
-
-
-def _pinball_cls(r: _Rng) -> Built:
-    y = r.normal(N)
-    return _MetricRunner(M.PinballMetric()), (_quantile_dict(r, y), y), {}
 
 
 def _ece_cls(r: _Rng) -> Built:
@@ -1000,7 +1048,7 @@ def _typicality(r: _Rng) -> Built:
 def _interval_metric(fn: Callable[..., Any], *, y: bool, **kwargs: Any) -> Builder:
     def build(r: _Rng) -> Built:
         lo, hi, y_true = _interval(r)
-        return fn, (lo, hi, y_true) if y else (lo, hi), kwargs
+        return fn, ((lo, hi), y_true) if y else ((lo, hi),), kwargs
 
     return build
 
@@ -1008,14 +1056,9 @@ def _interval_metric(fn: Callable[..., Any], *, y: bool, **kwargs: Any) -> Build
 def _interval_cls(cls: Callable[..., Any], *, y: bool) -> Builder:
     def build(r: _Rng) -> Built:
         lo, hi, y_true = _interval(r)
-        return _MetricRunner(cls()), (lo, hi, y_true) if y else (lo, hi), {}
+        return _MetricRunner(cls()), ((lo, hi), y_true) if y else ((lo, hi),), {}
 
     return build
-
-
-def _sharpness(r: _Rng) -> Built:
-    lo, hi, _ = _interval(r)
-    return M.sharpness, (torch.stack([lo, hi], dim=-1),), {}
 
 
 def _regress_report(r: _Rng) -> Built:
@@ -1024,7 +1067,7 @@ def _regress_report(r: _Rng) -> Built:
 
 def _interval_report(r: _Rng) -> Built:
     lo, hi, y = _interval(r)
-    return M.interval_metrics_report, ({"m": {"lower": lo, "upper": hi}}, y), {}
+    return M.interval_metrics_report, ({"m": (lo, hi)}, y), {}
 
 
 def _ood_report(r: _Rng) -> Built:
@@ -1078,10 +1121,6 @@ def _tac(r: _Rng) -> Built:
     return M.task_agnostic_correlations, (r.normal(N, D), r.normal(N, D), r.spd(N, D)), {}
 
 
-def _wasserstein_gaussian(r: _Rng) -> Built:
-    return M.wasserstein_gaussian_p2, (r.normal(N), r.positive(N), r.normal(N), r.positive(N)), {}
-
-
 def _noisy_nll(r: _Rng) -> Built:
     return (
         M.noisy_target_gaussian_nll,
@@ -1103,10 +1142,6 @@ def _uncertain_report(r: _Rng) -> Built:
             "pseudo_confidence": r.uniform(N),
         },
     )
-
-
-def _gnll_ens_cls(r: _Rng) -> Built:
-    return _MetricRunner(M.GaussianNLLEnsemble()), (*_ensemble_mv(r), r.normal(N)), {}
 
 
 def _eim_cls(r: _Rng) -> Built:
@@ -1217,37 +1252,44 @@ METRIC_CASES: dict[str, Builder] = {
     "HuberMetric": _pcls(M.HuberMetric, _n, _n),
     "MedianAbsoluteError": _pcls(M.MedianAbsoluteError, _n, _n),
     "MedianAbsoluteDeviation": _pcls(M.MedianAbsoluteDeviation, _n, _n),
-    "NormalizedMedianAbsoluteDeviation": _pcls(M.NormalizedMedianAbsoluteDeviation, _n, _n),
     "NormalizedRMSE": _pcls(M.NormalizedRMSE, _n, _n),
     "OutlierFraction": _pcls(M.OutlierFraction, _n, _n),
     "TrimmedMeanSquaredError": _pcls(M.TrimmedMeanSquaredError, _n, _n),
     "MultivariateMAE": _pcls(M.MultivariateMAE, _nd, _nd),
     "MultivariateRMSE": _pcls(M.MultivariateRMSE, _nd, _nd),
     # Probabilistic scores
-    "crps_gaussian": _metric(M.crps_gaussian, _n, _n, _pos),
-    "gaussian_nll": _metric(M.gaussian_nll, _n, _n, _pos),
-    "dss_score": _metric(M.dss_score, _n, _pos, _n),
-    "crps_from_samples": _metric(M.crps_from_samples, _samples, _n),
-    "energy_score": _metric(M.energy_score, _samples_nd, _nd),
-    "variogram_score": _metric(M.variogram_score, _samples_nd, _nd),
-    "vario_score": _metric(M.vario_score, _samples_nd, _nd),
-    "continuous_ranked_probability_score": _crps_q,
-    "pinball_metric": _pinball_q,
-    "pinball_loss": _metric(M.pinball_loss, lambda r: 0.3, _n, _n),
-    "wasserstein_gaussian_p2": _wasserstein_gaussian,
-    "ContinuousRankedProbabilityScore": _crps_cls,
-    "PinballMetric": _pinball_cls,
-    "DawidSebastianiScore": _pcls(M.DawidSebastianiScore, _n, _pos, _n),
-    "EnergyScore": _pcls(M.EnergyScore, _samples_nd, _nd),
-    "VariogramScore": _pcls(M.VariogramScore, _samples_nd, _nd),
-    "VarioScore": _pcls(M.VarioScore, _samples_nd, _nd),
-    "WassersteinGaussian": _pcls(M.WassersteinGaussian, _n, _pos, _n),
+    "nll": _dmetric(M.nll, _normal, _normal_params, _n),
+    "nll[mvn]": _dmetric(M.nll, _indep_normal, _normal_params_nd, _nd),
+    "crps": _dmetric(M.crps, _normal, _normal_params, _n),
+    "crps[empirical]": _dmetric(M.crps, _empirical, _sample_params, _n),
+    "crps[quantiles]": _dmetric(M.crps, _quantiles, _quantile_params, _n),
+    "crps[histogram]": _dmetric(M.crps, _histogram, _histogram_params, _n),
+    "dawid_sebastiani": _dmetric(M.dawid_sebastiani, _normal, _normal_params, _n),
+    "energy_score": _dmetric(M.energy_score, _empirical, _sample_params_nd, _nd),
+    "variogram_score": _dmetric(M.variogram_score, _empirical, _sample_params_nd, _nd),
+    "variogram_score[gaussian]": _dmetric(
+        M.variogram_score, _indep_normal, _normal_params_nd, _nd, p=1.0
+    ),
+    "pinball": _dmetric(M.pinball, _quantiles, _quantile_params, _n),
+    "wasserstein2": _wasserstein2,
+    "ensemble_mixture": _mixture,
+    "NLLScore": _dcls(M.NLLScore, _normal, _normal_params, _n),
+    "ContinuousRankedProbabilityScore": _dcls(
+        M.ContinuousRankedProbabilityScore, _quantiles, _quantile_params, _n
+    ),
+    "PinballScore": _dcls(M.PinballScore, _quantiles, _quantile_params, _n),
+    "DawidSebastianiScore": _dcls(M.DawidSebastianiScore, _normal, _normal_params, _n),
+    "EnergyScore": _dcls(M.EnergyScore, _empirical, _sample_params_nd, _nd),
+    "VariogramScore": _dcls(M.VariogramScore, _empirical, _sample_params_nd, _nd),
     # Density / PIT / HPD
-    "probability_integral_transform": _pit_case,
+    "pit": _dmetric(M.pit, _normal, _normal_params, _n),
     "kolmogorov_smirnov_uniform_statistic": _ks_uniform,
-    "highest_posterior_density_coverage": _hpd_cov,
-    "highest_posterior_density_level": _hpd_level,
-    "conditional_density_estimation_loss": _cde_loss,
+    "hpd_level": _dmetric(M.hpd_level, _histogram, _histogram_params, _n),
+    "hpd_level[gaussian]": _dmetric(M.hpd_level, _indep_normal, _normal_params_nd, _nd),
+    "hpd_coverage": _dmetric(M.hpd_coverage, _histogram, _histogram_params, _n),
+    "conditional_density_estimation_loss": _dmetric(
+        M.conditional_density_estimation_loss, _histogram, _histogram_params, _n
+    ),
     # Calibration
     "expected_calibration_error": _ece_qdict,
     "ExpectedCalibrationError": _ece_cls,
@@ -1258,17 +1300,13 @@ METRIC_CASES: dict[str, Builder] = {
     "distribution_metrics_report": _distribution_report,
     # Intervals
     "interval_score": _interval_metric(M.interval_score, y=True),
-    "prediction_interval_coverage_probability": _interval_metric(
-        M.prediction_interval_coverage_probability, y=True
-    ),
-    "sharpness": _sharpness,
+    "interval_score[normal]": _dmetric(M.interval_score, _normal, _normal_params, _n),
+    "coverage": _interval_metric(M.coverage, y=True),
+    "interval_width": _interval_metric(M.interval_width, y=False),
     "interval_metrics_report": _interval_report,
     "IntervalScore": _interval_cls(M.IntervalScore, y=True),
-    "PredictionIntervalCoverageProbability": _interval_cls(
-        M.PredictionIntervalCoverageProbability, y=True
-    ),
-    "MeanPredictionIntervalWidth": _interval_cls(M.MeanPredictionIntervalWidth, y=False),
-    "Sharpness": _interval_cls(M.Sharpness, y=False),
+    "Coverage": _interval_cls(M.Coverage, y=True),
+    "IntervalWidth": _interval_cls(M.IntervalWidth, y=True),
     # Ensembles
     "ensemble_mean": _metric(M.ensemble_mean, lambda r: r.normal(5, N)),
     "ensemble_std": _metric(M.ensemble_std, lambda r: r.normal(5, N)),
@@ -1278,9 +1316,6 @@ METRIC_CASES: dict[str, Builder] = {
     ),
     "uncertainty_decomposition": _metric(
         M.uncertainty_decomposition, lambda r: r.normal(5, N), lambda r: r.positive(5, N)
-    ),
-    "gaussian_nll_ensemble": _metric(
-        M.gaussian_nll_ensemble, lambda r: r.normal(5, N), lambda r: r.positive(5, N), _n
     ),
     "ensemble_interval_bounds": _metric(
         M.ensemble_interval_bounds, lambda r: r.normal(5, N), lambda r: r.positive(5, N), alpha=0.2
@@ -1292,7 +1327,6 @@ METRIC_CASES: dict[str, Builder] = {
         _n,
         alpha=0.2,
     ),
-    "GaussianNLLEnsemble": _gnll_ens_cls,
     "EnsembleIntervalMetrics": _eim_cls,
     # Selective prediction
     "risk_coverage_curve": _risk_cov_fn,

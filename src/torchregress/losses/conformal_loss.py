@@ -36,10 +36,17 @@ class ConformalLoss(RegressionLoss):
         uacqr_aggregation: For ``method='uacqr'``, ``\"mean\"`` or ``\"max\"`` across targets.
 
     Example:
-        >>> loss_fn = ConformalLoss(method='cqr', alpha=0.1)
-        >>> train_loss = loss_fn(y_pred, target)
-        >>> loss_fn.calibrate(cal_pred, cal_target)
-        >>> lower, upper = loss_fn.predict_interval(test_pred)
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import ConformalLoss
+        >>> loss_fn = ConformalLoss(method="cqr", alpha=0.1)
+        >>> y = torch.randn(200, 1)
+        >>> pred = torch.cat([y - 1.0, y + 1.0], dim=-1)  # [lower, upper] quantiles
+        >>> train_loss = loss_fn(pred, y)
+        >>> loss_fn.calibrate(pred[:100], y[:100])
+        >>> lower, upper = loss_fn.predict_interval(pred[100:])
+        >>> lower.shape, bool((upper >= lower).all())
+        (torch.Size([100, 1]), True)
     """
 
     def __init__(

@@ -95,7 +95,7 @@ loss_fn = TransformedTargetLoss("boxcox", lam=0.25, base_loss="huber")
 
 ## Comparison Example
 
-See [Transformed-Target Regression Comparison](../examples/transformed_target_regression_comparison.md) for a shared-budget benchmark on skewed positive targets with `MSE` and the log, Box-Cox and square-root transforms.
+See [Transformed-Target Regression Comparison](https://github.com/astroai/torchregress/blob/main/examples/transformed_target_regression_comparison.py) for a shared-budget benchmark on skewed positive targets with `MSE` and the log, Box-Cox and square-root transforms.
 
 ## Limitations
 
@@ -120,7 +120,7 @@ See [Transformed-Target Regression Comparison](../examples/transformed_target_re
 
 - [Gaussian losses](gaussian.md) — parametric alternatives when transforms aren't needed
 - [Poisson & Tweedie](poisson_tweedie.md) — count/positive models with built-in mean-variance structure
-- [Transform comparison](../examples/transformed_target_regression_comparison.md) — benchmark on skewed targets
+- [Transform comparison](https://github.com/astroai/torchregress/blob/main/examples/transformed_target_regression_comparison.py) — benchmark on skewed targets
 - [Robust losses](robust.md) — handle outliers without transforming the target
 
 ---

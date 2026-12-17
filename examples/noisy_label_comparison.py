@@ -38,7 +38,7 @@ from torchregress.losses import (
     WeightedHuberLoss,
     WeightedMSELoss,
 )
-from torchregress.metrics import interval_score, prediction_interval_coverage_probability
+from torchregress.metrics import coverage, interval_score
 
 DATASETS = ("synthetic", "diabetes")
 EXAMPLE = "examples/noisy_label_comparison.py"
@@ -258,11 +258,10 @@ def _interval_metrics(
     *,
     alpha: float,
 ) -> tuple[float, float, float]:
-    cov = prediction_interval_coverage_probability(lower, upper, y_true, alpha=alpha)
+    cov = coverage((lower, upper), y_true)
     width = float(torch.mean(upper - lower).item())
-    score = interval_score(lower, upper, y_true, alpha=alpha)
-    score_f = float(score.item()) if isinstance(score, torch.Tensor) else float(score)
-    return float(cov), width, score_f
+    score = interval_score((lower, upper), y_true, alpha=alpha)
+    return float(cov), width, float(score)
 
 
 def _evaluate_method(

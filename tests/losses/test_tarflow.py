@@ -17,9 +17,16 @@ from torchregress.losses.tarflow import (  # noqa: E402
     TransformerAutoregressiveTransform,
     TransformerFlow,
 )
-from torchregress.metrics import sample_hpd_coverage  # noqa: E402
+from torchregress.metrics.distribution import _rank_level  # noqa: E402
 
 UNIVARIATES = ("spline", "affine")
+
+
+def _hpd_coverage(lp_target, lp_draws, credibility):
+    """Coverage of sample HPD regions; ``lp_draws`` is ``[N, S]``."""
+    level = _rank_level(lp_target, lp_draws.T)
+    nominal = torch.as_tensor(credibility, dtype=level.dtype).reshape(-1)
+    return (level.unsqueeze(0) <= nominal.unsqueeze(1)).to(level.dtype).mean(dim=1)
 
 
 def _randomize(flow: TransformerFlow, std: float = 0.3) -> TransformerFlow:
@@ -192,7 +199,7 @@ def _fit_banana(seed: int, **flow_kwargs: object) -> tuple[float, torch.Tensor]:
         distribution = flow(x_test)
         log_q = distribution.log_prob(y_test)
         samples = distribution.sample((200,))
-        coverage = sample_hpd_coverage(log_q, distribution.log_prob(samples).T, (0.5, 0.9))
+        coverage = _hpd_coverage(log_q, distribution.log_prob(samples).T, (0.5, 0.9))
     return float((log_p_test - log_q).mean()), coverage
 
 

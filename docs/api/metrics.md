@@ -24,43 +24,11 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.nmad
-    options:
-      heading_level: 3
-
 ::: torchregress.metrics.representation_geometry_report
     options:
       heading_level: 3
 
 ::: torchregress.metrics.target_ordering
-    options:
-      heading_level: 3
-
-## Generic calibration and binned-distribution diagnostics
-
-<small>`torchregress.metrics.density`</small>
-
-::: torchregress.metrics.binned_cdf
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.crps_from_binned_cdf
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.paired_bootstrap_ci
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.block_bootstrap_ci
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.block_bootstrap_indices
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.pit_cvm
     options:
       heading_level: 3
 
@@ -104,7 +72,7 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-## Distribution
+## Scores for probabilistic predictions
 
 <small>`torchregress.metrics.distribution`</small>
 
@@ -120,11 +88,11 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.PinballMetric
+::: torchregress.metrics.NLLScore
     options:
       heading_level: 3
 
-::: torchregress.metrics.VarioScore
+::: torchregress.metrics.PinballScore
     options:
       heading_level: 3
 
@@ -132,23 +100,19 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.WassersteinGaussian
-    options:
-      heading_level: 3
-
 ::: torchregress.metrics.conditional_density_estimation_loss
     options:
       heading_level: 3
 
-::: torchregress.metrics.continuous_ranked_probability_score
+::: torchregress.metrics.crps
     options:
       heading_level: 3
 
-::: torchregress.metrics.crps_from_samples
+::: torchregress.metrics.dawid_sebastiani
     options:
       heading_level: 3
 
-::: torchregress.metrics.dss_score
+::: torchregress.metrics.distribution_metrics_report
     options:
       heading_level: 3
 
@@ -156,31 +120,15 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.gaussian_nll
+::: torchregress.metrics.ensemble_mixture
     options:
       heading_level: 3
 
-::: torchregress.metrics.crps_gaussian
+::: torchregress.metrics.hpd_coverage
     options:
       heading_level: 3
 
-::: torchregress.metrics.highest_posterior_density_coverage
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.highest_posterior_density_level
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.model_hpd_level
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.sample_hpd_coverage
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.sample_hpd_level
+::: torchregress.metrics.hpd_level
     options:
       heading_level: 3
 
@@ -188,19 +136,15 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.pinball_loss
+::: torchregress.metrics.nll
     options:
       heading_level: 3
 
-::: torchregress.metrics.pinball_metric
+::: torchregress.metrics.pinball
     options:
       heading_level: 3
 
-::: torchregress.metrics.probability_integral_transform
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.vario_score
+::: torchregress.metrics.pit
     options:
       heading_level: 3
 
@@ -208,11 +152,27 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.wasserstein_gaussian_p2
+::: torchregress.metrics.wasserstein2
     options:
       heading_level: 3
 
-::: torchregress.metrics.distribution_metrics_report
+## Generic calibration and binned-distribution diagnostics
+
+<small>`torchregress.metrics.density`</small>
+
+::: torchregress.metrics.pit_cvm
+    options:
+      heading_level: 3
+
+::: torchregress.metrics.paired_bootstrap_ci
+    options:
+      heading_level: 3
+
+::: torchregress.metrics.block_bootstrap_ci
+    options:
+      heading_level: 3
+
+::: torchregress.metrics.block_bootstrap_indices
     options:
       heading_level: 3
 
@@ -236,15 +196,7 @@ import torchregress.metrics
 
 <small>`torchregress.metrics.ensemble`</small>
 
-::: torchregress.metrics.GaussianNLLEnsemble
-    options:
-      heading_level: 3
-
 ::: torchregress.metrics.EnsembleIntervalMetrics
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.gaussian_nll_ensemble
     options:
       heading_level: 3
 
@@ -276,23 +228,27 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-## Interval
+## Prediction-interval metrics
 
 <small>`torchregress.metrics.interval`</small>
+
+::: torchregress.metrics.Coverage
+    options:
+      heading_level: 3
 
 ::: torchregress.metrics.IntervalScore
     options:
       heading_level: 3
 
-::: torchregress.metrics.MeanPredictionIntervalWidth
+::: torchregress.metrics.IntervalWidth
     options:
       heading_level: 3
 
-::: torchregress.metrics.PredictionIntervalCoverageProbability
+::: torchregress.metrics.coverage
     options:
       heading_level: 3
 
-::: torchregress.metrics.Sharpness
+::: torchregress.metrics.interval_metrics_report
     options:
       heading_level: 3
 
@@ -300,15 +256,7 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.sharpness
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.prediction_interval_coverage_probability
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.interval_metrics_report
+::: torchregress.metrics.interval_width
     options:
       heading_level: 3
 
@@ -405,10 +353,6 @@ import torchregress.metrics
       heading_level: 3
 
 ::: torchregress.metrics.MedianAbsoluteDeviation
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.NormalizedMedianAbsoluteDeviation
     options:
       heading_level: 3
 

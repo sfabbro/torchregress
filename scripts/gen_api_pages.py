@@ -123,6 +123,14 @@ PAGES = [
         LOSS_DATA,
     ),
     Page(
+        "distributions",
+        "Distributions",
+        "distributions",
+        "lucide/chart-area",
+        "Predictive distributions that losses and metrics accept: draws, quantiles, "
+        "histograms and flexible-shape families.",
+    ),
+    Page(
         "metrics",
         "Metrics",
         "metrics",
@@ -350,6 +358,16 @@ def _index(pages: list[Page], counts: dict[str, int]) -> str:
         "Signatures come from the code. The math behind each family is in the "
         "[Math](../math/index.md) section.\n\n"
         "```python\nimport torchregress as tr\n```\n\n"
+    )
+    import torchregress
+
+    top = ", ".join(
+        f"[`{name}`][torchregress.{package}.{name}]"
+        for name, package in torchregress._TOP_LEVEL.items()
+    )
+    head += (
+        "The top level holds the subpackages below and the names most workflows start "
+        f"with, so `tr.fit_tabular` is `tr.models.fit_tabular`: {top}.\n\n"
     )
     cards = ['<div class="grid cards" markdown>', ""]
     for p in pages:

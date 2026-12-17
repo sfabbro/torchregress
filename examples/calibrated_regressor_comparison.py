@@ -125,7 +125,7 @@ def _metrics(
         "RMSE": float(np.sqrt(np.mean((np.asarray(mean) - y) ** 2))),
         "Coverage": float(np.mean((y >= lo) & (y <= hi))),
         "Width": float(np.mean(hi - lo)),
-        "IntervalScore": float(interval_score(lo, hi, y, alpha=alpha).mean().item()),
+        "IntervalScore": float(interval_score((lo, hi), y, alpha=alpha)),
         "NLL": nll,
     }
 

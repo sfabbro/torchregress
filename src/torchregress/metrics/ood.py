@@ -117,6 +117,14 @@ class MahalanobisDistance(Metric):
 class TypicalityScore(Metric):
     """
     Calculate typicality score for OOD detection using predictive uncertainty.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import TypicalityScore
+        >>> metric = TypicalityScore()
+        >>> metric.update((torch.zeros(4, 1), torch.ones(4, 1)))  # predicted mean and variance
+        >>> metric.compute().shape
+        torch.Size([])
     """
 
     is_differentiable = False
@@ -173,6 +181,15 @@ class TypicalityScore(Metric):
 class EntropyScore(Metric):
     """
     Calculate entropy of predictive distribution for OOD detection.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import EntropyScore
+        >>> _ = torch.manual_seed(0)
+        >>> metric = EntropyScore(n_bins=10)
+        >>> metric.update(torch.randn(100, 6, 1))      # predictive samples [S, N, D]
+        >>> metric.compute().shape
+        torch.Size([])
     """
 
     is_differentiable = False
@@ -202,6 +219,17 @@ class EntropyScore(Metric):
 class KernelDensityScore(Metric):
     """
     Calculate kernel density score for OOD detection.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import KernelDensityScore
+        >>> _ = torch.manual_seed(0)
+        >>> metric = KernelDensityScore(bandwidth=1.0)
+        >>> metric.update(
+        ...     torch.randn(5, 2), torch.randn(100, 2)
+        ... )  # test points, reference points
+        >>> metric.compute().shape
+        torch.Size([])
     """
 
     is_differentiable = False
@@ -287,6 +315,13 @@ def typicality_score(
 ) -> torch.Tensor:
     """
     Functional typicality score from predictive mean/variance.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import typicality_score
+        >>> out = (torch.zeros(3, 1), torch.ones(3, 1))  # predicted mean and variance
+        >>> typicality_score(out, torch.tensor([[0.0], [1.0], [4.0]])).shape
+        torch.Size([3])
     """
     if isinstance(model_output, tuple):
         mean, var = model_output
@@ -339,6 +374,14 @@ def entropy_score(
 ) -> torch.Tensor:
     """
     Functional entropy score from predictive samples.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import entropy_score
+        >>> _ = torch.manual_seed(0)
+        >>> samples = torch.randn(200, 4, 1)           # predictive samples [S, N, D]
+        >>> entropy_score(samples, n_bins=10).shape    # one score per row
+        torch.Size([4])
     """
     samples_t = convert_to_tensor(samples)
 
@@ -433,6 +476,15 @@ def kernel_density_score(
 ) -> torch.Tensor:
     """
     Functional kernel density score for OOD detection.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import kernel_density_score
+        >>> _ = torch.manual_seed(0)
+        >>> reference = torch.randn(500, 2)
+        >>> s = kernel_density_score(torch.tensor([[0.0, 0.0], [6.0, 6.0]]), reference)
+        >>> bool(s[1] != s[0])  # the far point scores differently
+        True
     """
     x_test_t = ensure_batch_dim(convert_to_tensor(x_test))
     x_ref_t = ensure_batch_dim(convert_to_tensor(x_reference))
@@ -458,6 +510,16 @@ def ood_metrics_report(
 ) -> Dict[str, torch.Tensor]:
     """
     Generate an OOD metrics report based on available inputs.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ood_metrics_report
+        >>> _ = torch.manual_seed(0)
+        >>> report = ood_metrics_report(
+        ...     x_test=torch.randn(5, 2), x_reference=torch.randn(100, 2)
+        ... )
+        >>> sorted(report)
+        ['kernel_density']
     """
     results: Dict[str, torch.Tensor] = {}
 

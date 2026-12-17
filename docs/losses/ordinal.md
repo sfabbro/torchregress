@@ -214,8 +214,8 @@ with torch.no_grad():
 
 - [Ordinal metrics](../metrics/ordinal.md) — MAE, Quadratic Weighted Kappa, Spearman $\rho$
 - [Censored losses](censored.md) — another type of partially-observed target
-- [Ordinal comparison](../examples/ordinal_regression_comparison.md) — synthetic and real-data (`--dataset diabetes`) benchmark
-- [Soft ordinal targets](../examples/ordinal_uncertain_ground_truth_comparison.md) — ambiguous labels and pseudo-labels
+- [Ordinal comparison](https://github.com/astroai/torchregress/blob/main/examples/ordinal_regression_comparison.py) — synthetic and real-data (`--dataset diabetes`) benchmark
+- [Soft ordinal targets](https://github.com/astroai/torchregress/blob/main/examples/ordinal_uncertain_ground_truth_comparison.py) — ambiguous labels and pseudo-labels
 
 ---
 

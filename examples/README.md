@@ -1,5 +1,9 @@
 # torchregress examples
 
+The short, illustrated examples are in the docs
+[example gallery](../docs/examples/index.md) (one page each, with the figure and the code).
+The scripts here are longer: method tours and comparisons, many with JSON summaries.
+
 Runnable scripts that show the library in use. Run any of them from a scratch
 directory so the figures and JSON summaries they write do not land in the repo:
 
@@ -40,8 +44,8 @@ Optional dependencies are noted where a script needs one (`zuko` for flows,
 | `ensemble_tutorial.py` | tutorial | Deep ensembles with aleatoric/epistemic uncertainty decomposition. | fast |
 | `tabular_mlp_tutorial.py` | tutorial | `TabularMLP` + `fit_tabular` with MSE and `GaussianNLLLoss` (2 outputs) heads on bundled Diabetes, and `TabularPreprocessor` NaN imputation with missing indicators (`--epochs`, `--seed`). | fast (about 6 s) |
 | `evidential_regression.py` | tutorial | Evidential (NIG) regression and its uncertainty split. | slow (about 80-110 s) |
-| `gaussian_full_covariance_regression.py` | tutorial | Full-covariance Gaussian head for correlated targets: learned vs true covariance, held-out log score, conformal ellipsoid ([page](../docs/examples/gaussian_full_covariance_regression.md)). | fast |
-| `gaussian_low_rank_regression.py` | tutorial | Low-rank-plus-diagonal Gaussian head for many correlated targets, with the same checks ([page](../docs/examples/gaussian_low_rank_regression.md)). | fast |
+| `gaussian_full_covariance_regression.py` | tutorial | Full-covariance Gaussian head for correlated targets: learned vs true covariance, held-out log score, conformal ellipsoid. | fast |
+| `gaussian_low_rank_regression.py` | tutorial | Low-rank-plus-diagonal Gaussian head for many correlated targets, with the same checks. | fast |
 | `heteroscedastic_beta_nll_demo.py` | tutorial | Gaussian NLL vs Beta-NLL under heteroscedastic noise (`--epochs`, `--seed`, `--lr`). | fast |
 | `heteroscedastic_laplace_demo.py` | tutorial | Laplace likelihood and its uncertainty decomposition. | fast |
 | `expectile_regression_demo.py` | tutorial | Expectile vs quantile regression under heteroscedasticity. | fast |
@@ -125,7 +129,7 @@ Small benchmarks of the library itself. Run from the repo root.
   statsmodels GLMs) are suites of
   [torchregress-harness](https://github.com/astroai/torchregress-harness)
   (`conformal`, `bayesian_linear`, `tweedie`); see
-  [External comparison](../docs/examples/external-comparison-vs-mapie-botorch-sklego.md).
+  the docs [Benchmarks](../docs/benchmarks/index.md) pages.
 
 ## Candidates to merge after 0.3.0
 

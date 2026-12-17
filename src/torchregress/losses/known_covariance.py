@@ -110,6 +110,13 @@ class KnownCovarianceGaussianResult(NamedTuple):
             dimensions), or ``None`` unless ``return_whitened=True``.
         jitter: Relative jitter added to each row's equilibrated covariance
             ``[B]`` (0 unless a factorisation failed and ``max_jitter > 0``).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import KnownCovarianceGaussianResult
+        >>> sorted(KnownCovarianceGaussianResult._fields)
+        ['chi2', 'dof', 'jitter', 'log_det', 'nll', 'whitened']
     """
 
     nll: Tensor

@@ -230,7 +230,7 @@ While MDNs are highly expressive, they present several training and optimization
 - [Normalizing Flows](nflows.md) — more flexible distributions for complex targets
 - [EIV + MDN](eiv.md#multimodal-eiv-variants) — marginalize over input noise with MDN heads
 - [MDN Ensembles](../methods/ensemble/methods.md#mdnensemblemodel) — mixture-of-mixtures for decomposed uncertainty
-- [Multimodal comparison](../examples/multimodal_method_comparison.md) — benchmark MDN vs flows vs SLS
+- [Multimodal comparison](../examples/mixture-density.md) — benchmark MDN vs flows vs SLS
 
 ---
 

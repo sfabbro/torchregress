@@ -35,8 +35,8 @@ intervals agree; the [parity benchmark](../benchmarks/parity.md) checks this.
 | `ConformalizedQuantileRegressor` | [`CQR`][torchregress.conformal.CQR] |
 | `CrossConformalRegressor(method="plus")` | [`CVPlus`][torchregress.conformal.CVPlus] |
 | `JackknifeAfterBootstrapRegressor` | [`EnsembleBatchCP`][torchregress.conformal.EnsembleBatchCP] |
-| `mapie.metrics.regression.regression_coverage_score` | [`prediction_interval_coverage_probability`][torchregress.metrics.prediction_interval_coverage_probability] |
-| `regression_mean_width_score` | [`MeanPredictionIntervalWidth`][torchregress.metrics.MeanPredictionIntervalWidth] |
+| `mapie.metrics.regression.regression_coverage_score` | [`coverage`][torchregress.metrics.coverage] |
+| `regression_mean_width_score` | [`IntervalWidth`][torchregress.metrics.IntervalWidth] |
 
 ## What MAPIE has no equivalent for
 

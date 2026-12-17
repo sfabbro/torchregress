@@ -1863,7 +1863,7 @@
     {
       "name": "StudentTMixture",
       "family": "mdn",
-      "public_path": "torchregress.losses.StudentTMixture",
+      "public_path": "torchregress.distributions.StudentTMixture",
       "task_tags": [
         "multimodal",
         "non_gaussian",
@@ -3030,7 +3030,7 @@
       "ood_support": "partial",
       "imbalance": "no",
       "noisy_features_eiv": "no",
-      "notes": "Mixture of independently trained conditional flows; entropy decomposition (member entropy + member mutual information); fit_weights gives ML weights with a sandwich covariance and log_prob_std error bars. Check joint calibration with sample_hpd_coverage."
+      "notes": "Mixture of independently trained conditional flows; entropy decomposition (member entropy + member mutual information); fit_weights gives ML weights with a sandwich covariance and log_prob_std error bars. Check joint calibration with ConditionalModelJoint.hpd_level."
     },
     {
       "name": "MCDropoutWrapper",

@@ -34,10 +34,10 @@ def test_multivariate_gaussian_loss_handles_non_pd_covariance_with_mask_and_weig
     )
 
     loss_none = MultivariateGaussianLoss(reduction="none")(
-        y_pred, target, covariance_matrices=cov_batch, mask=mask, weights=weights
+        (y_pred, cov_batch), target, mask=mask, weights=weights
     )
     loss_mean = MultivariateGaussianLoss(reduction="mean")(
-        y_pred, target, covariance_matrices=cov_batch, mask=mask, weights=weights
+        (y_pred, cov_batch), target, mask=mask, weights=weights
     )
 
     assert loss_none.shape == (batch,)
@@ -53,7 +53,7 @@ def test_low_rank_gaussian_loss_shape_stress_is_finite() -> None:
     cov_factor = torch.randn(batch, dim, rank) * 0.1
     cov_diag = torch.zeros(batch, dim)  # exercise min_variance clamp
 
-    loss = LowRankGaussianLoss(reduction="none")(y_pred, target, cov_factor, cov_diag)
+    loss = LowRankGaussianLoss(reduction="none")((y_pred, cov_factor, cov_diag), target)
     assert loss.shape == (batch,)
     assert torch.all(torch.isfinite(loss))
 

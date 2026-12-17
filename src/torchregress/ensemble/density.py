@@ -120,9 +120,9 @@ class DensityEnsemble(nn.Module):
     hyper-parameters); this class only combines them.  The mixture weights
     start equal and can be fitted on held-out data with :meth:`fit_weights`.  ``log_prob`` and
     ``sample`` follow the flow-head convention, so the ensemble works with
-    :func:`~torchregress.metrics.model_hpd_level`, and ``forward(x, y)`` is the
-    per-sample negative log-likelihood, so the ensemble itself is a valid score
-    for :meth:`~torchregress.conformal.ConformalizedDensity.calibrate`.
+    :class:`~torchregress.joint.ConditionalModelJoint` (and its ``hpd_level``), and
+    ``forward(x, y)`` is the per-sample negative log-likelihood, so the ensemble itself is a
+    valid score for :meth:`~torchregress.conformal.ConformalizedDensity.calibrate`.
 
     Example:
         >>> from torchregress.losses import create_flow_loss

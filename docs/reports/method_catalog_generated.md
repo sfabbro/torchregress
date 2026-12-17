@@ -181,7 +181,7 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `maximize_score` | `likelihood_ratio` | `Available` | `parameter_estimation`, `simulation_based_inference`, `likelihood_ratio`, `confidence_intervals` | `calibration*`, `ood*` | `torchregress.inference.maximize_score` |
 | `MCDropoutWrapper` | `mc_dropout` | `Strong` | `epistemic_uq`, `low_compute` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.MCDropoutWrapper` |
 | `MixtureDensityLoss` | `mdn` | `Available` | `multimodal`, `non_gaussian`, `multi_target` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.MixtureDensityLoss` |
-| `StudentTMixture` | `mdn` | `Available` | `multimodal`, `non_gaussian`, `multi_target`, `missing_labels`, `censored` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.StudentTMixture` |
+| `StudentTMixture` | `mdn` | `Available` | `multimodal`, `non_gaussian`, `multi_target`, `missing_labels`, `censored` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.StudentTMixture` |
 | `TaskAgnosticCorrelations` | `multivariate` | `Available` | `covariance_evaluation`, `conditioning` | `calibration*`, `ood*` | `torchregress.metrics.TaskAgnosticCorrelations` |
 | `NeymanConfidenceSet` | `neyman_construction` | `Available` | `parameter_estimation`, `confidence_regions`, `calibration`, `simulation_based_inference`, `heteroscedastic`, `imbalance` | `calibration`, `ood*` | `torchregress.inference.NeymanConfidenceSet` |
 | `CommonScaleSplineHead` | `observation_mapping` | `Available` | `multi_source`, `common_bias` | `calibration*`, `ood*` | `torchregress.calibration.CommonScaleSplineHead` |

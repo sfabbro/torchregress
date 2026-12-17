@@ -8,6 +8,7 @@ import torch
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import LinearRegression, Ridge
 from torch import nn
+from torch.distributions import Normal
 
 import torchregress as tr
 from torchregress.calibration import calibration_score
@@ -19,7 +20,7 @@ from torchregress.estimators import (
     calibrated_deep_ensemble,
 )
 from torchregress.losses import GaussianNLLLoss, MultiQuantileLoss, WeightedMSELoss
-from torchregress.metrics import gaussian_nll
+from torchregress.metrics import nll
 from torchregress.models import TabularMLP, fit_tabular
 
 
@@ -450,7 +451,7 @@ class TestCalibratedRegressor:
             var = std**2
         else:
             mean, var = base_or_cal.predict(self.Xt)
-        return float(gaussian_nll(_t(mean), _t(self.yt), _t(var)))
+        return float(nll(Normal(_t(mean), _t(var).sqrt()), _t(self.yt)))
 
     def test_vts_improves_nll_and_coverage(self):
         base = _MisCalibrated(var_scale=0.05)
@@ -608,8 +609,8 @@ class TestCalibratedDeepEnsemble:
         assert mean.shape == (len(yt),) and bool((std > 0).all())
         rmse = float(np.sqrt(np.mean((mean - yt) ** 2)))
         assert rmse < float(np.std(yt))  # beats the constant predictor
-        nll = float(gaussian_nll(_t(mean), _t(yt), _t(std**2)))
-        assert np.isfinite(nll) and nll < 1.6
+        nll_value = float(nll(Normal(_t(mean), _t(std)), _t(yt)))
+        assert np.isfinite(nll_value) and nll_value < 1.6
         ece = float(
             calibration_score(_t(yt), _t(mean), _t(std), as_numpy=True)[
                 "mean_absolute_calibration_error"

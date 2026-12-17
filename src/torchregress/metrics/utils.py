@@ -21,6 +21,8 @@ __all__ = [
     "metric_state_list",
     "metric_state_tensor",
     "prepare_functional_metric",
+    "reduce_scores",
+    "score_parts",
     "validate_inputs",
     "validate_sample_weight",
 ]
@@ -107,3 +109,67 @@ class _MetricStateListCaster:
 
 
 metric_state_list = _MetricStateListCaster()
+
+
+def _align(t: torch.Tensor, values: torch.Tensor, name: str) -> torch.Tensor:
+    """Give ``t`` the shape of ``values``, aligning leading axes (``[N]`` on ``[N, D]``)."""
+    t = torch.as_tensor(t, device=values.device)
+    if t.dim() < values.dim():
+        t = t.reshape(t.shape + (1,) * (values.dim() - t.dim()))
+    try:
+        return t.expand(values.shape)
+    except RuntimeError:
+        raise ValueError(
+            f"{name} shape {tuple(t.shape)} does not fit scores of shape {tuple(values.shape)}"
+        ) from None
+
+
+def score_parts(
+    values: torch.Tensor,
+    mask: Any = None,
+    weights: Any = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Zero-filled weighted scores and their effective weights (both shaped like ``values``).
+
+    ``mask`` is boolean (``True`` = scored); ``weights`` are non-negative. Both
+    align on the leading axes, so ``[N]`` weights apply to ``[N, D]`` scores.
+    """
+    eff = torch.ones_like(values)
+    if mask is not None:
+        m = _align(torch.as_tensor(mask).to(torch.bool), values, "mask")
+        values = torch.where(m, values, torch.zeros_like(values))
+        eff = eff * m.to(values.dtype)
+    if weights is not None:
+        w = _align(torch.as_tensor(weights).to(values.dtype), values, "weights")
+        if not bool(torch.isfinite(w).all()) or bool((w < 0).any()):
+            raise ValueError("weights must be finite and non-negative")
+        eff = eff * w
+    return values * eff, eff
+
+
+def reduce_scores(
+    values: torch.Tensor,
+    *,
+    mask: Any = None,
+    weights: Any = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Reduce per-entry scores with the loss convention.
+
+    ``"none"`` returns the zero-filled weighted scores, ``"sum"`` their sum and
+    ``"mean"`` the sum divided by the total effective weight (the number of
+    unmasked entries without weights; 0 when nothing is scored).
+    """
+    if reduction not in ("mean", "sum", "none"):
+        raise ValueError(f"reduction must be 'mean', 'sum' or 'none', got {reduction!r}")
+    if mask is None and weights is None:
+        if reduction == "none":
+            return values
+        return values.sum() if reduction == "sum" else values.mean()
+    scored, eff = score_parts(values, mask, weights)
+    if reduction == "none":
+        return scored
+    if reduction == "sum":
+        return scored.sum()
+    denom = eff.sum()
+    return scored.sum() / torch.where(denom > 0, denom, torch.ones_like(denom))

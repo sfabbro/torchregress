@@ -29,6 +29,13 @@ def cumulative_cdf_loss(
 
     Returns:
         ``[B]`` loss values.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import cumulative_cdf_loss
+        >>> cumulative_cdf_loss(torch.randn(8, 4), torch.rand(8) * 3, torch.arange(4.0)).shape
+        torch.Size([8])
     """
     centers = torch.as_tensor(bin_centers, dtype=logits.dtype, device=logits.device)
     if centers.ndim != 1 or centers.numel() < 2 or not bool(torch.isfinite(centers).all()):
@@ -47,7 +54,16 @@ def cumulative_cdf_loss(
 
 @register_regression_loss("cdf")
 class CumulativeCDFLoss(BaseLoss):
-    """Binned cumulative-distribution loss for ordinal/tabular targets."""
+    """Binned cumulative-distribution loss for ordinal/tabular targets.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import CumulativeCDFLoss
+        >>> loss = CumulativeCDFLoss(bin_centers=[0.0, 1.0, 2.0, 3.0])
+        >>> loss(torch.randn(8, 4), torch.rand(8) * 3).shape  # bin logits, targets
+        torch.Size([])
+    """
 
     bin_centers: Tensor
 

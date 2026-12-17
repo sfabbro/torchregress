@@ -72,25 +72,27 @@ See also: [uncertainty_decomposition][torchregress.metrics.uncertainty_decomposi
 
 ---
 
-## `gaussian_nll_ensemble`
+## Ensemble NLL
 
-Computes the Gaussian negative log-likelihood of the targets under the ensembled predictive distribution:
+`ensemble_mixture` turns member means and variances into the equal-weight Gaussian mixture of the members, which any probabilistic metric then scores. For comparison, the moment-matched Gaussian NLL is
 
 $$
 \mathcal{L}(y_i) = \frac{1}{2} \log(2\pi \sigma^2_{\text{total}, i}) + \frac{(y_i - \bar{\mu}_i)^2}{2\sigma^2_{\text{total}, i}}
 $$
 
-where $\bar{\mu}_i$ is the ensemble mean and $\sigma^2_{\text{total}, i}$ is the total uncertainty.
+where $\bar{\mu}_i$ is the ensemble mean and $\sigma^2_{\text{total}, i}$ is the total uncertainty. The mixture keeps the shape of the members, so it scores multi-modal ensembles correctly; the moment-matched Gaussian does not.
 
 ```python
-from torchregress.metrics.ensemble import gaussian_nll_ensemble
+from torchregress.metrics import crps, ensemble_mixture, nll
 
-nll = gaussian_nll_ensemble(means, variances, y_true)
+pred = ensemble_mixture(means, variances)   # means, variances: [M, N]
+score = nll(pred, y_true)
+crps_score = crps(pred, y_true, n_samples=1000)
 ```
-See also: [gaussian_nll_ensemble][torchregress.metrics.gaussian_nll_ensemble].
+See also: [ensemble_mixture][torchregress.metrics.ensemble_mixture].
 
 !!! info "Variance floor (`min_variance`)"
-    `gaussian_nll_ensemble`, `GaussianNLLEnsemble`, `ensemble_interval_bounds`,
+    `ensemble_interval_bounds`,
     `ensemble_interval_metrics` and `EnsembleIntervalMetrics` bound
     $\sigma^2_{\text{total}}$ below by `min_variance`. The default `None` uses
     the dtype's smallest normal number (`torch.finfo(dtype).tiny`), which only
@@ -139,7 +141,7 @@ See also: [ensemble_interval_metrics][torchregress.metrics.ensemble_interval_met
 
 ## Limitations
 
-1. **Gaussian approximation**: `gaussian_nll_ensemble` and `ensemble_interval_bounds` assume the ensemble predictive distribution is Gaussian. For multi-modal ensembles (MDN heads, flow-based members), this approximation can be poor — use sample-based methods instead.
+1. **Gaussian approximation**: `ensemble_interval_bounds` assumes the ensemble predictive distribution is Gaussian. For multi-modal ensembles (MDN heads, flow-based members), this approximation can be poor — use sample-based methods instead.
 2. **Member independence assumed**: `uncertainty_decomposition` treats ensemble members as independent draws from the posterior. Correlated members (e.g., same initialization, shared data) produce underestimated epistemic uncertainty.
 3. **Minimum ensemble size**: With $M < 5$ members, variance estimates are noisy and epistemic uncertainty is unreliable. For reliable decomposition, use $M \ge 5$ with diverse initializations.
 4. **Not a calibration check**: The decomposition separates epistemic from aleatoric variance but does not guarantee either component is well-calibrated. Validate calibration separately with [Calibration metrics](calibration.md).
