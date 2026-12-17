@@ -11,7 +11,7 @@ def test_tail_mae_upper_tail() -> None:
 
     result = tail_mae(y_pred, y_true, quantile=0.8, tail="upper")
     # Upper 20% roughly selects 10 and 12 -> abs errors 2 and 2
-    assert isinstance(result, float)
+    assert isinstance(result, torch.Tensor) and result.dim() == 0
     assert abs(result - 2.0) < 1e-6
 
 
@@ -20,5 +20,5 @@ def test_tail_rmse_lower_tail() -> None:
     y_pred = torch.tensor([-12.0, -7.0, 0.0, 1.0, 2.0])
 
     result = tail_rmse(y_pred, y_true, quantile=0.8, tail="lower")
-    assert isinstance(result, float)
+    assert isinstance(result, torch.Tensor) and result.dim() == 0
     assert abs(result - 2.0) < 1e-6

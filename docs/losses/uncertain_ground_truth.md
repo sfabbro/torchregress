@@ -140,8 +140,8 @@ update_ema_teacher_(ema_teacher, student, momentum=0.95)
 
 ## Comparison Examples
 
-- [Semi-Supervised Regression Comparison](../examples/semi_supervised_regression_comparison.md)
-- [Uncertain-GT + Density Conformal Comparison](../examples/uncertain_gt_density_conformal_comparison.md) (synthetic and `--dataset diabetes`)
+- [Semi-Supervised Regression Comparison](https://github.com/astroai/torchregress/blob/main/examples/semi_supervised_regression_comparison.py)
+- [Uncertain-GT + Density Conformal Comparison](https://github.com/astroai/torchregress/blob/main/examples/uncertain_gt_density_conformal_comparison.py) (synthetic and `--dataset diabetes`)
 
 ## Companion metrics (`torchregress.metrics`)
 
@@ -193,9 +193,9 @@ report = uncertain_gt_metrics_report(
 ## Next steps
 
 - [Noisy labels](noisy_labels.md) — when noise variance is unknown
-- [Semi-supervised comparison](../examples/semi_supervised_regression_comparison.md) — benchmark all approaches
+- [Semi-supervised comparison](https://github.com/astroai/torchregress/blob/main/examples/semi_supervised_regression_comparison.py) — benchmark all approaches
 - [Gaussian losses](gaussian.md) — standard heteroscedastic regression
-- [Conformal + Uncertain GT](../examples/uncertain_gt_density_conformal_comparison.md) — density-based conformal on noisy labels
+- [Conformal + Uncertain GT](https://github.com/astroai/torchregress/blob/main/examples/uncertain_gt_density_conformal_comparison.py) — density-based conformal on noisy labels
 
 ---
 

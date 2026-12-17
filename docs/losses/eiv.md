@@ -269,7 +269,7 @@ for epoch in range(200):
 - [Regression Calibration (RC)](../methods/algorithms/rc.md) — closed-form EIV correction for linear models
 - [SIMEX](../methods/algorithms/simex.md) — simulation-extrapolation for nonlinear measurement error
 - [LatentNN](../methods/algorithms/latentnn.md) — end-to-end joint optimization of clean inputs + network
-- [EIV comparison](../examples/eiv_method_comparison.md) — benchmark all EIV methods
+- [EIV comparison](https://github.com/astroai/torchregress/blob/main/examples/eiv_method_comparison.py) — benchmark all EIV methods
 - [Gaussian losses](gaussian.md) — standard losses when inputs are clean
 
 ## Recommendations
@@ -277,7 +277,7 @@ for epoch in range(200):
 - **Default choice**: `LatentMarginalizationLoss` is the recommended starting point for modern probabilistic models with non-linear feature/target relationships. It correctly marginalises over input noise via MC sampling and works with any predictive head (MDN, Binned PDF, Gaussian).
 - **Smooth activations for FunctionalEIVLoss**: Use `GELU`, `Tanh`, or `SiLU` instead of `ReLU` to ensure the curvature term $\partial^2 f / \partial x^2$ is non-zero.
 - **MC samples budget**: Start with `n_samples=8`, `antithetic=True`. Increase only if validation NLL improves. For deployment inference, use `NoisyInputPredictor` wrapper with `n_samples=32`.
-- **Compare against RC/SIMEX**: For linear models or when interpretability matters, [Regression Calibration](../methods/algorithms/rc.md) and [SIMEX](../methods/algorithms/simex.md) are simpler and more transparent than neural EIV losses. See the [EIV comparison](../examples/eiv_method_comparison.md) example.
+- **Compare against RC/SIMEX**: For linear models or when interpretability matters, [Regression Calibration](../methods/algorithms/rc.md) and [SIMEX](../methods/algorithms/simex.md) are simpler and more transparent than neural EIV losses. See the [EIV comparison](https://github.com/astroai/torchregress/blob/main/examples/eiv_method_comparison.py) example.
 
 ---
 

@@ -189,7 +189,7 @@ def _run(
         "NLL": float(np.mean(-log_p) + math.log(y_scale)),
         "Coverage": float(np.mean((y >= lo) & (y <= hi))),
         "Width": float(np.mean(hi - lo)),
-        "IntervalScore": float(interval_score(lo, hi, y, alpha=cfg.alpha).mean().item()),
+        "IntervalScore": float(interval_score((lo, hi), y, alpha=cfg.alpha)),
         "best_epoch": best_epoch,
         "train_s": train_s,
         "eval_s": eval_s,

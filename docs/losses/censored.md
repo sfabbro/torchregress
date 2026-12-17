@@ -169,7 +169,7 @@ for epoch in range(200):
 
 - [Censored metrics](../metrics/censored.md) — concordance index, Brier score, observed MAE
 - [Conformal + Censored](../methods/conformal/index.md) — wrap censored quantile predictions with CQR for coverage-guaranteed survival intervals
-- [Censored comparison](../examples/censored_regression_comparison.md) — benchmark Gaussian vs quantile vs AFT
+- [Censored comparison](../examples/censored-targets.md) — benchmark Gaussian vs quantile vs AFT
 - [Ordinal losses](ordinal.md) — ordered discrete targets (another type of partial observation)
 
 ---

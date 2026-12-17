@@ -295,6 +295,16 @@ def sbc_uniformity_pvalue(
     uniformity somewhere, not where. The chi-square null assumes
     (near-)continuous parameters; heavy ties make the discrete-uniform
     assumption of the tie-aware rank only approximate.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.metrics import sbc_uniformity_pvalue
+    >>> _ = torch.manual_seed(0)
+    >>> ranks = torch.randint(0, 100, (1000, 2))  # calibrated posteriors give uniform ranks
+    >>> out = sbc_uniformity_pvalue(ranks, n_posterior_samples=99)
+    >>> bool(out["min_p_value"] > 0.01)  # no evidence against uniform ranks
+    True
     """
     # scipy is a core dependency but heavy to import; keep the metrics package
     # import light (same convention as the local scipy imports elsewhere).

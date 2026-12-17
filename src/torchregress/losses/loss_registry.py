@@ -44,6 +44,13 @@ def get_regression_loss(name: str) -> Type:
 
     Raises:
         KeyError if no loss is registered under the given name.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import get_regression_loss
+        >>> get_regression_loss('gaussian_nll').__name__
+        'GaussianNLLLoss'
     """
     if name not in loss_registry:
         raise KeyError(f"Loss '{name}' is not registered.")
@@ -56,6 +63,13 @@ def list_regression_losses() -> List[str]:
 
     Returns:
         A list of registered loss identifiers.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import list_regression_losses
+        >>> 'gaussian_nll' in list_regression_losses()
+        True
     """
     return list(loss_registry.keys())
 
@@ -65,9 +79,11 @@ def create_loss_from_config(config: Dict[str, Any]) -> Any:
     Create a loss instance from a lightweight config dictionary.
 
     Examples:
-        >>> create_loss_from_config({"type": "mse"})
-        >>> create_loss_from_config({"type": "huber", "delta": 1.0})
-        >>> create_loss_from_config({"type": "gaussian_nll"})
+        >>> from torchregress.losses import create_loss_from_config
+        >>> type(create_loss_from_config({"type": "huber", "delta": 1.0})).__name__
+        'WeightedHuberLoss'
+        >>> type(create_loss_from_config({"type": "gaussian_nll"})).__name__
+        'GaussianNLLLoss'
     """
     if "type" not in config:
         raise KeyError("config must include a 'type' key")

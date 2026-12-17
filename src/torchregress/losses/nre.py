@@ -245,6 +245,14 @@ def neural_ratio_logits(classifier: nn.Module, context: Tensor, observable: Tens
         ValueError: If batch sizes differ, the concatenated width does not match
             a tagged classifier, or the classifier returns more than one logit
             per pair.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import neural_ratio_logits, build_ratio_classifier
+        >>> clf = build_ratio_classifier(context_dim=3, observable_dim=2)
+        >>> neural_ratio_logits(clf, torch.randn(4, 3), torch.randn(4, 2)).shape
+        torch.Size([4])
     """
     if not isinstance(classifier, nn.Module):
         raise TypeError(f"classifier must be a torch.nn.Module, got {type(classifier)}")
@@ -371,6 +379,17 @@ class NeuralRatioLoss(BaseLoss):
         Simulation-based Inference", arXiv:2210.06170 (2022).
         Miller, Cole, Forre, Louppe & Weniger, "Truncated Marginal Neural Ratio
         Estimation", arXiv:2107.01214 (2021).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import NeuralRatioLoss, build_ratio_classifier
+        >>> loss = NeuralRatioLoss(build_ratio_classifier(context_dim=3, observable_dim=2))
+        >>> context, y = torch.randn(16, 3), torch.randn(16, 2)
+        >>> loss(
+        ...     context, y, negative_context=torch.randn(1, 32, 3)
+        ... ).shape  # shared bank of negatives
+        torch.Size([])
     """
 
     def __init__(

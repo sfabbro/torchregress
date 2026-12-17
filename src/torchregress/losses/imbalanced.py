@@ -102,22 +102,15 @@ class DensityWeightedLoss(RegressionLoss):
         reduction: Loss reduction method. Default: 'mean'
 
     Example:
-        >>> from torchregress.losses import DensityWeightedLoss
         >>> import torch
-        >>>
-        >>> # Create loss
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import DensityWeightedLoss
         >>> loss_fn = DensityWeightedLoss(kernel_width=0.5)
-        >>>
-        >>> # Fit density on training targets
-        >>> train_targets = torch.cat([y for _, y in train_loader])
-        >>> loss_fn.fit_density(train_targets)
-        >>>
-        >>> # Training loop with sample indices
-        >>> for x, y, indices in train_loader:
-        >>>     y_pred = model(x)
-        >>>     loss = loss_fn(y_pred, y, sample_indices=indices)
-        >>>     loss.backward()
-        >>>     optimizer.step()
+        >>> y_train = torch.randn(200, 1)
+        >>> loss_fn.fit_density(y_train)
+        >>> idx = torch.arange(16)  # rows of y_train in this batch
+        >>> loss_fn(torch.randn(16, 1), y_train[idx], sample_indices=idx).shape
+        torch.Size([])
 
     Notes:
         - Requires fitting density on training data before use
@@ -169,14 +162,10 @@ class DensityWeightedLoss(RegressionLoss):
                 Shape can be [n_samples] for single-output regression
 
         Example:
-            >>> # Collect all training targets
-            >>> all_targets = []
-            >>> for _, y in train_loader:
-            >>>     all_targets.append(y)
-            >>> train_targets = torch.cat(all_targets)
-            >>>
-            >>> # Fit density
-            >>> loss_fn.fit_density(train_targets)
+            >>> import torch
+            >>> from torchregress.losses import DensityWeightedLoss
+            >>> loss_fn = DensityWeightedLoss(kernel_width=0.5)
+            >>> loss_fn.fit_density(torch.randn(200, 1))  # all training targets at once
         """
         targets = train_targets.detach()
         finite = _finite_rows(targets)
@@ -293,7 +282,16 @@ class DensityWeightedLoss(RegressionLoss):
 
 @register_regression_loss("propensity_weighted")
 class PropensityWeightedLoss(RegressionLoss):
-    """Inverse-propensity weighted regression loss for selection bias correction."""
+    """Inverse-propensity weighted regression loss for selection bias correction.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import PropensityWeightedLoss
+        >>> loss = PropensityWeightedLoss()
+        >>> loss(torch.randn(8, 1), torch.randn(8, 1), propensity=torch.full((8, 1), 0.5)).shape
+        torch.Size([])
+    """
 
     def __init__(
         self,
@@ -381,30 +379,13 @@ class LDSLoss(RegressionLoss):
         reduction: Loss reduction method. Default: 'mean'
 
     Example:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
         >>> from torchregress.losses import LDSLoss
-        >>>
-        >>> # Create loss with calibration awareness
-        >>> loss_fn = LDSLoss(kernel='gaussian', kernel_width=2.0)
-        >>>
-        >>> # Fit on training data
-        >>> train_targets = torch.cat([y for _, y in train_loader])
-        >>> loss_fn.fit(train_targets)
-        >>>
-        >>> # Training
-        >>> for x, y in train_loader:
-        >>>     y_pred = model(x)
-        >>>     loss = loss_fn(y_pred, y)
-        >>>     loss.backward()
-        >>>     optimizer.step()
-        >>>
-        >>> # IMPORTANT: Validate calibration after training
-        >>> from torchregress.calibration import expected_calibration_error
-        >>> quantiles = {q: model(x).quantile(q) for q in (0.1, 0.5, 0.9)}
-        >>> cal_err = expected_calibration_error(quantiles, y_true)
-        >>> print(f"Calibration error: {cal_err:.4f}")
-        >>>
-        >>> # If calibration is poor, apply post-hoc calibration
-        >>> # (e.g., temperature scaling, isotonic regression)
+        >>> loss_fn = LDSLoss(kernel="gaussian", kernel_width=2.0)
+        >>> loss_fn.fit(torch.randn(500, 1))  # training targets
+        >>> loss_fn(torch.randn(16, 1), torch.randn(16, 1)).shape
+        torch.Size([])
 
     Notes:
         - Requires fitting on training data before use
@@ -591,9 +572,11 @@ class FocalRLoss(RegressionLoss):
         reduction: Loss reduction method. Default: 'mean'
 
     Example:
+        >>> import torch
         >>> from torchregress.losses import FocalRLoss
         >>> loss_fn = FocalRLoss(beta=0.2, gamma=1.0)
-        >>> loss = loss_fn(y_pred, y_true)
+        >>> loss_fn(torch.zeros(4, 1), torch.tensor([[0.1], [0.2], [1.0], [3.0]])).shape
+        torch.Size([])
 
     Reference:
         Yang et al. "Delving into Deep Imbalanced Regression" (ICML 2021)
@@ -673,6 +656,15 @@ class FeatureDistributionSmoother(nn.Module):
         momentum: Momentum factor for updating running statistics. Default: 0.9
         start_update_epoch: Epoch at which to start updating statistics. Default: 0
         start_smooth_epoch: Epoch at which to start smoothing features. Default: 1
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import FeatureDistributionSmoother
+        >>> fds = FeatureDistributionSmoother(feature_dim=4, n_bins=10)
+        >>> features, labels = torch.randn(32, 4), torch.rand(32)
+        >>> fds(features, labels, epoch=0).shape
+        torch.Size([32, 4])
     """
 
     epoch: Tensor

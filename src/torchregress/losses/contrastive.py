@@ -53,6 +53,13 @@ def rank_n_contrast_loss(
         ``-log( exp(s_ij/tau) / sum_{k in S_ij} exp(s_ik/tau) )`` with
         ``S_ij = {k != i : d(y_i, y_k) >= d(y_i, y_j)}``.  Ties in label
         distance are included in the denominator.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import rank_n_contrast_loss
+        >>> rank_n_contrast_loss(torch.randn(8, 16), torch.randn(8)).shape
+        torch.Size([8])
     """
     if features.dim() != 2:
         raise ValueError(f"features must be [N, D], got {tuple(features.shape)}")
@@ -102,6 +109,14 @@ class RankNContrastLoss(BaseLoss):
     Reference:
         Zha, K., Cao, P., Son, J., Yang, Y., Katabi, D.  "Rank-N-Contrast:
         Learning Continuous Representations for Regression." NeurIPS 2023.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import RankNContrastLoss
+        >>> loss = RankNContrastLoss()
+        >>> loss(torch.randn(8, 16), torch.randn(8)).shape  # features, labels
+        torch.Size([])
     """
 
     def __init__(

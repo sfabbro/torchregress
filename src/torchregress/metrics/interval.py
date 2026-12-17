@@ -1,288 +1,272 @@
-"""
-Interval metrics for evaluating prediction intervals in regression.
+r"""Prediction-interval metrics.
+
+``pred`` is a ``(lower, upper)`` tuple or a :class:`torch.distributions.Distribution`,
+whose central ``1 - alpha`` interval is taken from its ``icdf``. As everywhere in
+torchregress, ``alpha`` is the miscoverage rate (``0.1`` is a 90% interval).
 """
 
-from typing import Any, Dict, Union
+from __future__ import annotations
 
-import numpy as np
+from typing import Any, Dict, Tuple
+
 import torch
-from torchmetrics import Metric
+from torch import Tensor
+from torch.distributions import Distribution
 
-from torchregress.metrics.utils import (
-    convert_to_tensor,
-    float_dtype,
-    metric_state_tensor,
-    validate_inputs,
-)
+from torchregress.metrics.distribution import _ScoreMetric
+from torchregress.metrics.utils import reduce_scores
+
+__all__ = [
+    "Coverage",
+    "IntervalScore",
+    "IntervalWidth",
+    "coverage",
+    "interval_metrics_report",
+    "interval_score",
+    "interval_width",
+]
 
 
-class IntervalScore(Metric):
+def _icdf_by_bisection(dist: Distribution, q: Tensor, n_iter: int = 80) -> Tensor:
+    """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
+
+    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
+    starts at ``mean +/- 10 stddev`` and doubles until it holds ``q``.
     """
-    Calculate prediction interval score (Winkler score).
-    """
-
-    is_differentiable = False
-    higher_is_better = False
-    full_state_update = False
-
-    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.alpha = alpha
-        self.add_state("score", default=torch.tensor(0.0), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0), dist_reduce_fx="sum")
-
-    def update(
-        self,
-        lower_bound: torch.Tensor,
-        upper_bound: torch.Tensor,
-        y_true: torch.Tensor,
-    ) -> None:
-        """Update state with predictions and targets."""
-        lower_bound = convert_to_tensor(lower_bound)
-        upper_bound = convert_to_tensor(upper_bound)
-        y_true = convert_to_tensor(y_true)
-        validate_inputs(lower_bound, y_true)
-        validate_inputs(upper_bound, y_true)
-
-        interval_width = upper_bound - lower_bound
-        if torch.any(interval_width < 0):
-            raise ValueError("Upper bounds must be greater than or equal to lower bounds")
-
-        below_lower = torch.clamp(lower_bound - y_true, min=0)
-        above_upper = torch.clamp(y_true - upper_bound, min=0)
-
-        score = interval_width + (2 / self.alpha) * (below_lower + above_upper)
-
-        metric_state_tensor(self.score).add_(torch.sum(score))
-        metric_state_tensor(self.total).add_(torch.as_tensor(y_true.numel(), device=y_true.device))
-
-    def compute(self) -> torch.Tensor:
-        """Compute interval score."""
-        return metric_state_tensor(self.score) / metric_state_tensor(self.total)
-
-
-class PredictionIntervalCoverageProbability(Metric):
-    """
-    Calculate Prediction Interval Coverage Probability (PICP).
-    """
-
-    is_differentiable = False
-    higher_is_better = True
-    full_state_update = False
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.add_state("covered", default=torch.tensor(0.0), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
-
-    def update(
-        self,
-        lower_bound: torch.Tensor,
-        upper_bound: torch.Tensor,
-        y_true: torch.Tensor,
-    ) -> None:
-        """Update state with predictions and targets."""
-        lower_bound = convert_to_tensor(lower_bound)
-        upper_bound = convert_to_tensor(upper_bound)
-        y_true = convert_to_tensor(y_true)
-
-        dtype = float_dtype(lower_bound, upper_bound, y_true)
-        coverage = ((y_true >= lower_bound) & (y_true <= upper_bound)).to(dtype)
-        metric_state_tensor(self.covered).add_(torch.sum(coverage))
-        metric_state_tensor(self.total).add_(torch.as_tensor(y_true.numel(), device=y_true.device))
-
-    def compute(self) -> torch.Tensor:
-        """Compute PICP."""
-        return metric_state_tensor(self.covered) / metric_state_tensor(self.total)
-
-
-class MeanPredictionIntervalWidth(Metric):
-    """
-    Calculate Mean Prediction Interval Width (MPIW).
-    """
-
-    is_differentiable = True
-    higher_is_better = False
-    full_state_update = False
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.add_state("width_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
-
-    def update(
-        self,
-        lower_bound: torch.Tensor,
-        upper_bound: torch.Tensor,
-    ) -> None:
-        """Update state with predictions."""
-        lower_bound = convert_to_tensor(lower_bound)
-        upper_bound = convert_to_tensor(upper_bound)
-        validate_inputs(lower_bound, upper_bound)
-
-        width = upper_bound - lower_bound
-        metric_state_tensor(self.width_sum).add_(torch.sum(width))
-        metric_state_tensor(self.total).add_(
-            torch.as_tensor(lower_bound.numel(), device=lower_bound.device)
+    if len(dist.event_shape) != 0:
+        raise NotImplementedError(
+            f"{type(dist).__name__} has no icdf, and bisection needs a scalar event"
         )
+    with torch.no_grad():
+        mean, std = dist.mean, dist.stddev.clamp_min(torch.finfo(q.dtype).eps)
+        lo, hi = mean - 10.0 * std, mean + 10.0 * std
+        for _ in range(60):
+            below = dist.cdf(lo) > q
+            above = dist.cdf(hi) < q
+            if not bool(below.any() or above.any()):
+                break
+            width = hi - lo
+            lo = torch.where(below, lo - width, lo)
+            hi = torch.where(above, hi + width, hi)
+        for _ in range(n_iter):
+            mid = 0.5 * (lo + hi)
+            left = dist.cdf(mid) < q
+            lo = torch.where(left, mid, lo)
+            hi = torch.where(left, hi, mid)
+    return 0.5 * (lo + hi)
 
-    def compute(self) -> torch.Tensor:
-        """Compute MPIW."""
-        return metric_state_tensor(self.width_sum) / metric_state_tensor(self.total)
+
+def _quantile(dist: Distribution, q: Tensor) -> Tensor:
+    try:
+        return dist.icdf(q)
+    except NotImplementedError:
+        return _icdf_by_bisection(dist, q)
+
+
+def _bounds(pred: Any, alpha: float) -> Tuple[Tensor, Tensor]:
+    if isinstance(pred, Distribution):
+        ref = pred.mean
+        lo = _quantile(pred, torch.full_like(ref, alpha / 2.0))
+        hi = _quantile(pred, torch.full_like(ref, 1.0 - alpha / 2.0))
+        return lo, hi
+    if isinstance(pred, (tuple, list)) and len(pred) == 2:
+        lo = torch.as_tensor(pred[0])
+        if not lo.is_floating_point():
+            lo = lo.to(torch.get_default_dtype())
+        hi = torch.as_tensor(pred[1], dtype=lo.dtype, device=lo.device)
+        lo, hi = torch.broadcast_tensors(lo, hi)
+        if bool((hi < lo).any()):
+            raise ValueError("upper bounds must be greater than or equal to lower bounds")
+        return lo, hi
+    raise TypeError(
+        f"pred must be a (lower, upper) tuple or a Distribution, got {type(pred).__name__}"
+    )
+
+
+def _check_alpha(alpha: float) -> None:
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
+
+
+def _y_like(y_true: Any, ref: Tensor) -> Tensor:
+    y = torch.as_tensor(y_true, device=ref.device).to(ref.dtype)
+    if y.shape != ref.shape:
+        if y.shape == ref.shape + (1,):
+            y = y.squeeze(-1)
+        elif ref.dim() and ref.shape[-1] == 1 and y.shape == ref.shape[:-1]:
+            y = y.unsqueeze(-1)
+    if y.shape != torch.broadcast_shapes(y.shape, ref.shape):
+        raise ValueError(f"y_true shape {tuple(y.shape)} does not fit bounds {tuple(ref.shape)}")
+    return y
 
 
 def interval_score(
-    lower_bound: Union[torch.Tensor, np.ndarray],
-    upper_bound: Union[torch.Tensor, np.ndarray],
-    y_true: Union[torch.Tensor, np.ndarray],
+    pred: Any,
+    y_true: Any,
+    *,
     alpha: float = 0.1,
+    mask: Any = None,
+    weights: Any = None,
     reduction: str = "mean",
-) -> Union[torch.Tensor, float, Dict[str, torch.Tensor]]:
+) -> Tensor:
+    r"""Interval (Winkler) score of a central ``1 - alpha`` interval.
+
+    .. math:: (u - l) + \tfrac{2}{\alpha}\big[(l - y)_+ + (y - u)_+\big]
+
+    Example:
+        >>> import torch
+        >>> from torchregress.metrics import interval_score
+        >>> interval_score((torch.zeros(2), torch.ones(2)), torch.tensor([0.5, 2.0]), alpha=0.5)
+        tensor(3.)
     """
-    Functional interval score (Winkler score).
-    """
-    lower_t = convert_to_tensor(lower_bound)
-    upper_t = convert_to_tensor(upper_bound)
-    y_true_t = convert_to_tensor(y_true)
-
-    validate_inputs(lower_t, y_true_t)
-    validate_inputs(upper_t, y_true_t)
-
-    interval_width = upper_t - lower_t
-    if torch.any(interval_width < 0):
-        raise ValueError("Upper bounds must be greater than or equal to lower bounds")
-
-    below_lower = torch.clamp(lower_t - y_true_t, min=0)
-    above_upper = torch.clamp(y_true_t - upper_t, min=0)
-    score = interval_width + (2 / alpha) * (below_lower + above_upper)
-
-    dtype = float_dtype(lower_t, upper_t, y_true_t)
-    coverage = torch.mean(((y_true_t >= lower_t) & (y_true_t <= upper_t)).to(dtype))
-    expected_coverage = 1.0 - alpha
-    mean_width = torch.mean(interval_width)
-
-    if reduction == "full":
-        return {
-            "score": torch.mean(score),
-            "mean_width": mean_width,
-            "mean_coverage": coverage,
-            "expected_coverage": torch.tensor(
-                expected_coverage, device=score.device, dtype=coverage.dtype
-            ),
-            "coverage_error": coverage - expected_coverage,
-        }
-
-    if reduction == "none":
-        return score
-    if reduction == "sum":
-        return torch.sum(score)
-    return torch.mean(score)
+    _check_alpha(alpha)
+    lo, hi = _bounds(pred, alpha)
+    y = _y_like(y_true, lo)
+    score = (hi - lo) + (2.0 / alpha) * ((lo - y).clamp(min=0) + (y - hi).clamp(min=0))
+    return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
-def prediction_interval_coverage_probability(
-    lower_bound: Union[torch.Tensor, np.ndarray],
-    upper_bound: Union[torch.Tensor, np.ndarray],
-    y_true: Union[torch.Tensor, np.ndarray],
+def coverage(
+    pred: Any,
+    y_true: Any,
+    *,
     alpha: float = 0.1,
-    return_diagnostics: bool = False,
-) -> Union[torch.Tensor, float, Dict[str, torch.Tensor]]:
+    mask: Any = None,
+    weights: Any = None,
+    reduction: str = "mean",
+) -> Tensor:
+    r"""Fraction of targets inside the interval (closed at both ends).
+
+    ``alpha`` only matters for a distribution; a tuple is used as given.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import coverage
+        >>> coverage((torch.zeros(4), torch.ones(4)), torch.tensor([0.0, 0.5, 1.0, 2.0]))
+        tensor(0.7500)
     """
-    Functional Prediction Interval Coverage Probability (PICP).
+    _check_alpha(alpha)
+    lo, hi = _bounds(pred, alpha)
+    y = _y_like(y_true, lo)
+    inside = ((y >= lo) & (y <= hi)).to(lo.dtype)
+    return reduce_scores(inside, mask=mask, weights=weights, reduction=reduction)
+
+
+def interval_width(
+    pred: Any,
+    *,
+    alpha: float = 0.1,
+    mask: Any = None,
+    weights: Any = None,
+    reduction: str = "mean",
+) -> Tensor:
+    """Interval width ``upper - lower`` (sharpness; lower is sharper).
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import interval_width
+        >>> round(
+        ...     float(interval_width(Normal(torch.zeros(3), torch.ones(3)), alpha=0.1)), 3
+        ... )  # 2 * 1.645
+        3.29
     """
-    lower_t = convert_to_tensor(lower_bound)
-    upper_t = convert_to_tensor(upper_bound)
-    y_true_t = convert_to_tensor(y_true)
-
-    dtype = float_dtype(lower_t, upper_t, y_true_t)
-    coverage_mask = (y_true_t >= lower_t) & (y_true_t <= upper_t)
-    picp = torch.mean(coverage_mask.to(dtype))
-    mpiw = torch.mean(upper_t - lower_t)
-
-    miss_rate_low = torch.mean((y_true_t < lower_t).to(dtype))
-    miss_rate_high = torch.mean((y_true_t > upper_t).to(dtype))
-    expected_coverage = 1.0 - alpha
-
-    if not return_diagnostics:
-        return picp
-
-    return {
-        "picp": picp,
-        "expected_coverage": torch.tensor(expected_coverage, device=picp.device, dtype=picp.dtype),
-        "coverage_error": picp - expected_coverage,
-        "mpiw": mpiw,
-        "miss_rate_low": miss_rate_low,
-        "miss_rate_high": miss_rate_high,
-    }
+    _check_alpha(alpha)
+    lo, hi = _bounds(pred, alpha)
+    return reduce_scores(hi - lo, mask=mask, weights=weights, reduction=reduction)
 
 
 def interval_metrics_report(
-    predictions: Dict[str, Dict[str, Union[torch.Tensor, np.ndarray]]],
-    y_true: Union[torch.Tensor, np.ndarray],
+    predictions: Dict[str, Any],
+    y_true: Any,
+    *,
     alpha: float = 0.1,
-) -> Dict[str, Dict[str, Any]]:
+) -> Dict[str, Dict[str, float]]:
+    """Interval score, coverage and width for several models, as JSON-ready floats.
+
+    ``predictions`` maps a model name to a ``(lower, upper)`` tuple or a distribution.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import interval_metrics_report
+        >>> y = torch.tensor([0.5, 2.0])
+        >>> report = interval_metrics_report({"narrow": (torch.zeros(2), torch.ones(2))}, y)
+        >>> sorted(report["narrow"])
+        ['coverage', 'interval_score', 'interval_width']
     """
-    Generate interval metrics report for multiple models.
-    """
-    report: Dict[str, Dict[str, Any]] = {}
-    for name, bounds in predictions.items():
-        lower = bounds["lower"]
-        upper = bounds["upper"]
-        score = interval_score(lower, upper, y_true, alpha=alpha)
-        picp = prediction_interval_coverage_probability(
-            lower, upper, y_true, alpha=alpha, return_diagnostics=False
-        )
-        mpiw = torch.mean(convert_to_tensor(upper) - convert_to_tensor(lower))
-        report[name] = {"score": score, "picp": picp, "mpiw": mpiw}
+    report: Dict[str, Dict[str, float]] = {}
+    for name, pred in predictions.items():
+        report[name] = {
+            "interval_score": float(interval_score(pred, y_true, alpha=alpha)),
+            "coverage": float(coverage(pred, y_true, alpha=alpha)),
+            "interval_width": float(interval_width(pred, alpha=alpha)),
+        }
     return report
 
 
-class Sharpness(Metric):
-    """
-    Sharpness: mean prediction-interval width (§6 F1). Lower is sharper.
+class IntervalScore(_ScoreMetric):
+    """Mean interval score, :func:`interval_score`; ``update(pred, y_true)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import IntervalScore
+        >>> metric = IntervalScore(alpha=0.1)
+        >>> metric.update((torch.zeros(2), torch.ones(2)), torch.tensor([0.5, 1.5]))
+        >>> metric.compute()  # width 1, plus 2 / 0.1 * 0.5 for the miss, averaged
+        tensor(6.)
     """
 
-    is_differentiable = False
-    higher_is_better = False
-    full_state_update = False
-
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.add_state("width_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0), dist_reduce_fx="sum")
+        _check_alpha(alpha)
+        self.alpha = alpha
 
-    def update(self, lower_bound: torch.Tensor, upper_bound: torch.Tensor) -> None:
-        """Update state with interval bounds."""
-        lower_bound = convert_to_tensor(lower_bound)
-        upper_bound = convert_to_tensor(upper_bound)
-        width = upper_bound - lower_bound
-        if torch.any(width < 0):
-            raise ValueError("Upper bounds must be greater than or equal to lower bounds")
-        metric_state_tensor(self.width_sum).add_(torch.sum(width))
-        metric_state_tensor(self.total).add_(torch.as_tensor(width.numel(), device=width.device))
-
-    def compute(self) -> torch.Tensor:
-        """Compute mean interval width."""
-        return metric_state_tensor(self.width_sum) / metric_state_tensor(self.total)
+    def _score(self, pred: Any, y_true: Any) -> Tensor:
+        return interval_score(pred, y_true, alpha=self.alpha, reduction="none")
 
 
-def sharpness(
-    intervals: Union[torch.Tensor, np.ndarray],
-) -> float:
+class Coverage(_ScoreMetric):
+    """Empirical coverage, :func:`coverage`; ``update(pred, y_true)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import Coverage
+        >>> metric = Coverage()
+        >>> metric.update((torch.zeros(4), torch.ones(4)), torch.tensor([0.5, 0.2, 2.0, -1.0]))
+        >>> metric.compute()
+        tensor(0.5000)
     """
-    Functional sharpness: mean interval width.
 
-    ``intervals`` may be a tensor whose last dimension holds
-    ``(lower, upper)`` pairs, or a ``(2, ...)`` stack.
+    higher_is_better = None  # the target is 1 - alpha, not 1
+
+    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        _check_alpha(alpha)
+        self.alpha = alpha
+
+    def _score(self, pred: Any, y_true: Any) -> Tensor:
+        return coverage(pred, y_true, alpha=self.alpha, reduction="none")
+
+
+class IntervalWidth(_ScoreMetric):
+    """Mean interval width, :func:`interval_width`; ``update(pred, y_true)``.
+
+    ``y_true`` is ignored; it is there so every metric updates the same way.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import IntervalWidth
+        >>> metric = IntervalWidth()
+        >>> metric.update((torch.zeros(3), torch.tensor([1.0, 2.0, 3.0])), torch.zeros(3))
+        >>> metric.compute()
+        tensor(2.)
     """
-    t = convert_to_tensor(intervals)
-    if t.shape[-1] == 2 and t.dim() >= 1:
-        widths = t[..., 1] - t[..., 0]
-    elif t.shape[0] == 2:
-        widths = t[1] - t[0]
-    else:
-        raise ValueError(
-            "sharpness expects (lower, upper) pairs on the last dimension or a [2, ...] stack"
-        )
-    if torch.any(widths < 0):
-        raise ValueError("Upper bounds must be greater than or equal to lower bounds")
-    return float(torch.mean(widths).item())
+
+    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        _check_alpha(alpha)
+        self.alpha = alpha
+
+    def _score(self, pred: Any, y_true: Any) -> Tensor:
+        return interval_width(pred, alpha=self.alpha, reduction="none")

@@ -669,7 +669,7 @@ engine is cross-fitted for the normal scores. An engine you pass is used as is.
 
 !!! info "When each engine won in our tests"
     Gap to the true marginal log density, nats per row on fresh test rows. On the
-    bimodal problem of the [comparison example](../examples/joint_regression_comparison.md)
+    bimodal problem of the [comparison example](../examples/joint-targets.md)
     (2,400 training rows) the mixture engine was at +0.09 and the quantile
     engine at +0.32, and only the mixture's PITs passed KS tests. On skewed,
     heavy-tailed targets (log-normal and Student-t with 3 degrees of freedom,
@@ -981,7 +981,7 @@ are uniform (`hpd_calibration`; thin the chain first). **Hand draws on:**
 
 ## 6. Recipes
 
-→ See the [joint regression comparison](../examples/joint_regression_comparison.md) for every `JointRegressor` head scored against a known conditional density.
+→ See the [joint regression comparison](../examples/joint-targets.md) for every `JointRegressor` head scored against a known conditional density.
 
 **Fresh calibration rows.** `calibrate(X, Y)` replaces the held-out calibration
 split with rows you supply, for example fresh simulations; they must not have

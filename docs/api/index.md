@@ -10,13 +10,15 @@ One entry per public object: signature, what it computes, the arguments and an e
 import torchregress as tr
 ```
 
+The top level holds the subpackages below and the names most workflows start with, so `tr.fit_tabular` is `tr.models.fit_tabular`: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss], [`crps`][torchregress.metrics.crps], [`coverage`][torchregress.metrics.coverage], [`interval_score`][torchregress.metrics.interval_score], [`rmse`][torchregress.metrics.rmse], [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalRegressor`][torchregress.estimators.ConformalRegressor], [`CalibratedRegressor`][torchregress.estimators.CalibratedRegressor], [`TabularMLP`][torchregress.models.TabularMLP], [`fit_tabular`][torchregress.models.fit_tabular], [`fit_tabular_ensemble`][torchregress.models.fit_tabular_ensemble].
+
 <div class="grid cards" markdown>
 
 -   :lucide-waves:{ .lg .middle } **[Losses: distributional](losses-distributional.md)**
 
     ---
 
-    Negative log-likelihoods and proper scores for predictive distributions. <small>79 names</small>
+    Negative log-likelihoods and proper scores for predictive distributions. <small>80 names</small>
 
 -   :lucide-crosshair:{ .lg .middle } **[Losses: point, robust, quantile](losses-point.md)**
 
@@ -36,11 +38,17 @@ import torchregress as tr
 
     Imbalanced targets, noisy or uncertain labels, input measurement error. <small>37 names</small>
 
+-   :lucide-chart-area:{ .lg .middle } **[Distributions](distributions.md)**
+
+    ---
+
+    Predictive distributions that losses and metrics accept: draws, quantiles, histograms and flexible-shape families. <small>14 names</small>
+
 -   :lucide-ruler:{ .lg .middle } **[Metrics](metrics.md)**
 
     ---
 
-    Point, interval, distributional, calibration, ensemble and OOD scores. <small>107 names</small>
+    Point, interval, distributional, calibration, ensemble and OOD scores. <small>93 names</small>
 
 -   :lucide-brackets:{ .lg .middle } **[Conformal](conformal.md)**
 

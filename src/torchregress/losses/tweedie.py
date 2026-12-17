@@ -55,14 +55,14 @@ class TweedieLoss(RegressionLoss):
         >>> y_pred = torch.log(torch.tensor([1.0, 2.0, 3.0]))  # log(mu)
         >>> target = torch.tensor([0.0, 2.0, 5.0])
         >>> loss_fn(y_pred, target)
-        tensor(1.6283)
+        tensor(0.7644)
 
         >>> # Gamma distribution (p=2)
         >>> loss_fn = TweedieLoss(p=2.0)
         >>> y_pred = torch.log(torch.tensor([1.0, 2.0, 3.0]))
         >>> target = torch.tensor([1.0, 2.0, 3.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.0000)  # Perfect prediction
+        >>> loss_fn(y_pred, target)  # Perfect prediction
+        tensor(0.)
 
     References
     ----------
@@ -275,6 +275,20 @@ class TweedieLoss(RegressionLoss):
 # ponytail: convenience aliases for fixed-power Tweedie losses.
 @register_regression_loss("gamma")
 def GammaLoss(eps: float = 1e-8, reduction: str = "mean", link: str = "log") -> TweedieLoss:
+    """Tweedie deviance with ``p = 2`` (Gamma), for positive continuous targets.
+
+    Predictions are on the link scale (log mean by default).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GammaLoss
+        >>> loss = GammaLoss()  # Tweedie with p = 2
+        >>> loss(
+        ...     torch.zeros(4), torch.tensor([0.5, 1.0, 2.0, 4.0])
+        ... ).shape  # log-mean predictions
+        torch.Size([])
+    """
     return TweedieLoss(p=2, eps=eps, reduction=reduction, link=link)
 
 
@@ -282,6 +296,18 @@ def GammaLoss(eps: float = 1e-8, reduction: str = "mean", link: str = "log") -> 
 def InverseGaussianLoss(
     eps: float = 1e-8, reduction: str = "mean", link: str = "log"
 ) -> TweedieLoss:
+    """Tweedie deviance with ``p = 3`` (inverse Gaussian), for right-skewed positive targets.
+
+    Predictions are on the link scale (log mean by default).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import InverseGaussianLoss
+        >>> loss = InverseGaussianLoss()  # Tweedie with p = 3
+        >>> loss(torch.zeros(4), torch.tensor([0.5, 1.0, 2.0, 4.0])).shape
+        torch.Size([])
+    """
     return TweedieLoss(p=3, eps=eps, reduction=reduction, link=link)
 
 
@@ -289,6 +315,19 @@ def InverseGaussianLoss(
 def CompoundPoissonLoss(
     p: float = 1.5, eps: float = 1e-8, reduction: str = "mean", link: str = "log"
 ) -> TweedieLoss:
+    """Tweedie deviance with ``1 < p < 2`` (compound Poisson-Gamma), for targets with exact zeros.
+
+    Predictions are on the link scale (log mean by default).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import CompoundPoissonLoss
+        >>> loss = CompoundPoissonLoss(p=1.5)       # Tweedie with 1 < p < 2
+        >>> target = torch.tensor([0.0, 0.0, 2.5, 1.0])
+        >>> loss(torch.zeros(4), target).shape        # log-mean predictions
+        torch.Size([])
+    """
     if not (1 < p < 2):
         raise ValueError(f"For CompoundPoissonLoss, p must be between 1 and 2, got {p}")
     return TweedieLoss(p=p, eps=eps, reduction=reduction, link=link)
@@ -319,6 +358,13 @@ def tweedie_loss(
 
     Returns:
         Tweedie deviance loss value.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import tweedie_loss
+        >>> tweedie_loss(torch.zeros(3), torch.tensor([0.0, 1.0, 2.0]), p=1.5).shape
+        torch.Size([])
     """
     return TweedieLoss(p=p, reduction=reduction, link=link)(
         y_pred, target, mask=mask, weights=weights

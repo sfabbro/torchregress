@@ -12,24 +12,10 @@ from torchregress.calibration import (
     expected_calibration_error,
     marginal_calibration_error,
 )
-from torchregress.metrics.distribution import (
-    conditional_density_estimation_loss,
-    continuous_ranked_probability_score,
-    crps_from_samples,
-    crps_gaussian,
-    distribution_metrics_report,
-    energy_score,
-    gaussian_nll,
-    highest_posterior_density_coverage,
-    highest_posterior_density_level,
-    kolmogorov_smirnov_uniform_statistic,
-    probability_integral_transform,
-)
-from torchregress.metrics.ensemble import ensemble_interval_metrics, gaussian_nll_ensemble
 from torchregress.metrics.interval import (
+    coverage,
     interval_metrics_report,
     interval_score,
-    prediction_interval_coverage_probability,
 )
 from torchregress.metrics.ood import (
     entropy_score,
@@ -219,237 +205,6 @@ class TestCalibrationMetrics:
 
         bias_val = bias(self.y_pred_quantiles[0.5], self.y_true)
         assert np.isfinite(bias_val)
-
-
-class TestDistributionMetrics:
-    """Test distribution metrics."""
-
-    def setup_method(self):
-        """Setup test data."""
-        torch.manual_seed(42)
-        self.batch_size = 100
-        self.n_samples = 20
-        self.n_dims = 3
-
-        # Generate ground truth
-        self.y_true = torch.randn(self.batch_size)
-        self.y_true_multi = torch.randn(self.batch_size, self.n_dims)
-
-        # Generate quantiles
-        self.q_levels = [0.1, 0.3, 0.5, 0.7, 0.9]
-        self.y_pred_quantiles = {}
-        for q in self.q_levels:
-            offset = torch.randn(self.batch_size) * 0.1
-            self.y_pred_quantiles[q] = torch.quantile(self.y_true, q) + offset
-
-        # Generate samples
-        self.y_pred_samples = torch.randn(self.n_samples, self.batch_size)
-        self.y_pred_samples_multi = torch.randn(self.n_samples, self.batch_size, self.n_dims)
-
-    def test_probability_integral_transform(self):
-        """Test Probability Integral Transform (PIT) metric."""
-
-        # Create a dummy CDF function
-        def cdf_fn(x):
-            # Simple normal CDF approximation
-            return 0.5 * (1 + torch.erf(x / torch.sqrt(torch.tensor(2.0))))
-
-        # Test basic PIT calculation
-        pit_values = probability_integral_transform(cdf_fn, self.y_true)
-        assert isinstance(pit_values, torch.Tensor)
-        assert pit_values.shape == self.y_true.shape
-        assert torch.all((pit_values >= 0) & (pit_values <= 1))
-
-        histogram = probability_integral_transform(cdf_fn, self.y_true, return_histogram=True)
-        assert "uniformity_ks" in histogram
-        assert float(histogram["uniformity_ks"]) >= 0.0
-
-    def test_kolmogorov_smirnov_uniform_statistic(self):
-        near_uniform = torch.linspace(0.01, 0.99, steps=100)
-        skewed = torch.zeros(100)
-        assert float(kolmogorov_smirnov_uniform_statistic(near_uniform)) < 0.1
-        assert float(kolmogorov_smirnov_uniform_statistic(skewed)) > 0.4
-
-        # Test with histogram
-        def cdf_fn(x):
-            return 0.5 * (1 + torch.erf(x / torch.sqrt(torch.tensor(2.0))))
-
-        result = probability_integral_transform(cdf_fn, self.y_true, return_histogram=True)
-        assert isinstance(result, dict)
-        assert "pit_values" in result
-        assert "histogram_counts" in result
-        assert "bin_edges" in result
-        assert "uniformity_chi2" in result
-        assert "uniformity_ks" in result
-
-        # Test with numpy output
-        y_true_np = self.y_true.numpy()
-        result_np = probability_integral_transform(cdf_fn, y_true_np, return_histogram=True)
-        assert isinstance(result_np["pit_values"], np.ndarray)
-
-    def test_gaussian_crps_and_ensemble_metrics(self):
-        mean = torch.linspace(-0.5, 0.5, steps=self.batch_size)
-        std = torch.full_like(mean, 0.4)
-        y_true = mean + 0.1
-
-        crps = crps_gaussian(mean, y_true, std)
-        nll = gaussian_nll(mean, y_true, std.square())
-        assert isinstance(crps, float)
-        assert isinstance(nll, float)
-        assert crps >= 0.0
-
-        ensemble_means = torch.stack([mean - 0.05, mean + 0.05, mean])
-        ensemble_vars = torch.stack([std.square(), (1.1 * std).square(), (0.9 * std).square()])
-        ensemble_nll = gaussian_nll_ensemble(ensemble_means, ensemble_vars, y_true)
-        ensemble_intervals = ensemble_interval_metrics(
-            ensemble_means, ensemble_vars, y_true, alpha=0.2
-        )
-
-        assert torch.is_tensor(ensemble_nll)
-        assert torch.isfinite(ensemble_nll)
-        assert set(ensemble_intervals) == {"interval_score", "picp"}
-        assert torch.isfinite(ensemble_intervals["interval_score"])
-        assert torch.isfinite(ensemble_intervals["picp"])
-
-    def test_distribution_metrics_report_adds_pit_for_samples(self):
-        y_true = torch.linspace(-1.0, 1.0, steps=40)
-        samples = y_true.unsqueeze(0) + 0.1 * torch.randn(64, 40)
-        report = distribution_metrics_report(samples=samples, y_true=y_true)
-        assert "crps" in report
-        assert "pit_chi2" in report
-        assert "pit_ks" in report
-
-    def test_distribution_metrics_report_adds_pit_for_quantiles_and_density(self):
-        y_true = torch.linspace(-1.0, 1.0, steps=25)
-        quantiles = {
-            0.1: y_true - 0.4,
-            0.5: y_true,
-            0.9: y_true + 0.4,
-        }
-        report_q = distribution_metrics_report(y_pred_quantiles=quantiles, y_true=y_true)
-        assert "pit_chi2" in report_q
-        assert "pit_ks" in report_q
-
-        support = torch.linspace(-2.0, 2.0, steps=101)
-        density = torch.exp(-0.5 * (support.unsqueeze(0) - y_true.unsqueeze(1)).pow(2) / 0.2**2)
-        density = density / torch.trapezoid(density, support, dim=-1).unsqueeze(-1)
-        report_d = distribution_metrics_report(support=support, density=density, y_true=y_true)
-        assert "cde_loss" in report_d
-        assert "log_prob" in report_d
-        assert "coverage_90" in report_d
-        assert "pit_chi2" in report_d
-        assert "pit_ks" in report_d
-
-    def test_conditional_density_estimation_loss_prefers_better_density(self):
-        support = torch.linspace(-2.0, 2.0, 201)
-        y_true = torch.tensor([0.0, 0.5])
-        centered = torch.exp(-0.5 * ((support.unsqueeze(0) - y_true.unsqueeze(1)) / 0.2) ** 2)
-        shifted = torch.exp(
-            -0.5 * ((support.unsqueeze(0) - (y_true.unsqueeze(1) + 1.0)) / 0.2) ** 2
-        )
-        better = conditional_density_estimation_loss(support, centered, y_true)
-        worse = conditional_density_estimation_loss(support, shifted, y_true)
-        assert better < worse
-
-    def test_highest_posterior_density_metrics_are_bounded(self):
-        support = torch.linspace(-3.0, 3.0, 301)
-        centers = torch.tensor([[0.0], [1.0]])
-        density = torch.exp(-0.5 * ((support.unsqueeze(0) - centers) / 0.5) ** 2)
-        y_true = torch.tensor([0.1, 1.2])
-        levels = highest_posterior_density_level(support, density, y_true)
-        assert torch.all(levels >= 0.0)
-        assert torch.all(levels <= 1.0)
-        coverage = highest_posterior_density_coverage(support, density, y_true, alpha=0.5)
-        assert 0.0 <= coverage <= 1.0
-
-    def test_continuous_ranked_probability_score(self):
-        """Test CRPS metric."""
-        # Test basic CRPS calculation
-        crps = continuous_ranked_probability_score(self.y_pred_quantiles, self.y_true)
-        assert isinstance(crps, float)
-        assert crps >= 0
-
-        # Test with different reductions
-        crps_none = continuous_ranked_probability_score(
-            self.y_pred_quantiles, self.y_true, reduction="none"
-        )
-        assert isinstance(crps_none, torch.Tensor)
-        assert crps_none.shape == self.y_true.shape
-
-        crps_sum = continuous_ranked_probability_score(
-            self.y_pred_quantiles, self.y_true, reduction="sum"
-        )
-        assert isinstance(crps_sum, float)
-
-        # Test input validation
-        with pytest.raises(ValueError):
-            # Test with too few quantiles
-            bad_quantiles = {0.5: self.y_pred_quantiles[0.5]}
-            continuous_ranked_probability_score(bad_quantiles, self.y_true)
-
-    def test_crps_from_samples(self):
-        samples = torch.stack(
-            [
-                self.y_true - 0.1,
-                self.y_true,
-                self.y_true + 0.1,
-            ],
-            dim=0,
-        )
-        crps = crps_from_samples(samples, self.y_true)
-        assert isinstance(crps, float)
-        assert crps >= 0
-
-        crps_none = crps_from_samples(samples, self.y_true, reduction="none")
-        assert isinstance(crps_none, torch.Tensor)
-        assert crps_none.shape == self.y_true.shape
-
-    def test_energy_score(self):
-        """Test energy score metric."""
-        # Test basic energy score for multivariate data
-        es = energy_score(self.y_pred_samples_multi, self.y_true_multi)
-        assert isinstance(es, float)
-        assert es >= 0
-
-        # Test with different beta values
-        es_beta05 = energy_score(self.y_pred_samples_multi, self.y_true_multi, beta=0.5)
-        assert isinstance(es_beta05, float)
-        assert es_beta05 >= 0
-
-        # Test with max_pairs limit
-        es_max = energy_score(self.y_pred_samples_multi, self.y_true_multi, max_pairs=10)
-        assert isinstance(es_max, float)
-        assert es_max >= 0
-
-        # Test with different reductions
-        es_none = energy_score(self.y_pred_samples_multi, self.y_true_multi, reduction="none")
-        assert isinstance(es_none, torch.Tensor)
-        assert es_none.shape[0] == self.batch_size
-
-    def test_distribution_metrics_report(self):
-        """Test comprehensive distribution metrics report."""
-        # Test with distribution
-        from torch.distributions import Normal
-
-        mean = torch.zeros(self.batch_size)
-        std = torch.ones(self.batch_size)
-        dist = Normal(mean, std)
-
-        result = distribution_metrics_report(dist, self.y_true)
-        assert "log_prob" in result
-        assert "crps" in result
-
-        # Test with samples and quantiles
-        result = distribution_metrics_report(
-            None, self.y_true, self.y_pred_quantiles, self.y_pred_samples
-        )
-        assert "crps" in result
-
-        # Test with multi-dimensional data and samples
-        result = distribution_metrics_report(
-            None, self.y_true_multi, samples=self.y_pred_samples_multi
-        )
-        assert "energy_score" in result
 
 
 class TestOODMetrics:
@@ -657,7 +412,7 @@ class TestPointMetrics:
         # Check robust metrics
         assert "huber_loss" in report
         assert "mad" in report
-        assert "nmad" in report
+        assert all(isinstance(v, float) for v in report.values())
 
         # Check outlier metrics
         assert "outlier_fraction" in report
@@ -680,46 +435,25 @@ class TestIntervalMetrics:
 
         # Create predictions dictionary for multiple models
         self.predictions = {
-            "model1": {"lower": self.lower, "upper": self.upper},
-            "model2": {"lower": self.lower - 0.5, "upper": self.upper + 0.5},
+            "model1": (self.lower, self.upper),
+            "model2": (self.lower - 0.5, self.upper + 0.5),
         }
 
     def test_interval_score(self):
         """Test interval score (Winkler score) metric."""
-        # Test basic calculation
-        score = interval_score(self.lower, self.upper, self.y_true)
+        score = interval_score((self.lower, self.upper), self.y_true)
         assert score > 0
-
-        # Test with full output
-        result = interval_score(self.lower, self.upper, self.y_true, reduction="full")
-        assert isinstance(result, dict)
-        assert "score" in result
-        assert "mean_width" in result
-        assert "mean_coverage" in result
-        assert "expected_coverage" in result
-        assert "coverage_error" in result
-
-        # Test with invalid intervals
+        per_row = interval_score((self.lower, self.upper), self.y_true, reduction="none")
+        assert per_row.shape == self.y_true.shape
         with pytest.raises(ValueError):
-            interval_score(self.upper, self.lower, self.y_true)  # Swapped bounds
+            interval_score((self.upper, self.lower), self.y_true)  # Swapped bounds
 
-    def test_prediction_interval_coverage(self):
-        """Test prediction interval coverage probability."""
-        # Test basic calculation
-        picp = prediction_interval_coverage_probability(self.lower, self.upper, self.y_true)
-        assert 0 <= picp <= 1
-
-        # Test with diagnostics
-        result = prediction_interval_coverage_probability(
-            self.lower, self.upper, self.y_true, return_diagnostics=True
-        )
-        assert isinstance(result, dict)
-        assert "picp" in result
-        assert "expected_coverage" in result
-        assert "coverage_error" in result
-        assert "mpiw" in result
-        assert "miss_rate_low" in result
-        assert "miss_rate_high" in result
+    def test_coverage(self):
+        """Test empirical interval coverage."""
+        value = coverage((self.lower, self.upper), self.y_true)
+        assert float(value) == 1.0
+        shifted = coverage((self.lower + 5.0, self.upper + 5.0), self.y_true)
+        assert 0.0 <= float(shifted) < 1.0
 
     def test_interval_metrics_report(self):
         """Test comprehensive interval metrics report."""
@@ -727,9 +461,7 @@ class TestIntervalMetrics:
 
         assert "model1" in report
         assert "model2" in report
-        assert "score" in report["model1"]
-        assert "picp" in report["model1"]
-        assert "mpiw" in report["model1"]
+        assert set(report["model1"]) == {"interval_score", "coverage", "interval_width"}
 
 
 class TestAttenuationFactor:

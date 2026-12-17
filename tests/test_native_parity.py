@@ -15,9 +15,9 @@ from torchregress.losses import (
     WeightedNLLLoss,
 )
 from torchregress.metrics import (
-    gaussian_nll,
     mean_absolute_error,
     mean_squared_error,
+    nll,
     r2_score,
     regression_metrics_report,
     rmse,
@@ -39,13 +39,13 @@ def test_weighted_point_loss_wrappers_match_native_without_mask_or_weights() -> 
     )
 
 
-def test_functional_gaussian_nll_matches_torch_full_gaussian_nll_loss() -> None:
+def test_nll_of_normal_matches_torch_full_gaussian_nll_loss() -> None:
     torch.manual_seed(0)
     mean = torch.randn(20, 1)
     target = torch.randn(20, 1)
     var = torch.rand(20, 1) + 0.05
 
-    tr_loss = gaussian_nll(mean, target, var, reduction="mean")
+    tr_loss = float(nll(torch.distributions.Normal(mean, var.sqrt()), target))
     native = nn.GaussianNLLLoss(full=True, reduction="mean")
     native_loss = native(mean, target, var).item()
 
@@ -189,7 +189,7 @@ def test_regression_metrics_report_core_keys_match_torchmetrics_baselines() -> N
     y_pred = torch.randn(48, 2)
     y_true = torch.randn(48, 2)
 
-    report = regression_metrics_report(y_pred, y_true, as_numpy=False)
+    report = regression_metrics_report(y_pred, y_true)
     tr_mse = float(cast(float, report["mse"]))
     tr_rmse = float(cast(float, report["rmse"]))
     tr_mae = float(cast(float, report["mae"]))

@@ -206,7 +206,7 @@ def test_reduction_behavior():
 
     for loss_class in get_all_loss_classes():
         # Skip classes that need special initialization
-        if loss_class.__name__ in skip_classes:
+        if loss_class.__name__ in skip_classes or loss_class.__name__.startswith("_"):
             continue
 
         # Create default constructor args

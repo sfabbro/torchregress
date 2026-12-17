@@ -34,7 +34,14 @@ def ordinal_accuracy(
         "labels", "cumulative_logits", "cumulative_probs", "class_logits", "class_probs"
     ] = "labels",
 ) -> Tensor:
-    """Compute exact-match accuracy for ordinal labels."""
+    """Compute exact-match accuracy for ordinal labels.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ordinal_accuracy
+        >>> ordinal_accuracy(torch.tensor([0, 1, 2, 2]), torch.tensor([0, 1, 1, 2]))
+        tensor(0.7500)
+    """
     pred_labels = _to_labels(y_pred, encoding=encoding)
     true_labels = y_true.long()
     if pred_labels.shape != true_labels.shape:
@@ -50,7 +57,14 @@ def mean_absolute_class_error(
         "labels", "cumulative_logits", "cumulative_probs", "class_logits", "class_probs"
     ] = "labels",
 ) -> Tensor:
-    """Compute mean absolute class-index error (ordinal MAE in class space)."""
+    """Compute mean absolute class-index error (ordinal MAE in class space).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import mean_absolute_class_error
+        >>> mean_absolute_class_error(torch.tensor([0, 2, 2]), torch.tensor([0, 0, 2]))
+        tensor(0.6667)
+    """
     pred_labels = _to_labels(y_pred, encoding=encoding)
     true_labels = y_true.long()
     if pred_labels.shape != true_labels.shape:
@@ -68,7 +82,15 @@ def quadratic_weighted_kappa(
         "labels", "cumulative_logits", "cumulative_probs", "class_logits", "class_probs"
     ] = "labels",
 ) -> Tensor:
-    """Compute quadratic weighted kappa (QWK) for ordinal predictions."""
+    """Compute quadratic weighted kappa (QWK) for ordinal predictions.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import quadratic_weighted_kappa
+        >>> y = torch.tensor([0, 1, 2, 3])
+        >>> quadratic_weighted_kappa(y, y, num_classes=4)
+        tensor(1.)
+    """
     dtype = float_dtype(y_pred, y_true)
     pred_labels = _to_labels(y_pred, encoding=encoding).reshape(-1).long()
     true_labels = y_true.reshape(-1).long()

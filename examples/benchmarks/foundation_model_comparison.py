@@ -18,6 +18,7 @@ from sklearn.datasets import fetch_california_housing
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
+from torchregress.distributions import Empirical, QuantileDistribution
 from torchregress.losses import GaussianNLLLoss, MixtureDensityLoss
 from torchregress.metrics import distribution_metrics_report
 
@@ -72,17 +73,14 @@ def run_tabpfn(X_train, y_train, X_test, y_test):
     model.fit(X_train_sub, y_train_sub)
 
     # TabPFN >= 2 has no ``return_std``: request predictive quantiles instead and
-    # score them with the quantile path of ``distribution_metrics_report``.
+    # score them as a ``QuantileDistribution`` with ``distribution_metrics_report``.
     levels = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
     quantile_preds = model.predict(X_test, output_type="quantiles", quantiles=levels)
     duration = time.time() - start
 
-    y_pred_quantiles = {
-        level: torch.from_numpy(np.asarray(pred)).float()
-        for level, pred in zip(levels, quantile_preds)
-    }
+    values = torch.stack([torch.from_numpy(np.asarray(p)).float() for p in quantile_preds], -1)
     report = distribution_metrics_report(
-        y_pred_quantiles=y_pred_quantiles, y_true=torch.from_numpy(y_test).float()
+        QuantileDistribution(levels, values), torch.from_numpy(y_test).float()
     )
     report["duration"] = duration
     return report
@@ -137,13 +135,11 @@ def run_torchregress(X_train, y_train, X_test, y_test, model_type="gaussian"):
         if model_type == "gaussian":
             mean, log_var = out_test[:, :1], out_test[:, 1:]
             dist = torch.distributions.Normal(mean.squeeze(), torch.exp(0.5 * log_var).squeeze())
-            report = distribution_metrics_report(dist=dist, y_true=y_test_t.squeeze())
+            report = distribution_metrics_report(dist, y_test_t.squeeze())
         else:
             # For MDN, we use samples or compute specifically
             samples = loss_fn.sample(out_test, n_samples=100)
-            report = distribution_metrics_report(
-                samples=samples.squeeze(-1), y_true=y_test_t.squeeze()
-            )
+            report = distribution_metrics_report(Empirical(samples.squeeze(-1)), y_test_t.squeeze())
 
     report["duration"] = duration
     return report
@@ -174,7 +170,7 @@ def main():
     # Print results summary
     df = pd.DataFrame(results).T
     print("\nBenchmark Results:")
-    print(df[["crps", "log_prob", "coverage_90", "duration"]])
+    print(df[["crps", "nll", "coverage", "duration"]])
 
 
 if __name__ == "__main__":

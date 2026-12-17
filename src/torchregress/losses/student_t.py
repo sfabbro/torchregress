@@ -23,13 +23,14 @@ References:
 
 import functools
 import math
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 import numpy as np
 import torch
 from torch import Tensor
+from torch.distributions import Distribution, Normal, StudentT
 
-from .base import RegressionLoss
+from .base import DistributionLoss
 from .loss_registry import register_regression_loss
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
@@ -130,6 +131,15 @@ def student_t_nll(
 
     Returns:
         The NLL summed over ``dim`` (or elementwise for ``dim=None``).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import student_t_nll
+        >>> student_t_nll(
+        ...     torch.zeros(4, 2), torch.ones(4, 2), nu=5.0
+        ... ).shape  # one value per row
+        torch.Size([4])
     """
     nu = _validated_nu(nu)
     residual, precision = torch.broadcast_tensors(residual, precision)
@@ -176,6 +186,13 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
     Raises:
         ValueError: ``eta`` is negative or non-finite, or a tensor ``eta`` does
             not broadcast to the shape of ``precision``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import effective_precision
+        >>> effective_precision(torch.tensor([4.0]), torch.tensor([1.0]), eta=0.5)
+        tensor([2.])
     """
     if isinstance(eta, Tensor):
         eta = eta.to(dtype=precision.dtype, device=precision.device)
@@ -219,6 +236,13 @@ def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "g
 
     Both are 1 for ``ν = ∞``. Multiply a Gaussian (inverse-variance) Fisher
     information by this factor to get the asymptotic ``t_ν`` information.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import student_t_efficiency
+        >>> round(student_t_efficiency(5.0), 3)  # efficiency of a t(5) fit under Gaussian noise
+        0.942
     """
     nu = _validated_nu(nu)
     if noise not in ("gaussian", "student_t"):
@@ -247,7 +271,7 @@ def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "g
 
 
 @register_regression_loss("student_t")
-class StudentTLoss(RegressionLoss):
+class StudentTLoss(DistributionLoss):
     """Negative log-likelihood of a zero-mean scaled Student-t distribution.
 
     L(y, f(x)) = -log p(y | f(x)) where
@@ -264,6 +288,10 @@ class StudentTLoss(RegressionLoss):
     Special cases:
     - ν = 1  → Cauchy NLL (log(1 + (r/σ)²) + log(πσ))
     - ν = ∞ (``math.inf``) → Gaussian NLL (½ (r/σ)² + log(σ) + ½ log(2π))
+
+    ``pred`` is a point prediction (with the fixed ``nu`` and ``scale`` of the
+    loss) or a :class:`~torch.distributions.StudentT` /
+    :class:`~torch.distributions.Normal` with its own parameters.
 
     The scale σ controls the soft threshold between quadratic behavior
     (small residuals) and logarithmic behavior (large residuals),
@@ -282,8 +310,8 @@ class StudentTLoss(RegressionLoss):
         >>> loss = StudentTLoss(nu=1.0, scale=5.0)
         >>> y_pred = torch.tensor([0.0, 1.0, 10.0])
         >>> y_true = torch.tensor([0.0, 0.0, 0.0])
-        >>> loss(y_pred, y_true)
-        tensor(...)  # 10.0 residual is downweighted vs MSE
+        >>> loss(y_pred, y_true)  # 10.0 residual is downweighted vs MSE
+        tensor(3.3037)
 
     Example (matching RHMF toy experiment ν=1, Q=5):
         >>> import torch
@@ -317,34 +345,14 @@ class StudentTLoss(RegressionLoss):
         self.nu = nu
         self.scale = scale
 
-    def forward(
-        self,
-        y_pred: Tensor,
-        target: Tensor,
-        mask: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-        **kwargs: Any,
-    ) -> Tensor:
-        """Compute Student-t NLL.
+    accepts = (StudentT, Normal)
 
-        Args:
-            y_pred: Predicted values [batch_size, ...]
-            target: Target values [batch_size, ...]
-            mask: Optional boolean mask for valid values
-            weights: Optional per-sample weights
-
-        Returns:
-            Reduced Student-t NLL.
-        """
-        self._validate_inputs(y_pred, target, mask)
-
-        residual = target - y_pred
-        scaled_sq = (residual / self.scale) ** 2
-        # NLL = log_norm + ½(ν+1) log(1 + r²/(ν σ²)) + log(σ); log_norm = ½ log 2π at ν = ∞
-        log_norm = _HALF_LOG_2PI if math.isinf(self.nu) else _student_t_log_norm(self.nu)
-        nll = log_norm + _student_t_rho(scaled_sq, self.nu) + math.log(self.scale)
-
-        return self._reduce(nll, mask, weights)
+    def distribution(self, y_pred: Tensor) -> Distribution:
+        """``StudentT(nu, y_pred, scale)`` (``Normal(y_pred, scale)`` at ``nu = inf``)."""
+        if math.isinf(self.nu):
+            return Normal(y_pred, torch.full_like(y_pred, self.scale), validate_args=False)
+        df = torch.full_like(y_pred, self.nu)
+        return StudentT(df, y_pred, torch.full_like(y_pred, self.scale), validate_args=False)
 
     def extra_repr(self) -> str:
         return f"nu={self.nu}, scale={self.scale}"

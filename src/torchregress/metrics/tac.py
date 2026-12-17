@@ -41,6 +41,17 @@ class TaskAgnosticCorrelations(Metric):
     .. [1] Shukla, S., et al. (2024). TIC-TAC: A Framework For Improved Covariance
        Estimation In Deep Heteroscedastic Regression. In *ICML 2024*.
        https://arxiv.org/abs/2310.18953
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.metrics import TaskAgnosticCorrelations
+    >>> metric = TaskAgnosticCorrelations()
+    >>> cov = torch.eye(2).expand(10, 2, 2)
+    >>> _ = torch.manual_seed(0)
+    >>> metric.update(torch.zeros(10, 2), torch.randn(10, 2), cov)
+    >>> metric.compute().shape
+    torch.Size([])
     """
 
     is_differentiable = False
@@ -118,7 +129,18 @@ def task_agnostic_correlations(
     covariance: Union[torch.Tensor, np.ndarray],
     jitter: float = 1e-6,
 ) -> torch.Tensor:
-    """Functional wrapper for :class:`TaskAgnosticCorrelations`."""
+    """Functional wrapper for :class:`TaskAgnosticCorrelations`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import task_agnostic_correlations
+        >>> _ = torch.manual_seed(0)
+        >>> out = task_agnostic_correlations(
+        ...     torch.zeros(50, 2), torch.randn(50, 2), torch.eye(2).expand(50, 2, 2)
+        ... )
+        >>> out.shape
+        torch.Size([])
+    """
     y_pred_t = convert_to_tensor(y_pred)
     # ``update`` aligns the other operands to ``y_pred``'s device/dtype, so the
     # metric states follow ``y_pred`` too.

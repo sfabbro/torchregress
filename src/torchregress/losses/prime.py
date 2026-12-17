@@ -125,6 +125,13 @@ def uniform_proxy_targets(y_min: float, y_max: float, n_proxies: int) -> Tensor:
 
     Returns:
         ``[C]`` float tensor of uniformly spaced proxy targets.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import uniform_proxy_targets
+        >>> uniform_proxy_targets(0.0, 1.0, n_proxies=5)
+        tensor([0.1667, 0.3333, 0.5000, 0.6667, 0.8333])
     """
     if n_proxies < 1:
         raise ValueError(f"n_proxies must be >= 1, got {n_proxies}")
@@ -216,16 +223,15 @@ class PrimeLoss(BaseLoss):
 
     Example:
         >>> import torch
-        >>> from torchregress.losses.prime import PrimeLoss
-        >>>
-        >>> loss_fn = PrimeLoss(feature_dim=8, n_proxies=20, seed=0).fit(y_train)
-        >>> # proxies are parameters: optimise them with the model
-        >>> params = list(model.parameters()) + list(loss_fn.parameters())
-        >>> optimizer = torch.optim.Adam(params, lr=1e-3)
-        >>> features = model.encode(x)                  # [B, 8]
-        >>> loss = mse(model.head(features), y) + loss_fn(features, y)
-        >>> loss.backward()
-        >>> optimizer.step()
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import PrimeLoss
+        >>> y = torch.rand(32)
+        >>> loss_fn = PrimeLoss(feature_dim=8, n_proxies=20, seed=0).fit(y)
+        >>> features = torch.randn(32, 8)
+        >>> loss_fn(features, y).shape
+        torch.Size([])
+        >>> len(list(loss_fn.parameters())) > 0  # proxies: optimise them with the model
+        True
 
     Notes:
         Implementation choices (the core design follows the paper):
@@ -528,6 +534,14 @@ def conr_loss(
 
     Returns:
         ``[N]`` tensor of per-anchor ConR values.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import conr_loss
+        >>> features, labels = torch.randn(8, 16), torch.rand(8)
+        >>> conr_loss(features, labels, labels + 0.3 * torch.randn(8)).shape
+        torch.Size([8])
     """
     if features.dim() != 2:
         raise ValueError(f"features must be [N, D], got {tuple(features.shape)}")
@@ -698,15 +712,16 @@ class ConR(BaseLoss):
 
     Example:
         >>> import torch
-        >>> from torchregress.losses.prime import ConR
-        >>>
-        >>> conr = ConR(label_threshold=0.2).fit(y_train)   # optional density weights
-        >>> optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-        >>> features = model.encode(x)
-        >>> pred = model.head(features)
-        >>> loss = mse(pred, y) + 4.0 * conr(features, y, prediction=pred)
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import ConR
+        >>> y = torch.rand(32, 1)
+        >>> conr = ConR(label_threshold=0.2).fit(y)  # optional density weights
+        >>> features = torch.randn(32, 8, requires_grad=True)
+        >>> pred = y + 0.1 * torch.randn(32, 1)
+        >>> loss = conr(features, y, prediction=pred)
         >>> loss.backward()
-        >>> optimizer.step()
+        >>> features.grad.shape
+        torch.Size([32, 8])
 
     Notes:
         Implementation notes, including the deviations from the reference
@@ -946,8 +961,14 @@ class UncertaintyAwareConR(ConR):
     probability is approximated by a univariate Gaussian CDF.
 
     Example:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import UncertaintyAwareConR
         >>> conr = UncertaintyAwareConR(label_sigma=0.02, label_threshold=0.1)
-        >>> loss = task_loss + 4.0 * conr(features, noisy_labels, prediction=pred)
+        >>> features, noisy_labels = torch.randn(32, 8), torch.rand(32)
+        >>> pred = noisy_labels + 0.05 * torch.randn(32)
+        >>> conr(features, noisy_labels, prediction=pred).shape
+        torch.Size([])
     """
 
     def __init__(

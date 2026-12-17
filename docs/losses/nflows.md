@@ -278,7 +278,7 @@ is the over-sharpening signature that early stopping removes on the datasets abo
 The same holds for **joint** calibration of multi-target flows. On the harness
 `multivariate_intervals` suite (five datasets with 2 or 3 targets: `energy_efficiency` and four
 synthetic sets, one seed), the share of test targets inside the 90% joint highest-density
-region ([`sample_hpd_coverage`](../metrics/distribution.md)) moved as follows when the
+region ([`hpd_coverage`][torchregress.metrics.hpd_coverage]) moved as follows when the
 fixed 60-epoch budget was replaced by the recipe above:
 
 | Flow | Fixed 60 epochs | Early stopping, recommended bound, 16 bins |
@@ -323,9 +323,9 @@ with torch.no_grad():
 ```
 
 For a challenge-style parameter scan built on top of `ContrastiveFlowLoss`, see
-[Contrastive Flow Parameter Estimation](../examples/contrastive_flow_parameter_estimation.md).
+[Contrastive Flow Parameter Estimation](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py).
 For shared-budget comparisons against Gaussian-summary and plain-flow baselines, see
-[Comparison Against Baselines](../examples/contrastive_flow_parameter_estimation.md#comparison-against-baselines) (`--mode compare`).
+[Comparison Against Baselines](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) (`--mode compare`).
 
 !!! warning "Mask semantics"
     Flow objectives model a **joint density** over all target dimensions. `NormalizingFlowLoss`
@@ -480,7 +480,7 @@ on validation NLL (patience 15). The data were 8000 training, 2000 validation an
 tasks have known conditional densities. *KL gap* is
 $\mathbb{E}[\log p - \log \hat p]$ on the test set in nats (0 is perfect).
 *Calibration* is the mean absolute error of the sample-based joint HPD coverage
-([`sample_hpd_coverage`](../metrics/distribution.md)) at 0.5, 0.68, 0.9 and 0.95.
+([`hpd_coverage`][torchregress.metrics.hpd_coverage]) at 0.5, 0.68, 0.9 and 0.95.
 *Sampling* is the wall time for 256 draws at each of 1000 contexts (8 CPU threads
 shared by 4 jobs). NSF and MAF use 5 blocks of MLP widths `[128, 128]`.
 TarFlow uses 3 blocks of width 64, with 2 layers per block, or 4, 1 and 1
@@ -536,7 +536,7 @@ the mixture: one affine map per block cannot split a mode.
     It also costs 2 to 3× NSF's training time per epoch and samples 30 to 75×
     slower than MAF (one Transformer pass per target per block).
     These are synthetic tasks at one training budget, so compare held-out NLL
-    and [`sample_hpd_coverage`](../metrics/distribution.md) on your own data
+    and [`hpd_coverage`][torchregress.metrics.hpd_coverage] on your own data
     before switching.
 
 !!! warning "Sample through the loss, not the raw zuko flow"
@@ -584,8 +584,8 @@ the mixture: one affine map per block cannot split a mode.
 
 - [MDN losses](mdn.md) — lighter-weight mixture models for simpler multimodality
 - [SLS regression](sls.md) — volume-optimal prediction regions (flow-based frontier)
-- [Contrastive flow estimation](../examples/contrastive_flow_parameter_estimation.md) — parameter ranking example
-- [Flow comparison](../examples/contrastive_flow_parameter_estimation.md#comparison-against-baselines) — Gaussian summary, flow NLL, contrastive flow, NRE and NPE on one budget
+- [Contrastive flow estimation](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) — parameter ranking example
+- [Flow comparison](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) — Gaussian summary, flow NLL, contrastive flow, NRE and NPE on one budget
 
 ---
 
@@ -610,7 +610,7 @@ $$
 Unlike a variance decomposition, this holds for multimodal and multi-target densities.
 
 Per-dimension PIT and interval coverage cannot detect a wrong *joint* shape (for example, a
-wrong correlation between targets). [`sample_hpd_level`][torchregress.metrics.sample_hpd_level] works on joint
+wrong correlation between targets). [`hpd_level`][torchregress.metrics.hpd_level] works on joint
 highest-density regions instead. For each target it counts how many predictive draws have a
 higher density than the observed $y$:
 
@@ -620,7 +620,7 @@ $$
 $$
 
 For a calibrated model $\ell$ is uniform on $[0, 1]$ in any dimension, and
-[`sample_hpd_coverage`][torchregress.metrics.sample_hpd_coverage] reports the coverage of the nominal 50/68/90/95%
+[`hpd_coverage`][torchregress.metrics.hpd_coverage] reports the coverage of the nominal 50/68/90/95%
 regions. Values pile up near 1 when the model is over-confident and near 0 when it is
 under-confident.
 
@@ -629,7 +629,7 @@ import torch
 from torch import nn
 from torchregress.ensemble import DensityEnsemble
 from torchregress.losses import create_flow_loss, recommended_tail_bound
-from torchregress.metrics import model_hpd_level
+from torchregress.joint import ConditionalModelJoint
 
 torch.manual_seed(0)
 x = torch.randn(2048, 4)
@@ -656,7 +656,7 @@ y_test = torch.stack(
 with torch.no_grad():
     nll = -ensemble.log_prob(x_test, y_test).mean()
 parts = ensemble.entropy_decomposition(x_test, n_samples=64)       # total / aleatoric / epistemic
-levels = model_hpd_level(ensemble, x_test, y_test, n_samples=128)  # ~ Uniform(0, 1) if calibrated
+levels = ConditionalModelJoint(ensemble, x_test).hpd_level(y_test, n_samples=128)  # ~ Uniform(0, 1)
 coverage_90 = (levels <= 0.9).float().mean()  # well below 0.9 means over-confident
 ```
 

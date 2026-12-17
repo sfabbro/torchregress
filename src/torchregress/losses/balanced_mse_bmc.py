@@ -212,9 +212,12 @@ class BalancedMSEBMC(RegressionLoss):
     Example
     -------
     >>> import torch
+    >>> _ = torch.manual_seed(0)
     >>> from torchregress.losses.balanced_mse_bmc import BalancedMSEBMC
-    >>> loss_fn = BalancedMSEBMC(sigma=0.5).fit(train_targets)
-    >>> loss = loss_fn(model(x_batch), y_batch)
+    >>> loss_fn = BalancedMSEBMC(sigma=0.5).fit(torch.randn(500))  # training targets
+    >>> y_pred, y = torch.randn(256, 1), torch.randn(256, 1)
+    >>> loss_fn(y_pred, y).shape
+    torch.Size([])
     """
 
     _sigma_init: Optional[float]
@@ -666,6 +669,16 @@ def balanced_mse_bmc_loss(
     -------
     Tensor
         Reduced loss following the shared torchregress mask/weight contract.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import balanced_mse_bmc_loss
+    >>> y_pred, target = torch.randn(8, 1), torch.randn(8, 1)
+    >>> log_prior = torch.zeros(8, 1)
+    >>> balanced_mse_bmc_loss(y_pred, target, log_prior, sigma=1.0).shape
+    torch.Size([])
     """
     if y_pred.shape != target.shape:
         raise ValueError(f"target shape {target.shape} must match y_pred shape {y_pred.shape}.")

@@ -87,6 +87,16 @@ class BalancedMSELoss(RegressionLoss):
        distribution and is a different estimator. ``BinReweightedMSELoss`` is
        the same inverse-frequency family with automatic bin edges. Do not cite
        this class as a Balanced-MSE (Ren et al.) implementation.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import BalancedMSELoss
+    >>> loss = BalancedMSELoss(bin_edges=torch.linspace(-3, 3, 7))
+    >>> loss = loss.fit(torch.randn(200))  # label prior from training targets
+    >>> loss(torch.randn(16, 1), torch.randn(16, 1)).shape
+    torch.Size([])
     """
 
     bin_edges: Tensor
@@ -171,6 +181,15 @@ class BinReweightedMSELoss(RegressionLoss):
     -----
     Call :meth:`fit` once before training. For quantile binning, ``min``/``max``
     are taken from the same ``train_targets`` used to build edges.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import BinReweightedMSELoss
+    >>> loss = BinReweightedMSELoss(num_bins=5).fit(torch.randn(200))
+    >>> loss(torch.randn(16, 1), torch.randn(16, 1)).shape
+    torch.Size([])
     """
 
     def __init__(

@@ -13,7 +13,9 @@ from .balanced_mse import BalancedMSELoss, BinReweightedMSELoss
 from .balanced_mse_bmc import BalancedMSEBMC, balanced_mse_bmc_loss
 from .base import (
     BaseLoss,
+    CRPSLoss,
     DistributionLoss,
+    DistributionNLLLoss,
     RegressionLoss,
     WeightedCrossEntropyLoss,
     WeightedHuberLoss,
@@ -203,7 +205,6 @@ from .student_t import (
     student_t_efficiency,
     student_t_nll,
 )
-from .student_t_mixture import StudentTMixture
 from .transforms import (
     TransformedTargetLoss,
 )
@@ -255,7 +256,9 @@ __all__ = [
     "CumulativeLinkLoss",
     "DensityWeightedLoss",
     "DiscreteWasserstein1Loss",
+    "CRPSLoss",
     "DistributionLoss",
+    "DistributionNLLLoss",
     "EnhancedPoissonGaussianContaminationMixtureLoss",
     "EnsembleEIVLoss",
     "EvidentialRegressionLoss",
@@ -325,7 +328,6 @@ __all__ = [
     "StructuralEIVLoss",
     "StructuralSimilarity1dLoss",
     "StudentTLoss",
-    "StudentTMixture",
     "TransformedTargetLoss",
     "TukeyBiweightLoss",
     "TweedieLoss",

@@ -10,6 +10,7 @@ silently accumulated (and returned) in float32.  Real CUDA coverage lives in
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -44,11 +45,6 @@ def _cov(dtype: torch.dtype, b: int, d: int) -> torch.Tensor:
 # (module holding the wrapper's ``prepare_functional_metric`` name, wrapper, args factory)
 Case = tuple[ModuleType, Callable[..., Any], Callable[[torch.dtype], tuple[Any, ...]]]
 CASES: dict[str, Case] = {
-    "gaussian_nll_ensemble": (
-        ensemble_mod,
-        ensemble_mod.gaussian_nll_ensemble,
-        lambda t: (_g(t, 5, N), _g(t, 5, N, positive=True, seed=1), _g(t, N, seed=2)),
-    ),
     "ensemble_interval_metrics": (
         ensemble_mod,
         ensemble_mod.ensemble_interval_metrics,
@@ -63,21 +59,6 @@ CASES: dict[str, Case] = {
         decision_mod,
         decision_mod.risk_coverage_curve,
         lambda t: (_g(t, N), _g(t, N, seed=1), _g(t, N, positive=True, seed=2)),
-    ),
-    "dss_score": (
-        distribution_mod,
-        distribution_mod.dss_score,
-        lambda t: (_g(t, N), _g(t, N, positive=True, seed=1), _g(t, N, seed=2)),
-    ),
-    "vario_score": (
-        distribution_mod,
-        distribution_mod.vario_score,
-        lambda t: (_g(t, 7, N), _g(t, N, seed=2)),
-    ),
-    "pinball_metric": (
-        distribution_mod,
-        distribution_mod.pinball_metric,
-        lambda t: ({0.1: _g(t, N) - 1, 0.5: _g(t, N), 0.9: _g(t, N) + 1}, _g(t, N, seed=2)),
     ),
     "regression_metrics_report": (
         point_mod,
@@ -149,12 +130,12 @@ def test_tensor_returning_wrappers_keep_input_dtype(dtype: torch.dtype) -> None:
         _g(dtype, N, seed=2),
     )
 
-    nll = ensemble_mod.gaussian_nll_ensemble(means, variances, y)
+    nll = distribution_mod.nll(distribution_mod.ensemble_mixture(means, variances), y)
     assert nll.dtype == dtype
 
     interval = ensemble_mod.ensemble_interval_metrics(means, variances, y)
     assert interval["interval_score"].dtype == dtype
-    assert interval["picp"].dtype == dtype
+    assert interval["coverage"].dtype == dtype
 
     lower, upper = ensemble_mod.ensemble_interval_bounds(means, variances)
     assert lower.dtype == upper.dtype == dtype
@@ -170,17 +151,18 @@ def test_tensor_returning_wrappers_keep_input_dtype(dtype: torch.dtype) -> None:
     assert curve["coverage"].dtype == curve["risk"].dtype == curve["aurc"].dtype == dtype
 
 
-def test_float64_wrapper_matches_direct_computation() -> None:
-    """float64 inputs are accumulated in float64 (no float32 round-trip)."""
+def test_float64_mixture_nll_matches_direct_computation() -> None:
+    """float64 inputs are scored in float64 (no float32 round-trip)."""
     means = _g(torch.float64, 5, N)
     variances = _g(torch.float64, 5, N, positive=True, seed=1)
     y = _g(torch.float64, N, seed=2)
-    total_var = means.var(dim=0, unbiased=False) + variances.mean(dim=0)
-    expected = (
-        0.5 * (torch.log(2 * torch.pi * total_var) + (y - means.mean(0)) ** 2 / total_var)
-    ).mean()
+    log_comp = -0.5 * (torch.log(2 * torch.pi * variances) + (y - means) ** 2 / variances)
+    expected = -(torch.logsumexp(log_comp, dim=0) - math.log(5.0)).mean()
     torch.testing.assert_close(
-        ensemble_mod.gaussian_nll_ensemble(means, variances, y), expected, rtol=1e-12, atol=1e-12
+        distribution_mod.nll(distribution_mod.ensemble_mixture(means, variances), y),
+        expected.to(torch.float64),
+        rtol=1e-12,
+        atol=1e-12,
     )
 
 
@@ -196,21 +178,21 @@ def test_prepare_functional_metric_moves_metric_and_children_to_input_device() -
                 assert state.device.type == "meta"
                 assert state.dtype == torch.float64
                 seen += 1
-    assert seen == 4  # children carry score/total and covered/total
+    assert seen == 4  # children carry score_sum/weight_sum each
 
 
 def test_prepare_functional_metric_finds_tensors_in_nested_inputs() -> None:
-    quantiles = {0.5: torch.empty(3, dtype=torch.float64, device="meta")}
-    metric = prepare_functional_metric(distribution_mod.PinballMetric(), quantiles)
-    assert metric.loss_sum.device.type == "meta"  # ty: ignore[unresolved-attribute]
-    assert metric.loss_sum.dtype == torch.float64  # ty: ignore[unresolved-attribute]
+    nested = {"a": [torch.empty(3, dtype=torch.float64, device="meta")]}
+    metric = prepare_functional_metric(point_mod.HuberMetric(), nested)
+    assert metric.loss.device.type == "meta"  # ty: ignore[unresolved-attribute]
+    assert metric.loss.dtype == torch.float64  # ty: ignore[unresolved-attribute]
 
 
 def test_prepare_functional_metric_keeps_default_dtype_states_and_without_tensors() -> None:
-    metric = prepare_functional_metric(distribution_mod.PinballMetric(), torch.zeros(3))
+    metric = prepare_functional_metric(point_mod.HuberMetric(), torch.zeros(3))
     assert metric.total.dtype == torch.int64  # ty: ignore[unresolved-attribute]  # exact counter
-    untouched = prepare_functional_metric(distribution_mod.PinballMetric())
-    assert untouched.loss_sum.dtype == torch.get_default_dtype()  # ty: ignore[unresolved-attribute]
+    untouched = prepare_functional_metric(point_mod.HuberMetric())
+    assert untouched.loss.dtype == torch.get_default_dtype()  # ty: ignore[unresolved-attribute]
 
 
 def test_float_dtype_promotes_floating_inputs_and_falls_back_to_default() -> None:

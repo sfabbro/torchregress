@@ -96,6 +96,17 @@ def recommended_tail_bound(
     -------
     float
         The tail bound ``B``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import recommended_tail_bound
+    >>> bound = recommended_tail_bound(
+    ...     torch.randn(1000, 2)
+    ... )  # spline range for standardised targets
+    >>> round(bound, 2)
+    5.13
     """
     if margin < 1.0:
         raise ValueError("margin must be at least 1")
@@ -631,6 +642,15 @@ def create_flow_model(
     cascades geometrically over coordinates and layers (finite samples of
     ``1e12`` from a flow whose NLL looks sound).  Both directions use the
     same conditioner, so ``log_prob`` stays exact.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import create_flow_model
+    >>> flow = create_flow_model(n_features=2, context_dim=3)
+    >>> flow(torch.randn(5, 3)).log_prob(torch.randn(5, 2)).shape
+    torch.Size([5])
     """
     flow_type_key = flow_type.lower()
     # "cinn" is a conditional RealNVP coupling flow with learned permutations:
@@ -722,7 +742,16 @@ def _resolve_hidden_features(
 
 
 def create_flow_loss(*, reduction: str = "mean", **flow_kwargs: Any) -> "NormalizingFlowLoss":
-    """Create a normalizing-flow loss from flow constructor arguments."""
+    """Create a normalizing-flow loss from flow constructor arguments.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import create_flow_loss
+        >>> loss = create_flow_loss(n_features=2, context_dim=3)
+        >>> loss(torch.randn(16, 3), torch.randn(16, 2)).shape  # context, target
+        torch.Size([])
+    """
     flow = create_flow_model(**flow_kwargs)
     return NormalizingFlowLoss(flow=flow, reduction=reduction)
 
@@ -734,7 +763,17 @@ def create_contrastive_flow_loss(
     margin: float = 0.0,
     **flow_kwargs: Any,
 ) -> "ContrastiveFlowLoss":
-    """Create a contrastive normalizing-flow loss from flow constructor arguments."""
+    """Create a contrastive normalizing-flow loss from flow constructor arguments.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import create_contrastive_flow_loss
+        >>> loss = create_contrastive_flow_loss(n_features=2, context_dim=3)
+        >>> context, y = torch.randn(16, 3), torch.randn(16, 2)
+        >>> loss(context, y, negative_context=torch.randn(1, 32, 3)).shape
+        torch.Size([])
+    """
     flow = create_flow_model(**flow_kwargs)
     return ContrastiveFlowLoss(
         flow=flow,
@@ -1221,6 +1260,17 @@ class ContrastiveFlowLoss(NormalizingFlowLoss):
     hypothesis ranking under nuisance/domain-shift conditions rather than generic
     density modeling alone.  It is *not* the contrastive density-shaping
     objective of Elsharkawy & Kahn (2025); see the guide for the distinction.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import ContrastiveFlowLoss, create_flow_model
+        >>> flow = create_flow_model(n_features=2, context_dim=3)
+        >>> loss = ContrastiveFlowLoss(flow)
+        >>> context, y = torch.randn(16, 3), torch.randn(16, 2)
+        >>> bank = torch.randn(1, 32, 3)  # negatives shared by every row
+        >>> loss(context, y, negative_context=bank).shape
+        torch.Size([])
     """
 
     def __init__(

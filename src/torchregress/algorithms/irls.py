@@ -311,16 +311,10 @@ def _compute_irls_loss(  # noqa: PLR0913
     # Gaussian loss score the mean only; the variance head (tuple or concatenated
     # ``[mean, log_sigma]`` output) enters through the weights, not the loss.
     mean, _ = extract_mean_and_residuals(y_pred, y_true)
-    if config.base_loss == "gaussian":
-        return loss_fn(
-            y_pred=mean,
-            target=y_true,
-            covariance_matrices=covariance_matrices,
-            mask=mask,
-            weights=precision,
-        )
-    else:
-        return loss_fn(y_pred=mean, target=y_true, mask=mask, weights=precision)
+    pred = (mean, covariance_matrices) if covariance_matrices is not None else mean
+    if config.base_loss != "gaussian":
+        pred = mean
+    return loss_fn(pred, y_true, mask=mask, weights=precision)
 
 
 def _update_precision(  # noqa: PLR0913

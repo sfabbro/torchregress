@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking): losses and metrics take distributions
+
+Losses and probabilistic metrics now take a `torch.distributions.Distribution` as the
+prediction; packed head outputs stay as the low-level path of each loss
+(`loss.distribution(packed)` shows what they encode). There are no aliases or deprecation
+shims: replace the old names with the new ones below.
+
+- New `torchregress.distributions`: `Empirical` (draws), `QuantileDistribution`, `Histogram`
+  (binned densities), `SkewNormal`, `SkewT`, `JohnsonSU`, `SinhArcsinh`, `GEV`,
+  `AsymmetricLaplace`, `ZeroInflatedPoisson`, `StudentTMixture`, closed-form CRPS
+  (`distributions.crps.crps`) and the exact marginal for partially masked rows
+  (`distributions.masking.observed_log_prob`).
+- New losses `DistributionNLLLoss` and `CRPSLoss` score any distribution.
+- Interval metrics on a distribution without `icdf` (e.g. `MixtureSameFamily`) find the
+  central interval by bisection on its `cdf`.
+- Every distribution loss accepts its distribution type, keeps `(pred, target)` order and
+  takes `mask=` and `weights=`. A partially masked row of a joint Gaussian, mixture or
+  Student-t mixture is scored by the exact marginal of its observed entries.
+- Metrics follow `metric(pred, y_true, *, mask=None, weights=None, reduction="mean")` and
+  return tensors (the `as_numpy=` argument is gone); only the `*_report` helpers return
+  `dict[str, float]`. Weighted means are `sum(w * score) / sum(w)` over observed rows, as in
+  the losses. Distributions without a closed form need `n_samples=`; there is no silent
+  sampling fallback.
+
+| Old (0.5) | New (0.6) |
+|-----------|-----------|
+| `losses.StudentTMixture` | `distributions.StudentTMixture` |
+| `MultivariateGaussianLoss()(mean, y, covariance_matrices=cov)` | `MultivariateGaussianLoss()((mean, cov), y)` or `(MultivariateNormal(...), y)` |
+| `LowRankGaussianLoss()(mean, y, cov_factor=F, cov_diag=d)` | `LowRankGaussianLoss()((mean, F, d), y)` |
+| `ZeroInflatedPoissonNLLLoss()(rate, y, pi_logits=p)` | `ZeroInflatedPoissonNLLLoss()((rate, p), y)` |
+| `gaussian_nll(mean, y, var)` | `nll(Normal(mean, var.sqrt()), y)` |
+| `crps_gaussian(mean, y, std)` | `crps(Normal(mean, std), y)` |
+| `crps_from_samples(samples, y)` | `crps(Empirical(samples), y)` |
+| `continuous_ranked_probability_score(quantile_dict, y)` | `crps(QuantileDistribution(levels, values), y)` |
+| `crps_from_binned_cdf(...)`, `binned_cdf(...)` | `crps(Histogram(edges, probs), y)` |
+| `dss_score(mean, std, y)` | `dawid_sebastiani(Normal(mean, std), y)` |
+| `energy_score(samples, y)` | `energy_score(Empirical(samples, event_dims=1), y)` |
+| `variogram_score(samples, y)`, `vario_score` | `variogram_score(Empirical(samples, event_dims=1), y)` |
+| `pinball_loss(tau, y_pred, y)`, `pinball_metric(quantile_dict, y)` | `pinball(QuantileDistribution(levels, values), y)` |
+| `probability_integral_transform(cdf, y, ...)` | `pit(dist, y)` (histograms: `pit_cvm`, `kolmogorov_smirnov_uniform_statistic`) |
+| `highest_posterior_density_level(support, density, y)`, `sample_hpd_level`, `model_hpd_level` | `hpd_level(dist, y)` (exact for `Histogram` and Gaussians, else `n_samples=`); models: `ConditionalModelJoint(model, x).hpd_level(y)` |
+| `highest_posterior_density_coverage(...)`, `sample_hpd_coverage` | `hpd_coverage(dist, y, credibility=...)` |
+| `conditional_density_estimation_loss(support, density, y)` | `conditional_density_estimation_loss(Histogram(edges, probs), y)` |
+| `wasserstein_gaussian_p2(m1, s1, m2, s2)`, `WassersteinGaussian` | `wasserstein2(Normal(m1, s1), Normal(m2, s2))` |
+| `gaussian_nll_ensemble(means, vars, y)`, `GaussianNLLEnsemble` | `nll(ensemble_mixture(means, vars), y)` (a true mixture, not moment-matched) |
+| `interval_score(lower, upper, y, alpha)` | `interval_score((lower, upper), y, alpha=...)` or `interval_score(dist, y, alpha=...)` |
+| `prediction_interval_coverage_probability`, `PredictionIntervalCoverageProbability` | `coverage`, `Coverage` |
+| `sharpness`, `Sharpness`, `MeanPredictionIntervalWidth` | `interval_width`, `IntervalWidth` |
+| `interval_metrics_report({"m": {"lower": l, "upper": u}}, y)` | `interval_metrics_report({"m": (l, u)}, y)`; keys `interval_score`, `coverage`, `interval_width` |
+| `distribution_metrics_report(y_true=..., samples=..., ...)` | `distribution_metrics_report(dist, y)` |
+| `PinballMetric`, `VarioScore` | `PinballScore`, `VariogramScore` |
+| `DawidSebastianiScore().update(mean, var, y)`, `EnergyScore().update(samples, y)` | `.update(dist, y, mask=None, weights=None)`; new `NLLScore` |
+| `NormalizedMedianAbsoluteDeviation()`, `nmad(...)` | `MedianAbsoluteDeviation(scale=1.4826)`, `median_absolute_deviation(..., scale=1.4826)` |
+| `ensemble_interval_metrics(...)["picp"]`, `EnsembleIntervalMetrics` key `picp` | key `coverage` |
+| `regression_metrics_report(..., as_numpy=...)["nmad"]` | `regression_metrics_report(...)["mad"]` (tensors elsewhere: drop `as_numpy`) |
+
+### Changed (breaking): a curated top level
+
+`import torchregress as tr` now exposes the subpackages and 14 names most workflows start
+with: `GaussianNLLLoss`, `MultiQuantileLoss`, `WeightedHuberLoss`, `crps`, `coverage`,
+`interval_score`, `rmse`, `SplitConformal`, `CQR`, `ConformalRegressor`,
+`CalibratedRegressor`, `TabularMLP`, `fit_tabular` and `fit_tabular_ensemble`. Each is the
+subpackage's own object (`tr.fit_tabular is tr.models.fit_tabular`), and everything is
+imported on first use. The five old top-level names moved:
+
+| Old (0.5) | New (0.6) |
+|-----------|-----------|
+| `tr.BaseLoss`, `tr.RegressionLoss`, `tr.DistributionLoss` | `tr.losses.BaseLoss`, `tr.losses.RegressionLoss`, `tr.losses.DistributionLoss` |
+| `tr.iteratively_reweighted_fit`, `tr.reweight_fixed_predictions` | `tr.algorithms.iteratively_reweighted_fit`, `tr.algorithms.reweight_fixed_predictions` |
+
 ### Added
 
 - `losses.AdaptiveQuantileLoss` (AdaQR, Rudenko et al. 2026, arXiv:2610.13909): pinball
@@ -34,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/gen_api_pages.py` from each package's `__all__`, replacing 19 hand-written
   pages; `tests/test_docs_api_reference.py` fails when a page is stale. Math renders with a
   local copy of KaTeX instead of MathJax from a CDN.
+- Docs: an **Examples** gallery of 15 short pages, mostly on the scikit-learn diabetes
+  data: the problem in one sentence, the code, its figure and what to look at.
+  `tools/render_gallery.py` draws the figures and the thumbnail index;
+  `tests/test_docs_gallery.py` runs every page. A **Distributions** API page for
+  `torchregress.distributions`.
 
 ### Removed
 
@@ -45,6 +120,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hand-written `api/*.md` (including `api/latent.md`, `api/semi_supervised.md`,
   `api/losses.md`) → generated `api/` pages.
 - `tools/audit_api_coverage.py`: the generated API reference covers every exported name.
+- The 36 old `docs/examples/*.md` pages. Where a gallery page covers the same ground, links
+  now point to it (for example `basic_usage.md` → `gaussian-head.md`,
+  `conformal_regression_example.md` → `split-conformal.md`,
+  `ood_selective_prediction_comparison.md` → `selective-prediction.md`); the others link to
+  their script in `examples/`, which stays.
 
 ### Fixed
 

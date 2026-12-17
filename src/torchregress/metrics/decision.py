@@ -33,10 +33,17 @@ class RiskCoverageCurve(Metric):
                 Default is 100.
 
     Example:
-        >>> rcc = RiskCoverageCurve()
-        >>> rcc.update(y_pred, y_true, uncertainty)
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.metrics import RiskCoverageCurve
+        >>> y_true = torch.randn(100)
+        >>> sigma = torch.rand(100) + 0.1
+        >>> y_pred = y_true + sigma * torch.randn(100)
+        >>> rcc = RiskCoverageCurve(n_points=10)
+        >>> rcc.update(y_pred, y_true, uncertainty=sigma)
         >>> curve = rcc.compute()
-        >>> # curve contains 'coverage' and 'risk' tensors.
+        >>> sorted(curve)
+        ['aurc', 'coverage', 'risk']
     """
 
     is_differentiable = False
@@ -161,6 +168,18 @@ class RejectionPolicy(Metric):
         threshold: Optional fixed uncertainty threshold.
         fraction: Optional fixed fraction of samples to reject.
                  If both are provided, 'fraction' takes precedence.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import RejectionPolicy
+        >>> policy = RejectionPolicy(fraction=0.5)
+        >>> y_pred, y_true = (
+        ...     torch.tensor([0.0, 1.0, 2.0, 3.0]),
+        ...     torch.tensor([0.0, 1.0, 0.0, 0.0]),
+        ... )
+        >>> policy.update(y_pred, y_true, torch.tensor([0.1, 0.2, 0.9, 0.8]))  # uncertainty
+        >>> sorted(policy.compute())
+        ['coverage', 'mean_risk', 'n_rejected']
     """
 
     is_differentiable = False
@@ -252,7 +271,17 @@ def risk_coverage_curve(
     risk_fn: Optional[Any] = None,
     n_points: int = 100,
 ) -> Dict[str, Tensor]:
-    """Functional interface for Risk-Coverage Curve."""
+    """Functional interface for Risk-Coverage Curve.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import risk_coverage_curve
+        >>> _ = torch.manual_seed(0)
+        >>> err = torch.randn(100).abs()
+        >>> out = risk_coverage_curve(err, torch.zeros(100), uncertainty=err, n_points=10)
+        >>> sorted(out)
+        ['aurc', 'coverage', 'risk']
+    """
     y_pred, y_true, uncertainty = (
         convert_to_tensor(y_pred),
         convert_to_tensor(y_true),

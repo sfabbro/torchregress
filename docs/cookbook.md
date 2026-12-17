@@ -237,12 +237,13 @@ variances the aleatoric part ([U2](math/uncertainty.md#eq-ensemble-decomposition
 === "torchregress"
 
     ```python
-    from torchregress.metrics import crps_gaussian, interval_score, rmse
+    from torch.distributions import Normal
+    from torchregress.metrics import coverage, crps, interval_score, rmse
 
     print("RMSE      ", float(rmse(y_hat, yt)))
-    print("CRPS      ", float(crps_gaussian(mean, yt, std)))
-    print("coverage  ", float(((yt >= lo) & (yt <= hi)).float().mean()))
-    print("int. score", float(interval_score(cqr_lo, cqr_hi, yt, alpha=0.1)))
+    print("CRPS      ", float(crps(Normal(mean, std), yt)))
+    print("coverage  ", float(coverage((lo, hi), yt)))
+    print("int. score", float(interval_score((cqr_lo, cqr_hi), yt, alpha=0.1)))
     ```
 
 === "torchmetrics"
@@ -263,7 +264,9 @@ variances the aleatoric part ([U2](math/uncertainty.md#eq-ensemble-decomposition
     ```
 
 torchregress metrics take the prediction first and the truth second, like
-torch losses and torchmetrics; scikit-learn takes the truth first. The CRPS
+torch losses and torchmetrics; scikit-learn takes the truth first. A
+probabilistic metric takes a `torch.distributions` object as the prediction, and
+an interval metric takes a `(lower, upper)` pair. The CRPS
 ([S5](math/scores.md#eq-crps-gaussian)) scores the whole predictive
 distribution in the units of \(y\).
 
@@ -284,7 +287,7 @@ distribution in the units of \(y\).
     for _ in range(200):
         opt.zero_grad()
         mu2, factor, raw_diag = split_low_rank_gaussian_output(head(Xt), D, rank)
-        loss = lowrank(mu2, Y2, cov_factor=factor, cov_diag=torch.nn.functional.softplus(raw_diag))
+        loss = lowrank((mu2, factor, torch.nn.functional.softplus(raw_diag)), Y2)
         loss.backward()
         opt.step()
     ```

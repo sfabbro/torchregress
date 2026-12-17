@@ -8,14 +8,22 @@ import pytest
 import torch
 from torch import nn
 
+from torchregress.joint import ConditionalModelJoint
 from torchregress.losses import build_ratio_classifier
-from torchregress.metrics import model_hpd_level, sample_hpd_coverage
+from torchregress.metrics.distribution import _rank_level
 from torchregress.models import MarginalContrastiveDensity
 
 # y | x ~ N(A x, S), x ~ N(0, I): the marginal is y ~ N(0, A A^T + S).
 A = torch.tensor([[1.0, 0.5], [-0.3, 0.8]], dtype=torch.float64)
 S = torch.tensor([[0.5, 0.2], [0.2, 0.4]], dtype=torch.float64)
 MARGINAL_COV = A @ A.T + S
+
+
+def _hpd_coverage(lp_target, lp_draws, credibility):
+    """Coverage of sample HPD regions; ``lp_draws`` is ``[N, S]``."""
+    level = _rank_level(lp_target, lp_draws.T)
+    nominal = torch.as_tensor(credibility, dtype=level.dtype).reshape(-1)
+    return (level.unsqueeze(0) <= nominal.unsqueeze(1)).to(level.dtype).mean(dim=1)
 
 
 def _conditional(x: torch.Tensor) -> torch.distributions.MultivariateNormal:
@@ -99,11 +107,11 @@ def test_effective_sample_size_falls_for_narrow_conditionals() -> None:
     assert float(ess[1]) < 0.2 * float(ess[0])
 
 
-def test_oracle_works_with_model_hpd_level() -> None:
+def test_oracle_works_with_conditional_model_joint_hpd_level() -> None:
     generator = torch.Generator().manual_seed(4)
     x, y = _data(400, generator)
     torch.manual_seed(5)
-    level = model_hpd_level(_oracle(), x, y, n_samples=256)
+    level = ConditionalModelJoint(_oracle(), x).hpd_level(y, n_samples=256)
     assert level.shape == (400,)
     # Exact density: the HPD level of the observed target is uniform.
     coverage = torch.stack([(level <= c).double().mean() for c in (0.5, 0.9)])
@@ -145,7 +153,7 @@ def test_learned_model_approaches_the_true_density() -> None:
             ).view(m, s_draws)
             - log_z[:m, None]
         )
-        coverage = sample_hpd_coverage(log_q[:m], log_q_samples, (0.5, 0.9))
+        coverage = _hpd_coverage(log_q[:m], log_q_samples, (0.5, 0.9))
     truth = _conditional(x_test.double()).log_prob(y_test.double()).float()
     marginal_gap = float((truth - _marginal().log_prob(y_test.double()).float()).mean())
     gap = float((truth - log_q).mean())
@@ -258,5 +266,6 @@ def test_float64_contexts_round_trip_through_a_float32_flow() -> None:
     assert samples.dtype == torch.float64
     scores = model.log_prob(x.repeat_interleave(3, dim=0), samples.reshape(-1, 2), n_samples=256)
     assert scores.dtype == torch.float64 and bool(torch.isfinite(scores).all())
-    level = model_hpd_level(model, x, torch.randn(6, 2, dtype=torch.float64), n_samples=16)
+    y6 = torch.randn(6, 2, dtype=torch.float64)
+    level = ConditionalModelJoint(model, x).hpd_level(y6, n_samples=16)
     assert level.shape == (6,)

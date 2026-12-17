@@ -135,8 +135,8 @@ class PseudoHuberLoss(RegressionLoss):
         >>> loss_fn = PseudoHuberLoss(delta=1.0)
         >>> y_pred = torch.tensor([0.0, 1.0, 2.0])
         >>> target = torch.tensor([0.0, 2.0, 1.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.6213)  # Smoother than standard Huber loss
+        >>> loss_fn(y_pred, target)  # Smoother than standard Huber loss
+        tensor(0.2761)
     """
 
     def __init__(self, delta: float = 1.0, reduction: str = "mean") -> None:
@@ -195,6 +195,15 @@ class BarronLoss(RegressionLoss):
     ----------
     .. [1] Barron, J. T. (2019). A General and Adaptive Robust Loss Function.
        In *CVPR 2019*. https://arxiv.org/abs/1701.03077
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import BarronLoss
+    >>> loss = BarronLoss(alpha=1.0, scale=1.0)
+    >>> loss(torch.tensor([0.0, 3.0]), torch.zeros(2))
+    tensor(1.0811)
     """
 
     def __init__(self, alpha: float = 1.0, scale: float = 1.0, reduction: str = "mean") -> None:
@@ -248,6 +257,16 @@ class AdaptiveRobustLoss(RegressionLoss):
     ----------
     .. [1] Barron, J. T. (2019). A General and Adaptive Robust Loss Function.
        In *CVPR 2019*. https://arxiv.org/abs/1701.03077
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import AdaptiveRobustLoss
+    >>> loss = AdaptiveRobustLoss()
+    >>> value = loss(torch.randn(8, 1), torch.randn(8, 1))
+    >>> value.shape, len(list(loss.parameters()))  # learns alpha and scale
+    (torch.Size([]), 2)
     """
 
     def __init__(
@@ -338,8 +357,8 @@ class LogCoshLoss(RegressionLoss):
         >>> loss_fn = LogCoshLoss()
         >>> y_pred = torch.tensor([0.0, 1.0, 2.0])
         >>> target = torch.tensor([0.0, 2.0, 1.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.3266)  # Smooth but approaches |x| for large values
+        >>> loss_fn(y_pred, target)  # Smooth but approaches |x| for large values
+        tensor(0.2892)
     """
 
     def __init__(self, scale: float = 1.0, reduction: str = "mean") -> None:
@@ -394,8 +413,8 @@ class CharbonnierLoss(RegressionLoss):
         >>> loss_fn = CharbonnierLoss(eps=1e-3)
         >>> y_pred = torch.tensor([0.0, 1.0, 2.0])
         >>> target = torch.tensor([0.0, 2.0, 1.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.6667)  # Similar to L1 but differentiable at zero
+        >>> loss_fn(y_pred, target)  # Similar to L1 but differentiable at zero
+        tensor(0.6670)
     """
 
     def __init__(self, eps: float = 1e-3, reduction: str = "mean") -> None:
@@ -453,8 +472,8 @@ class TukeyBiweightLoss(RegressionLoss):
         >>> loss_fn = TukeyBiweightLoss(c=4.685)
         >>> y_pred = torch.tensor([0.0, 2.0, 10.0])
         >>> target = torch.tensor([0.0, 0.0, 0.0])
-        >>> loss_fn(y_pred, target)
-        tensor(1.8287)  # The large error is effectively capped
+        >>> loss_fn(y_pred, target)  # The large error is effectively capped
+        tensor(1.7720)
 
     References
     ----------
@@ -528,8 +547,8 @@ class CauchyLoss(RegressionLoss):
         >>> loss_fn = CauchyLoss(c=1.0)
         >>> y_pred = torch.tensor([0.0, 1.0, 10.0])
         >>> target = torch.tensor([0.0, 0.0, 0.0])
-        >>> loss_fn(y_pred, target)
-        tensor(1.7009)  # Large outliers have limited impact
+        >>> loss_fn(y_pred, target)  # Large outliers have limited impact
+        tensor(1.7694)
     """
 
     def __init__(
@@ -603,6 +622,15 @@ class CVaRLoss(RegressionLoss):
     .. [1] Rockafellar, R. T., & Uryasev, S. (2000). Optimization of Conditional Value-at-Risk.
        In *Journal of Risk*, 2(3), 21-41.
        https://doi.org/10.21314/JOR.2000.038
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import CVaRLoss
+    >>> loss = CVaRLoss(alpha=0.25)  # mean of the worst 25% of squared errors
+    >>> loss(torch.tensor([0.0, 0.0, 0.0, 2.0]), torch.zeros(4))
+    tensor(4.)
     """
 
     def __init__(

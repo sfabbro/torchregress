@@ -57,15 +57,15 @@ class QuantileLoss(RegressionLoss):
         >>> loss_fn = QuantileLoss(quantile=0.5)
         >>> y_pred = torch.tensor([1.0, 2.0, 3.0])
         >>> target = torch.tensor([0.0, 2.0, 4.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.3333)  # mean of |0.5*1|, 0, |0.5*1| per-element pinball losses
+        >>> loss_fn(y_pred, target)  # mean of |0.5*1|, 0, |0.5*1| per-element pinball losses
+        tensor(0.3333)
 
         >>> # 90th percentile (q=0.9)
         >>> loss_fn = QuantileLoss(quantile=0.9)
         >>> y_pred = torch.tensor([2.0, 3.0, 4.0])
         >>> target = torch.tensor([1.0, 3.0, 5.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.3333)  # overestimation costs 0.1/unit, underestimation 0.9/unit
+        >>> loss_fn(y_pred, target)  # overestimation costs 0.1/unit, underestimation 0.9/unit
+        tensor(0.3333)
     """
 
     def __init__(self, quantile: float = 0.5, reduction: str = "mean") -> None:
@@ -287,9 +287,9 @@ class QuantileCrossoverLoss(RegressionLoss):
         >>> bad_pred = torch.tensor([[[1.0, 3.0], [2.0, 2.0], [3.0, 1.0]]])
         >>> target = torch.tensor([[2.0, 2.0]])
         >>> loss_fn(good_pred, target)  # Normal loss
-        tensor(0.4667)
+        tensor(0.0667)
         >>> loss_fn(bad_pred, target)  # Higher loss due to crossover penalty
-        tensor(3.1333)
+        tensor(5.3333)
     """
 
     def __init__(
@@ -554,6 +554,15 @@ def quantile_loss(
 
     Returns:
         Quantile (pinball) loss value.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import quantile_loss
+        >>> quantile_loss(
+        ...     torch.zeros(2), torch.tensor([1.0, -1.0]), quantile=0.9
+        ... )  # (0.9 + 0.1) / 2
+        tensor(0.5000)
     """
     return QuantileLoss(quantile=quantile, reduction=reduction)(
         y_pred, target, mask=mask, weights=weights

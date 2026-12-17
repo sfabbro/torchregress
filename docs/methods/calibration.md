@@ -266,7 +266,7 @@ print(restorer.describe(pred_test, y_test))
 - **Start with `VarianceTemperatureScaler`**: One parameter, fast to fit, and effective for the most common failure mode (global over/under-confidence).
 - **Upgrade to `PITCalibrator`** when calibration errors vary across the input space or when the predictive distribution is non-Gaussian.
 - **Use `IsotonicMeanCalibrator`** for systematic point-prediction bias (e.g., consistently over-predicting in low-target regions).
-- **Calibration set size**: Target $n \ge 200$ for temperature scaling, $n \ge 500$ for non-parametric methods. See the [calibration comparison example](../examples/constraints_calibration_comparison.md).
+- **Calibration set size**: Target $n \ge 200$ for temperature scaling, $n \ge 500$ for non-parametric methods. See the [calibration comparison example](https://github.com/astroai/torchregress/blob/main/examples/constraints_calibration_comparison.py).
 - **Chain calibrators carefully**: Mean → Variance → PIT is valid but each step consumes degrees of freedom from the calibration set. Don't chain more than two non-parametric calibrators on small sets.
 - **Use `VarianceRestoringCalibrator` only for marginal/tail restoration**: choose `method="affine"` for a two-parameter moment match, `method="quantile"` for an exact marginal shape (1-D optimal transport). Inspect `describe(...)` before deploying; it reports the point-error cost next to the marginal gain.
 - **Validate after calibration**: Always re-evaluate calibration metrics (ECE, PIT) on a separate test set after applying calibrators. See [Calibration metrics](../metrics/calibration.md).
@@ -275,5 +275,5 @@ print(restorer.describe(pred_test, y_test))
 - [Joint Multi-Target Regression](../guide/joint-regression.md) — multivariate counterparts (`ScaleRecalibrator`, `LatentRecalibrator`, `MarginalRecalibrator`) that keep the dependence between targets
 - [Calibration Metrics](../metrics/calibration.md) — [`expected_calibration_error`][torchregress.calibration.expected_calibration_error], [`marginal_calibration_error`][torchregress.calibration.marginal_calibration_error]
 - [Conformal Prediction](../methods/conformal/index.md) (coverage guarantees vs post-hoc calibration)
-- [Calibration comparison example](../examples/constraints_calibration_comparison.md)
+- [Calibration comparison example](https://github.com/astroai/torchregress/blob/main/examples/constraints_calibration_comparison.py)
 - [Calibration API](../api/calibration.md) (calibrator classes)

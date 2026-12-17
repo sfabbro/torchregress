@@ -17,7 +17,7 @@ It is a **research/engineering note**, not a benchmark ranking.
 | Bias-free contrastive ratio estimation | `NeuralRatioLoss(criterion="cnre")` | Exact $\log r$ at any number of negatives (Miller et al. 2022) |
 | Ensemble of flows | `DensityEnsemble` | Mixture density plus entropy decomposition (aleatoric / epistemic); fitted weights with frequentist error bars on $\log p$ |
 | Frequentist ratio uncertainty | `inference.WifiRatioEnsemble` | wifi ensembles: error bars on $\log r(x)$ and on mixture fractions |
-| Joint (multi-target) calibration | `sample_hpd_level`, `sample_hpd_coverage`, `model_hpd_level` | Highest-density-region coverage from draws; tests the joint shape |
+| Joint (multi-target) calibration | `hpd_level`, `hpd_coverage`, `ConditionalModelJoint(model, x).hpd_level(y)` | Highest-density-region coverage from draws; tests the joint shape |
 | EIV / simulator-aware flow | `InputNoiseAugmentationLoss`, `LatentMarginalizationLoss`, `flow_eiv` harness suites | Observation-model-aware alternatives |
 
 The main recommendation for scarce/noisy/imbalanced regression is the

@@ -75,6 +75,13 @@ class RobustMultiSourceGaussianNLLLoss(MarginalizedMultiSourceGaussianNLLLoss):
     blocks skip assignments they do not have). The Gaussian linearization and
     covariance-jitter caveats of the base class apply. No pseudo-Huber
     transformation or unnormalized density is used.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import RobustMultiSourceGaussianNLLLoss
+        >>> issubclass(RobustMultiSourceGaussianNLLLoss, torch.nn.Module)
+        True
     """
 
     def __init__(
