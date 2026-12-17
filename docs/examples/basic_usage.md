@@ -265,7 +265,7 @@ with torch.no_grad():
     # Calculate metrics
     rmse = tr.metrics.rmse(mean_pred, y_test)
     nll = loss_fn((mean_pred, torch.log(var_pred)), y_test)
-    picp = tr.metrics.prediction_interval_coverage_probability(lower, upper, y_test)
+    picp = tr.metrics.coverage((lower, upper), y_test)
     mpiw = torch.mean(upper - lower)
 
 print(f"\nTest Metrics:")
@@ -504,8 +504,8 @@ with torch.no_grad():
     q95 = quantile_preds[:, 4:5]  # 95th percentile
 
     # Calculate interval metrics
-    picp_50 = tr.metrics.prediction_interval_coverage_probability(q25, q75, y_test)
-    picp_90 = tr.metrics.prediction_interval_coverage_probability(q05, q95, y_test)
+    picp_50 = tr.metrics.coverage((q25, q75), y_test)
+    picp_90 = tr.metrics.coverage((q05, q95), y_test)
     mpiw_50 = torch.mean(q75 - q25)
     mpiw_90 = torch.mean(q95 - q05)
 

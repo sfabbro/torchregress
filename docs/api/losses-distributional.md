@@ -20,7 +20,15 @@ import torchregress.losses
     options:
       heading_level: 3
 
+::: torchregress.losses.CRPSLoss
+    options:
+      heading_level: 3
+
 ::: torchregress.losses.DistributionLoss
+    options:
+      heading_level: 3
+
+::: torchregress.losses.DistributionNLLLoss
     options:
       heading_level: 3
 
@@ -217,14 +225,6 @@ import torchregress.losses
 <small>`torchregress.losses.mdn`</small>
 
 ::: torchregress.losses.MixtureDensityLoss
-    options:
-      heading_level: 3
-
-## Batched mixtures of multivariate Student-t distributions
-
-<small>`torchregress.losses.student_t_mixture`</small>
-
-::: torchregress.losses.StudentTMixture
     options:
       heading_level: 3
 

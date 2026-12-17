@@ -48,7 +48,7 @@ a score, not a training objective: train with `loss`.
 
 In eval mode the marginal draws are cached (one bank per size) and shared by `log_prob`,
 `sample` and `effective_sample_size`. Scores from separate calls, such as a target and
-its predictive draws in `model_hpd_level`, then use the same normalizer, and the
+its predictive draws in `ConditionalModelJoint(model, x).hpd_level(y)`, then use the same normalizer, and the
 effective sample size describes the bank that `sample` resampled. `train()`,
 `load_state_dict` and `refresh_bank()` discard the cache.
 
@@ -70,7 +70,7 @@ effective size of the bank, between 1 and `n_proposals`.
 import torch
 
 from torchregress.losses import build_ratio_classifier, create_flow_model
-from torchregress.metrics import model_hpd_level
+from torchregress.joint import ConditionalModelJoint
 from torchregress.models import MarginalContrastiveDensity
 
 torch.manual_seed(0)
@@ -94,7 +94,7 @@ with torch.no_grad():
     log_density = model.log_prob(x[:5], y[:5])  # normalized by default
     samples = model.sample(x[:5], n_samples=500)  # [5, 500, 2], for corner plots
     ess = model.effective_sample_size(x[:5])  # check before trusting the samples
-levels = model_hpd_level(model, x[:200], y[:200])  # joint HPD calibration
+levels = ConditionalModelJoint(model, x[:200]).hpd_level(y[:200])  # joint HPD calibration
 ```
 
 To score several targets per context (e.g. predictive draws for HPD levels),

@@ -31,24 +31,26 @@ $$\text{CRPS}(F, y) = \int_{-\infty}^{\infty} [F(z) - \mathbf{1}_{z \geq y}]^2 d
 ### Implementation
 
 ```python
-from torchregress.metrics import crps_gaussian, energy_score
+from torch.distributions import Normal
+from torchregress.distributions import Empirical
+from torchregress.metrics import crps
 
-# For Gaussian models — note: argument order is (mean, y_true, std)
-loss = crps_gaussian(mu, y_true, sigma)
+# Gaussian prediction: closed form
+score = crps(Normal(mu, sigma), y_true)
 
-# For non-parametric models (e.g., Ensembles, BNNs) using samples
-loss = energy_score(y_samples, y_true)
+# Draws from an ensemble or a BNN, shape [S, N]: fair ensemble estimator
+score = crps(Empirical(y_samples), y_true)
 ```
 
-→ See [Mathematical Foundations](../math/index.md) for the Gaussian closed-form derivation. API Reference: [crps_gaussian][torchregress.metrics.crps_gaussian].
+→ See [Mathematical Foundations](../math/index.md) for the Gaussian closed-form derivation. API Reference: [crps][torchregress.metrics.crps].
 
 ### Estimators and conventions
 
 | Forecast type | Function | Estimator | Reference implementation |
 |:--|:--|:--|:--|
-| Gaussian $\mathcal N(\mu, \sigma^2)$ | `crps_gaussian` | closed form | `scoringrules.crps_normal`, `properscoring.crps_gaussian` |
-| $M$ samples $x_1, \dots, x_M$ | `crps_from_samples` | fair: $\frac1M\sum_i \lvert x_i - y\rvert - \frac{1}{2M(M-1)}\sum_{i \ne j}\lvert x_i - x_j\rvert$ | `scoringrules.crps_ensemble(estimator="fair")` |
-| $K$ quantiles $q_{\tau_k}$ | `continuous_ranked_probability_score` | $2\sum_k w_k\,\text{QS}_{\tau_k}$, trapezoid $w_k = (\tau_{k+1} - \tau_{k-1})/2$, $\tau_0 = 0$, $\tau_{K+1} = 1$ | `scoringrules.quantile_score` with these weights |
+| Gaussian $\mathcal N(\mu, \sigma^2)$ | `crps(Normal(mu, sigma), y)` | closed form | `scoringrules.crps_normal`, `properscoring.crps_gaussian` |
+| $M$ samples $x_1, \dots, x_M$ | `crps(Empirical(samples), y)` | fair: $\frac1M\sum_i \lvert x_i - y\rvert - \frac{1}{2M(M-1)}\sum_{i \ne j}\lvert x_i - x_j\rvert$ | `scoringrules.crps_ensemble(estimator="fair")` |
+| $K$ quantiles $q_{\tau_k}$ | `crps(QuantileDistribution(levels, values), y)` | $2\sum_k w_k\,\text{QS}_{\tau_k}$, trapezoid $w_k = (\tau_{k+1} - \tau_{k-1})/2$, $\tau_0 = 0$, $\tau_{K+1} = 1$ | `scoringrules.quantile_score` with these weights |
 
 The fair estimator is unbiased for the CRPS of the distribution the members
 are drawn from. The biased $1/M^2$ version (`properscoring.crps_ensemble`,
@@ -58,10 +60,10 @@ approximates the integral: it has no information beyond the outermost levels,
 so use the sample or closed-form estimator when you have samples or a
 distribution.
 
-`vario_score` / `VarioScore` (Zamo & Naveau) is positively oriented,
-$\nu_\rho = \tfrac12\mathbb E\lvert X - X'\rvert^\rho - \mathbb E\lvert X - y\rvert^\rho$
-(equal to $-\text{CRPS}$ at $\rho = 1$), so `VarioScore.higher_is_better` is
-`True`. `variogram_score` sums over pairs $i < j$, which is half of
+A distribution with a closed form registered in
+`torchregress.distributions` (see `register_crps`) gets it; any other
+distribution falls back to the fair estimator on `n_samples` draws.
+`variogram_score` sums over pairs $i < j$, which is half of
 `scoringrules.variogram_score`. All reference conventions are pinned in
 `tests/metrics/test_reference_parity.py`.
 
@@ -78,17 +80,18 @@ where $\beta \in (0, 2)$ (default is $\beta=1$).
 ### Implementation
 
 ```python
+from torchregress.distributions import Empirical
 from torchregress.metrics import energy_score
 
-# y_samples: [num_samples, batch_size, num_targets]
-score = energy_score(y_samples, y_true)
+# y_samples: [S, N, D]; event_dims=1 scores each D-vector jointly
+score = energy_score(Empirical(y_samples, event_dims=1), y_true)
 ```
 
-!!! warning "Sample-first layout"
-    `energy_score`, `variogram_score` and `crps_from_samples` take draws as
-    `[S, N, D]`. A `torchregress.joint.JointPredictive` returns `[N, S, D]` from
-    `sample(S)`: pass `samples.movedim(1, 0)`. With `S == N` a wrong layout is not
-    caught by the shape checks. For joint calibration diagnostics beyond scores
+!!! warning "Where the draw axis is"
+    `Empirical` expects the draws on axis 0 (`[S, N, D]`). A
+    `torchregress.joint.JointPredictive` returns `[N, S, D]` from `sample(S)`:
+    pass `Empirical(samples, sample_dim=1, event_dims=1)`. With `S == N` a wrong
+    layout is not caught by the shape checks. For joint calibration diagnostics beyond scores
     (pre-rank histograms, NEES, HPD calibration) see
     [Joint Multi-Target Regression](../guide/joint-regression.md).
 
@@ -129,22 +132,20 @@ For a 1D predictive density $p(y \mid x)$ on a grid, the HPD level of an observa
 
 $$\ell(y) = \int_{\{y' \,:\, p(y') \ge p(y)\}} p(y')\, dy'$$
 
-For a calibrated predictive density, $\ell(y)$ is uniform on $[0, 1]$. `highest_posterior_density_level` returns $\ell$ for each target, and `highest_posterior_density_coverage` returns the fraction of targets with $\ell(y) \le \alpha$.
-
-!!! warning "`alpha` is the HPD mass, not the miscoverage"
-    In `highest_posterior_density_coverage(support, density, y_true, alpha=0.1)`, `alpha` is the **nominal probability mass of the HPD region**. Everywhere else in torchregress (conformal classes, `prediction_interval_coverage`, ...) `alpha` is the **miscoverage** rate. For calibrated predictions the returned coverage is approximately `alpha`: `alpha=0.9` returns about 0.90 (the coverage of a 90% region), while the default `alpha=0.1` returns about 0.10 (the coverage of a 10% region), not 0.90. Pass `alpha=0.9` to evaluate a 90% HPD region.
+For a calibrated predictive density, $\ell(y)$ is uniform on $[0, 1]$. `hpd_level` returns $\ell$ for each target, and `hpd_coverage` returns the fraction of targets with $\ell(y) \le c$ for each nominal credibility $c$ (`0.9` is the 90% region). Both are exact for a `Histogram` and for Gaussians; other distributions use `n_samples` draws.
 
 ```python
 import torch
-from torchregress.metrics import highest_posterior_density_coverage
+from torchregress.distributions import Histogram
+from torchregress.metrics import hpd_coverage
 
-support = torch.linspace(-6.0, 6.0, 1201)
+edges = torch.linspace(-6.0, 6.0, 1201)
+centres = 0.5 * (edges[1:] + edges[:-1])
 mu = torch.randn(2000)  # predicted means
-density = torch.exp(-0.5 * (support[None, :] - mu[:, None]) ** 2)  # unit-variance Gaussians (unnormalised)
+probs = torch.exp(-0.5 * (centres[None, :] - mu[:, None]) ** 2)  # unit-variance Gaussians (unnormalised)
 y_true = mu + torch.randn(2000)  # calibrated: targets drawn from the predictions
 
-cov_90 = highest_posterior_density_coverage(support, density, y_true, alpha=0.9)  # approx. 0.90
-cov_10 = highest_posterior_density_coverage(support, density, y_true)  # alpha=0.1 default: approx. 0.10
+cov = hpd_coverage(Histogram(edges, probs), y_true, credibility=[0.1, 0.9])  # approx. [0.10, 0.90]
 ```
 
 ### Sample-based (multivariate) HPD coverage
@@ -157,24 +158,24 @@ $$\hat\ell(y) = \frac{1}{S}\sum_{s=1}^{S}\Bigl(\mathbf{1}\bigl[\log p(y_s \mid x
 
 If $y$ is exchangeable with the draws, $\hat\ell$ is uniform on $[0, 1]$ up to $1/S$
 discretisation, in any target dimension. This tests the **joint** region, so it detects wrong
-inter-target correlations that per-dimension PIT misses. `sample_hpd_coverage` takes
-`credibility` as the nominal region mass (`0.9` = 90% region).
+inter-target correlations that per-dimension PIT misses. `hpd_coverage` uses this
+estimator for any distribution with `log_prob` and `sample`, given `n_samples`.
 
 ```python
 import torch
-from torchregress.metrics import sample_hpd_coverage
+from torchregress.metrics import hpd_coverage
 
 dist = torch.distributions.MultivariateNormal(torch.zeros(3), torch.eye(3))
 y_true = dist.sample((2000,))
-draws = dist.sample((2000, 256))  # [N, S, D] predictive draws
-coverage = sample_hpd_coverage(dist.log_prob(y_true), dist.log_prob(draws))
+pred = dist.expand((2000,))
+coverage = hpd_coverage(pred, y_true, n_samples=256)
 # approx. tensor([0.50, 0.68, 0.90, 0.95])
 ```
 
 | Metric | Dimension | Needs | Tests |
 |:--|:--|:--|:--|
-| `highest_posterior_density_coverage` | 1-D | Density on a grid | Marginal HPD calibration |
-| `sample_hpd_coverage` / `model_hpd_level` | any | `log_prob` + draws | Joint HPD calibration |
+| `hpd_coverage(Histogram(...), y)` | 1-D | Density on a grid | Marginal HPD calibration (exact) |
+| `hpd_coverage(dist, y, n_samples=S)` | any | `log_prob` + draws | Joint HPD calibration |
 | `tarp_coverage` | any | Draws only | Joint calibration via random balls (no density needed) |
 | `energy_score` | any | Draws only | Proper score (sharpness + calibration) |
 
@@ -182,25 +183,25 @@ coverage = sample_hpd_coverage(dist.log_prob(y_true), dist.log_prob(draws))
 
 ## Unified Metrics Report
 
-For comprehensive evaluation, use the `distribution_metrics_report` helper. It consolidates NLL, CRPS, Energy Score, PIT uniformity, and coverage into a single dictionary.
+For comprehensive evaluation, use the `distribution_metrics_report` helper. It returns NLL, CRPS, PIT and HPD uniformity, coverage and interval width as one dictionary of floats.
 
 ```python
 from torchregress.metrics import distribution_metrics_report
 
 # dist: torch.distributions.Distribution
 # y_true: Ground truth tensor
-results = distribution_metrics_report(dist=dist, y_true=y_true)
+results = distribution_metrics_report(dist, y_true)
 
 print(f"CRPS: {results['crps']:.4f}")
 print(f"PIT KS: {results['pit_ks']:.4f}")
-print(f"90% Coverage: {results['coverage_90']:.2%}")
+print(f"90% coverage: {results['coverage']:.2%}")  # alpha=0.1
 ```
 
 This is the recommended way to evaluate complex probabilistic models, as it provides a multi-faceted view of model performance.
 
 `results["crps"]` uses the best representation available. A Normal `dist`
 gets the closed form. `samples` (or samples drawn from a non-Normal `dist`)
-get the fair ensemble estimator. Only `y_pred_quantiles` use the quantile
+get the fair ensemble estimator. Only a `QuantileDistribution` uses the quantile
 approximation. Before 0.3 the report always reduced samples to 7 quantiles,
 which underestimated the CRPS by 3-4%.
 
@@ -211,7 +212,7 @@ which underestimated the CRPS by 3-4%.
     $\tau_K + U(1 - \tau_K)$, with $U \sim \text{Uniform}(0, 1)$. For a
     calibrated forecast this has exactly the distribution of the true PIT in
     each tail. Mapping such targets to exactly 0 or 1 (as before 0.3) put
-    point masses at the ends and made `pit_ks` / `pit_chi2` reject even
+    point masses at the ends and made `pit_ks` reject even
     perfect forecasts. The draw uses a fixed seed by default; pass
     `generator=torch.Generator().manual_seed(...)` to change it.
 
@@ -219,8 +220,8 @@ which underestimated the CRPS by 3-4%.
 
 ## Binned-CDF and PIT helpers
 
-For discrete probability masses on fixed bin edges, `binned_cdf` converts the
-masses to CDF values at the edges and `crps_from_binned_cdf` evaluates the exact
+For probability masses on fixed bin edges, wrap them in a `Histogram`: the mass
+of each bin is spread uniformly over it, and `crps` evaluates the exact
 piecewise-linear CRPS:
 
 $$
@@ -229,7 +230,7 @@ $$
 
 `pit_cvm` is the Cramér–von Mises distance of PIT values from Uniform(0, 1),
 and `paired_bootstrap_ci` returns a paired percentile interval for the mean
-difference of two metric vectors.  These are generic calibration/diagnostic
+difference of two metric vectors.  These are generic calibration and diagnostic
 helpers; binned mass is not a continuous density and its cross-entropy is not a
 continuous NLL. CRPS includes the distance from a reference target outside the
 finite support; PIT values and bin masses must be finite and valid. These
@@ -237,14 +238,15 @@ reporting helpers return CPU scalars/NumPy arrays, including for tensor inputs.
 
 ```python
 import numpy as np
-from torchregress.metrics import binned_cdf, crps_from_binned_cdf, pit_cvm
+import torch
+from torchregress.distributions import Histogram
+from torchregress.metrics import crps, pit_cvm
 
-probabilities = np.array([[0.2, 0.5, 0.3]])
-edges = np.array([0., 1., 2., 3.])
-y = np.array([1.2])
+probabilities = torch.tensor([[0.2, 0.5, 0.3]])
+edges = torch.tensor([0.0, 1.0, 2.0, 3.0])
+y = torch.tensor([1.2])
+score = crps(Histogram(edges, probabilities), y)   # exact binned CRPS
 pit_values = np.array([0.2, 0.5, 0.8])
-cdf = binned_cdf(probabilities)                 # [N, K+1]
-score = crps_from_binned_cdf(edges, cdf, y)     # exact binned CRPS
 cvm = pit_cvm(pit_values, normalized=True)
 ```
 
@@ -293,8 +295,8 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 
 | Metric | Best For | Proper? | API Reference |
 |:-------|:---------|:-------:|:--------------|
-| **NLL** | Parametric models | ✅ | [gaussian_nll][torchregress.metrics.gaussian_nll] |
-| **CRPS** | Univariate uncertainty | ✅ | [crps_gaussian][torchregress.metrics.crps_gaussian] |
+| **NLL** | Parametric models | ✅ | [nll][torchregress.metrics.nll] |
+| **CRPS** | Univariate uncertainty | ✅ | [crps][torchregress.metrics.crps] |
 | **Energy Score** | Multivariate uncertainty | ✅ | [energy_score][torchregress.metrics.energy_score] |
 | **PIT** | Calibration check | — | [plot_pit_histogram][torchregress.viz.plot_pit_histogram] |
 
@@ -312,7 +314,7 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 
 ## Limitations
 
-1. **CRPS sample requirements**: `crps_from_samples` requires $S \ge 50$ MC samples per test point for reliable estimates. Using fewer samples introduces Monte Carlo noise that can obscure model comparisons. For Gaussian models, use the analytic `crps_gaussian` instead — it is exact and faster.
+1. **CRPS sample requirements**: `crps(Empirical(samples), y)` needs $S \ge 50$ draws per test point for reliable estimates. Fewer draws add Monte Carlo noise that can obscure model comparisons. For a Gaussian, pass the `Normal` itself: the closed form is exact and faster.
 2. **Energy Score is $\mathcal{O}(S^2)$**: Computing the pairwise-expectation term requires evaluating $\|Y - Y'\|^\beta$ for all $S(S-1)/2$ sample pairs. For $S > 500$, this becomes a runtime bottleneck.
 3. **PIT is necessary but not sufficient**: A uniform PIT histogram indicates marginal calibration but does not guarantee conditional calibration $F(y \mid X = x)$. A model can pass the PIT test while being poorly calibrated for specific subpopulations.
 4. **NLL sensitivity**: NLL is dominated by low-probability events. A single point with $p(y \mid x) \approx 0$ produces an arbitrarily large NLL contribution. CRPS is more robust to these tail events.
@@ -320,7 +322,7 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 ## Recommendations
 
 - **Default suite**: Report CRPS (interpretable, robust) + NLL (sensitive to tail calibration) + PIT (calibration diagnostic) for a complete picture.
-- **For Gaussian models**: Always use `crps_gaussian` (analytic, exact) over `crps_from_samples`.
+- **For Gaussian models**: score the `Normal` (closed form) rather than draws from it.
 - **For multivariate targets**: Use `energy_score` ($\beta=1$) as the multivariate CRPS analogue.
 - **PIT bin count**: Use 20–50 bins for the PIT histogram. Too few bins hide miscalibration patterns; too many create noise.
 - **[distribution_metrics_report][torchregress.metrics.distribution_metrics_report]** consolidates CRPS, NLL, PIT, and coverage into a single call.

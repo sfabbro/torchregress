@@ -216,17 +216,17 @@ $$
 \qquad d_i = \hat{y}_i - y_i \;\; \text{or} \;\; d_i = \frac{\hat{y}_i - y_i}{1 + y_i}
 $$
 
-The relative form is selected with `normalization="relative"`. Medians average
+The relative form is selected with `relative=True`. Medians average
 the two middle values for even $N$.
 
 ```python
-from torchregress.metrics import NormalizedMedianAbsoluteDeviation
+from torchregress.metrics import MedianAbsoluteDeviation
 
-nmad = NormalizedMedianAbsoluteDeviation(normalization="relative")
+nmad = MedianAbsoluteDeviation(relative=True)   # scale=1.4826 by default
 nmad.update(z_pred, z_true)
 print(nmad.compute())
 ```
-See also: [NormalizedMedianAbsoluteDeviation][torchregress.metrics.NormalizedMedianAbsoluteDeviation].
+See also: [MedianAbsoluteDeviation][torchregress.metrics.MedianAbsoluteDeviation].
 
 ---
 

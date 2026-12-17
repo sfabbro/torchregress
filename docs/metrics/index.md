@@ -133,8 +133,8 @@ Frozen-feature diagnostics — neighbourhood target gap, target ordering, and re
 | If you need to evaluate... | Consider using... |
 |---------------------------|-------------------|
 | Point prediction accuracy | `rmse`, `mae`, `r2_score` |
-| Prediction intervals | `prediction_interval_coverage_probability`, `MeanPredictionIntervalWidth`, `interval_score` |
-| Full predictive distributions | `gaussian_nll`, `crps_gaussian`, `energy_score` |
+| Prediction intervals | `coverage`, `interval_width`, `interval_score` |
+| Full predictive distributions | `nll`, `crps`, `energy_score`, `pit`, `hpd_coverage` |
 | Model calibration | `expected_calibration_error`, `marginal_calibration_error`, `calibration_score` |
 | OOD scoring | `mahalanobis_distance`, `typicality_score`, `entropy_score`, `kernel_density_score` |
 | Selective prediction | `RiskCoverageCurve`, `RejectionPolicy`, [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve] |
@@ -143,7 +143,7 @@ For detailed guidance on metric selection and interpretation, see the [practical
 
 
 The [distribution metrics](distribution.md#binned-cdf-and-pit-helpers) also
-provide generic `binned_cdf`, `crps_from_binned_cdf`, `pit_cvm`,
+score binned densities exactly through `Histogram`, and provide `pit_cvm`,
 `paired_bootstrap_ci`, and the block bootstrap for dependent rows
 (`block_bootstrap_indices`, `block_bootstrap_ci`). These no longer require a
 photo-z-specific module.

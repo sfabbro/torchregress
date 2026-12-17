@@ -369,7 +369,7 @@ with torch.no_grad():
     # 95% prediction intervals
     lower = mean_hetero - 1.96 * std_hetero
     upper = mean_hetero + 1.96 * std_hetero
-    picp = tr.metrics.prediction_interval_coverage_probability(lower, upper, y_test).item()
+    picp = tr.metrics.coverage((lower, upper), y_test).item()
 
 print("\nHeteroscedastic Data Comparison")
 print("=" * 50)

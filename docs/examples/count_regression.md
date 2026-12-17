@@ -125,7 +125,7 @@ for epoch in range(100):
     out = model_zip(x_tensor)
     rate_logits = out[:, 0:1]
     pi_logits = out[:, 1:2]
-    loss = loss_zip(rate_logits, y_tensor, pi_logits=pi_logits)
+    loss = loss_zip((rate_logits, pi_logits), y_tensor)
     opt_zip.zero_grad()
     loss.backward()
     opt_zip.step()

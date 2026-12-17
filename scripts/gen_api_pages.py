@@ -123,6 +123,14 @@ PAGES = [
         LOSS_DATA,
     ),
     Page(
+        "distributions",
+        "Distributions",
+        "distributions",
+        "lucide/chart-area",
+        "Predictive distributions that losses and metrics accept: draws, quantiles, "
+        "histograms and flexible-shape families.",
+    ),
+    Page(
         "metrics",
         "Metrics",
         "metrics",

@@ -19,61 +19,59 @@ $$
 where $[L_i, U_i]$ is the predicted $(1 - \alpha)$ interval (e.g., a $90\%$ interval corresponds to $\alpha = 0.1$) and $y_i$ is the target. A lower score indicates a higher quality interval.
 
 ```python
-from torchregress.metrics.interval import interval_score
+from torchregress.metrics import interval_score
 
-# lower_bound and upper_bound typically represent a 90% prediction interval
-score = interval_score(lower_bound, upper_bound, y_true, alpha=0.1)
+# (lower, upper) is a 90% prediction interval
+score = interval_score((lower, upper), y_true, alpha=0.1)
+
+# or score the central 90% interval of a predictive distribution
+score = interval_score(torch.distributions.Normal(mu, sigma), y_true, alpha=0.1)
 ```
 See also: [interval_score][torchregress.metrics.interval_score].
 
 ---
 
-## Prediction Interval Coverage Probability (PICP)
+## Coverage
 
-PICP measures the proportion of observations that fall within the predicted intervals:
+Coverage (PICP) measures the proportion of observations that fall within the predicted intervals:
 
 $$
-\text{PICP}(L, U; y) = \frac{1}{\sum_{i=1}^N m_i} \sum_{i=1}^N m_i \mathbb{I}(L_i \le y_i \le U_i)
+\text{Cov}(L, U; y) = \frac{1}{\sum_{i=1}^N m_i} \sum_{i=1}^N m_i \mathbb{I}(L_i \le y_i \le U_i)
 $$
 
-where $m_i \in \{0, 1\}$ is an optional boolean mask when samples are pre-filtered. Ideally, $\text{PICP} \approx 1 - \alpha$.
+where $m_i \in \{0, 1\}$ is an optional boolean mask when samples are pre-filtered. Ideally, $\text{Cov} \approx 1 - \alpha$.
 
 ```python
-from torchregress.metrics.interval import prediction_interval_coverage_probability
+from torchregress.metrics import coverage
 
-# Calculate basic PICP
-picp = prediction_interval_coverage_probability(lower_bound, upper_bound, y_true)
+cov = coverage((lower, upper), y_true)
+cov_masked = coverage((lower, upper), y_true, mask=keep)   # only rows where keep is True
 ```
-See also: [prediction_interval_coverage_probability][torchregress.metrics.prediction_interval_coverage_probability].
+See also: [coverage][torchregress.metrics.coverage].
 
 ---
 
-## Mean Prediction Interval Width (MPIW)
+## Interval width
 
-MPIW measures the average width of prediction intervals:
+The mean interval width (MPIW) measures the average width of prediction intervals:
 
 $$
 \text{MPIW}(L, U) = \frac{1}{\sum_{i=1}^N m_i} \sum_{i=1}^N m_i (U_i - L_i)
 $$
 
 ```python
-from torchregress.metrics.interval import prediction_interval_coverage_probability
-from torchregress.metrics import MeanPredictionIntervalWidth
+from torchregress.metrics import IntervalWidth, interval_width
 
-# Via PICP diagnostics dict
-results = prediction_interval_coverage_probability(
-    lower_bound, upper_bound, y_true,
-    return_diagnostics=True,
-)
-mpiw = results["mpiw"]
+width = interval_width((lower, upper))
 
-# Or accumulate MPIW across batches with the stateful metric
-mpiw_metric = MeanPredictionIntervalWidth()
-mpiw_metric.update(lower_bound, upper_bound)
-width = mpiw_metric.compute()
+# accumulate across batches with the stateful metric
+metric = IntervalWidth()
+for lo, hi, yb in batches:
+    metric.update((lo, hi), yb)      # y is ignored, so every metric updates the same way
+width = metric.compute()
 ```
 
-See also: [`MeanPredictionIntervalWidth`][torchregress.metrics.MeanPredictionIntervalWidth] and [prediction_interval_coverage_probability][torchregress.metrics.prediction_interval_coverage_probability] (`return_diagnostics=True`).
+See also: [`IntervalWidth`][torchregress.metrics.IntervalWidth] and [`Coverage`][torchregress.metrics.Coverage].
 
 ---
 
@@ -84,16 +82,16 @@ See also: [`MeanPredictionIntervalWidth`][torchregress.metrics.MeanPredictionInt
 Compare interval quality across multiple models.
 
 ```python
-from torchregress.metrics.interval import interval_metrics_report
+from torchregress.metrics import interval_metrics_report
 
 # Create a dictionary of model predictions
 predictions = {
-    'model1': {'lower': model1_lower, 'upper': model1_upper},
-    'model2': {'lower': model2_lower, 'upper': model2_upper}
+    "model1": (model1_lower, model1_upper),
+    "model2": torch.distributions.Normal(mu2, sigma2),   # its central 90% interval
 }
 
-# Generate comprehensive report
 report = interval_metrics_report(predictions, y_true, alpha=0.1)
+# {"model1": {"interval_score": ..., "coverage": ..., "interval_width": ...}, ...}
 ```
 See also: [interval_metrics_report][torchregress.metrics.interval_metrics_report].
 
@@ -114,28 +112,25 @@ $$
 $$
 
 ```python
-coverage = prediction_interval_coverage_probability(
-    lower_bound, upper_bound, y_true, alpha=0.1, return_diagnostics=True
-)
-print(f"Lower miss rate: {coverage['miss_rate_low']}")
-print(f"Upper miss rate: {coverage['miss_rate_high']}")
+miss_low = (y_true < lower).float().mean()
+miss_high = (y_true > upper).float().mean()
+print(f"Lower miss rate: {miss_low:.3f}, upper miss rate: {miss_high:.3f}")
 ```
 
 ---
 
 ## Limitations
 
-1. **Coverage-width tradeoff**: PICP and MPIW must be evaluated together. A model can achieve perfect PICP by predicting infinitely wide intervals. A model with narrow intervals and low PICP is overconfident. Neither metric is sufficient alone.
+1. **Coverage-width tradeoff**: coverage and width must be evaluated together. A model can achieve perfect PICP by predicting infinitely wide intervals. A model with narrow intervals and low coverage is overconfident. Neither metric is sufficient alone.
 2. **Winkler score sensitivity to $\alpha$**: The interval score penalises misses by a factor of $2/\alpha$. With $\alpha = 0.1$ (90% interval), each miss is penalised at $20\times$ the interval width — a single extreme miss can dominate the score.
-3. **Symmetric interval assumption**: The Winkler score and standard PICP assume symmetric penalties for lower and upper misses. For asymmetric risks (e.g., under-predicting is costlier), use the `miss_rate_low` and `miss_rate_high` diagnostics.
-4. **Not a calibration metric**: PICP measures empirical coverage, not calibration. A model with correct average coverage may still be miscalibrated in specific regions. Pair with [Calibration metrics](calibration.md).
+3. **Symmetric interval assumption**: The Winkler score and coverage assume symmetric penalties for lower and upper misses. For asymmetric risks (e.g., under-predicting is costlier), compare the lower and upper miss rates above.
+4. **Not a calibration metric**: coverage measures empirical coverage, not calibration. A model with correct average coverage may still be miscalibrated in specific regions. Pair with [Calibration metrics](calibration.md).
 
 ## Recommendations
 
-- **Always report PICP + MPIW together**: Coverage without width is meaningless, and width without coverage is misleading.
-- **Use `return_diagnostics=True`**: The `prediction_interval_coverage_probability` function returns miss rates, MPIW, and per-sample flags when diagnostics are enabled.
+- **Always report coverage and width together**: Coverage without width is meaningless, and width without coverage is misleading.
 - **For conformal intervals**: Conformal prediction guarantees finite-sample coverage. Evaluate with the same interval metrics to confirm the guarantee holds empirically. See [Conformal prediction](../methods/conformal/index.md).
-- **[interval_metrics_report][torchregress.metrics.interval_metrics_report]** consolidates interval score, PICP, MPIW, and miss-rate diagnostics into one call.
+- **[interval_metrics_report][torchregress.metrics.interval_metrics_report]** returns interval score, coverage and width for several models in one call.
 
 ## Next steps
 

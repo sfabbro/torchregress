@@ -195,6 +195,7 @@ nav = [
     { "Losses: point, robust, quantile" = "api/losses-point.md" },
     { "Losses: special targets" = "api/losses-targets.md" },
     { "Losses: data problems" = "api/losses-data.md" },
+    { "Distributions" = "api/distributions.md" },
     { "Metrics" = "api/metrics.md" },
     { "Conformal" = "api/conformal.md" },
     { "Joint" = "api/joint.md" },

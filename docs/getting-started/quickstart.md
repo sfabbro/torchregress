@@ -78,12 +78,12 @@ conf_lo, conf_hi = cp.predict_interval(mean[test], x=sigma[test])
 ## 4. Check coverage and width
 
 ```python
-from torchregress.metrics import interval_score
+from torchregress.metrics import coverage, interval_score, interval_width
 
 def report(name, lo, hi):
-    covered = ((y[test] >= lo) & (y[test] <= hi)).float().mean()
-    width = (hi - lo).mean()
-    score = interval_score(lo, hi, y[test], alpha=0.1)
+    covered = coverage((lo, hi), y[test])
+    width = interval_width((lo, hi))
+    score = interval_score((lo, hi), y[test], alpha=0.1)
     print(f"{name:10s} coverage {covered:.2f}  width {width:.2f}  interval score {score:.2f}")
 
 report("Gaussian", gauss_lo[test], gauss_hi[test])

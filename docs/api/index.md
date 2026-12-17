@@ -16,7 +16,7 @@ import torchregress as tr
 
     ---
 
-    Negative log-likelihoods and proper scores for predictive distributions. <small>79 names</small>
+    Negative log-likelihoods and proper scores for predictive distributions. <small>80 names</small>
 
 -   :lucide-crosshair:{ .lg .middle } **[Losses: point, robust, quantile](losses-point.md)**
 
@@ -36,11 +36,17 @@ import torchregress as tr
 
     Imbalanced targets, noisy or uncertain labels, input measurement error. <small>37 names</small>
 
+-   :lucide-chart-area:{ .lg .middle } **[Distributions](distributions.md)**
+
+    ---
+
+    Predictive distributions that losses and metrics accept: draws, quantiles, histograms and flexible-shape families. <small>14 names</small>
+
 -   :lucide-ruler:{ .lg .middle } **[Metrics](metrics.md)**
 
     ---
 
-    Point, interval, distributional, calibration, ensemble and OOD scores. <small>107 names</small>
+    Point, interval, distributional, calibration, ensemble and OOD scores. <small>93 names</small>
 
 -   :lucide-brackets:{ .lg .middle } **[Conformal](conformal.md)**
 

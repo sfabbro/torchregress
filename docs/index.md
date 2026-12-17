@@ -108,7 +108,7 @@ pip install torchregress
 
     y, y_pred = torch.randn(100), torch.randn(100)
     lower, upper = y_pred - 1.64, y_pred + 1.64
-    print(rmse(y_pred, y), interval_score(lower, upper, y, alpha=0.1))
+    print(rmse(y_pred, y), interval_score((lower, upper), y, alpha=0.1))
     ```
 
 ## Why torchregress

@@ -291,15 +291,15 @@ from torchregress.metrics import (
     ensemble_mean,
     ensemble_std,
     ensemble_variance_decomposition,
-    prediction_interval_coverage_probability,
+    coverage,
 )
 
 # Basic statistics
 mean = ensemble_mean(predictions)
 std = ensemble_std(predictions)
 
-# Coverage (should be ~95% for 95% intervals; `alpha` is the miscoverage, 1 - 0.95)
-coverage = prediction_interval_coverage_probability(lower, upper, y_true, alpha=0.05)
+# Coverage (should be ~95% for 95% intervals)
+cov = coverage((lower, upper), y_true)
 
 # Calibration (are uncertainties well-calibrated?)
 calibration = calibration_score(y_true, pred_mean, pred_std)
