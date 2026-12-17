@@ -20,10 +20,6 @@ DONE_FILES = {
     "docs/metrics/decision.md",
     "docs/methods/ensemble/index.md",
     "docs/methods/conformal/index.md",
-    "docs/examples/basic_usage.md",
-    "docs/examples/loss_comparison.md",
-    "docs/examples/evidential_regression.md",
-    "docs/examples/ood_selective_prediction_comparison.md",
 }
 
 SKIPPED_FILES = {

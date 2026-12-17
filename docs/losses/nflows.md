@@ -323,9 +323,9 @@ with torch.no_grad():
 ```
 
 For a challenge-style parameter scan built on top of `ContrastiveFlowLoss`, see
-[Contrastive Flow Parameter Estimation](../examples/contrastive_flow_parameter_estimation.md).
+[Contrastive Flow Parameter Estimation](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py).
 For shared-budget comparisons against Gaussian-summary and plain-flow baselines, see
-[Comparison Against Baselines](../examples/contrastive_flow_parameter_estimation.md#comparison-against-baselines) (`--mode compare`).
+[Comparison Against Baselines](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) (`--mode compare`).
 
 !!! warning "Mask semantics"
     Flow objectives model a **joint density** over all target dimensions. `NormalizingFlowLoss`
@@ -584,8 +584,8 @@ the mixture: one affine map per block cannot split a mode.
 
 - [MDN losses](mdn.md) — lighter-weight mixture models for simpler multimodality
 - [SLS regression](sls.md) — volume-optimal prediction regions (flow-based frontier)
-- [Contrastive flow estimation](../examples/contrastive_flow_parameter_estimation.md) — parameter ranking example
-- [Flow comparison](../examples/contrastive_flow_parameter_estimation.md#comparison-against-baselines) — Gaussian summary, flow NLL, contrastive flow, NRE and NPE on one budget
+- [Contrastive flow estimation](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) — parameter ranking example
+- [Flow comparison](https://github.com/astroai/torchregress/blob/main/examples/contrastive_flow_parameter_estimation.py) — Gaussian summary, flow NLL, contrastive flow, NRE and NPE on one budget
 
 ---
 

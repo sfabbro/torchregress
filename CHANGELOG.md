@@ -88,6 +88,11 @@ shims: replace the old names with the new ones below.
   `scripts/gen_api_pages.py` from each package's `__all__`, replacing 19 hand-written
   pages; `tests/test_docs_api_reference.py` fails when a page is stale. Math renders with a
   local copy of KaTeX instead of MathJax from a CDN.
+- Docs: an **Examples** gallery of 15 short pages, mostly on the scikit-learn diabetes
+  data: the problem in one sentence, the code, its figure and what to look at.
+  `tools/render_gallery.py` draws the figures and the thumbnail index;
+  `tests/test_docs_gallery.py` runs every page. A **Distributions** API page for
+  `torchregress.distributions`.
 
 ### Removed
 
@@ -99,6 +104,11 @@ shims: replace the old names with the new ones below.
   hand-written `api/*.md` (including `api/latent.md`, `api/semi_supervised.md`,
   `api/losses.md`) → generated `api/` pages.
 - `tools/audit_api_coverage.py`: the generated API reference covers every exported name.
+- The 36 old `docs/examples/*.md` pages. Where a gallery page covers the same ground, links
+  now point to it (for example `basic_usage.md` → `gaussian-head.md`,
+  `conformal_regression_example.md` → `split-conformal.md`,
+  `ood_selective_prediction_comparison.md` → `selective-prediction.md`); the others link to
+  their script in `examples/`, which stays.
 
 ### Fixed
 

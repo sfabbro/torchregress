@@ -330,4 +330,4 @@ print(out["value"], out["lower"], out["upper"], out["se"])
 ## Next Steps
 - Learn about [Calibration Metrics](calibration.md)
 - View the [Distributional Conformal Tutorial](../methods/conformal/distributional.md)
-- Explore [Normalizing Flow Examples](../examples/normalizing_flows_multitarget.md)
+- Explore [Normalizing Flow Examples](https://github.com/astroai/torchregress/blob/main/examples/normalizing_flows_multitarget.py)

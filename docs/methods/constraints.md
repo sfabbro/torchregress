@@ -144,4 +144,4 @@ model = SpectralNormWrapper(base_model)  # spectral_norm on Linear layers
 ## Next Steps
 - Learn about [Quantile & Expectile Losses](../losses/quantile_expectile.md)
 - Explore [Post-Hoc Calibration](calibration.md)
-- View the [Constraints & Calibration Example](../examples/constraints_calibration_comparison.md)
+- View the [Constraints & Calibration Example](https://github.com/astroai/torchregress/blob/main/examples/constraints_calibration_comparison.py)

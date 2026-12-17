@@ -220,7 +220,7 @@ flowchart TD
 - [Poisson & Tweedie](poisson_tweedie.md) — count models without read noise
 - [Gaussian losses](gaussian.md) — the high-count limit
 - [Transform losses](transforms.md) — variance-stabilising transforms (Anscombe) as an alternative
-- [Poisson-Gaussian example](../examples/poisson_gaussian_contamination_mixture.md) — runnable demo of the mixture losses
+- [Poisson-Gaussian example](https://github.com/astroai/torchregress/blob/main/examples/poisson_gaussian_contamination_mixture_demo.py) — runnable demo of the mixture losses
 
 ---
 

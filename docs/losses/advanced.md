@@ -154,7 +154,7 @@ samples = loss_fn.sample_predictions(params, n_samples=100)
 - [Ensemble methods](../methods/ensemble/index.md) — more reliable (but costlier) epistemic uncertainty
 - [Gaussian losses](gaussian.md) — standard heteroscedastic regression (aleatoric only)
 - [Uncertainty decomposition](../guide/uncertainty-decomposition.md) — taxonomy of aleatoric vs. epistemic contracts
-- [Evidential example](../examples/evidential_regression.md) — runnable comparison with ensembles
+- [Evidential example](https://github.com/astroai/torchregress/blob/main/examples/evidential_regression.py) — runnable comparison with ensembles
 
 ---
 

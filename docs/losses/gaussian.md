@@ -152,7 +152,7 @@ Or branch out:
 
 - [Robust losses](robust.md) — when Gaussian assumptions fail due to outliers
 - [Ensemble methods](../methods/ensemble/index.md) — decompose into aleatoric + epistemic
-- [Multivariate example](../examples/normalizing_flows_multitarget.md) — correlated multi-output in practice
+- [Multivariate example](https://github.com/astroai/torchregress/blob/main/examples/normalizing_flows_multitarget.py) — correlated multi-output in practice
 
 ## Recommendations
 

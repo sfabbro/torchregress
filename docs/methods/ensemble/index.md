@@ -124,7 +124,7 @@ Ensembles excel at detecting when a test point is far from the training data. In
 
     Use `epistemic_variance` as a score for OOD detection. If it exceeds a threshold (calibrated on a validation set), consider the prediction "unreliable" or "selective".
 
-→ See [Selective Prediction Examples](../../examples/ood_selective_prediction_comparison.md) for a practical guide.
+→ See [Selective Prediction Examples](../../examples/selective-prediction.md) for a practical guide.
 
 ---
 
@@ -163,4 +163,4 @@ Continue with the ensemble journey:
 - [Joint Multi-Target Regression](../../guide/joint-regression.md) — `ConditionalModelJoint(DensityEnsemble, x)` gives a `DensityEnsemble` joint regions, recalibration and diagnostics; `JointRegressor` stacks heads with the same weight EM as `DensityEnsemble.fit_weights`
 - [Calibration Metrics](../../metrics/calibration.md) — validate that your epistemic uncertainty estimates are honest
 - [Uncertainty Decomposition](../../guide/uncertainty-decomposition.md) — contracts and taxonomy for aleatoric vs. epistemic
-- [Ensemble Tutorial](../../examples/ensemble_methods.md) — runnable comparison of BaseEnsembleModel, BNN, SWAG, and BatchEnsemble
+- [Ensemble Tutorial](../../examples/deep-ensemble.md) — runnable comparison of BaseEnsembleModel, BNN, SWAG, and BatchEnsemble

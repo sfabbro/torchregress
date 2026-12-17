@@ -192,4 +192,4 @@ Continue with conformal prediction:
 - [Distributional Conformal](distributional.md) — CDF/density-based methods (CTI, DistributionalConformal)
 - [Drift-Budgeted Conformal](drift.md) — coverage under a declared drift of $p(y \mid x)$, with breakdown budgets and label checks
 - [Test-Time Shift-Aware Conformal](../test-time/ot-shift-conformal.md) — maintain coverage when the test distribution shifts
-- [Conformal Regression Example](../../examples/conformal_regression_example.md) — runnable comparison of all conformal predictors
+- [Conformal Regression Example](../../examples/split-conformal.md) — runnable comparison of all conformal predictors
