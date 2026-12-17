@@ -9,13 +9,14 @@ heteroscedastic likelihood, a common failure mode of joint Gaussian NLL training
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal, Optional, Tuple, Union
+from typing import Any, Literal, Optional, Tuple, Union
 
 import torch
 import torch.nn.functional as F
 from torch.distributions import Distribution, Independent, Normal
 
 from ..distributions.masking import match_target
+from .base import reject_kwargs
 from .gaussian import GaussianNLLLoss
 from .loss_registry import register_regression_loss
 
@@ -116,7 +117,9 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         if isinstance(dist, Independent):  # elementwise terms; rows are summed below
             dist = dist.base_dist

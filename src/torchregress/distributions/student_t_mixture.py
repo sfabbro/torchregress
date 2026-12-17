@@ -162,7 +162,8 @@ def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) 
 def _t_log_cdf(z: Tensor, df: Tensor) -> Tensor:
     """``log T_df(z)`` (standard Student-t log-CDF; ``df = inf`` is ``log Φ``).
 
-    Exact incomplete-beta evaluation (:func:`torchregress.distributions._special._student_t_log_cdf_vec`)
+    Exact incomplete-beta evaluation
+    (:func:`torchregress.distributions._special._student_t_log_cdf_vec`)
     in float64. ``z = ±inf`` gives ``0`` / ``-inf``.
     """
     work = _work_dtype(z.device)

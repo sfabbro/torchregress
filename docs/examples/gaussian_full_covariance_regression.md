@@ -25,7 +25,7 @@ skewed noise, a mixture density network or a normalizing flow
 - **Cholesky parameterisation.** The network outputs the $K(K+1)/2$ entries of a lower-triangular
   $L$; a softplus on the diagonal keeps it positive, so $\Sigma = LL^\top$ is positive definite
   for any network output.
-- **Loss.** `MultivariateGaussianLoss(mean, y, covariance_matrices=cov)` is the Gaussian negative
+- **Loss.** `MultivariateGaussianLoss()((mean, cov), y)` is the Gaussian negative
   log-likelihood; `jitter` adds a small multiple of the identity before the Cholesky solve.
 - **Evaluation.** The held-out log score (mean $\log p(\mathbf y \mid \mathbf x)$, higher is
   better) is compared with that of the true noise model, its best possible value.
@@ -128,7 +128,7 @@ def train(epochs=25):
             optimizer.zero_grad()
             mean, tril_params = model(batch_x)
             cov = build_covariance_from_tril(tril_params, n_features)
-            loss = loss_fn(mean, batch_y, covariance_matrices=cov)
+            loss = loss_fn((mean, cov), batch_y)
             loss.backward()
             optimizer.step()
             running += loss.item()

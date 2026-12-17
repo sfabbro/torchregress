@@ -9,30 +9,32 @@ available in the `torchregress.metrics` module.
 import numpy as np
 import torch
 
+from torchregress.distributions import Empirical
 from torchregress.metrics import (
-    GaussianNLLEnsemble,
-    MeanPredictionIntervalWidth,
+    Coverage,
+    IntervalWidth,
     # Multivariate
     MultivariateMAE,
     MultivariateRMSE,
+    NLLScore,
     NormalizedRMSE,
-    PredictionIntervalCoverageProbability,
     RejectionPolicy,
     # Decision
     RiskCoverageCurve,
     TrimmedMeanSquaredError,
     attenuation_factor,
-    crps_gaussian,
+    crps,
     # Distribution
     distribution_metrics_report,
+    ensemble_mixture,
     ensemble_statistics,
-    highest_posterior_density_coverage,
-    highest_posterior_density_level,
+    hpd_coverage,
+    hpd_level,
     # Interval
     interval_metrics_report,
     kolmogorov_smirnov_uniform_statistic,
     ood_metrics_report,
-    probability_integral_transform,
+    pit,
     # Point
     regression_metrics_report,
     task_agnostic_correlations,
@@ -59,7 +61,7 @@ def main():
 
     # 1. Point Regression Metrics
     print("\n--- 1. Point Regression Metrics ---")
-    point_report = regression_metrics_report(y_pred, y_true, as_numpy=True)
+    point_report = regression_metrics_report(y_pred, y_true)
     for k, v in point_report.items():
         print(f"  {k:20s}: {v:.6f}")
 
@@ -83,49 +85,37 @@ def main():
     # We can also generate sample predictions from normal distribution
     samples = dist.sample((100,))  # [n_samples, batch]
 
-    dist_report = distribution_metrics_report(
-        dist=dist,
-        y_true=y_true,
-        samples=samples,
-    )
-    for k, v in dist_report.items():
-        val = v.item() if isinstance(v, torch.Tensor) else v
-        print(f"  {k:20s}: {val:.6f}")
+    for k, v in distribution_metrics_report(dist, y_true).items():
+        print(f"  {k:20s}: {v:.6f}")
 
-    # Analytic Gaussian CRPS (per sample, then averaged)
-    crps_val = crps_gaussian(y_pred, y_true, y_pred_std, reduction="none")
-    print(f"  Manual CRPS         : {crps_val.mean().item():.6f}")
+    # Closed-form Gaussian CRPS, and the fair estimator on the draws
+    print(f"  CRPS (closed form)  : {crps(dist, y_true).item():.6f}")
+    print(f"  CRPS (100 draws)    : {crps(Empirical(samples), y_true).item():.6f}")
 
-    # Highest Posterior Density (HPD) calibration on a 1D density grid
-    support = torch.linspace(-5.0, 5.0, 501)
-    density = (
-        torch.distributions.Normal(y_pred[:, None], y_pred_std[:, None]).log_prob(support).exp()
-    )
-    hpd_level = highest_posterior_density_level(support, density, y_true)
-    hpd_cov = highest_posterior_density_coverage(support, density, y_true, alpha=0.90)
-    print(f"  HPD Level (mean)       : {hpd_level.mean().item():.6f}")
-    print(f"  HPD 90% Coverage       : {hpd_cov:.6f}")
+    # Highest posterior density (HPD) level: exact for Gaussians
+    levels = hpd_level(dist, y_true)
+    hpd_cov = hpd_coverage(dist, y_true, credibility=0.90)
+    print(f"  HPD Level (mean)       : {levels.mean().item():.6f}")
+    print(f"  HPD 90% Coverage       : {hpd_cov.item():.6f}")
 
-    pit_dist = torch.distributions.Normal(y_pred, y_pred_std)
-    pit_vals = probability_integral_transform(pit_dist.cdf, y_true)
-    ks_stat = kolmogorov_smirnov_uniform_statistic(pit_vals)
+    ks_stat = kolmogorov_smirnov_uniform_statistic(pit(dist, y_true))
     print(f"  PIT KS Uniformity Stat: {ks_stat.item():.6f}")
 
     # 3. Interval Metrics
     print("\n--- 3. Interval & Coverage Metrics ---")
-    predictions = {"Baseline Model": {"lower": y_lower, "upper": y_upper}}
+    predictions = {"Baseline Model": (y_lower, y_upper)}
     int_report = interval_metrics_report(predictions, y_true, alpha=0.05)
     for model_name, metrics in int_report.items():
         print(f"  Model: {model_name}")
         for k, v in metrics.items():
             print(f"    {k:18s}: {v:.6f}")
 
-    mpiw_metric = MeanPredictionIntervalWidth()
-    mpiw_metric.update(y_lower, y_upper)
-    picp_metric = PredictionIntervalCoverageProbability()
-    picp_metric.update(y_lower, y_upper, y_true)
-    print(f"  MPIW Class Metric   : {mpiw_metric.compute().item():.6f}")
-    print(f"  PICP Class Metric   : {picp_metric.compute().item():.6f}")
+    width_metric = IntervalWidth()
+    width_metric.update((y_lower, y_upper), y_true)
+    coverage_metric = Coverage()
+    coverage_metric.update((y_lower, y_upper), y_true)
+    print(f"  Width Class Metric    : {width_metric.compute().item():.6f}")
+    print(f"  Coverage Class Metric : {coverage_metric.compute().item():.6f}")
 
     # 4. Out-of-Distribution (OOD) Metrics
     print("\n--- 4. Out-of-Distribution (OOD) Metrics ---")
@@ -189,9 +179,9 @@ def main():
     print(f"  Ensemble Member Spread : {ens_var.sqrt().mean().item():.6f}")
     print(f"  Ensemble Total Stdev   : {decomp['total_uncertainty'].sqrt().mean().item():.6f}")
 
-    ens_nll = GaussianNLLEnsemble()
-    ens_nll.update(ensemble_means, ensemble_vars, y_true)
-    print(f"  Ensemble Gaussian NLL  : {ens_nll.compute().item():.6f}")
+    ens_nll = NLLScore()
+    ens_nll.update(ensemble_mixture(ensemble_means, ensemble_vars), y_true)
+    print(f"  Ensemble mixture NLL   : {ens_nll.compute().item():.6f}")
 
     # 7. Multivariate & Correlation Metrics
     print("\n--- 7. Multivariate & Correlation Metrics ---")

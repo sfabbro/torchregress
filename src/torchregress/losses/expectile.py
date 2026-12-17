@@ -61,7 +61,7 @@ class ExpectileLoss(RegressionLoss):
     Expectiles are defined via asymmetric least squares that generalize
     the mean in a similar way as quantiles generalize the median.
 
-    L(y, f(x)) = |y - f(x)|² * (τ * 1(y > f(x)) + (1-τ) * 1(y ≤ f(x)))
+    L(y, f(x)) = 2 |y - f(x)|² * (τ * 1(y > f(x)) + (1-τ) * 1(y ≤ f(x)))
 
     where τ is the expectile level (0 < τ < 1).
 

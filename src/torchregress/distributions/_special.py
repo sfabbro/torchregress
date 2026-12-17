@@ -230,5 +230,3 @@ def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
     # symmetric branch, so both branches divide by ``aa``.
     out = torch.where(sym, 1.0 - bt * cf / aa, bt * cf / aa)
     return out.clamp(0.0, 1.0).to(device=device, dtype=dtype)
-
-

@@ -245,6 +245,16 @@ class RegressionLoss(BaseLoss):
         raise NotImplementedError("Subclasses must implement this method")
 
 
+def reject_kwargs(loss: Any, kwargs: dict) -> None:
+    """Refuse extra keywords: distribution parameters travel in ``y_pred`` since 0.6."""
+    if kwargs:
+        raise TypeError(
+            f"{type(loss).__name__}() got unexpected keyword argument(s) {sorted(kwargs)}; "
+            "pass every distribution parameter in y_pred (a torch Distribution or the "
+            "packed tuple, e.g. (mean, covariance))"
+        )
+
+
 class DistributionLoss(BaseLoss):
     """
     Base class for losses of predictive distributions.
@@ -338,15 +348,16 @@ class DistributionLoss(BaseLoss):
 
     def forward(
         self,
-        pred: Any,
+        y_pred: Any,
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
-        """Negative log-likelihood of ``target`` under ``pred``.
+        """Negative log-likelihood of ``target`` under ``y_pred``.
 
         Args:
-            pred: A :class:`~torch.distributions.Distribution` or the packed head output.
+            y_pred: A :class:`~torch.distributions.Distribution` or the packed head output.
             target: Observations, shaped ``batch_shape + event_shape``.
             mask: Optional boolean validity mask (``True`` = observed).
             weights: Optional non-negative per-sample or per-element weights.
@@ -354,7 +365,8 @@ class DistributionLoss(BaseLoss):
         Returns:
             The loss, reduced according to ``reduction``.
         """
-        return self._nll(self._resolve(pred), target, mask, weights)
+        reject_kwargs(self, kwargs)
+        return self._nll(self._resolve(y_pred), target, mask, weights)
 
 
 class DistributionNLLLoss(DistributionLoss):
@@ -369,8 +381,8 @@ class DistributionNLLLoss(DistributionLoss):
         >>> import torch
         >>> from torch.distributions import Categorical, MixtureSameFamily, Normal
         >>> from torchregress.losses import DistributionNLLLoss
-        >>> mix = MixtureSameFamily(Categorical(logits=torch.zeros(3, 2)),
-        ...                         Normal(torch.tensor([[-1.0, 1.0]]).expand(3, 2), torch.ones(3, 2)))
+        >>> comp = Normal(torch.tensor([[-1.0, 1.0]]).expand(3, 2), torch.ones(3, 2))
+        >>> mix = MixtureSameFamily(Categorical(logits=torch.zeros(3, 2)), comp)
         >>> DistributionNLLLoss()(mix, torch.zeros(3))
         tensor(1.4189)
     """
@@ -414,12 +426,14 @@ class CRPSLoss(DistributionLoss):
 
     def forward(
         self,
-        pred: Any,
+        y_pred: Any,
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
-        dist = self._resolve(pred)
+        reject_kwargs(self, kwargs)
+        dist = self._resolve(y_pred)
         target = match_target(dist, target)
         if mask is not None:
             target = torch.where(mask.to(torch.bool), target, torch.zeros_like(target))

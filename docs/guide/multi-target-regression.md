@@ -181,7 +181,7 @@ full_loss = MultivariateGaussianLoss()
 
 def full_nll(output, y):
     mean, cov = mean_and_covariance(output)
-    return full_loss(mean, y, covariance_matrices=cov)
+    return full_loss((mean, cov), y)
 
 
 full_net = fit(mlp(K + len(rows)), full_nll)
@@ -253,7 +253,7 @@ def low_rank_parts(output):
 
 def low_rank_nll(output, y):
     mean, factor, diag = low_rank_parts(output)
-    return low_rank_loss(mean, y, cov_factor=factor, cov_diag=diag)
+    return low_rank_loss((mean, factor, diag), y)
 
 
 low_rank_net = fit(mlp(low_rank_output_dim(K, rank)), low_rank_nll)
@@ -594,6 +594,7 @@ Sample-based scores take draws sample first, `[S, n, K]`; `sample(S)` returns
 
 ```python
 from torchregress.joint import nees_consistency
+from torchregress.distributions import Empirical
 from torchregress.metrics import MultivariateRMSE, energy_score, variogram_score
 
 _ = torch.manual_seed(1)
@@ -601,7 +602,7 @@ rmse = MultivariateRMSE()
 rmse.update(full.mean(), y_test)
 print(f"full Gaussian RMSE of the error vector {rmse.compute():.3f}")
 for name, dist in (("diagonal", diagonal), ("full", full), ("flow", flow)):
-    draws = dist.sample(500).movedim(1, 0)  # [S, n, K]
+    draws = Empirical(dist.sample(500), sample_dim=1, event_dims=1)  # sample() is [n, S, K]
     print(
         f"{name:<9} energy {energy_score(draws, y_test):.4f}, "
         f"variogram {variogram_score(draws, y_test):.4f}, "

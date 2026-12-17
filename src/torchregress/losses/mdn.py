@@ -11,6 +11,7 @@ Research Group Report NCRG/94/004, Aston University.
 """
 
 import math
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -18,7 +19,7 @@ from torch import nn
 from torch.distributions import Distribution, MixtureSameFamily
 
 from ..distributions.student_t_mixture import StudentTMixture, _work_dtype
-from .base import DistributionLoss
+from .base import DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
 TensorTriplet = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
@@ -422,6 +423,7 @@ class MixtureDensityLoss(DistributionLoss):
         target: torch.Tensor,
         mask: torch.Tensor | None = None,
         weights: torch.Tensor | None = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate mixture density negative log-likelihood loss.
@@ -447,6 +449,7 @@ class MixtureDensityLoss(DistributionLoss):
         Raises:
             ValueError: If target shape doesn't match expected features
         """
+        reject_kwargs(self, kwargs)
         if isinstance(y_pred, Distribution):
             return self._nll(self._resolve(y_pred), target, mask, weights)
         # Basic input validation

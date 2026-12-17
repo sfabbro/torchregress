@@ -37,7 +37,7 @@ def match_target(dist: Distribution, target: Tensor) -> Tensor:
         return target.squeeze(-1)
     if len(expected) and expected[-1] == 1 and target.shape == expected[:-1]:
         return target.unsqueeze(-1)
-    if dist.batch_shape.numel() == 1 and target.shape[target.dim() - len(dist.event_shape):] == (
+    if dist.batch_shape.numel() == 1 and target.shape[target.dim() - len(dist.event_shape) :] == (
         dist.event_shape
     ):
         return target  # one parameter set scored on many targets (log_prob broadcasts)
@@ -72,9 +72,9 @@ def _decoupled_gaussian(dist: Distribution, target: Tensor, mask: Tensor) -> Ten
         # Sigma' = [M L | I - M] [M L | I - M]^T; its lower factor comes from a QR of the
         # transposed root (no Cholesky of a near-singular submatrix).
         root = torch.cat([dist.scale_tril * m.unsqueeze(-1), torch.diag_embed(1.0 - m)], dim=-1)
-        lp = MultivariateNormal(
-            loc, scale_tril=lower_factor(root), validate_args=False
-        ).log_prob(target)
+        lp = MultivariateNormal(loc, scale_tril=lower_factor(root), validate_args=False).log_prob(
+            target
+        )
     return lp + (1.0 - m).sum(-1) * _HALF_LOG_2PI
 
 
@@ -133,8 +133,11 @@ def _observed(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
         return dist.log_prob(target, mask=mask)
     if isinstance(dist, MixtureSameFamily):
         comp = dist.component_distribution
-        lp = _observed(comp, target.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape),
-                       mask.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape))
+        lp = _observed(
+            comp,
+            target.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape),
+            mask.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape),
+        )
         log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
         return torch.logsumexp(log_w + lp, dim=-1)
     raise ValueError(

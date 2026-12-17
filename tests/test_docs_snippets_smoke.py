@@ -65,9 +65,9 @@ def test_quickstart_workflows_run_without_errors() -> None:
         WeightedHuberLoss,
     )
     from torchregress.metrics import (
-        crps_gaussian,
-        gaussian_nll,
+        crps,
         mean_absolute_error,
+        nll,
         r2_score,
         rmse,
         uncertainty_decomposition,
@@ -96,9 +96,9 @@ def test_quickstart_workflows_run_without_errors() -> None:
         r = rmse(y_pred, y)
         m = mean_absolute_error(y_pred, y)
         r2 = r2_score(y_pred, y)
-    assert isinstance(r, float)
-    assert isinstance(m, float)
-    assert isinstance(r2, float)
+    assert torch.is_tensor(r) and r.ndim == 0
+    assert torch.is_tensor(m) and m.ndim == 0
+    assert torch.is_tensor(r2) and r2.ndim == 0
 
     # -- Section 2: Heteroscedastic Gaussian regression ---------------
     model2 = nn.Sequential(nn.Linear(10, 64), nn.ReLU(), nn.Linear(64, 2))
@@ -117,10 +117,11 @@ def test_quickstart_workflows_run_without_errors() -> None:
         mu, logvar = out[:, 0], out[:, 1]
         var = torch.exp(logvar)
         std = torch.sqrt(var)
-        crps = crps_gaussian(mu, y.squeeze(), std)
-        gnll = gaussian_nll(mu, y.squeeze(), var)
-    assert isinstance(crps, float)
-    assert isinstance(gnll, float)
+        pred = torch.distributions.Normal(mu, std)
+        crps_value = crps(pred, y.squeeze())
+        gnll = nll(pred, y.squeeze())
+    assert crps_value.ndim == 0 and torch.isfinite(crps_value)
+    assert gnll.ndim == 0 and torch.isfinite(gnll)
 
     # -- Section 3: Robust regression ---------------------------------
     CauchyLoss(c=1.0)

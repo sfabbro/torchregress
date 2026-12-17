@@ -127,7 +127,7 @@ diagnostic.
 import torch
 import torch.nn as nn
 from torchregress.losses import GaussianNLLLoss
-from torchregress.metrics import crps_gaussian, gaussian_nll
+from torchregress.metrics import crps, nll
 
 # Heteroscedastic head: output [mean, log_var]
 model = nn.Sequential(nn.Linear(10, 64), nn.ReLU(), nn.Linear(64, 2))
@@ -148,8 +148,9 @@ with torch.no_grad():
     mu, logvar = out[:, 0], out[:, 1]
     var = torch.exp(logvar)
     std = torch.sqrt(var)
-    crps = crps_gaussian(mu, y_test, std)          # proper scoring rule
-    gnll = gaussian_nll(mu, y_test, var)           # negative log-likelihood
+    pred = torch.distributions.Normal(mu, std)
+    score = crps(pred, y_test)                     # proper scoring rule
+    log_score = nll(pred, y_test)                  # negative log-likelihood
 ```
 
 For full end-to-end workflows, see the

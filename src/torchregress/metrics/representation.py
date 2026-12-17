@@ -56,7 +56,7 @@ def _knn_indices(queries: Tensor, reference: Tensor, k: int, *, exclude_self: bo
     return torch.cat(out)
 
 
-def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> float:
+def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     """Median over points of the mean absolute target difference to their k nearest features.
 
     For each point, the absolute target differences to its ``k`` nearest
@@ -75,12 +75,12 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> float:
     f = _standardize(f)
     idx = _knn_indices(f, f, k, exclude_self=True)
     gaps = (y[idx] - y[:, None]).abs().mean(dim=1)
-    return float((_median(gaps) / y.std().clamp_min(1e-12)).item())
+    return _median(gaps) / y.std().clamp_min(1e-12)
 
 
 def target_ordering(
     features: Any, target: Any, *, max_pairs: int = 2_000_000, seed: int = 0
-) -> float:
+) -> Tensor:
     """Spearman correlation between feature distance and target distance.
 
     A high positive value means nearby features also have nearby targets.  All
@@ -124,17 +124,8 @@ def target_ordering(
     fd = torch.cat(fd_parts).cpu().numpy() if fd_parts else np.empty(0)
     td = torch.cat(td_parts).cpu().numpy() if td_parts else np.empty(0)
     if len(fd) < 2:
-        return float("nan")
-    return float(spearmanr(fd, td).statistic)
-
-
-def nmad(y_pred: Any, y_true: Any) -> float:
-    """Normalized median absolute deviation of residuals (1.482602218505602 * median |r|)."""
-    pred = np.asarray(y_pred, dtype=np.float64).reshape(-1)
-    true = np.asarray(y_true, dtype=np.float64).reshape(-1)
-    if pred.shape != true.shape:
-        raise ValueError("y_pred and y_true must have the same shape")
-    return float(_MAD_TO_SIGMA * np.median(np.abs(pred - true)))
+        return torch.tensor(float("nan"), dtype=torch.float64)
+    return torch.tensor(float(spearmanr(fd, td).statistic), dtype=torch.float64)
 
 
 def frozen_readout_metrics(
@@ -194,8 +185,8 @@ def representation_geometry_report(
 ) -> dict[str, float]:
     """Aggregate the paper's neighbourhood/ordering/readout diagnostics."""
     out = {
-        "neighbour_target_gap": neighbour_target_gap(features, target, k=k),
-        "target_ordering": target_ordering(features, target, seed=seed),
+        "neighbour_target_gap": float(neighbour_target_gap(features, target, k=k)),
+        "target_ordering": float(target_ordering(features, target, seed=seed)),
     }
     if readouts:
         out.update(frozen_readout_metrics(features, target, seed=seed))

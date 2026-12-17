@@ -9,7 +9,7 @@ from torchregress.losses.gaussian import (
     LowRankGaussianLoss,
     MultivariateGaussianLoss,
 )
-from torchregress.metrics import crps_gaussian
+from torchregress.metrics import crps
 from torchregress.utils.gaussian_output import low_rank_output_dim, split_low_rank_gaussian_output
 
 
@@ -193,13 +193,13 @@ class TestGaussianLosses(unittest.TestCase):
         log_var = torch.full_like(self.x, math.log(0.25))
 
         loss = loss_fn((self.x, log_var), self.x_reconstructed)
-        expected = crps_gaussian(
-            self.x.detach().cpu(),
+        expected = crps(
+            torch.distributions.Normal(
+                self.x.detach().cpu(), torch.full_like(self.x.detach().cpu(), 0.5)
+            ),
             self.x_reconstructed.detach().cpu(),
-            torch.full_like(self.x.detach().cpu(), 0.5),
         )
-        assert isinstance(expected, float)
-        self.assertAlmostEqual(float(loss.item()), expected, places=5)
+        self.assertAlmostEqual(float(loss.item()), float(expected), places=5)
 
     def test_gaussian_crps_loss_supports_mask_and_weights(self):
         """GaussianCRPSLoss should support the shared mask/weight contract."""

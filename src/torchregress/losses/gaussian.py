@@ -12,7 +12,7 @@ from torch.distributions import Distribution, LowRankMultivariateNormal, Multiva
 from ..distributions.crps import crps_closed_form
 from ..distributions.masking import lower_factor, match_target
 from ..utils.gaussian_output import split_low_rank_gaussian_output, split_mean_log_variance
-from .base import DistributionLoss, WeightedMSELoss
+from .base import DistributionLoss, WeightedMSELoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
 # Module-level constants hoisted out of the hot forward path. CRPS uses
@@ -142,12 +142,14 @@ class GaussianCRPSLoss(GaussianNLLLoss):
 
     def forward(
         self,
-        pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
+        y_pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
-        dist = self._resolve(pred)
+        reject_kwargs(self, kwargs)
+        dist = self._resolve(y_pred)
         target = match_target(dist, target)
         # Analytic Gaussian CRPS (Gneiting & Raftery 2007):
         #   CRPS = sigma * [ z (2 Phi(z) - 1) + 2 phi(z) - 1/sqrt(pi) ]
@@ -274,17 +276,19 @@ class MultivariateGaussianLoss(DistributionLoss):
 
     def forward(
         self,
-        pred: Union[Distribution, Tuple[torch.Tensor, torch.Tensor]],
+        y_pred: Union[Distribution, Tuple[torch.Tensor, torch.Tensor]],
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """One joint NLL per row; partially masked rows use the exact marginal."""
-        if isinstance(pred, Distribution) and self.learnable_adjustment:
+        reject_kwargs(self, kwargs)
+        if isinstance(y_pred, Distribution) and self.learnable_adjustment:
             raise ValueError(
                 "learnable_adjustment applies to the packed (mean, covariance) form only"
             )
-        return self._nll(self._resolve(pred), target, mask, weights)
+        return self._nll(self._resolve(y_pred), target, mask, weights)
 
 
 @register_regression_loss("low_rank_gaussian_nll")
@@ -385,7 +389,9 @@ class LowRankGaussianLoss(DistributionLoss):
         """
         if isinstance(y_pred, torch.Tensor):
             if self.rank is None:
-                raise ValueError("a concatenated low-rank output needs LowRankGaussianLoss(rank=...)")
+                raise ValueError(
+                    "a concatenated low-rank output needs LowRankGaussianLoss(rank=...)"
+                )
             n_features = y_pred.shape[-1] // (self.rank + 2)
             y_pred = split_low_rank_gaussian_output(y_pred, n_features, self.rank)
         if not isinstance(y_pred, (tuple, list)) or len(y_pred) != 3:
@@ -403,10 +409,12 @@ class LowRankGaussianLoss(DistributionLoss):
 
     def forward(
         self,
-        pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+        y_pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """One joint NLL per row; partially masked rows use the exact marginal."""
-        return self._nll(self._resolve(pred), target, mask, weights)
+        reject_kwargs(self, kwargs)
+        return self._nll(self._resolve(y_pred), target, mask, weights)

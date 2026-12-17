@@ -12,6 +12,7 @@ import pytest
 import torch
 from scipy import stats
 
+from torchregress.distributions import Empirical
 from torchregress.joint import ConditionalModelJoint, JointRegressor, as_joint
 from torchregress.joint.estimator import _EnergyHead, _masked_energy_score
 from torchregress.metrics import energy_score
@@ -67,7 +68,9 @@ def test_loss_is_the_energy_score() -> None:
     draws = torch.randn(40, 5, 3, generator=gen)  # [n, m, d]
     y = torch.randn(40, 3, generator=gen)
     ours = _masked_energy_score(draws, y, None)
-    torch.testing.assert_close(ours, energy_score(draws.movedim(1, 0), y, reduction="none"))
+    torch.testing.assert_close(
+        ours, energy_score(Empirical(draws, sample_dim=1, event_dims=1), y, reduction="none")
+    )
     # The formula of Shen and Meinshausen 2024 (unbiased cross term over j != k).
     m = draws.shape[1]
     term1 = (draws - y.unsqueeze(1)).norm(dim=-1).mean(1)
@@ -88,7 +91,9 @@ def test_masked_loss_is_the_energy_score_of_the_observed_subvector() -> None:
         obs = mask[i]
         if not bool(obs.any()):
             continue
-        ref = energy_score(draws[i : i + 1, :, obs].movedim(1, 0), y[i : i + 1, obs])
+        ref = energy_score(
+            Empirical(draws[i : i + 1, :, obs], sample_dim=1, event_dims=1), y[i : i + 1, obs]
+        )
         assert float(ours[i]) == pytest.approx(float(ref), abs=1e-6)
 
 
@@ -117,8 +122,8 @@ def test_energy_head_against_the_oracle(fitted: JointRegressor) -> None:
     model_draws = pred.sample(200)
     gen = torch.Generator().manual_seed(2)
     oracle_draws = torch.stack([_draw(x_te, gen) for _ in range(200)], 1)
-    es_model = float(energy_score(model_draws.movedim(1, 0), y_te))
-    es_oracle = float(energy_score(oracle_draws.movedim(1, 0), y_te))
+    es_model = float(energy_score(Empirical(model_draws, sample_dim=1, event_dims=1), y_te))
+    es_oracle = float(energy_score(Empirical(oracle_draws, sample_dim=1, event_dims=1), y_te))
     print(f"energy score: model {es_model:.4f}, oracle {es_oracle:.4f}")
     assert es_model < 1.03 * es_oracle
     # Marginal PITs (randomised over the 200 draws: fraction below the target).

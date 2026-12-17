@@ -28,7 +28,7 @@ from torch.distributions import (
 )
 
 from ._special import _student_t_log_cdf_vec
-from .empirical import Empirical, QuantileDistribution
+from .empirical import Empirical, Histogram, QuantileDistribution
 
 __all__ = ["crps_closed_form", "crps_from_draws", "register_crps"]
 
@@ -53,7 +53,8 @@ def register_crps(cls: type) -> Callable[[_CRPSFn], _CRPSFn]:
         ... def _crps_uniform(d, y):
         ...     w = d.high - d.low
         ...     u = ((y - d.low) / w).clamp(0, 1)
-        ...     return w * (u.square() - u + 1 / 3) + (y - d.high).clamp(min=0) + (d.low - y).clamp(min=0)
+        ...     tails = (y - d.high).clamp(min=0) + (d.low - y).clamp(min=0)
+        ...     return w * (u.square() - u + 1 / 3) + tails
         >>> crps_closed_form(Uniform(0.0, 1.0), torch.tensor(0.5))
         tensor(0.0833)
     """
@@ -133,7 +134,9 @@ def _crps_student_t(d: Distribution, y: Tensor) -> Tensor:
 def _a_term(m: Tensor, s: Tensor) -> Tensor:
     """``E|X|`` for ``X ~ N(m, s^2)``."""
     z = m / s
-    return m * (2.0 * torch.special.ndtr(z) - 1.0) + 2.0 * s * torch.exp(-0.5 * z * z) * _INV_SQRT_2PI
+    return (
+        m * (2.0 * torch.special.ndtr(z) - 1.0) + 2.0 * s * torch.exp(-0.5 * z * z) * _INV_SQRT_2PI
+    )
 
 
 @register_crps(MixtureSameFamily)
@@ -162,24 +165,49 @@ def _crps_empirical(d: Distribution, y: Tensor) -> Tensor:
     return _ensemble_crps(d.samples, y)
 
 
-@register_crps(QuantileDistribution)
-def _crps_quantile(d: Distribution, y: Tensor) -> Tensor:
-    """Exact CRPS of the piecewise-linear CDF: the integral of ``(F - 1{y <= x})^2``."""
-    x = d.knots  # [..., K]
-    f = d.knot_levels  # [K]
+def _crps_piecewise_linear(x: Tensor, f: Tensor, y: Tensor, batch_shape: torch.Size) -> Tensor:
+    """Exact CRPS of a CDF that is linear between knots ``x [..., K]`` with values
+    ``f [..., K]`` (``f`` rises from 0 to 1): the integral of ``(F - 1{y <= t})^2``."""
     y = torch.as_tensor(y, dtype=x.dtype, device=x.device)
-    shape = torch.broadcast_shapes(y.shape, d.batch_shape)
+    shape = torch.broadcast_shapes(y.shape, batch_shape)
     x = x.expand(shape + x.shape[-1:])
+    f = f.expand(shape + f.shape[-1:])
     yk = y.expand(shape).unsqueeze(-1)
     a, b = x[..., :-1], x[..., 1:]
-    fa, fb = f[:-1], f[1:]
+    fa, fb = f[..., :-1], f[..., 1:]
     c = torch.minimum(torch.maximum(yk, a), b)
     width = (b - a).clamp_min(torch.finfo(x.dtype).tiny)
     fc = fa + (fb - fa) * (c - a) / width
     left = (c - a) * (fa * fa + fa * fc + fc * fc) / 3.0
     gc, gb = 1.0 - fc, 1.0 - fb
     right = (b - c) * (gc * gc + gc * gb + gb * gb) / 3.0
-    outside = (x[..., 0] - yk.squeeze(-1)).clamp(min=0.0) + (yk.squeeze(-1) - x[..., -1]).clamp(
-        min=0.0
-    )
+    yv = yk.squeeze(-1)
+    outside = (x[..., 0] - yv).clamp(min=0.0) + (yv - x[..., -1]).clamp(min=0.0)
     return (left + right).sum(-1) + outside
+
+
+@register_crps(QuantileDistribution)
+def _crps_quantile(d: Distribution, y: Tensor) -> Tensor:
+    """Exact CRPS of the piecewise-linear quantile function."""
+    return _crps_piecewise_linear(d.knots, d.knot_levels, y, d.batch_shape)
+
+
+@register_crps(Histogram)
+def _crps_histogram(d: Distribution, y: Tensor) -> Tensor:
+    """Exact CRPS of the piecewise-linear CDF of a histogram."""
+    return _crps_piecewise_linear(d.edges, d.cdf_knots, y, d.batch_shape)
+
+
+def crps(dist: Distribution, y: Tensor, n_samples: Optional[int] = None) -> Tensor:
+    """CRPS of ``dist`` at ``y``: the registered closed form, else the fair estimator
+    on ``n_samples`` draws. Raises ``NotImplementedError`` when the type has no
+    closed form and ``n_samples`` is ``None``."""
+    score = crps_closed_form(dist, y)
+    if score is not None:
+        return score
+    if n_samples is None:
+        raise NotImplementedError(
+            f"no closed-form CRPS for {type(dist).__name__}; pass n_samples= to use the "
+            "fair estimator on that many draws"
+        )
+    return crps_from_draws(dist, y, n_samples)

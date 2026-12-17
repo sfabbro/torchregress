@@ -62,7 +62,9 @@ class _Family(Distribution):
             setattr(self, name, value)
         super().__init__(batch_shape=values[0].shape, validate_args=validate_args)
 
-    def expand(self, batch_shape: torch.Size, _instance: Optional[Distribution] = None) -> "_Family":
+    def expand(
+        self, batch_shape: torch.Size, _instance: Optional[Distribution] = None
+    ) -> "_Family":
         new = self._get_checked_instance(type(self), _instance)
         batch_shape = torch.Size(batch_shape)
         for name in self._param_names:
@@ -142,7 +144,9 @@ class SkewNormal(_Family):
 class SkewT(_Family):
     r"""Azzalini-Capitanio skew-t with ``df`` degrees of freedom.
 
-    :math:`f(y) = \tfrac{2}{\omega} t_\nu(z)\,T_{\nu+1}\!\big(\alpha z\sqrt{(\nu+1)/(\nu+z^2)}\big)`.
+    .. math::
+
+        f(y) = \tfrac{2}{\omega} t_\nu(z)\,T_{\nu+1}\!\big(\alpha z\sqrt{(\nu+1)/(\nu+z^2)}\big)
     """
 
     arg_constraints = {
@@ -244,7 +248,9 @@ class JohnsonSU(_Family):
 
 
 class SinhArcsinh(_Family):
-    r"""Jones-Pewsey sinh-arcsinh: :math:`y = \mu + \sigma\sinh(\delta\,\mathrm{asinh}(Z) + \epsilon)`.
+    r"""Jones-Pewsey sinh-arcsinh distribution.
+
+    :math:`y = \mu + \sigma\sinh(\delta\,\mathrm{asinh}(Z) + \epsilon)`.
 
     ``Z`` is standard normal; ``skewness = 0, tailweight = 1`` is the normal.
     """
@@ -364,7 +370,11 @@ class GEV(_Family):
 class AsymmetricLaplace(_Family):
     r"""Asymmetric Laplace with location, scale and asymmetry ``kappa > 0``.
 
-    :math:`f(y) = \frac{\sqrt2\kappa}{\sigma(1+\kappa^2)}\exp\!\big(-\frac{\sqrt2}{\sigma\kappa}(y-\mu)^+ - \frac{\sqrt2\kappa}{\sigma}(\mu-y)^+\big)`;
+    .. math::
+
+        f(y) = \frac{\sqrt2\kappa}{\sigma(1+\kappa^2)}\exp\!\Big(
+            -\frac{\sqrt2}{\sigma\kappa}(y-\mu)^+ - \frac{\sqrt2\kappa}{\sigma}(\mu-y)^+\Big)
+
     ``loc`` is its quantile at level ``1 / (1 + kappa**2)``.
     """
 
@@ -394,11 +404,14 @@ class AsymmetricLaplace(_Family):
         kappa, sigma = self.kappa, self.scale
         u = value - self.loc
         rate = torch.where(u >= 0.0, 1.0 / kappa, kappa) * (_SQRT2 / sigma)
-        log_norm = math.log(_SQRT2) + torch.log(kappa) - torch.log(sigma) - torch.log1p(kappa * kappa)
+        log_norm = (
+            math.log(_SQRT2) + torch.log(kappa) - torch.log(sigma) - torch.log1p(kappa * kappa)
+        )
         return log_norm - rate * torch.abs(u)
 
     def cdf(self, value: Tensor) -> Tensor:
-        # P(Y < loc) = 1 / (1 + kappa^2); rates sqrt2 kappa / sigma below, sqrt2 / (sigma kappa) above.
+        # P(Y < loc) = 1 / (1 + kappa^2); rates sqrt2 kappa / sigma below the location
+        # and sqrt2 / (sigma kappa) above it.
         kappa, sigma = self.kappa, self.scale
         k2 = kappa.square()
         u = value - self.loc

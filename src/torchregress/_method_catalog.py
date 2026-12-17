@@ -1861,7 +1861,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
             "Mixture of independently trained conditional flows; entropy decomposition "
             "(member entropy + member mutual information); fit_weights gives ML weights "
             "with a sandwich covariance and log_prob_std error bars. Check joint "
-            "calibration with sample_hpd_coverage."
+            "calibration with ConditionalModelJoint.hpd_level."
         ),
     ),
     MethodMetadata(

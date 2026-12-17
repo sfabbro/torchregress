@@ -11,7 +11,7 @@ For standard Poisson Negative Log-Likelihood, use WeightedPoissonNLLLoss
 from the base module instead.
 """
 
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import torch
 import torch.nn as nn
@@ -19,7 +19,7 @@ from torch.distributions import Distribution, NegativeBinomial, Poisson
 
 from ..distributions.families import ZeroInflatedPoisson
 from ..distributions.masking import match_target
-from .base import DistributionLoss
+from .base import DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
 
@@ -68,6 +68,7 @@ class PoissonDevianceLoss(DistributionLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate Poisson deviance loss.
@@ -82,6 +83,7 @@ class PoissonDevianceLoss(DistributionLoss):
         Returns:
             Poisson deviance loss value
         """
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
         if torch.any(target < 0):
@@ -153,6 +155,7 @@ class PoissonLikelihoodRatioLoss(DistributionLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate Poisson likelihood ratio loss.
@@ -167,6 +170,7 @@ class PoissonLikelihoodRatioLoss(DistributionLoss):
         Returns:
             Poisson likelihood ratio statistic value
         """
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
         if torch.any(target < 0):
@@ -244,6 +248,7 @@ class ZeroInflatedPoissonNLLLoss(DistributionLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate Zero-Inflated Poisson NLL loss.
@@ -258,6 +263,7 @@ class ZeroInflatedPoissonNLLLoss(DistributionLoss):
         Returns:
             Zero-inflated Poisson NLL loss value
         """
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
         if torch.any(target < 0):
@@ -336,6 +342,7 @@ class NegativeBinomialNLLLoss(DistributionLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """
         Calculate Negative Binomial NLL loss.
@@ -350,6 +357,7 @@ class NegativeBinomialNLLLoss(DistributionLoss):
         Returns:
             Negative Binomial NLL loss value
         """
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
         if torch.any(target < 0):

@@ -9,12 +9,13 @@ Uncertainty Estimation with Probabilistic Neural Networks", ICLR 2022.
 
 from __future__ import annotations
 
-from typing import Optional, Tuple, Union, cast
+from typing import Any, Optional, Tuple, Union, cast
 
 import torch
 from torch.distributions import Distribution, Independent
 
 from ..distributions.masking import match_target
+from .base import reject_kwargs
 from .gaussian import GaussianNLLLoss
 from .loss_registry import register_regression_loss
 
@@ -80,7 +81,9 @@ class BetaNLLLoss(GaussianNLLLoss):
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
+        reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         if isinstance(dist, Independent):  # elementwise terms; rows are summed below
             dist = dist.base_dist

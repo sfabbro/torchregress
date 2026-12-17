@@ -14,7 +14,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, constraints
 
-__all__ = ["Empirical", "QuantileDistribution"]
+__all__ = ["Empirical", "Histogram", "QuantileDistribution"]
 
 
 class Empirical(Distribution):
@@ -93,7 +93,9 @@ class Empirical(Distribution):
         denom = max(self.n_samples - 1, 1)
         return torch.einsum("s...i,s...j->...ij", centred, centred) / denom
 
-    def expand(self, batch_shape: torch.Size, _instance: Optional[Distribution] = None) -> "Empirical":
+    def expand(
+        self, batch_shape: torch.Size, _instance: Optional[Distribution] = None
+    ) -> "Empirical":
         batch_shape = torch.Size(batch_shape)
         shape = (self.n_samples,) + batch_shape + self.event_shape
         return Empirical(self.samples.expand(shape), 0, self.event_dims, validate_args=False)
@@ -201,7 +203,9 @@ class QuantileDistribution(Distribution):
     ) -> "QuantileDistribution":
         batch_shape = torch.Size(batch_shape)
         return QuantileDistribution(
-            self.levels, self.values.expand(batch_shape + self.values.shape[-1:]), validate_args=False
+            self.levels,
+            self.values.expand(batch_shape + self.values.shape[-1:]),
+            validate_args=False,
         )
 
     @property
@@ -256,4 +260,136 @@ class QuantileDistribution(Distribution):
     def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         u = torch.rand(shape, dtype=self.knots.dtype, device=self.knots.device)
+        return self.icdf(u)
+
+
+class Histogram(Distribution):
+    r"""Distribution with a piecewise-constant density on bin edges.
+
+    Args:
+        edges: Strictly increasing bin edges, shape ``[K + 1]`` (shared by every
+            row) or ``[..., K + 1]``.
+        probs: Non-negative bin masses, shape ``[..., K]``. Each row is divided
+            by its sum, so unnormalised counts are fine.
+
+    The mass of each bin is spread uniformly over it, so the CDF is linear
+    between edges and the support is ``[edges[0], edges[-1]]``. CRPS
+    (:func:`torchregress.metrics.crps`) and the highest-density level
+    (:func:`torchregress.metrics.hpd_level`) are exact.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.distributions import Histogram
+        >>> d = Histogram(torch.tensor([0.0, 1.0, 2.0]), torch.tensor([[1.0, 3.0]]))
+        >>> d.cdf(torch.tensor([1.5])), d.mean
+        (tensor([0.6250]), tensor([1.2500]))
+    """
+
+    arg_constraints: dict = {}
+    support = constraints.real
+    has_rsample = True
+
+    def __init__(
+        self,
+        edges: Union[Tensor, Sequence[float]],
+        probs: Tensor,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        probs = torch.as_tensor(probs)
+        if not probs.is_floating_point():
+            probs = probs.to(torch.get_default_dtype())
+        edges = torch.as_tensor(edges, dtype=probs.dtype, device=probs.device)
+        if probs.dim() < 1 or edges.dim() < 1 or edges.shape[-1] != probs.shape[-1] + 1:
+            raise ValueError(
+                f"edges must have one more entry than probs on the last axis, got "
+                f"{tuple(edges.shape)} and {tuple(probs.shape)}"
+            )
+        if not bool((edges.diff(dim=-1) > 0).all()):
+            raise ValueError("edges must be strictly increasing")
+        if bool((probs < 0).any()):
+            raise ValueError("probs must be non-negative")
+        total = probs.sum(-1, keepdim=True)
+        if bool((total <= 0).any()):
+            raise ValueError("every row of probs needs positive mass")
+        self.edges = edges
+        self.probs = probs / total
+        zero = self.probs.new_zeros(self.probs.shape[:-1] + (1,))
+        self.cdf_knots = torch.cat([zero, self.probs.cumsum(-1)], dim=-1).clamp(max=1.0)
+        batch_shape = torch.broadcast_shapes(probs.shape[:-1], edges.shape[:-1])
+        super().__init__(batch_shape=batch_shape, validate_args=validate_args)
+
+    def expand(
+        self, batch_shape: torch.Size, _instance: Optional[Distribution] = None
+    ) -> "Histogram":
+        batch_shape = torch.Size(batch_shape)
+        edges = (
+            self.edges
+            if self.edges.dim() == 1
+            else self.edges.expand(batch_shape + self.edges.shape[-1:])
+        )
+        probs = self.probs.expand(batch_shape + self.probs.shape[-1:])
+        return Histogram(edges, probs, validate_args=False)
+
+    @property
+    def widths(self) -> Tensor:
+        return self.edges.diff(dim=-1)
+
+    @property
+    def density(self) -> Tensor:
+        """Density in each bin, shape ``[..., K]``."""
+        return self.probs / self.widths
+
+    @property
+    def mean(self) -> Tensor:
+        a, b = self.edges[..., :-1], self.edges[..., 1:]
+        return (self.probs * (a + b) / 2.0).sum(-1)
+
+    @property
+    def variance(self) -> Tensor:
+        a, b = self.edges[..., :-1], self.edges[..., 1:]
+        second = (self.probs * (a * a + a * b + b * b) / 3.0).sum(-1)
+        return (second - self.mean.square()).clamp_min(0.0)
+
+    def _locate(self, value: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Edges expanded to the broadcast shape, the value and its bin index (from 1)."""
+        value = torch.as_tensor(value, dtype=self.probs.dtype, device=self.probs.device)
+        shape = torch.broadcast_shapes(value.shape, self.batch_shape)
+        edges = self.edges.expand(shape + self.edges.shape[-1:]).contiguous()
+        value = value.expand(shape).contiguous()
+        idx = torch.searchsorted(edges, value.unsqueeze(-1), right=True).squeeze(-1)
+        return edges, value, idx.clamp(1, edges.shape[-1] - 1)
+
+    def _gather(self, t: Tensor, idx: Tensor) -> Tensor:
+        t = t.expand(idx.shape + t.shape[-1:])
+        return torch.gather(t, -1, idx.unsqueeze(-1)).squeeze(-1)
+
+    def cdf(self, value: Tensor) -> Tensor:
+        edges, value, idx = self._locate(value)
+        a, b = self._gather(edges, idx - 1), self._gather(edges, idx)
+        fa, fb = self._gather(self.cdf_knots, idx - 1), self._gather(self.cdf_knots, idx)
+        t = ((value - a) / (b - a)).clamp(0.0, 1.0)
+        return fa + t * (fb - fa)
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        edges, value, idx = self._locate(value)
+        dens = self._gather(self.density, idx - 1)
+        inside = (value >= edges[..., 0]) & (value <= edges[..., -1])
+        return torch.where(inside, torch.log(dens), torch.full_like(dens, float("-inf")))
+
+    def icdf(self, value: Tensor) -> Tensor:
+        value = torch.as_tensor(value, dtype=self.probs.dtype, device=self.probs.device)
+        shape = torch.broadcast_shapes(value.shape, self.batch_shape)
+        cum = self.cdf_knots.expand(shape + self.cdf_knots.shape[-1:]).contiguous()
+        value = value.expand(shape).contiguous()
+        idx = torch.searchsorted(cum, value.unsqueeze(-1), right=False).squeeze(-1)
+        idx = idx.clamp(1, cum.shape[-1] - 1)
+        edges = self.edges.expand(shape + self.edges.shape[-1:])
+        a, b = self._gather(edges, idx - 1), self._gather(edges, idx)
+        fa, fb = self._gather(cum, idx - 1), self._gather(cum, idx)
+        t = (value - fa) / (fb - fa).clamp_min(torch.finfo(cum.dtype).tiny)
+        return a + t.clamp(0.0, 1.0) * (b - a)
+
+    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+        shape = self._extended_shape(torch.Size(sample_shape))
+        u = torch.rand(shape, dtype=self.probs.dtype, device=self.probs.device)
         return self.icdf(u)

@@ -69,7 +69,7 @@ head.
 
 ```python
 from torchregress.losses import GaussianNLLLoss
-from torchregress.metrics import crps_gaussian, gaussian_nll
+from torchregress.metrics import crps, nll
 
 # Head: [mean, log_var] per example
 model = nn.Sequential(nn.Linear(10, 64), nn.ReLU(), nn.Linear(64, 2))
@@ -88,8 +88,9 @@ with torch.no_grad():
     var = torch.exp(logvar)
     std = torch.sqrt(var)
     lower, upper = mu - 1.96 * std, mu + 1.96 * std
-    crps = crps_gaussian(mu, y_test, std)          # proper scoring rule
-    gnll = gaussian_nll(mu, y_test, var)           # NLL on test set
+    pred = torch.distributions.Normal(mu, std)
+    score = crps(pred, y_test)                     # proper scoring rule
+    log_score = nll(pred, y_test)                  # NLL on test set
 ```
 
 **Caveat:** Gaussian NLL can suffer from variance-collapse early in
@@ -102,7 +103,7 @@ intervals.
 **For full epistemic decomposition**, wrap this head in an ensemble or
 add a posterior approximation (see §5).
 
-→ API: [`GaussianNLLLoss`](../api/losses.md); evaluation: [`crps_gaussian`](../api/metrics.md), [`gaussian_nll`](../api/metrics.md).
+→ API: [`GaussianNLLLoss`](../api/losses.md); evaluation: [`crps`](../api/metrics.md), [`nll`](../api/metrics.md).
 
 ---
 

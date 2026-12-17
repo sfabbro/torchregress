@@ -29,7 +29,7 @@ References:
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Any, Optional
 
 import torch
 import torch.nn.functional as F
@@ -46,7 +46,7 @@ from ..distributions.families import (
     SkewT,
 )
 from ..distributions.masking import match_target
-from .base import BaseLoss, DistributionLoss
+from .base import BaseLoss, DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
 _SQRT2 = math.sqrt(2.0)
@@ -210,12 +210,14 @@ class BetaRegressionNLLLoss(_FamilyNLLLoss):
 
     def forward(
         self,
-        pred: object,
+        y_pred: object,
         target: Tensor,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
+        **kwargs: Any,
     ) -> Tensor:
-        dist = self._resolve(pred)
+        reject_kwargs(self, kwargs)
+        dist = self._resolve(y_pred)
         target = match_target(dist, target)
         valid = (target > 0.0) & (target < 1.0)
         if mask is not None:

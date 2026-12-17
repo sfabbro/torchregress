@@ -9,6 +9,7 @@ import torch
 from scipy.stats import kstest
 from torch.distributions import MultivariateNormal
 
+from torchregress.distributions import StudentTMixture
 from torchregress.joint import (
     AffineJoint,
     DistributionJoint,
@@ -19,7 +20,6 @@ from torchregress.joint import (
     ProjectedJoint,
     SampleJoint,
 )
-from torchregress.distributions import StudentTMixture
 from torchregress.losses.nflows import NormalizingFlowLoss, create_flow_model
 
 F64 = torch.float64

@@ -4,8 +4,9 @@ Every distributional loss and probabilistic metric takes a
 :class:`torch.distributions.Distribution` as its prediction. This package adds
 what :mod:`torch.distributions` lacks:
 
-- :class:`Empirical` and :class:`QuantileDistribution` wrap predictive draws and
-  quantile sets, so they are scored like any other distribution;
+- :class:`Empirical`, :class:`QuantileDistribution` and :class:`Histogram` wrap
+  predictive draws, quantile sets and binned densities, so they are scored like any
+  other distribution;
 - flexible-shape families (:class:`SkewNormal`, :class:`SkewT`,
   :class:`JohnsonSU`, :class:`SinhArcsinh`, :class:`GEV`,
   :class:`AsymmetricLaplace`, :class:`ZeroInflatedPoisson`) and
@@ -14,7 +15,7 @@ what :mod:`torch.distributions` lacks:
 """
 
 from .crps import crps_closed_form, crps_from_draws, register_crps
-from .empirical import Empirical, QuantileDistribution
+from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
     AsymmetricLaplace,
@@ -30,6 +31,7 @@ __all__ = [
     "GEV",
     "AsymmetricLaplace",
     "Empirical",
+    "Histogram",
     "JohnsonSU",
     "QuantileDistribution",
     "SinhArcsinh",

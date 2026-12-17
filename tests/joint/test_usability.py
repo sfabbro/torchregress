@@ -35,7 +35,7 @@ from torchregress.joint import (
 )
 from torchregress.joint.estimator import _is_gaussian
 from torchregress.losses import MixtureDensityLoss, create_flow_loss
-from torchregress.metrics import sample_hpd_level
+from torchregress.metrics.distribution import _rank_level
 
 F64 = torch.float64
 SMALL = dict(max_epochs=4, patience=2, hidden=(16, 16), batch_size=64, device="cpu")
@@ -203,7 +203,7 @@ def test_hpd_level_of_candidates_shares_reference_draws_per_row() -> None:
     torch.manual_seed(11)
     draws = g.log_prob(g.sample(64))
     for s in range(7):
-        torch.testing.assert_close(levels[:, s], sample_hpd_level(g.log_prob(y3[:, s]), draws))
+        torch.testing.assert_close(levels[:, s], _rank_level(g.log_prob(y3[:, s]), draws.T))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
