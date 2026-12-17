@@ -67,7 +67,15 @@ def register_crps(cls: type) -> Callable[[_CRPSFn], _CRPSFn]:
 
 
 def crps_closed_form(dist: Distribution, y: Tensor) -> Optional[Tensor]:
-    """Exact CRPS of ``dist`` at ``y``, or ``None`` when ``type(dist)`` has no closed form."""
+    """Exact CRPS of ``dist`` at ``y``, or ``None`` when ``type(dist)`` has no closed form.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import crps_closed_form
+        >>> crps_closed_form(Normal(torch.zeros(2), torch.ones(2)), torch.tensor([0.0, 1.0]))
+        tensor([0.2337, 0.6024])
+    """
     for cls in type(dist).__mro__:
         fn = _REGISTRY.get(cls)
         if fn is not None:
@@ -90,7 +98,19 @@ def _ensemble_crps(draws: Tensor, y: Tensor) -> Tensor:
 
 
 def crps_from_draws(dist: Distribution, y: Tensor, n_samples: int) -> Tensor:
-    """Fair CRPS from ``n_samples`` draws of ``dist`` (``rsample`` when available)."""
+    """Fair CRPS from ``n_samples`` draws of ``dist`` (``rsample`` when available).
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import crps_from_draws
+        >>> _ = torch.manual_seed(0)
+        >>> score = crps_from_draws(
+        ...     Normal(torch.zeros(3), torch.ones(3)), torch.zeros(3), n_samples=4000
+        ... )
+        >>> score.shape
+        torch.Size([3])
+    """
     sample = dist.rsample if dist.has_rsample else dist.sample
     return _ensemble_crps(sample(torch.Size([n_samples])), y)
 

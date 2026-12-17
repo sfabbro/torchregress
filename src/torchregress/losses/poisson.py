@@ -42,6 +42,7 @@ class PoissonDevianceLoss(DistributionLoss):
         >>> y_pred = torch.log(torch.tensor([1.0, 2.0, 3.0]))  # log(lambda)
         >>> target = torch.tensor([0.0, 1.0, 4.0])  # counts
         >>> loss_fn(y_pred, target)
+        tensor(0.4859)
     """
 
     accepts = (Poisson,)
@@ -127,7 +128,7 @@ class PoissonLikelihoodRatioLoss(DistributionLoss):
         >>> y_pred = torch.tensor([10.0, 20.0, 15.0])  # expected counts
         >>> target = torch.tensor([12.0, 18.0, 14.0])  # observed counts
         >>> loss_fn(y_pred, target)
-        tensor(0.4749)
+        tensor(0.2170)
 
     References
     ----------
@@ -205,6 +206,7 @@ class ZeroInflatedPoissonNLLLoss(DistributionLoss):
         >>> pi_logits = torch.tensor([-1.0, 0.0, 1.0])  # zero-inflation logits
         >>> target = torch.tensor([0.0, 0.0, 3.0])  # counts
         >>> loss_fn((y_pred, pi_logits), target)
+        tensor(5.3438)
 
     References
     ----------
@@ -288,6 +290,7 @@ class NegativeBinomialNLLLoss(DistributionLoss):
         >>> y_pred = torch.tensor([1.0, 2.0, 3.0])  # mean values
         >>> target = torch.tensor([0.0, 3.0, 5.0])  # counts
         >>> loss_fn(y_pred, target)
+        tensor(1.9443, grad_fn=<MeanBackward0>)
     """
 
     accepts = (NegativeBinomial,)

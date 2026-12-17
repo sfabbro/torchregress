@@ -147,6 +147,19 @@ class SkewT(_Family):
     .. math::
 
         f(y) = \tfrac{2}{\omega} t_\nu(z)\,T_{\nu+1}\!\big(\alpha z\sqrt{(\nu+1)/(\nu+z^2)}\big)
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import SkewT
+        >>> d = SkewT(
+        ...     torch.tensor(0.0),
+        ...     torch.tensor(1.0),
+        ...     alpha=torch.tensor(3.0),
+        ...     df=torch.tensor(5.0),
+        ... )
+        >>> _ = torch.manual_seed(0)
+        >>> bool(d.rsample((2000,)).mean() > 0)  # positive alpha skews to the right
+        True
     """
 
     arg_constraints = {
@@ -196,7 +209,20 @@ class SkewT(_Family):
 
 
 class JohnsonSU(_Family):
-    r"""Johnson SU: :math:`\gamma + \delta\,\mathrm{asinh}((y-\xi)/\lambda) \sim N(0, 1)`."""
+    r"""Johnson SU: :math:`\gamma + \delta\,\mathrm{asinh}((y-\xi)/\lambda) \sim N(0, 1)`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import JohnsonSU
+        >>> d = JohnsonSU(
+        ...     torch.tensor(0.0),
+        ...     torch.tensor(1.0),
+        ...     gamma=torch.tensor(0.5),
+        ...     delta=torch.tensor(2.0),
+        ... )
+        >>> round(float(d.cdf(d.icdf(torch.tensor(0.25)))), 4)
+        0.25
+    """
 
     arg_constraints = {
         "loc": constraints.real,
@@ -253,6 +279,22 @@ class SinhArcsinh(_Family):
     :math:`y = \mu + \sigma\sinh(\delta\,\mathrm{asinh}(Z) + \epsilon)`.
 
     ``Z`` is standard normal; ``skewness = 0, tailweight = 1`` is the normal.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import SinhArcsinh
+        >>> d = SinhArcsinh(
+        ...     torch.tensor(0.0),
+        ...     torch.tensor(1.0),
+        ...     skewness=torch.tensor(0.0),
+        ...     tailweight=torch.tensor(1.0),
+        ... )
+        >>> y = torch.tensor([-1.0, 0.5])
+        >>> torch.allclose(
+        ...     d.log_prob(y), Normal(0.0, 1.0).log_prob(y)
+        ... )  # the normal special case
+        True
     """
 
     arg_constraints = {
@@ -298,6 +340,13 @@ class GEV(_Family):
 
     :math:`F(y) = \exp(-t^{-1/\xi})`, :math:`t = 1 + \xi (y - \mu)/\sigma`; values outside
     the support ``t > 0`` have zero density (``log_prob`` is ``-inf``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import GEV
+        >>> d = GEV(loc=torch.tensor(0.0), scale=torch.tensor(1.0), shape=torch.tensor(0.1))
+        >>> round(float(d.cdf(d.icdf(torch.tensor(0.9)))), 4)
+        0.9
     """
 
     arg_constraints = {
@@ -376,6 +425,13 @@ class AsymmetricLaplace(_Family):
             -\frac{\sqrt2}{\sigma\kappa}(y-\mu)^+ - \frac{\sqrt2\kappa}{\sigma}(\mu-y)^+\Big)
 
     ``loc`` is its quantile at level ``1 / (1 + kappa**2)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import AsymmetricLaplace
+        >>> d = AsymmetricLaplace(torch.tensor(0.0), torch.tensor(1.0), kappa=torch.tensor(2.0))
+        >>> round(float(d.cdf(torch.tensor(0.0))), 2)  # loc is the 1 / (1 + kappa**2) quantile
+        0.2
     """
 
     arg_constraints = {
@@ -429,7 +485,17 @@ class AsymmetricLaplace(_Family):
 
 
 class ZeroInflatedPoisson(_Family):
-    """Zero-inflated Poisson: a structural zero with probability ``sigmoid(gate_logits)``."""
+    """Zero-inflated Poisson: a structural zero with probability ``sigmoid(gate_logits)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import ZeroInflatedPoisson
+        >>> d = ZeroInflatedPoisson(rate=torch.tensor(3.0), gate_logits=torch.tensor(0.0))
+        >>> round(
+        ...     float(d.log_prob(torch.tensor(0.0)).exp()), 3
+        ... )  # 0.5 structural + 0.5 * exp(-3)
+        0.525
+    """
 
     arg_constraints = {"rate": constraints.nonnegative, "gate_logits": constraints.real}
     support = constraints.nonnegative_integer

@@ -64,7 +64,16 @@ def _soft_ordinal_target_shape(logits: Tensor) -> tuple[int, ...]:
 
 @register_regression_loss("ordinal_cross_entropy")
 class OrdinalCrossEntropyLoss(BaseLoss):
-    """Cross-entropy loss for ordinal targets represented as class indices or soft bin PMFs."""
+    """Cross-entropy loss for ordinal targets represented as class indices or soft bin PMFs.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import OrdinalCrossEntropyLoss
+        >>> loss = OrdinalCrossEntropyLoss()
+        >>> loss(torch.randn(8, 4), torch.randint(0, 4, (8,))).shape  # class logits
+        torch.Size([])
+    """
 
     def __init__(
         self,
@@ -129,6 +138,15 @@ class CumulativeLinkLoss(BaseLoss):
     """Ordinal loss over cumulative logits ``P(y > k)`` for ``k=0..K-2``.
 
     Accepts either hard ordinal labels or soft per-class PMF targets.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import CumulativeLinkLoss
+        >>> loss = CumulativeLinkLoss()
+        >>> logits = torch.randn(8, 3)                  # K - 1 = 3 thresholds for 4 classes
+        >>> loss(logits, torch.randint(0, 4, (8,))).shape
+        torch.Size([])
     """
 
     def __init__(

@@ -136,6 +136,14 @@ class SkewNormalNLLLoss(_FamilyNLLLoss):
 
     ``pred`` is a :class:`~torchregress.distributions.SkewNormal` or a packed
     ``[..., 3]`` tensor: location, raw scale (softplus-mapped), skewness alpha.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import SkewNormalNLLLoss
+        >>> loss = SkewNormalNLLLoss()
+        >>> loss(torch.randn(8, 3), torch.randn(8)).shape  # [loc, raw scale, alpha]
+        torch.Size([])
     """
 
     accepts = (SkewNormal,)
@@ -151,7 +159,15 @@ def skew_normal_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional skew-normal NLL."""
+    """Functional skew-normal NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import skew_normal_nll
+        >>> skew_normal_nll(torch.randn(8, 3), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(SkewNormalNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -167,6 +183,14 @@ class SkewTLoss(_FamilyNLLLoss):
     ``pred`` is a :class:`~torchregress.distributions.SkewT` or a packed
     ``[..., 4]`` tensor: location, raw scale, skewness alpha, raw dof nu
     (raw columns softplus-mapped).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import SkewTLoss
+        >>> loss = SkewTLoss()
+        >>> loss(torch.randn(8, 4), torch.randn(8)).shape  # [loc, raw scale, alpha, raw df]
+        torch.Size([])
     """
 
     accepts = (SkewT,)
@@ -182,7 +206,15 @@ def skew_t_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional skew-t NLL."""
+    """Functional skew-t NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import skew_t_nll
+        >>> skew_t_nll(torch.randn(8, 4), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(SkewTLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -198,6 +230,15 @@ class BetaRegressionNLLLoss(_FamilyNLLLoss):
     ``pred`` is a :class:`torch.distributions.Beta` or a packed ``[..., 2]``
     tensor: mean logit (sigmoid -> mu) and raw precision (softplus -> phi), so
     ``Beta(mu * phi, (1 - mu) * phi)``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import BetaRegressionNLLLoss
+        >>> loss = BetaRegressionNLLLoss()
+        >>> target = torch.rand(8) * 0.9 + 0.05   # in (0, 1)
+        >>> loss(torch.randn(8, 2), target).shape  # [logit mean, raw precision]
+        torch.Size([])
     """
 
     accepts = (Beta,)
@@ -236,7 +277,15 @@ def beta_regression_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional beta-regression NLL."""
+    """Functional beta-regression NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import beta_regression_nll
+        >>> beta_regression_nll(torch.randn(8, 2), torch.rand(8) * 0.9 + 0.05).shape
+        torch.Size([])
+    """
     return _functional(BetaRegressionNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -252,6 +301,14 @@ class JohnsonSUNLLLoss(_FamilyNLLLoss):
     ``pred`` is a :class:`~torchregress.distributions.JohnsonSU` or a packed
     ``[..., 4]`` tensor: location xi, raw scale lambda, shape gamma, raw shape
     delta (raw columns softplus-mapped).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import JohnsonSUNLLLoss
+        >>> loss = JohnsonSUNLLLoss()
+        >>> loss(torch.randn(8, 4), torch.randn(8)).shape  # [loc, raw scale, gamma, raw delta]
+        torch.Size([])
     """
 
     accepts = (JohnsonSU,)
@@ -267,7 +324,15 @@ def johnson_su_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional Johnson-SU NLL."""
+    """Functional Johnson-SU NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import johnson_su_nll
+        >>> johnson_su_nll(torch.randn(8, 4), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(JohnsonSUNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -283,6 +348,14 @@ class SinhArcsinhNLLLoss(_FamilyNLLLoss):
     ``pred`` is a :class:`~torchregress.distributions.SinhArcsinh` or a packed
     ``[..., 4]`` tensor: location, raw scale, skewness epsilon, raw tail weight
     delta (raw columns softplus-mapped).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import SinhArcsinhNLLLoss
+        >>> loss = SinhArcsinhNLLLoss()
+        >>> loss(torch.randn(8, 4), torch.randn(8)).shape
+        torch.Size([])
     """
 
     accepts = (SinhArcsinh,)
@@ -298,7 +371,15 @@ def sinh_arcsinh_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional sinh-arcsinh NLL."""
+    """Functional sinh-arcsinh NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import sinh_arcsinh_nll
+        >>> sinh_arcsinh_nll(torch.randn(8, 4), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(SinhArcsinhNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -314,6 +395,14 @@ class GEVNLLLoss(_FamilyNLLLoss):
     ``pred`` is a :class:`~torchregress.distributions.GEV` or a packed
     ``[..., 3]`` tensor: location, raw scale (softplus-mapped), shape xi.
     Observations outside the support receive infinite NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GEVNLLLoss
+        >>> loss = GEVNLLLoss()
+        >>> loss(torch.randn(8, 3), torch.randn(8)).shape  # [loc, raw scale, shape]
+        torch.Size([])
     """
 
     accepts = (GEV,)
@@ -329,7 +418,15 @@ def gev_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional GEV NLL."""
+    """Functional GEV NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import gev_nll
+        >>> gev_nll(torch.randn(8, 3), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(GEVNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -347,6 +444,14 @@ class AsymmetricLaplaceNLLLoss(_FamilyNLLLoss):
     packed ``[..., 3]`` tensor: location, raw scale, raw shape kappa (raw
     columns softplus-mapped). The NLL equals its normalization constant plus
     ``(sqrt(2) (1 + kappa^2) / (sigma kappa)) rho_tau(y - mu)``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import AsymmetricLaplaceNLLLoss
+        >>> loss = AsymmetricLaplaceNLLLoss()
+        >>> loss(torch.randn(8, 3), torch.randn(8)).shape  # [loc, raw scale, raw kappa]
+        torch.Size([])
     """
 
     accepts = (AsymmetricLaplace,)
@@ -362,7 +467,15 @@ def asymmetric_laplace_nll(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional asymmetric-Laplace NLL."""
+    """Functional asymmetric-Laplace NLL.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import asymmetric_laplace_nll
+        >>> asymmetric_laplace_nll(torch.randn(8, 3), torch.randn(8)).shape
+        torch.Size([])
+    """
     return _functional(AsymmetricLaplaceNLLLoss(eps, reduction), y_pred, target, mask, weights)
 
 
@@ -407,7 +520,16 @@ def sqr_loss_elementwise(y_pred: Tensor, target: Tensor, n_levels: Optional[int]
 class SQRLoss(BaseLoss):
     """Distributional quantile regression via sorted levels + mean pinball
     (Duan et al., 2020). The head outputs L quantile levels; monotonicity is
-    enforced with a cumulative max."""
+    enforced with a cumulative max.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import SQRLoss
+        >>> loss = SQRLoss(n_levels=16)
+        >>> loss(torch.randn(8, 16), torch.randn(8, 1)).shape  # one quantile per level
+        torch.Size([])
+    """
 
     def __init__(self, n_levels: int = 32, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
@@ -435,7 +557,15 @@ def sqr_loss(
     mask: Optional[Tensor] = None,
     weights: Optional[Tensor] = None,
 ) -> Tensor:
-    """Functional SQR loss over ``n_levels`` sorted quantile levels."""
+    """Functional SQR loss over ``n_levels`` sorted quantile levels.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import sqr_loss
+        >>> sqr_loss(torch.randn(8, 16), torch.randn(8, 1), n_levels=16).shape
+        torch.Size([])
+    """
     elementwise = sqr_loss_elementwise(y_pred, target, n_levels=n_levels)
     return _reduce_elementwise(elementwise, reduction, mask, weights)
 

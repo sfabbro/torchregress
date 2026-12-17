@@ -39,6 +39,13 @@ def ensemble_statistics(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Compute ensemble mean and variance across dimension `dim`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_statistics
+        >>> mean, std = ensemble_statistics(torch.tensor([[1.0, 2.0], [3.0, 2.0]]))
+        >>> mean, std
+        (tensor([2., 2.]), tensor([1., 0.]))
     """
     preds = convert_to_tensor(predictions)
     mean = torch.mean(preds, dim=dim)
@@ -49,6 +56,12 @@ def ensemble_statistics(
 def ensemble_mean(predictions: Union[torch.Tensor, np.ndarray], dim: int = 0) -> torch.Tensor:
     """
     Alias for ensemble mean across dimension `dim`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_mean
+        >>> ensemble_mean(torch.tensor([[1.0, 2.0], [3.0, 4.0]]))  # members on dim 0
+        tensor([2., 3.])
     """
     mean, _ = ensemble_statistics(predictions, dim=dim)
     return mean
@@ -57,6 +70,12 @@ def ensemble_mean(predictions: Union[torch.Tensor, np.ndarray], dim: int = 0) ->
 def ensemble_std(predictions: Union[torch.Tensor, np.ndarray], dim: int = 0) -> torch.Tensor:
     """
     Alias for ensemble standard deviation across dimension `dim`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_std
+        >>> ensemble_std(torch.tensor([[1.0, 2.0], [3.0, 2.0]]))
+        tensor([1., 0.])
     """
     _, var = ensemble_statistics(predictions, dim=dim)
     return torch.sqrt(var)
@@ -69,6 +88,15 @@ def ensemble_variance_decomposition(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Alias returning (epistemic, aleatoric) uncertainty.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_variance_decomposition
+        >>> means = torch.tensor([[0.0], [2.0]])        # two members
+        >>> variances = torch.tensor([[1.0], [1.0]])
+        >>> aleatoric, epistemic = ensemble_variance_decomposition(means, variances)
+        >>> aleatoric, epistemic
+        (tensor([1.]), tensor([1.]))
     """
     stats = uncertainty_decomposition(means, variances, dim=dim)
     return stats["epistemic_uncertainty"], stats["aleatoric_uncertainty"]
@@ -81,6 +109,15 @@ def uncertainty_decomposition(
 ) -> Dict[str, torch.Tensor]:
     """
     Decompose uncertainty into epistemic, aleatoric, and total.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import uncertainty_decomposition
+        >>> out = uncertainty_decomposition(
+        ...     torch.tensor([[0.0], [2.0]]), torch.tensor([[1.0], [1.0]])
+        ... )
+        >>> sorted(out)
+        ['aleatoric_uncertainty', 'epistemic_uncertainty', 'mean', 'total_uncertainty']
     """
     means_t = convert_to_tensor(means)
     vars_t = convert_to_tensor(variances)
@@ -106,6 +143,17 @@ class EnsembleIntervalMetrics(Metric):
     min_variance : float, optional
         Lower bound on the total predictive variance (default
         ``torch.finfo(dtype).tiny``).
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torchregress.metrics import EnsembleIntervalMetrics
+    >>> metric = EnsembleIntervalMetrics(alpha=0.1)
+    >>> metric.update(
+    ...     torch.zeros(5, 8), torch.ones(5, 8), torch.zeros(8)
+    ... )  # means, variances [M, N], y
+    >>> sorted(metric.compute())
+    ['coverage', 'interval_score']
     """
 
     is_differentiable = False
@@ -149,6 +197,15 @@ class EnsembleIntervalMetrics(Metric):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Compute symmetric Gaussian prediction intervals from ensemble.
+
+        Examples:
+            >>> import torch
+            >>> from torchregress.metrics import ensemble_interval_bounds
+            >>> lower, upper = ensemble_interval_bounds(
+            ...     torch.zeros(5, 3), torch.ones(5, 3), alpha=0.1
+            ... )
+            >>> upper  # 1.645 total standard deviations
+            tensor([1.6449, 1.6449, 1.6449])
         """
         stats = uncertainty_decomposition(means, variances)
         mean = stats["mean"]
@@ -172,6 +229,15 @@ def ensemble_interval_bounds(
 
     ``min_variance`` bounds the total variance below (default
     ``torch.finfo(dtype).tiny``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_interval_bounds
+        >>> means = torch.tensor([[0.0], [0.0]])  # 2 members, 1 row
+        >>> variances = torch.ones(2, 1)
+        >>> lo, hi = ensemble_interval_bounds(means, variances, alpha=0.05)
+        >>> round(float(hi), 2)  # 1.96 sigma
+        1.96
     """
     stats = uncertainty_decomposition(means, variances, dim=dim)
     mean = stats["mean"]
@@ -190,6 +256,13 @@ def ensemble_interval_metrics(
 ) -> Dict[str, torch.Tensor]:
     """
     Functional interval score + coverage for ensemble predictions.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import ensemble_interval_metrics
+        >>> out = ensemble_interval_metrics(torch.zeros(5, 4), torch.ones(5, 4), torch.zeros(4))
+        >>> sorted(out)
+        ['coverage', 'interval_score']
     """
     means_t = convert_to_tensor(means)
     variances_t = convert_to_tensor(variances)

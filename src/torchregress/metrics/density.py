@@ -29,6 +29,13 @@ def pit_cvm(pit: Any, *, normalized: bool = False) -> Tensor:
     ``CvM = ∫_0^1 (F_hat(u) - u)^2 du`` evaluated exactly from the sorted PIT
     values.  The expected value for ``N`` independent uniform PIT values is
     ``1 / (6 N)``; set ``normalized=True`` to divide by that reference.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import pit_cvm
+        >>> _ = torch.manual_seed(0)
+        >>> round(float(pit_cvm(torch.rand(1000), normalized=True)), 1)  # about 1 when uniform
+        0.2
     """
     u = _as_1d(pit, "pit")
     if u.numel() == 0:
@@ -64,6 +71,16 @@ def paired_bootstrap_ci(
     Returns ``(difference, lower, upper)``.  The default 68% interval matches
     the paper's use of the 16th--84th percentiles.  This describes test-sample
     uncertainty only; it does not include retraining variation.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.metrics import paired_bootstrap_ci
+        >>> rng = np.random.default_rng(0)
+        >>> a = rng.normal(1.0, 0.1, 200)
+        >>> b = a - 0.2 + rng.normal(0.0, 0.1, 200)
+        >>> diff, lower, upper = paired_bootstrap_ci(a, b, seed=0)
+        >>> round(diff, 2), lower < diff < upper
+        (0.21, True)
     """
     aa = np.asarray(a, dtype=np.float64).reshape(-1)
     bb = np.asarray(b, dtype=np.float64).reshape(-1)
@@ -93,6 +110,14 @@ def block_bootstrap_indices(
     Rows in one block (a sky patch, a field, a subject) stay together, so the
     draws keep within-block dependence. Feed the same draws to several
     estimators for paired comparisons.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.metrics import block_bootstrap_indices
+        >>> blocks = np.array([0, 0, 1, 1, 2, 2])
+        >>> draws = list(block_bootstrap_indices(blocks, 3, seed=0))
+        >>> len(draws), all(len(d) == 6 for d in draws)  # every block has two rows
+        (3, True)
     """
     labels = np.asarray(blocks).reshape(-1)
     if labels.size == 0:
@@ -125,6 +150,16 @@ def block_bootstrap_ci(
     level ``1 - alpha`` (default 68%), the bootstrap ``se``, and ``n_blocks``.
     Draws where a component is not finite (e.g. an empty subset) are left out
     of that component's interval; ``n_finite`` counts the draws kept.
+
+    Examples:
+        >>> import numpy as np
+        >>> from torchregress.metrics import block_bootstrap_ci
+        >>> rng = np.random.default_rng(0)
+        >>> blocks = np.repeat(np.arange(20), 10)       # 20 groups of 10 rows
+        >>> x = rng.normal(size=20)[blocks]
+        >>> out = block_bootstrap_ci(lambda i: x[i].mean(), blocks, n_boot=200, seed=0)
+        >>> sorted(out)
+        ['lower', 'n_blocks', 'n_finite', 'se', 'upper', 'value']
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must lie in (0, 1)")

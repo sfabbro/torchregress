@@ -60,6 +60,15 @@ class NoisyTargetGaussianNLL(RegressionLoss):
     This loss is useful when labels are uncertain (e.g., noisy annotators, uncertain
     spectroscopy matches, weak labels). Target uncertainty is added to predictive
     variance before scoring.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import NoisyTargetGaussianNLL
+        >>> loss = NoisyTargetGaussianNLL()
+        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))   # mean, log_var
+        >>> loss(pred, torch.zeros(4, 1), target_variance=torch.full((4, 1), 0.1)).shape
+        torch.Size([])
     """
 
     def __init__(
@@ -114,7 +123,17 @@ class NoisyTargetGaussianNLL(RegressionLoss):
 
 @register_regression_loss("consistency_reg")
 class ConsistencyRegLoss(RegressionLoss):
-    """Point-regression loss with teacher/student consistency regularization."""
+    """Point-regression loss with teacher/student consistency regularization.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import ConsistencyRegLoss
+        >>> loss = ConsistencyRegLoss(consistency_weight=1.0)
+        >>> student, teacher = torch.randn(8, 1), torch.randn(8, 1)
+        >>> loss(student, torch.randn(8, 1), teacher_pred=teacher).shape
+        torch.Size([])
+    """
 
     def __init__(
         self,
@@ -174,6 +193,18 @@ class PseudoLabelNLL(RegressionLoss):
     NaN) in ``target``, and labelled entries any placeholder in
     ``pseudo_target``: excluded values are replaced before the NLL is
     evaluated, so they affect neither the loss nor its gradient.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import PseudoLabelNLL
+        >>> loss = PseudoLabelNLL()
+        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))
+        >>> mask = torch.tensor([[True], [True], [False], [False]])
+        >>> loss(
+        ...     pred, torch.zeros(4, 1), label_mask=mask, pseudo_target=torch.zeros(4, 1)
+        ... ).shape
+        torch.Size([])
     """
 
     def __init__(
@@ -272,6 +303,20 @@ class PseudoLabelConsistencyLoss(RegressionLoss):
     replaced before the supervised term is evaluated (``torch.where``, so they
     affect neither the loss nor its gradient); likewise ``pseudo_target`` /
     ``teacher_pred`` values outside ``unlabeled_mask`` are ignored.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import PseudoLabelConsistencyLoss
+        >>> loss = PseudoLabelConsistencyLoss()
+        >>> labelled = torch.tensor([[1.0], [1.0], [0.0], [0.0]])
+        >>> loss(
+        ...     torch.randn(4, 1),
+        ...     torch.randn(4, 1),
+        ...     label_mask=labelled.bool(),
+        ...     teacher_pred=torch.randn(4, 1),
+        ... ).shape
+        torch.Size([])
     """
 
     def __init__(

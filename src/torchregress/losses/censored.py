@@ -96,6 +96,16 @@ class CensoredGaussianNLLLoss(BaseLoss):
     - `1`: right-censored (true value >= target)
     - `-1`: left-censored (true value <= target)
     Interval-censoring can be supplied with explicit `lower_bound`/`upper_bound`.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import CensoredGaussianNLLLoss
+        >>> loss = CensoredGaussianNLLLoss()
+        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))   # mean, log_var
+        >>> censoring = torch.tensor([[0], [1], [-1], [0]])  # observed, right, left, observed
+        >>> loss(pred, torch.zeros(4, 1), censoring=censoring).shape
+        torch.Size([])
     """
 
     def __init__(
@@ -179,7 +189,20 @@ class CensoredGaussianNLLLoss(BaseLoss):
 
 @register_regression_loss("censored_quantile")
 class CensoredQuantileLoss(BaseLoss):
-    """Quantile loss variant for censored / interval-censored targets."""
+    """Quantile loss variant for censored / interval-censored targets.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import CensoredQuantileLoss
+        >>> loss = CensoredQuantileLoss(quantile=0.5)
+        >>> loss(
+        ...     torch.zeros(4, 1),
+        ...     torch.ones(4, 1),
+        ...     censoring=torch.tensor([[0], [1], [0], [0]]),
+        ... ).shape
+        torch.Size([])
+    """
 
     def __init__(self, quantile: float = 0.5, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
@@ -234,7 +257,17 @@ class CensoredQuantileLoss(BaseLoss):
 
 @register_regression_loss("aft")
 class AFTLoss(BaseLoss):
-    """Log-normal accelerated failure time (AFT) loss with censoring support."""
+    """Log-normal accelerated failure time (AFT) loss with censoring support.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import AFTLoss
+        >>> loss = AFTLoss()
+        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))  # location and log-scale of log T
+        >>> loss(pred, torch.ones(4, 1), censoring=torch.tensor([[0], [1], [0], [0]])).shape
+        torch.Size([])
+    """
 
     def __init__(self, reduction: str = "mean", eps: float = 1e-8) -> None:
         super().__init__(reduction=reduction)

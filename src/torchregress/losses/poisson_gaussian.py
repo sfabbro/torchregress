@@ -298,7 +298,7 @@ class PoissonGaussianContaminationMixtureLoss(RegressionLoss):
         >>> y_pred = torch.log(torch.tensor([[10.0, 20.0], [5.0, 15.0]]))  # log(lambda)
         >>> target = torch.tensor([[11.2, 19.5], [4.8, 16.3]])
         >>> loss_fn(y_pred, target)
-        tensor(1.8241)
+        tensor(1.9821)
 
     References
     ----------
@@ -472,7 +472,7 @@ class EnhancedPoissonGaussianContaminationMixtureLoss(RegressionLoss):
         >>> y_pred = torch.tensor([[10.0, 20.0], [30.0, 40.0]])
         >>> target = torch.tensor([[9.8, 21.2], [28.5, 41.3]])
         >>> loss_fn(y_pred, target)
-        tensor(1.4208)
+        tensor(1.9416, grad_fn=<MeanBackward0>)
 
     References
     ----------
@@ -658,6 +658,7 @@ class PoissonGaussianLikelihoodRatioLoss(RegressionLoss):
         >>> y_pred = torch.log(torch.tensor([[10.0, 20.0], [5.0, 15.0]]))
         >>> target = torch.tensor([[11.2, 19.5], [4.8, 16.3]])
         >>> loss_fn(y_pred, target)
+        tensor(0.4611)
     """
 
     def __init__(

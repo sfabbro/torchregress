@@ -47,8 +47,8 @@ class BaseLoss(nn.Module):
 
     Example:
         >>> class MyLoss(BaseLoss):
-        ...     def forward(self, y_pred, target, **kwargs):
-        ...         return torch.abs(y_pred - target)
+        ...     def forward(self, y_pred, target, mask=None, weights=None):
+        ...         return self._reduce(torch.abs(y_pred - target), mask, weights)
         >>> loss_fn = MyLoss(reduction='mean')
         >>> y_pred = torch.tensor([1.0, 2.0, 3.0])
         >>> target = torch.tensor([1.5, 1.5, 2.5])
@@ -553,6 +553,14 @@ class WeightedCrossEntropyLoss(BaseLoss):
     Weighted wrapper for torch.nn.CrossEntropyLoss with mask support.
 
     This wrapper supports class-index targets and per-sample weights.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import WeightedCrossEntropyLoss
+        >>> loss = WeightedCrossEntropyLoss()
+        >>> loss(torch.randn(8, 3), torch.randint(0, 3, (8,)), weights=torch.ones(8)).shape
+        torch.Size([])
     """
 
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
@@ -609,6 +617,15 @@ class WeightedNLLLoss(BaseLoss):
     Weighted wrapper for torch.nn.NLLLoss with mask support.
 
     This wrapper supports class-index targets and per-sample weights.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import WeightedNLLLoss
+        >>> loss = WeightedNLLLoss()
+        >>> log_probs = torch.log_softmax(torch.randn(8, 3), dim=-1)
+        >>> loss(log_probs, torch.randint(0, 3, (8,))).shape
+        torch.Size([])
     """
 
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:

@@ -39,6 +39,13 @@ def create_gaussian_nll(
             variance, return ``WeightedMSELoss`` for a point-regression objective.
         rank: Included for API symmetry with low-rank heads (not required by the loss).
         **kwargs: Forwarded to the selected loss constructor.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import create_gaussian_nll
+        >>> type(create_gaussian_nll()).__name__, type(create_gaussian_nll('full')).__name__
+        ('GaussianNLLLoss', 'MultivariateGaussianLoss')
     """
     _ = rank  # Rank is determined by model outputs, not the loss constructor.
     covariance_type = covariance_type.lower()
@@ -71,6 +78,18 @@ class GaussianNLLLoss(DistributionLoss):
 
     Supports tuple outputs (mean, log_variance), concatenated tensors
     [mean, log_variance], or mean-only predictions when fixed_variance is set.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GaussianNLLLoss
+        >>> from torch.distributions import Normal
+        >>> loss = GaussianNLLLoss()
+        >>> y = torch.zeros(4, 1)
+        >>> packed = loss(torch.zeros(4, 2), y)      # [mean, log_var]
+        >>> dist = loss(Normal(torch.zeros(4, 1), torch.ones(4, 1)), y)
+        >>> torch.allclose(packed, dist)
+        True
     """
 
     accepts = (Normal,)
@@ -138,6 +157,15 @@ class GaussianCRPSLoss(GaussianNLLLoss):
     Takes a :class:`~torch.distributions.Normal` or the same packed formats as
     ``GaussianNLLLoss``: tuple ``(mean, log_variance)``, concatenated tensor
     ``[mean, log_variance]``, or a mean-only tensor when ``fixed_variance`` is set.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import GaussianCRPSLoss
+        >>> loss = GaussianCRPSLoss()
+        >>> pred = torch.zeros(4, 2)                  # [mean, log_var]: N(0, 1)
+        >>> round(float(loss(pred, torch.zeros(4, 1))), 4)  # (sqrt(2) - 1) / sqrt(pi)
+        0.2337
     """
 
     def forward(

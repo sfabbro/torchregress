@@ -32,6 +32,15 @@ def discrete_wasserstein1(p: Tensor, q: Tensor, centers: Tensor) -> Tensor:
 
     Both inputs are expected to be normalised along the last dimension; no
     normalisation is applied here.  Returns shape ``[...]``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import discrete_wasserstein1
+        >>> centers = torch.arange(3.0)
+        >>> p, q = torch.tensor([[1.0, 0.0, 0.0]]), torch.tensor([[0.0, 0.0, 1.0]])
+        >>> discrete_wasserstein1(p, q, centers)  # move all mass 2 bins
+        tensor([2.])
     """
     if p.shape != q.shape:
         raise ValueError(
@@ -67,6 +76,14 @@ class DiscreteWasserstein1Loss(BaseLoss):
         Point-mass targets are quantised to bin centres.  When the predicted
         distribution has a continuous parameterisation (e.g. a spline basis)
         prefer an exact ``E|Z - z|`` computation instead of this discrete form.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import DiscreteWasserstein1Loss
+        >>> loss = DiscreteWasserstein1Loss(bin_edges=torch.linspace(0, 4, 5), from_logits=True)
+        >>> loss(torch.randn(8, 4), torch.rand(8) * 4).shape
+        torch.Size([])
     """
 
     def __init__(

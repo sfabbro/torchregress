@@ -182,6 +182,16 @@ class NoiseAwareDensityLoss(BaseLoss):
         usually be on the order of the target range.
     reduction:
         ``"mean"``, ``"sum"``, or ``"none"``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import NoiseAwareDensityLoss, MixtureDensityLoss
+    >>> mdn = MixtureDensityLoss(n_components=2, n_features=1)
+    >>> loss = NoiseAwareDensityLoss(mdn, sigma=0.1)  # exact convolution for a diagonal MDN
+    >>> loss(torch.randn(8, 6), torch.randn(8, 1)).shape
+    torch.Size([])
     """
 
     def __init__(
@@ -377,6 +387,15 @@ class BinnedDensityLoss(BaseLoss):
         Uniform categorical smoothing in ``[0, 1)``.
     reduction:
         ``"mean"``, ``"sum"``, or ``"none"``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import BinnedDensityLoss
+    >>> loss = BinnedDensityLoss(torch.linspace(-3, 3, 13))  # 12 bins
+    >>> loss(torch.randn(8, 12), torch.randn(8)).shape    # bin logits
+    torch.Size([])
     """
 
     bin_edges: Tensor

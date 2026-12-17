@@ -339,6 +339,14 @@ def structural_similarity_1d(
     Raises:
         ValueError: On invalid options, shapes, non-positive ``data_range`` or
             negative / non-finite weights on valid samples.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import structural_similarity_1d
+        >>> x = torch.randn(2, 64)
+        >>> structural_similarity_1d(x, x, kernel_size=5)
+        tensor(1.)
     """
     reduction = validate_reduction(reduction)
     rows, lead = _ssim_rows(
@@ -387,6 +395,15 @@ class StructuralSimilarity1dLoss(RegressionLoss):
     SSIM has no noise model and is insensitive to local gain and offset errors
     (its structure term is a windowed correlation); see
     :class:`MarginalizedNuisanceGaussianNLLLoss` for the likelihood counterpart.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import StructuralSimilarity1dLoss
+        >>> loss = StructuralSimilarity1dLoss(kernel_size=5)
+        >>> spectra = torch.randn(4, 64)
+        >>> round(float(loss(spectra, spectra)), 4)  # identical signals
+        0.0
     """
 
     def __init__(

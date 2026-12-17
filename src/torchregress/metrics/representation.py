@@ -65,6 +65,16 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     two middle values) is divided by the target standard deviation, so lower is
     more target-homogeneous.  Distances are computed in row chunks on the
     input's device, with O(chunk * N) memory.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import neighbour_target_gap
+        >>> _ = torch.manual_seed(0)
+        >>> features = torch.randn(200, 3)
+        >>> smooth = neighbour_target_gap(features, features[:, 0], k=5)
+        >>> noise = neighbour_target_gap(features, torch.randn(200), k=5)
+        >>> bool(smooth < noise)  # neighbours share targets when features predict them
+        True
     """
     f = _as_float64(features)
     y = _as_float64(target).reshape(-1).to(f.device)
@@ -88,6 +98,14 @@ def target_ordering(
     otherwise ``max_pairs`` random pairs (drawn with ``seed``, self-pairs
     dropped) are used.  Distances are computed in chunks on the input's device;
     only the pair distances are moved to the CPU for the rank correlation.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import target_ordering
+        >>> _ = torch.manual_seed(0)
+        >>> features = torch.randn(300, 2)
+        >>> round(float(target_ordering(features, features[:, 0])), 1) > 0.5
+        True
     """
     from scipy.stats import spearmanr
 
@@ -143,6 +161,15 @@ def frozen_readout_metrics(
     ``1.482602218505602 * median |r|`` (even counts average the two middle
     values).  Work stays on the input's device; the k-NN search runs in test-row
     chunks with O(chunk * N_train) memory.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import frozen_readout_metrics
+        >>> _ = torch.manual_seed(0)
+        >>> features = torch.randn(300, 4)
+        >>> target = features[:, 0] + 0.1 * torch.randn(300)
+        >>> sorted(frozen_readout_metrics(features, target, k=10))
+        ['knn_MAE', 'knn_NMAD', 'knn_RMSE', 'ols_MAE', 'ols_NMAD', 'ols_RMSE']
     """
     f = _as_float64(features)
     y = _as_float64(target).reshape(-1).to(f.device)
@@ -183,7 +210,19 @@ def representation_geometry_report(
     readouts: bool = True,
     seed: int = 0,
 ) -> dict[str, float]:
-    """Aggregate the paper's neighbourhood/ordering/readout diagnostics."""
+    """Aggregate the paper's neighbourhood/ordering/readout diagnostics.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import representation_geometry_report
+        >>> _ = torch.manual_seed(0)
+        >>> features = torch.randn(200, 3)
+        >>> report = representation_geometry_report(
+        ...     features, features[:, 0], k=5, readouts=False
+        ... )
+        >>> sorted(report)
+        ['neighbour_target_gap', 'target_ordering']
+    """
     out = {
         "neighbour_target_gap": float(neighbour_target_gap(features, target, k=k)),
         "target_ordering": float(target_ordering(features, target, seed=seed)),

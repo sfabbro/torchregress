@@ -74,15 +74,15 @@ class ExpectileLoss(RegressionLoss):
         >>> loss_fn = ExpectileLoss(expectile=0.5)
         >>> y_pred = torch.tensor([1.0, 2.0, 3.0])
         >>> target = torch.tensor([0.0, 2.0, 4.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.6667)  # Standard MSE at τ=0.5
+        >>> loss_fn(y_pred, target)  # Standard MSE at τ=0.5
+        tensor(0.6667)
 
         >>> # 80th expectile (τ=0.8)
         >>> loss_fn = ExpectileLoss(expectile=0.8)
         >>> y_pred = torch.tensor([1.0, 2.0, 3.0])
         >>> target = torch.tensor([0.0, 2.0, 4.0])
-        >>> loss_fn(y_pred, target)
-        tensor(0.6667)  # Symmetric residuals cancel the asymmetry in this example
+        >>> loss_fn(y_pred, target)  # Symmetric residuals cancel the asymmetry in this example
+        tensor(0.6667)
 
     References
     ----------
@@ -206,8 +206,8 @@ class MultiExpectileLoss(RegressionLoss):
         >>> # Predictions shape: [batch_size, num_expectiles, features]
         >>> y_pred = torch.tensor([[[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]]])
         >>> target = torch.tensor([[2.0, 3.0]])
-        >>> loss_fn(y_pred, target)
-        tensor(0.1333)  # Average of the three expectile losses
+        >>> loss_fn(y_pred, target)  # Average of the three expectile losses
+        tensor(0.1333)
     """
 
     def __init__(
@@ -354,9 +354,9 @@ class ExpectileCrossoverLoss(RegressionLoss):
         >>> bad_pred = torch.tensor([[[1.0, 3.0], [2.0, 2.0], [3.0, 1.0]]])
         >>> target = torch.tensor([[2.0, 2.0]])
         >>> loss_fn(good_pred, target)  # Normal loss
-        tensor(1.0000)
+        tensor(0.2667)
         >>> loss_fn(bad_pred, target)  # Higher loss due to crossover penalty
-        tensor(6.0000)  # Base loss + penalty for crossover
+        tensor(11.3333)
     """
 
     def __init__(
@@ -458,6 +458,13 @@ def expectile_loss(
 
     Returns:
         Expectile loss value.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import expectile_loss
+        >>> expectile_loss(torch.zeros(2), torch.tensor([1.0, -1.0]), expectile=0.9)
+        tensor(1.)
     """
     return ExpectileLoss(expectile=expectile, reduction=reduction)(
         y_pred, target, mask=mask, weights=weights

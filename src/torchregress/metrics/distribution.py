@@ -456,7 +456,16 @@ def conditional_density_estimation_loss(
 ) -> Tensor:
     r"""CDE loss :math:`\int \hat f(t)^2\,dt - 2 \hat f(y)` of a
     :class:`~torchregress.distributions.Histogram` (exact for its piecewise-constant
-    density; Izbicki & Lee 2017)."""
+    density; Izbicki & Lee 2017).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import Histogram
+        >>> from torchregress.metrics import conditional_density_estimation_loss
+        >>> pred = Histogram(torch.tensor([0.0, 1.0, 2.0]), torch.tensor([[0.5, 0.5]]))
+        >>> conditional_density_estimation_loss(pred, torch.tensor([0.5]))  # 0.5 - 2 * 0.5
+        tensor(-0.5000)
+    """
     dist = _dist(pred, "conditional_density_estimation_loss")
     if not isinstance(dist, Histogram):
         raise TypeError("conditional_density_estimation_loss needs a Histogram")
@@ -510,7 +519,14 @@ def pit(pred: Pred, y_true: Any, *, generator: Optional[torch.Generator] = None)
 
 
 def kolmogorov_smirnov_uniform_statistic(pit_values: Any) -> Tensor:
-    """Kolmogorov-Smirnov distance of PIT values from Uniform(0, 1)."""
+    """Kolmogorov-Smirnov distance of PIT values from Uniform(0, 1).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import kolmogorov_smirnov_uniform_statistic
+        >>> kolmogorov_smirnov_uniform_statistic(torch.tensor([0.1, 0.4, 0.6, 0.9]))
+        tensor(0.1500)
+    """
     values = torch.as_tensor(pit_values).flatten()
     if values.numel() == 0:
         raise ValueError("pit_values must contain at least one value")
@@ -609,6 +625,15 @@ def hpd_coverage(
 
     ``credibility`` is the nominal mass (``0.9`` is a 90% region), not a
     miscoverage rate. Returns one coverage per level, shape ``[L]``.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import hpd_coverage
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(5000)
+        >>> hpd_coverage(Normal(torch.zeros(5000), torch.ones(5000)), y, credibility=[0.5, 0.9])
+        tensor([0.5064, 0.9026])
     """
     level = hpd_level(pred, y_true, n_samples=n_samples).detach()
     nominal = torch.as_tensor(credibility, dtype=level.dtype, device=level.device).reshape(-1)
@@ -691,6 +716,16 @@ def distribution_metrics_report(
     ``n_samples`` draws): ``nll``, ``crps``, ``energy_score`` (vector events),
     ``pit_ks``, ``coverage`` and ``interval_width`` of the central ``1 - alpha``
     interval, and ``hpd_ks``.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import distribution_metrics_report
+        >>> _ = torch.manual_seed(0)
+        >>> y = torch.randn(500)
+        >>> report = distribution_metrics_report(Normal(torch.zeros(500), torch.ones(500)), y)
+        >>> sorted(report)
+        ['coverage', 'crps', 'hpd_ks', 'interval_width', 'nll', 'pit_ks']
     """
     from torchregress.metrics.interval import coverage, interval_width
 
@@ -755,7 +790,19 @@ class _ScoreMetric(Metric):
 
 
 class NLLScore(_ScoreMetric):
-    """Mean negative log score, :func:`nll`."""
+    """Mean negative log score, :func:`nll`.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import NLLScore
+        >>> metric = NLLScore()
+        >>> for _ in range(2):
+        ...     metric.update(Normal(torch.zeros(4), torch.ones(4)), torch.zeros(4))
+        ...
+        >>> round(float(metric.compute()), 4)  # 0.5 * log(2 pi)
+        0.9189
+    """
 
     def _score(self, pred: Any, y_true: Any) -> Tensor:
         return nll(pred, y_true, reduction="none")
@@ -808,7 +855,18 @@ class EnergyScore(_ScoreMetric):
 
 
 class VariogramScore(_ScoreMetric):
-    """Mean variogram score, :func:`variogram_score`."""
+    """Mean variogram score, :func:`variogram_score`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import Empirical
+        >>> from torchregress.metrics import VariogramScore
+        >>> _ = torch.manual_seed(0)
+        >>> metric = VariogramScore()
+        >>> metric.update(Empirical(torch.randn(200, 8, 3), event_dims=1), torch.zeros(8, 3))
+        >>> metric.compute().shape
+        torch.Size([])
+    """
 
     def __init__(self, p: float = 0.5, n_samples: Optional[int] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -820,14 +878,35 @@ class VariogramScore(_ScoreMetric):
 
 
 class DawidSebastianiScore(_ScoreMetric):
-    """Mean Dawid-Sebastiani score, :func:`dawid_sebastiani`."""
+    """Mean Dawid-Sebastiani score, :func:`dawid_sebastiani`.
+
+    Examples:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.metrics import DawidSebastianiScore
+        >>> metric = DawidSebastianiScore()
+        >>> metric.update(Normal(torch.zeros(4), torch.ones(4)), torch.zeros(4))
+        >>> metric.compute()
+        tensor(0.)
+    """
 
     def _score(self, pred: Any, y_true: Any) -> Tensor:
         return dawid_sebastiani(pred, y_true, reduction="none")
 
 
 class PinballScore(_ScoreMetric):
-    """Mean pinball loss, :func:`pinball`."""
+    """Mean pinball loss, :func:`pinball`.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.distributions import QuantileDistribution
+        >>> from torchregress.metrics import PinballScore
+        >>> pred = QuantileDistribution([0.1, 0.5, 0.9], torch.tensor([[-1.0, 0.0, 1.0]]))
+        >>> metric = PinballScore()
+        >>> metric.update(pred, torch.tensor([0.0]))
+        >>> metric.compute().shape
+        torch.Size([])
+    """
 
     def __init__(
         self, levels: Optional[Union[Sequence[float], Tensor]] = None, **kwargs: Any

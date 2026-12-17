@@ -52,6 +52,15 @@ class BetaNLLLoss(GaussianNLLLoss):
        On the Pitfalls of Heteroscedastic Uncertainty Estimation with
        Probabilistic Neural Networks. In *ICLR 2022*.
        https://arxiv.org/abs/2203.09168
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import BetaNLLLoss
+    >>> loss = BetaNLLLoss(beta=0.5)
+    >>> loss(torch.randn(8, 2), torch.randn(8, 1)).shape  # [mean, log_var]
+    torch.Size([])
     """
 
     def __init__(
@@ -143,6 +152,14 @@ def beta_nll_loss(
        On the Pitfalls of Heteroscedastic Uncertainty Estimation with
        Probabilistic Neural Networks. In *ICLR 2022*.
        https://arxiv.org/abs/2203.09168
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import beta_nll_loss
+    >>> beta_nll_loss(torch.zeros(4, 2), torch.zeros(4, 1), beta=0.5).shape
+    torch.Size([])
     """
     fn = BetaNLLLoss(
         beta=beta,

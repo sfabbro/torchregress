@@ -59,6 +59,14 @@ class MedianAbsoluteError(Metric):
     median averages the two middle values for even counts, and multi-output
     targets average the per-output medians (``multioutput="uniform_average"``)
     or return them (``"raw_values"``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import MedianAbsoluteError
+        >>> metric = MedianAbsoluteError()
+        >>> metric.update(torch.tensor([0.0, 1.0, 10.0]), torch.zeros(3))
+        >>> metric.compute()
+        tensor(1.)
     """
 
     is_differentiable = False
@@ -88,6 +96,14 @@ class MedianAbsoluteError(Metric):
 class NormalizedRMSE(Metric):
     """
     Normalized Root Mean Square Error.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import NormalizedRMSE
+        >>> metric = NormalizedRMSE(normalization="range")
+        >>> metric.update(torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 5.0]))
+        >>> round(float(metric.compute()), 4)
+        0.2887
     """
 
     is_differentiable = False
@@ -135,6 +151,14 @@ class NormalizedRMSE(Metric):
 class HuberMetric(Metric):
     """
     Huber loss metric - a robust loss function that's less sensitive to outliers.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import HuberMetric
+        >>> metric = HuberMetric(delta=1.0)
+        >>> metric.update(torch.tensor([0.0, 3.0]), torch.zeros(2))
+        >>> metric.compute()  # (0 + (3 - 0.5)) / 2
+        tensor(1.2500)
     """
 
     is_differentiable = True
@@ -173,6 +197,14 @@ class TrimmedMeanSquaredError(Metric):
 
     Cuts ``int(n * proportion)`` squared errors from each end of the sorted
     sample, as ``scipy.stats.trim_mean``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import TrimmedMeanSquaredError
+        >>> metric = TrimmedMeanSquaredError(proportion=0.25)
+        >>> metric.update(torch.tensor([0.0, 1.0, 1.0, 10.0]), torch.zeros(4))
+        >>> metric.compute()
+        tensor(1.)
     """
 
     is_differentiable = False
@@ -210,6 +242,14 @@ class MedianAbsoluteDeviation(Metric):
     two middle values). The default scale ``1.4826`` makes it the normalised
     MAD (NMAD), a robust standard deviation. ``relative=True`` divides the
     residuals by ``1 + y_true`` first (photo-z convention).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import MedianAbsoluteDeviation
+        >>> metric = MedianAbsoluteDeviation(scale=1.0)
+        >>> metric.update(torch.tensor([1.0, 2.0, 3.0]), torch.zeros(3))
+        >>> metric.compute()  # median |r - median(r)|
+        tensor(1.)
     """
 
     is_differentiable = False
@@ -244,6 +284,14 @@ class MedianAbsoluteDeviation(Metric):
 class OutlierFraction(Metric):
     """
     Calculate the fraction of outliers in predictions.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import OutlierFraction
+        >>> metric = OutlierFraction(threshold=0.15, mode="relative")
+        >>> metric.update(torch.tensor([1.0, 1.1, 2.0]), torch.tensor([1.0, 1.0, 1.0]))
+        >>> round(float(metric.compute()), 4)
+        0.3333
     """
 
     is_differentiable = False
@@ -366,6 +414,12 @@ def rmse(
 
     For 2-D targets this pools every entry, not the mean of per-output RMSEs.
     ``reduction="none"`` gives the per-entry ``sqrt`` (the weighted absolute error).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import rmse
+        >>> rmse(torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 5.0]))
+        tensor(1.1547)
     """
     return torch.sqrt(
         mean_squared_error(y_pred, y_true, mask=mask, weights=weights, reduction=reduction)
@@ -380,7 +434,14 @@ def mean_absolute_error(
     weights: Optional[ArrayLike] = None,
     reduction: str = "mean",
 ) -> torch.Tensor:
-    """Mean absolute error (masks and weights as :func:`mean_squared_error`)."""
+    """Mean absolute error (masks and weights as :func:`mean_squared_error`).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import mean_absolute_error
+        >>> mean_absolute_error(torch.tensor([1.0, 2.0, 4.0]), torch.tensor([1.0, 3.0, 2.0]))
+        tensor(1.)
+    """
     pred, true = _pair(y_pred, y_true)
     return reduce_scores((pred - true).abs(), mask=mask, weights=weights, reduction=reduction)
 
@@ -394,7 +455,14 @@ def huber_loss(
     weights: Optional[ArrayLike] = None,
     reduction: str = "mean",
 ) -> torch.Tensor:
-    """Huber loss ``0.5 e^2`` for ``|e| <= delta``, ``delta (|e| - delta / 2)`` beyond."""
+    """Huber loss ``0.5 e^2`` for ``|e| <= delta``, ``delta (|e| - delta / 2)`` beyond.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import huber_loss
+        >>> huber_loss(torch.tensor([0.5, 3.0]), torch.zeros(2), delta=1.0)
+        tensor(1.3125)
+    """
     pred, true = _pair(y_pred, y_true)
     abs_error = (true - pred).abs()
     quadratic = abs_error.clamp(max=delta)
@@ -413,6 +481,13 @@ def attenuation_factor(
 
     Values near ``1`` mean no attenuation; below ``1`` the predictions compress
     the dynamic range of the targets.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import attenuation_factor
+        >>> y = torch.linspace(-1.0, 1.0, 50)
+        >>> attenuation_factor(0.5 * y, y)  # slope of predictions on truth
+        tensor(0.5000)
     """
     pred, true = _pair(y_pred, y_true)
     _, w = score_parts(torch.ones_like(true), mask, weights)
@@ -434,6 +509,13 @@ def r2_score(
 
     Matches ``torchmetrics.R2Score`` (and scikit-learn's ``uniform_average``)
     without mask or weights. Note the argument order: prediction first.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import r2_score
+        >>> y = torch.tensor([1.0, 2.0, 3.0, 4.0])
+        >>> r2_score(y, y), r2_score(torch.full((4,), 2.5), y)
+        (tensor(1.), tensor(0.))
     """
     pred, true = _pair(y_pred, y_true)
     if mask is None and weights is None:
@@ -461,6 +543,12 @@ def median_absolute_error(
     average the per-output medians (``multioutput="uniform_average"``) or
     return them (``"raw_values"``). Order statistics take no mask or weights:
     select the rows first.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import median_absolute_error
+        >>> median_absolute_error(torch.tensor([0.0, 1.0, 10.0]), torch.zeros(3))
+        tensor(1.)
     """
     pred, true = _pair(y_pred, y_true)
     return _median_absolute_error(torch.abs(pred - true), multioutput)
@@ -472,7 +560,16 @@ def trimmed_mean_squared_error(
     *,
     proportion: float = 0.1,
 ) -> torch.Tensor:
-    """Trimmed mean squared error, as ``scipy.stats.trim_mean(err**2, proportion)``."""
+    """Trimmed mean squared error, as ``scipy.stats.trim_mean(err**2, proportion)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import trimmed_mean_squared_error
+        >>> trimmed_mean_squared_error(
+        ...     torch.tensor([0.0, 1.0, 1.0, 10.0]), torch.zeros(4), proportion=0.25
+        ... )
+        tensor(1.)
+    """
     if not 0 <= proportion < 0.5:
         raise ValueError("Proportion must be between 0 and 0.5")
     pred, true = _pair(y_pred, y_true)
@@ -491,6 +588,13 @@ def median_absolute_deviation(
     ``scale * median(|e - median(e)|)`` with ``e = y_true - y_pred`` (divided by
     ``1 + y_true`` when ``relative=True``), equal to
     ``scale * scipy.stats.median_abs_deviation(e)``.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import median_absolute_deviation
+        >>> r = torch.tensor([0.0, 1.0, 2.0, 30.0])
+        >>> median_absolute_deviation(r, torch.zeros(4), scale=1.0)  # unmoved by the outlier
+        tensor(1.)
     """
     pred, true = _pair(y_pred, y_true)
     errors = true - pred
@@ -506,7 +610,21 @@ def normalized_rmse(
     *,
     normalization: str = "std",
 ) -> torch.Tensor:
-    """RMSE divided by the spread of ``y_true`` (``"std"``, ``"range"``, ``"mean"``, ``"iqr"``)."""
+    """RMSE divided by the spread of ``y_true`` (``"std"``, ``"range"``, ``"mean"``, ``"iqr"``).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import normalized_rmse
+        >>> round(
+        ...     float(
+        ...         normalized_rmse(
+        ...             torch.tensor([1.0, 2.0, 3.0]), torch.tensor([1.0, 2.0, 5.0])
+        ...         )
+        ...     ),
+        ...     4,
+        ... )
+        0.5547
+    """
     pred, true = _pair(y_pred, y_true)
     rmse_value = torch.sqrt(torch.mean((pred - true) ** 2))
     flat = true.reshape(-1)
@@ -562,7 +680,15 @@ def tail_mae(
     quantile: float = 0.9,
     tail: str = "upper",
 ) -> torch.Tensor:
-    """MAE on the rows whose target lies in the ``tail`` beyond ``quantile`` (NaN if none)."""
+    """MAE on the rows whose target lies in the ``tail`` beyond ``quantile`` (NaN if none).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import tail_mae
+        >>> y = torch.arange(10.0)
+        >>> tail_mae(y + 1.0, y, quantile=0.8)  # error on the top 20% of targets
+        tensor(1.)
+    """
     err = _tail_errors(y_pred, y_true, quantile, tail)
     if err is None:
         return torch.tensor(float("nan"))
@@ -576,7 +702,15 @@ def tail_rmse(
     quantile: float = 0.9,
     tail: str = "upper",
 ) -> torch.Tensor:
-    """RMSE on the rows whose target lies in the ``tail`` beyond ``quantile`` (NaN if none)."""
+    """RMSE on the rows whose target lies in the ``tail`` beyond ``quantile`` (NaN if none).
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import tail_rmse
+        >>> y = torch.arange(10.0)
+        >>> tail_rmse(y + 2.0, y, quantile=0.8)
+        tensor(2.)
+    """
     err = _tail_errors(y_pred, y_true, quantile, tail)
     if err is None:
         return torch.tensor(float("nan"))
@@ -593,6 +727,15 @@ def regression_metrics_report(
 
     ``mse``, ``rmse``, ``mae``, ``r2`` and ``huber_loss`` use ``weights``; the
     order statistics ``mad`` (NMAD) and ``outlier_fraction`` do not.
+
+    Examples:
+        >>> import torch
+        >>> from torchregress.metrics import regression_metrics_report
+        >>> report = regression_metrics_report(
+        ...     torch.tensor([1.0, 2.0, 3.5]), torch.tensor([1.0, 2.0, 3.0])
+        ... )
+        >>> sorted(report)
+        ['huber_loss', 'mad', 'mae', 'mse', 'outlier_fraction', 'r2', 'rmse']
     """
     pred, true = _pair(y_pred, y_true)
     mse = mean_squared_error(pred, true, weights=weights)

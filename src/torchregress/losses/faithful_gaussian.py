@@ -66,6 +66,15 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
     --------
     GaussianNLLLoss : Joint NLL without decoupling.
     BetaNLLLoss : Variance-detached *reweighting* of the joint NLL.
+
+    Examples
+    --------
+    >>> import torch
+    >>> _ = torch.manual_seed(0)
+    >>> from torchregress.losses import FaithfulGaussianLoss
+    >>> loss = FaithfulGaussianLoss()
+    >>> loss(torch.randn(8, 2), torch.randn(8, 1)).shape  # [mean, log_var]
+    torch.Size([])
     """
 
     mean_weight: torch.Tensor

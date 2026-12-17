@@ -131,6 +131,15 @@ def student_t_nll(
 
     Returns:
         The NLL summed over ``dim`` (or elementwise for ``dim=None``).
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import student_t_nll
+        >>> student_t_nll(
+        ...     torch.zeros(4, 2), torch.ones(4, 2), nu=5.0
+        ... ).shape  # one value per row
+        torch.Size([4])
     """
     nu = _validated_nu(nu)
     residual, precision = torch.broadcast_tensors(residual, precision)
@@ -177,6 +186,13 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
     Raises:
         ValueError: ``eta`` is negative or non-finite, or a tensor ``eta`` does
             not broadcast to the shape of ``precision``.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import effective_precision
+        >>> effective_precision(torch.tensor([4.0]), torch.tensor([1.0]), eta=0.5)
+        tensor([2.])
     """
     if isinstance(eta, Tensor):
         eta = eta.to(dtype=precision.dtype, device=precision.device)
@@ -220,6 +236,13 @@ def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "g
 
     Both are 1 for ``ν = ∞``. Multiply a Gaussian (inverse-variance) Fisher
     information by this factor to get the asymptotic ``t_ν`` information.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import student_t_efficiency
+        >>> round(student_t_efficiency(5.0), 3)  # efficiency of a t(5) fit under Gaussian noise
+        0.942
     """
     nu = _validated_nu(nu)
     if noise not in ("gaussian", "student_t"):
@@ -287,8 +310,8 @@ class StudentTLoss(DistributionLoss):
         >>> loss = StudentTLoss(nu=1.0, scale=5.0)
         >>> y_pred = torch.tensor([0.0, 1.0, 10.0])
         >>> y_true = torch.tensor([0.0, 0.0, 0.0])
-        >>> loss(y_pred, y_true)
-        tensor(...)  # 10.0 residual is downweighted vs MSE
+        >>> loss(y_pred, y_true)  # 10.0 residual is downweighted vs MSE
+        tensor(3.3037)
 
     Example (matching RHMF toy experiment ν=1, Q=5):
         >>> import torch

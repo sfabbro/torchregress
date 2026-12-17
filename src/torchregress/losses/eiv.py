@@ -90,6 +90,13 @@ class BaseEIVLoss(RegressionLoss):
         - target: :math:`(N, D_{out})` where D_{out} is output dimension
           (interpreted as observed y with noise)
         - Output: scalar if reduction is 'mean' or 'sum', :math:`(N)` if reduction is 'none'
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import BaseEIVLoss
+        >>> issubclass(BaseEIVLoss, torch.nn.Module)  # base of the errors-in-variables losses
+        True
     """
 
     def __init__(
@@ -307,6 +314,17 @@ class InputNoiseAugmentationLoss(RegressionLoss):
     to ``"none"`` for the duration of the call and restored afterwards); sample
     ``weights``, ``mask`` and this loss's ``reduction`` are applied once, after
     averaging over the Monte-Carlo draws.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import InputNoiseAugmentationLoss, WeightedMSELoss
+        >>> model = torch.nn.Linear(2, 1)
+        >>> loss = InputNoiseAugmentationLoss(
+        ...     model, WeightedMSELoss(), sigma_x=0.1, n_samples=4
+        ... )
+        >>> loss(torch.randn(16, 2), torch.randn(16, 1)).shape
+        torch.Size([])
     """
 
     def __init__(
@@ -612,6 +630,13 @@ class LatentMarginalizationLoss(BaseEIVLoss):
         log-mean-exp over draws, so ``reduction="none"`` returns one value per
         sample.  Sample ``weights`` and ``mask`` are applied once, at the outer
         reduction.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import LatentMarginalizationLoss
+        >>> issubclass(LatentMarginalizationLoss, torch.nn.Module)
+        True
     """
 
     def __init__(
@@ -812,6 +837,14 @@ class NoisyInputPredictor(torch.nn.Module):
         sigma_x: Standard deviation or covariance of feature noise.
         n_samples: Number of MC perturbations to draw.
         antithetic: Use antithetic sampling if supported.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import NoisyInputPredictor
+        >>> predict = NoisyInputPredictor(torch.nn.Linear(2, 1), sigma_x=0.1, n_samples=8)
+        >>> predict(torch.randn(4, 2)).shape
+        torch.Size([4, 1])
     """
 
     def __init__(
@@ -889,6 +922,15 @@ class InputNoiseMDNLoss(InputNoiseAugmentationLoss):
         n_features: Number of output features.
         sigma_x: Standard deviation or covariance of feature noise.
         **kwargs: Passed to InputNoiseAugmentationLoss and MixtureDensityLoss.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import InputNoiseMDNLoss
+        >>> model = torch.nn.Linear(2, 2 + 2 * 2)   # 2 components, 1 target
+        >>> loss = InputNoiseMDNLoss(model, n_components=2, sigma_x=0.1)
+        >>> loss(torch.randn(16, 2), torch.randn(16, 1)).shape
+        torch.Size([])
     """
 
     def __init__(
@@ -925,6 +967,13 @@ class InputNoiseBinnedPDFLoss(InputNoiseAugmentationLoss):
         model: Underlying model predicting class logits.
         sigma_x: Standard deviation or covariance of feature noise.
         **kwargs: Passed to InputNoiseAugmentationLoss and OrdinalCrossEntropyLoss.
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import InputNoiseBinnedPDFLoss
+        >>> issubclass(InputNoiseBinnedPDFLoss, torch.nn.Module)
+        True
     """
 
     def __init__(
@@ -1000,6 +1049,7 @@ class FunctionalEIVLoss(BaseEIVLoss):
         >>> # Compute loss
         >>> loss_value = loss_fn(y_pred, target)
         >>> print(f"Loss: {loss_value.item():.4f}")
+        Loss: 0.1208
     """
 
     _VALID_MODES = ("analytical", "mc", "hybrid")
@@ -1369,6 +1419,7 @@ class StructuralEIVLoss(BaseEIVLoss):
         >>> # Compute loss
         >>> loss_value = loss_fn(y_pred, target)
         >>> print(f"Loss: {loss_value.item():.4f}")
+        Loss: 1.1623
     """
 
     def __init__(
@@ -1515,6 +1566,7 @@ class OrthogonalDistanceRegressionLoss(BaseEIVLoss):
         >>> # Compute loss
         >>> loss_value = loss_fn(y_pred, target)
         >>> print(f"Loss: {loss_value.item():.4f}")
+        Loss: 0.0000
     """
 
     def __init__(
@@ -1749,6 +1801,16 @@ class EnsembleEIVLoss(BaseEIVLoss):
           (interpreted as observed y with noise)
         - mask: :math:`(N, D_{out})` or None
         - Output: scalar if reduction is 'mean' or 'sum', :math:`(N)` if reduction is 'none'
+
+    Examples:
+        >>> import torch
+        >>> _ = torch.manual_seed(0)
+        >>> from torchregress.losses import EnsembleEIVLoss
+        >>> model = torch.nn.Linear(2, 1)
+        >>> loss = EnsembleEIVLoss(model, sigma_x=0.1, n_samples=8)
+        >>> x, y = torch.randn(16, 2), torch.randn(16, 1)
+        >>> loss(x, y).shape
+        torch.Size([])
     """
 
     def __init__(
