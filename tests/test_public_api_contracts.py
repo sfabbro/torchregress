@@ -10,6 +10,7 @@ import torchregress as tr
 
 EXPECTED_EXPORTS = {
     "torchregress": [
+        "distributions",
         "losses",
         "conformal",
         "experimental",
@@ -37,7 +38,6 @@ EXPECTED_EXPORTS = {
     ],
     "metrics": [
         "frozen_readout_metrics",
-        "binned_cdf",
         "simulation_based_calibration_ranks",
         "sbc_rank_histogram",
         "sbc_uniformity_pvalue",
@@ -49,41 +49,31 @@ EXPECTED_EXPORTS = {
         "ContinuousRankedProbabilityScore",
         "DawidSebastianiScore",
         "EnergyScore",
-        "PinballMetric",
-        "VarioScore",
+        "NLLScore",
+        "PinballScore",
         "VariogramScore",
-        "WassersteinGaussian",
         "conditional_density_estimation_loss",
-        "continuous_ranked_probability_score",
-        "crps_from_samples",
-        "crps_from_binned_cdf",
-        "dss_score",
+        "crps",
+        "dawid_sebastiani",
+        "distribution_metrics_report",
         "energy_score",
-        "gaussian_nll",
-        "crps_gaussian",
-        "highest_posterior_density_coverage",
-        "highest_posterior_density_level",
-        "model_hpd_level",
-        "sample_hpd_coverage",
-        "sample_hpd_level",
+        "ensemble_mixture",
+        "hpd_coverage",
+        "hpd_level",
         "kolmogorov_smirnov_uniform_statistic",
-        "pinball_loss",
-        "pinball_metric",
+        "nll",
+        "pinball",
+        "pit",
+        "pit_cvm",
+        "variogram_score",
+        "wasserstein2",
         "paired_bootstrap_ci",
         "block_bootstrap_ci",
         "block_bootstrap_indices",
-        "pit_cvm",
-        "probability_integral_transform",
-        "vario_score",
-        "variogram_score",
-        "wasserstein_gaussian_p2",
-        "distribution_metrics_report",
         "RiskCoverageCurve",
         "RejectionPolicy",
         "risk_coverage_curve",
-        "GaussianNLLEnsemble",
         "EnsembleIntervalMetrics",
-        "gaussian_nll_ensemble",
         "ensemble_interval_bounds",
         "ensemble_interval_metrics",
         "ensemble_mean",
@@ -91,14 +81,13 @@ EXPECTED_EXPORTS = {
         "ensemble_statistics",
         "ensemble_variance_decomposition",
         "uncertainty_decomposition",
+        "Coverage",
         "IntervalScore",
-        "MeanPredictionIntervalWidth",
-        "PredictionIntervalCoverageProbability",
-        "Sharpness",
-        "interval_score",
-        "sharpness",
-        "prediction_interval_coverage_probability",
+        "IntervalWidth",
+        "coverage",
         "interval_metrics_report",
+        "interval_score",
+        "interval_width",
         "MultivariateMAE",
         "MultivariateRMSE",
         "TaskAgnosticCorrelations",
@@ -118,7 +107,6 @@ EXPECTED_EXPORTS = {
         "HuberMetric",
         "MedianAbsoluteError",
         "MedianAbsoluteDeviation",
-        "NormalizedMedianAbsoluteDeviation",
         "NormalizedRMSE",
         "OutlierFraction",
         "TrimmedMeanSquaredError",
@@ -140,9 +128,24 @@ EXPECTED_EXPORTS = {
         "pseudo_label_acceptance_rate",
         "uncertain_gt_metrics_report",
         "neighbour_target_gap",
-        "nmad",
         "representation_geometry_report",
         "target_ordering",
+    ],
+    "distributions": [
+        "GEV",
+        "AsymmetricLaplace",
+        "Empirical",
+        "Histogram",
+        "JohnsonSU",
+        "QuantileDistribution",
+        "SinhArcsinh",
+        "SkewNormal",
+        "SkewT",
+        "StudentTMixture",
+        "ZeroInflatedPoisson",
+        "crps_closed_form",
+        "crps_from_draws",
+        "register_crps",
     ],
     "models": [
         "FTTransformer",
@@ -616,10 +619,10 @@ EXPECTED_SIGNATURES = {
         "(self, x: 'torch.Tensor', sigma_x: 'float | torch.Tensor') -> 'torch.Tensor'"
     ),
     "metrics.rmse": (
-        "(y_pred: torch.Tensor | numpy.ndarray, y_true: torch.Tensor | numpy.ndarray, "
-        "sample_weight: torch.Tensor | numpy.ndarray | None = None, "
-        "reduction: str = 'mean', "
-        "as_numpy: bool = False) -> torch.Tensor | float | numpy.ndarray"
+        "(y_pred: torch.Tensor | numpy.ndarray, y_true: torch.Tensor | numpy.ndarray, *, "
+        "mask: torch.Tensor | numpy.ndarray | None = None, "
+        "weights: torch.Tensor | numpy.ndarray | None = None, "
+        "reduction: str = 'mean') -> torch.Tensor"
     ),
     "calibration.expected_calibration_error": (
         "(y_pred_quantiles: Dict[float, torch.Tensor | numpy.ndarray], "
@@ -632,12 +635,9 @@ EXPECTED_SIGNATURES = {
         "pred_std: torch.Tensor | numpy.ndarray, n_levels: int = 19, as_numpy: bool = False) "
         "-> Dict[str, torch.Tensor | float | numpy.ndarray]"
     ),
-    "metrics.prediction_interval_coverage_probability": (
-        "(lower_bound: torch.Tensor | numpy.ndarray, "
-        "upper_bound: torch.Tensor | numpy.ndarray, "
-        "y_true: torch.Tensor | numpy.ndarray, alpha: float = 0.1, "
-        "return_diagnostics: bool = False) "
-        "-> torch.Tensor | float | Dict[str, torch.Tensor]"
+    "metrics.coverage": (
+        "(pred: 'Any', y_true: 'Any', *, alpha: 'float' = 0.1, mask: 'Any' = None, "
+        "weights: 'Any' = None, reduction: 'str' = 'mean') -> 'Tensor'"
     ),
     "metrics.ensemble_variance_decomposition": (
         "(means: torch.Tensor | numpy.ndarray, "
@@ -1012,6 +1012,7 @@ def test_public_exports_snapshot_non_losses() -> None:
     module_map = {
         "torchregress": tr,
         "metrics": tr.metrics,
+        "distributions": tr.distributions,
         "models": tr.models,
         "estimators": tr.estimators,
         "joint": tr.joint,

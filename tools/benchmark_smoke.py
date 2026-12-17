@@ -374,7 +374,7 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="gaussian_multivariate_full_forward",
-            fn=lambda: mv_loss(mv_mean, mv_target, mv_cov),
+            fn=lambda: mv_loss((mv_mean, mv_cov), mv_target),
             device=device_obj,
             iterations=iterations,
             warmup=warmup,
@@ -383,7 +383,7 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="gaussian_low_rank_forward",
-            fn=lambda: lr_loss(lr_mean, lr_target, lr_cov_factor, lr_cov_diag),
+            fn=lambda: lr_loss((lr_mean, lr_cov_factor, lr_cov_diag), lr_target),
             device=device_obj,
             iterations=iterations,
             warmup=warmup,
@@ -689,7 +689,7 @@ def run_benchmark_sweep(
             results.append(
                 _time_case(
                     name="sweep_gaussian_multivariate_full_forward",
-                    fn=lambda m=mean_t, t=target_t, c=cov_t, loss_fn=loss: loss_fn(m, t, c),
+                    fn=lambda m=mean_t, t=target_t, c=cov_t, loss_fn=loss: loss_fn((m, c), t),
                     device=device_obj,
                     iterations=iterations,
                     warmup=warmup,
@@ -710,7 +710,7 @@ def run_benchmark_sweep(
                 _time_case(
                     name="sweep_gaussian_low_rank_forward",
                     fn=lambda m=mean_t, t=target_t, f=cov_factor, d=cov_diag, loss_fn=loss: loss_fn(
-                        m, t, f, d
+                        (m, f, d), t
                     ),
                     device=device_obj,
                     iterations=iterations,

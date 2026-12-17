@@ -1,4 +1,4 @@
-"""Battle tests for :class:`torchregress.losses.StudentTMixture`.
+"""Battle tests for :class:`torchregress.distributions.StudentTMixture`.
 
 Parity with scipy (multivariate_t / multivariate_normal / t), exact limits
 (df -> inf, K = 1, identical components), explicit constructions of the
@@ -17,8 +17,8 @@ import pytest
 import torch
 from scipy import stats
 
-from torchregress.losses import StudentTMixture
-from torchregress.losses.student_t_mixture import (
+from torchregress.distributions import StudentTMixture
+from torchregress.distributions.student_t_mixture import (
     _lgamma_ratio,
     _mixture_tail_quantile,
     _t_tail_bound,

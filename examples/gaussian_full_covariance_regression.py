@@ -88,7 +88,7 @@ def train(epochs=25):
             optimizer.zero_grad()
             mean, tril_params = model(batch_x)
             cov = build_covariance_from_tril(tril_params, n_features)
-            loss = loss_fn(mean, batch_y, covariance_matrices=cov)
+            loss = loss_fn((mean, cov), batch_y)
             loss.backward()
             optimizer.step()
             running += loss.item()

@@ -25,6 +25,7 @@ from .losses.base import BaseLoss, DistributionLoss, RegressionLoss
 # Keep top-level import light; large subpackages are resolved lazily to reduce
 # import overhead and avoid pulling optional/heavy plotting dependencies unless used.
 _LAZY_SUBMODULES = {
+    "distributions",
     "losses",
     "conformal",
     "experimental",
@@ -60,6 +61,7 @@ def __dir__() -> list[str]:
 
 __all__ = [
     # Main modules
+    "distributions",
     "losses",
     "conformal",
     "experimental",

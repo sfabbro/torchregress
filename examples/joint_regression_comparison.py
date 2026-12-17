@@ -39,6 +39,7 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
+from torchregress.distributions import Empirical
 from torchregress.joint import GaussianJoint, JointPredictive, JointRegressor
 from torchregress.metrics import energy_score, variogram_score
 
@@ -125,8 +126,8 @@ def score_predictive(
         torch.manual_seed(cfg.seed)
         draws = predictive.sample(cfg.eval_samples).cpu()
     row: dict[str, Any] = {
-        "Energy": float(energy_score(draws.movedim(1, 0), y)),
-        "Variogram": float(variogram_score(draws.movedim(1, 0), y)),
+        "Energy": float(energy_score(Empirical(draws, sample_dim=1, event_dims=1), y)),
+        "Variogram": float(variogram_score(Empirical(draws, sample_dim=1, event_dims=1), y)),
         "BoxCov90": box_coverage(draws, y, cfg.alpha),
     }
     if predictive.has_density:
@@ -208,8 +209,8 @@ def main(
             "Method": "oracle",
             "NLL": oracle_nll,
             "NLLGap": 0.0,
-            "Energy": float(energy_score(oracle_draws, y_test)),
-            "Variogram": float(variogram_score(oracle_draws, y_test)),
+            "Energy": float(energy_score(Empirical(oracle_draws, event_dims=1), y_test)),
+            "Variogram": float(variogram_score(Empirical(oracle_draws, event_dims=1), y_test)),
             "BoxCov90": box_coverage(oracle_draws.movedim(0, 1), y_test, cfg.alpha),
             "Notes": "the true conditional density",
         }

@@ -25,7 +25,7 @@ from torchregress.joint import (
 from torchregress.joint._common import masked_gaussian_quadratic, train
 from torchregress.joint.estimator import _stacking_weights
 from torchregress.losses import create_flow_loss, known_covariance_gaussian_nll
-from torchregress.metrics import sample_hpd_level
+from torchregress.metrics.distribution import _rank_level
 
 F64 = torch.float64
 
@@ -48,7 +48,7 @@ def test_hpd_level_is_the_metrics_estimator() -> None:
     torch.manual_seed(1)
     level = pred.hpd_level(y, n_samples=128)
     torch.manual_seed(1)
-    expected = sample_hpd_level(pred.log_prob(y), pred.log_prob(pred.sample(128)))
+    expected = _rank_level(pred.log_prob(y), pred.log_prob(pred.sample(128)).T)
     assert torch.equal(level, expected)
 
 

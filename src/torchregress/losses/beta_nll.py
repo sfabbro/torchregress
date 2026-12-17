@@ -9,11 +9,13 @@ Uncertainty Estimation with Probabilistic Neural Networks", ICLR 2022.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Optional, Tuple, Union, cast
 
 import torch
+from torch.distributions import Distribution, Independent
 
+from ..distributions.masking import match_target
+from .base import reject_kwargs
 from .gaussian import GaussianNLLLoss
 from .loss_registry import register_regression_loss
 
@@ -75,20 +77,19 @@ class BetaNLLLoss(GaussianNLLLoss):
 
     def forward(
         self,
-        y_pred: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
+        y_pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
         target: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
         weights: Optional[torch.Tensor] = None,
         **kwargs: Any,
     ) -> torch.Tensor:
-        mean, var = self._extract_distribution_parameters(y_pred)
-        self._validate_inputs(mean, target, mask)
-        nll_per_dim = 0.5 * (
-            math.log(2 * math.pi)
-            + torch.log(var + self.eps)
-            + (target - mean) ** 2 / (var + self.eps)
-        )
-        coef = var.detach().clamp_min(self.eps).pow(self.beta)
+        reject_kwargs(self, kwargs)
+        dist = self._resolve(y_pred)
+        if isinstance(dist, Independent):  # elementwise terms; rows are summed below
+            dist = dist.base_dist
+        target = match_target(dist, target)
+        nll_per_dim = -dist.log_prob(target)
+        coef = dist.variance.detach().clamp_min(self.eps).pow(self.beta)
         weighted = nll_per_dim * coef  # [B, D] or [B]
         # Sum over the feature dim only when there is one: for 1-D [B] inputs
         # every element is its own sample, and summing over dim -1 would sum

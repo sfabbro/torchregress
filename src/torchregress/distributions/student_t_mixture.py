@@ -53,7 +53,7 @@ from torch import Tensor
 from torch.distributions import Distribution, constraints
 
 from ..utils.distributions import normal_icdf, normal_log_cdf
-from .families import _student_t_log_cdf_vec
+from ._special import _student_t_log_cdf_vec
 
 __all__ = ["StudentTMixture"]
 
@@ -162,7 +162,8 @@ def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) 
 def _t_log_cdf(z: Tensor, df: Tensor) -> Tensor:
     """``log T_df(z)`` (standard Student-t log-CDF; ``df = inf`` is ``log Φ``).
 
-    Exact incomplete-beta evaluation (:func:`torchregress.losses.families._student_t_log_cdf_vec`)
+    Exact incomplete-beta evaluation
+    (:func:`torchregress.distributions._special._student_t_log_cdf_vec`)
     in float64. ``z = ±inf`` gives ``0`` / ``-inf``.
     """
     work = _work_dtype(z.device)
@@ -264,7 +265,7 @@ class StudentTMixture(Distribution):
 
     Example:
         >>> import torch
-        >>> from torchregress.losses import StudentTMixture
+        >>> from torchregress.distributions import StudentTMixture
         >>> B, K, P = 4, 3, 2
         >>> L = torch.diag_embed(torch.rand(B, K, P) + 0.5)
         >>> mix = StudentTMixture(torch.zeros(B, K), torch.randn(B, K, P), scale_tril=L, df=5.0)

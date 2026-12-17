@@ -94,41 +94,39 @@ class TestPoissonLosses(unittest.TestCase):
     def test_zero_inflated_poisson_nll(self):
         loss_fn = ZeroInflatedPoissonNLLLoss(log_input=False).to(self.device)
         pi_logits = torch.randn(self.batch_size, self.n_features, device=self.device)  # logits
-        loss = loss_fn(
-            self.y_pred, self.y_true, mask=self.mask, weights=self.weights, pi_logits=pi_logits
-        )
+        loss = loss_fn((self.y_pred, pi_logits), self.y_true, mask=self.mask, weights=self.weights)
         self.assertTrue(torch.is_tensor(loss))
         self.assertFalse(torch.isnan(loss).any())
 
-        loss_no_mask = loss_fn(self.y_pred, self.y_true, weights=self.weights, pi_logits=pi_logits)
+        loss_no_mask = loss_fn((self.y_pred, pi_logits), self.y_true, weights=self.weights)
         self.assertTrue(torch.is_tensor(loss_no_mask))
         self.assertFalse(torch.isnan(loss_no_mask).any())
 
         # Test with deterministic values
         det_loss_fn = ZeroInflatedPoissonNLLLoss(log_input=False).to(self.device)
         det_loss = det_loss_fn(
-            self.det_y_pred, self.det_y_true, mask=self.det_mask, pi_logits=self.det_pi_logits
+            (self.det_y_pred, self.det_pi_logits), self.det_y_true, mask=self.det_mask
         )
         # Just check that loss is finite and reasonable
         self.assertTrue(torch.isfinite(det_loss))
         self.assertGreater(det_loss.item(), 0.0)
 
         # Test with edge cases
-        loss_zeros = loss_fn(self.y_pred, self.zero_true, pi_logits=pi_logits)
+        loss_zeros = loss_fn((self.y_pred, pi_logits), self.zero_true)
         self.assertFalse(torch.isnan(loss_zeros).any())
 
         # Test with extreme zero-inflation probabilities
-        extreme_loss = loss_fn(self.det_y_pred, self.det_y_true, pi_logits=self.extreme_pi_logits)
+        extreme_loss = loss_fn((self.det_y_pred, self.extreme_pi_logits), self.det_y_true)
         self.assertFalse(torch.isnan(extreme_loss).any())
         self.assertFalse(torch.isinf(extreme_loss).any())
 
         # Test with large predictions
-        large_loss = loss_fn(self.large_pred, self.y_true, pi_logits=pi_logits)
+        large_loss = loss_fn((self.large_pred, pi_logits), self.y_true)
         self.assertFalse(torch.isnan(large_loss).any())
         self.assertFalse(torch.isinf(large_loss).any())
 
-        # A7: learn_variance pseudo-math removed from ZIP; pi_logits is required
-        with self.assertRaises(ValueError):
+        # A7: pi_logits is required: the packed form is a (rate, pi_logits) pair
+        with self.assertRaises(TypeError):
             ZeroInflatedPoissonNLLLoss()(self.y_pred, self.y_true)
 
     def test_negative_binomial_nll(self):
@@ -136,32 +134,32 @@ class TestPoissonLosses(unittest.TestCase):
         # Fixed theta parameter since learn_theta is False by default
         theta = 2.0
 
-        loss = loss_fn(self.y_pred, self.y_true, self.mask, self.weights, theta=theta)
+        loss = loss_fn((self.y_pred, theta), self.y_true, self.mask, self.weights)
         self.assertTrue(torch.is_tensor(loss))
         self.assertFalse(torch.isnan(loss).any())
 
-        loss_no_mask = loss_fn(self.y_pred, self.y_true, weights=self.weights, theta=theta)
+        loss_no_mask = loss_fn((self.y_pred, theta), self.y_true, weights=self.weights)
         self.assertTrue(torch.is_tensor(loss_no_mask))
         self.assertFalse(torch.isnan(loss_no_mask).any())
 
         # Test with deterministic values
-        det_loss = loss_fn(self.det_y_true, self.det_y_pred, self.det_mask, theta=theta)
+        det_loss = loss_fn((self.det_y_true, theta), self.det_y_pred, self.det_mask)
         self.assertFalse(torch.isnan(det_loss).any())
 
         # Test with theta as tensor
         theta_tensor = torch.tensor(2.0, device=self.device)
-        loss_tensor_theta = loss_fn(self.y_pred, self.y_true, self.mask, theta=theta_tensor)
+        loss_tensor_theta = loss_fn((self.y_pred, theta_tensor), self.y_true, self.mask)
         self.assertFalse(torch.isnan(loss_tensor_theta).any())
 
         # Test with very small theta (approaching Poisson distribution)
         small_theta = 1e-5
-        loss_small_theta = loss_fn(self.y_pred, self.y_true, theta=small_theta)
+        loss_small_theta = loss_fn((self.y_pred, small_theta), self.y_true)
         self.assertFalse(torch.isnan(loss_small_theta).any())
         self.assertFalse(torch.isinf(loss_small_theta).any())
 
         # Test with very large theta (approaching normal distribution)
         large_theta = 1e5
-        loss_large_theta = loss_fn(self.y_pred, self.y_true, theta=large_theta)
+        loss_large_theta = loss_fn((self.y_pred, large_theta), self.y_true)
         self.assertFalse(torch.isnan(loss_large_theta).any())
         self.assertFalse(torch.isinf(loss_large_theta).any())
 
@@ -175,10 +173,10 @@ class TestPoissonLosses(unittest.TestCase):
         self.assertIsNotNone(loss_fn_learn.log_theta.grad)
 
         # Test with edge cases
-        loss_zeros = loss_fn(self.zero_true, self.y_pred, theta=theta)
+        loss_zeros = loss_fn((self.zero_true, theta), self.y_pred)
         self.assertFalse(torch.isnan(loss_zeros).any())
 
-        loss_small = loss_fn(self.y_true, self.small_pred, theta=theta)
+        loss_small = loss_fn((self.y_true, theta), self.small_pred)
         self.assertFalse(torch.isnan(loss_small).any())
 
     def test_poisson_likelihood_ratio_loss(self):
@@ -244,26 +242,26 @@ class TestPoissonLosses(unittest.TestCase):
         # Test ZeroInflatedPoissonNLLLoss
         pi_logits = torch.randn(self.batch_size, self.n_features, device=self.device)
         zip_loss_none = ZeroInflatedPoissonNLLLoss(reduction="none").to(self.device)
-        zip_loss_none_out = zip_loss_none(self.y_pred, self.y_true, pi_logits=pi_logits)
+        zip_loss_none_out = zip_loss_none((self.y_pred, pi_logits), self.y_true)
         self.assertEqual(zip_loss_none_out.shape, self.y_true.shape)
 
         zip_loss_mean = ZeroInflatedPoissonNLLLoss(reduction="mean").to(self.device)
         zip_loss_sum = ZeroInflatedPoissonNLLLoss(reduction="sum").to(self.device)
-        zip_loss_mean_out = zip_loss_mean(self.y_pred, self.y_true, pi_logits=pi_logits)
-        zip_loss_sum_out = zip_loss_sum(self.y_pred, self.y_true, pi_logits=pi_logits)
+        zip_loss_mean_out = zip_loss_mean((self.y_pred, pi_logits), self.y_true)
+        zip_loss_sum_out = zip_loss_sum((self.y_pred, pi_logits), self.y_true)
         self.assertTrue(torch.is_tensor(zip_loss_mean_out) and zip_loss_mean_out.numel() == 1)
         self.assertTrue(torch.is_tensor(zip_loss_sum_out) and zip_loss_sum_out.numel() == 1)
 
         # Test NegativeBinomialNLLLoss
         theta = torch.tensor(2.0, device=self.device)
         nb_loss_none = NegativeBinomialNLLLoss(reduction="none").to(self.device)
-        nb_loss_none_out = nb_loss_none(self.y_pred, self.y_true, theta=theta)
+        nb_loss_none_out = nb_loss_none((self.y_pred, theta), self.y_true)
         self.assertEqual(nb_loss_none_out.shape, self.y_true.shape)
 
         nb_loss_mean = NegativeBinomialNLLLoss(reduction="mean").to(self.device)
         nb_loss_sum = NegativeBinomialNLLLoss(reduction="sum").to(self.device)
-        nb_loss_mean_out = nb_loss_mean(self.y_pred, self.y_true, theta=theta)
-        nb_loss_sum_out = nb_loss_sum(self.y_pred, self.y_true, theta=theta)
+        nb_loss_mean_out = nb_loss_mean((self.y_pred, theta), self.y_true)
+        nb_loss_sum_out = nb_loss_sum((self.y_pred, theta), self.y_true)
         self.assertTrue(torch.is_tensor(nb_loss_mean_out) and nb_loss_mean_out.numel() == 1)
         self.assertTrue(torch.is_tensor(nb_loss_sum_out) and nb_loss_sum_out.numel() == 1)
 
@@ -304,7 +302,7 @@ class TestPoissonLosses(unittest.TestCase):
 
         # Test ZeroInflatedPoissonNLLLoss
         zip_loss_fn = ZeroInflatedPoissonNLLLoss().to(self.device)
-        zip_loss = zip_loss_fn(y_pred_param, self.y_true, pi_logits=pi_logits_param)
+        zip_loss = zip_loss_fn((y_pred_param, pi_logits_param), self.y_true)
         zip_loss.backward()
         self.assertIsNotNone(y_pred_param.grad)
         self.assertIsNotNone(pi_logits_param.grad)
@@ -347,7 +345,7 @@ class TestPoissonLosses(unittest.TestCase):
         nb_loss_fn = NegativeBinomialNLLLoss().to(self.device)
         # With very small theta (clamped from negative), loss may be NaN due to numerical issues
         # This is expected behavior - just check it doesn't crash
-        loss = nb_loss_fn(self.y_pred, self.y_true, theta=-1.0)
+        loss = nb_loss_fn((self.y_pred, -1.0), self.y_true)
         self.assertTrue(torch.is_tensor(loss))
 
         # Test invalid reduction mode
@@ -392,7 +390,7 @@ class TestPoissonLosses(unittest.TestCase):
         theta = 1.0
 
         # Test masking NaN values
-        nb_loss = nb_loss_fn(nan_target, self.y_pred, mask, theta=theta)
+        nb_loss = nb_loss_fn((nan_target, theta), self.y_pred, mask)
         self.assertFalse(torch.isnan(nb_loss).any())
 
         # ZeroInflatedPoissonNLLLoss should handle extreme probabilities
@@ -403,7 +401,7 @@ class TestPoissonLosses(unittest.TestCase):
         pi_logits[0, 0] = 100.0  # Probability ≈ 1
         pi_logits[0, 1] = -100.0  # Probability ≈ 0
 
-        zip_loss = zip_loss_fn(self.y_pred, self.y_true, pi_logits=pi_logits)
+        zip_loss = zip_loss_fn((self.y_pred, pi_logits), self.y_true)
         self.assertFalse(torch.isnan(zip_loss).any())
 
         # NaN in mask should be treated as False
@@ -538,12 +536,12 @@ class TestPoissonLosses(unittest.TestCase):
         zip_loss_fn = ZeroInflatedPoissonNLLLoss().to(self.device)
         pi_logits = torch.randn_like(self.y_true)
         with self.assertRaises(ValueError):
-            zip_loss_fn(wrong_shape, self.y_true, pi_logits=pi_logits)
+            zip_loss_fn((wrong_shape, pi_logits), self.y_true)
 
         # Test when pi_logits has wrong shape
         wrong_pi_shape = torch.randn(self.batch_size + 1, self.n_features, device=self.device)
         with self.assertRaises(ValueError):
-            zip_loss_fn(self.y_pred, self.y_true, pi_logits=wrong_pi_shape)
+            zip_loss_fn((self.y_pred, wrong_pi_shape), self.y_true)
 
         # Test NegativeBinomialNLLLoss
         nb_loss_fn = NegativeBinomialNLLLoss().to(self.device)

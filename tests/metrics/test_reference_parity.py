@@ -49,6 +49,8 @@ from sklearn.neighbors import KernelDensity
 
 import torchregress.calibration as C
 import torchregress.metrics as M
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.metrics.distribution import _rank_level
 
 RTOL = 1e-10
 
@@ -66,15 +68,12 @@ NO_REFERENCE: dict[str, str] = {
     "consistency_error": "trivial student/teacher L_p discrepancy; no library equivalent",
     "pseudo_label_acceptance_rate": "trivial thresholded mean; no library equivalent",
     "uncertain_gt_metrics_report": "composition of uncertain-target metrics; NLL component parity-tested",
-    "binned_cdf": "paper-defined conversion from bin masses to CDF; no external library",
-    "crps_from_binned_cdf": "paper-defined exact piecewise-linear CRPS; no external library",
     "paired_bootstrap_ci": "torchregress-specific paired percentile bootstrap",
     "block_bootstrap_indices": "cluster resampling of whole blocks; scipy.stats.bootstrap is iid only",
     "block_bootstrap_ci": "percentile interval over block_bootstrap_indices draws; no library cluster bootstrap",
     "pit_cvm": "paper-defined PIT Cramér--von Mises statistic",
     "frozen_readout_metrics": "paper-defined frozen-feature OLS/k-NN readout diagnostic",
     "neighbour_target_gap": "paper-defined neighbourhood target-homogeneity diagnostic",
-    "nmad": "paper-defined normalized median absolute deviation; no external library",
     "representation_geometry_report": "composition of paper-defined geometry diagnostics",
     "target_ordering": "paper-defined Spearman feature/target distance ordering",
 }
@@ -114,34 +113,42 @@ def _f(x) -> float:
 # =========================================================================== distribution
 
 
-@covers("crps_gaussian", ref="scoringrules.crps_normal, properscoring.crps_gaussian")
-def test_crps_gaussian():
+def _normal(mu: np.ndarray, sig: np.ndarray) -> torch.distributions.Normal:
+    return torch.distributions.Normal(_t(mu), _t(sig))
+
+
+@covers("crps", ref="scoringrules.crps_normal, properscoring.crps_gaussian")
+def test_crps_normal():
     sr, ps = _sr(), _ps()
     rng = _rng(1)
     mu, sig, y = rng.normal(size=200), rng.uniform(0.1, 3, 200), rng.normal(size=200) * 2
-    got = M.crps_gaussian(_t(mu), _t(y), _t(sig), reduction="none").numpy()
+    got = M.crps(_normal(mu, sig), _t(y), reduction="none").numpy()
     np.testing.assert_allclose(got, sr.crps_normal(y, mu, sig), rtol=RTOL)
     np.testing.assert_allclose(got, ps.crps_gaussian(y, mu, sig), rtol=RTOL)
 
 
-@covers("gaussian_nll", ref="-scipy.stats.norm.logpdf, scoringrules.logs_normal")
-def test_gaussian_nll():
+@covers("nll", "NLLScore", ref="-scipy.stats.norm.logpdf, scoringrules.logs_normal")
+def test_nll():
     rng = _rng(2)
     mu, var, y = rng.normal(size=200), rng.uniform(1e-3, 3, 200), rng.normal(size=200)
-    got = M.gaussian_nll(_t(mu), _t(y), _t(var), reduction="none").numpy()
+    dist = _normal(mu, np.sqrt(var))
+    got = M.nll(dist, _t(y), reduction="none").numpy()
     ref = -st.norm.logpdf(y, mu, np.sqrt(var))
     np.testing.assert_allclose(got, ref, rtol=RTOL)
-    assert M.gaussian_nll(_t(mu), _t(y), _t(var)) == pytest.approx(ref.mean(), rel=RTOL)
+    assert _f(M.nll(dist, _t(y))) == pytest.approx(ref.mean(), rel=RTOL)
     np.testing.assert_allclose(got, _sr().logs_normal(y, mu, np.sqrt(var)), rtol=RTOL)
+    m = M.NLLScore()
+    m.update(_normal(mu[:80], np.sqrt(var[:80])), _t(y[:80]))
+    m.update(_normal(mu[80:], np.sqrt(var[80:])), _t(y[80:]))
+    assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
-@covers("crps_from_samples", ref="scoringrules.crps_ensemble(estimator='fair')")
-def test_crps_from_samples_fair_and_conventions():
+def test_crps_empirical_fair_and_conventions():
     sr, ps = _sr(), _ps()
     rng = _rng(3)
     n_mem, n = 40, 300
     ens, y = rng.normal(size=(n_mem, n)), rng.normal(size=n) * 1.5
-    got = M.crps_from_samples(_t(ens), _t(y), reduction="none").numpy()
+    got = M.crps(Empirical(_t(ens)), _t(y), reduction="none").numpy()
     np.testing.assert_allclose(got, sr.crps_ensemble(y, ens.T, estimator="fair"), rtol=RTOL)
     np.testing.assert_allclose(got, sr.crps_ensemble(y, ens.T, estimator="pwm"), rtol=1e-8)
     # Convention: the biased 1/M^2 ("nrg") estimator, which properscoring uses, has a
@@ -152,36 +159,37 @@ def test_crps_from_samples_fair_and_conventions():
     np.testing.assert_allclose(term1 - got, (term1 - nrg) * n_mem / (n_mem - 1), rtol=1e-8)
 
 
-def _trapezoid_crps_ref(levels: np.ndarray, q: np.ndarray, y: np.ndarray) -> np.ndarray:
-    sr = _sr()
-    edges = np.concatenate([[0.0], levels, [1.0]])
-    w = 0.5 * (edges[2:] - edges[:-2])
-    qs = np.stack([sr.quantile_score(y, q[i], levels[i]) for i in range(len(levels))])
-    return 2.0 * (w[:, None] * qs).sum(0)
+def _piecewise_linear_crps(knots: np.ndarray, levels: np.ndarray, y: float) -> float:
+    """CRPS of the CDF that interpolates ``(knots, levels)`` linearly, by fine quadrature."""
+    lo, hi = min(knots[0], y) - 1.0, max(knots[-1], y) + 1.0
+    total = 0.0
+    for a, b, step in ((lo, y, 0.0), (y, hi, 1.0)):  # split at y: the indicator jumps there
+        x = np.linspace(a, b, 100_001)
+        x = np.unique(np.concatenate([x, knots[(knots > a) & (knots < b)]]))
+        cdf = np.interp(x, knots, levels, left=0.0, right=1.0)
+        total += np.trapezoid((cdf - step) ** 2, x)
+    return float(total)
 
 
 @covers(
-    "continuous_ranked_probability_score",
     "ContinuousRankedProbabilityScore",
-    ref="2 * sum_i w_i scoringrules.quantile_score, trapezoid w_i",
+    ref="quadrature of the piecewise-linear quantile CDF (numpy.interp, numpy.trapezoid)",
 )
-def test_quantile_crps_trapezoid_convention():
-    sr = _sr()
+def test_quantile_crps_is_exact_for_the_piecewise_linear_cdf():
     rng = _rng(4)
     levels = np.array([0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95])
-    n = 250
+    n = 40
     mu, y = rng.normal(size=n), rng.normal(size=n)
-    q = mu[None, :] + st.norm.ppf(levels)[:, None]
-    qd = {float(lv): _t(q[i]) for i, lv in enumerate(levels)}
-    ref = _trapezoid_crps_ref(levels, q, y)
-    got = M.continuous_ranked_probability_score(qd, _t(y), reduction="none").numpy()
-    np.testing.assert_allclose(got, ref, rtol=RTOL)
-    # Not the equal-weight scoringrules.crps_quantile (documented convention).
-    assert not np.allclose(got, sr.crps_quantile(y, q.T, levels), rtol=1e-3)
+    q = mu[:, None] + st.norm.ppf(levels)[None, :]
+    dist = QuantileDistribution(levels.tolist(), _t(q))
+    knots, knot_levels = dist.knots.numpy(), dist.knot_levels.numpy()
+    ref = np.array([_piecewise_linear_crps(knots[i], knot_levels, y[i]) for i in range(n)])
+    got = M.crps(dist, _t(y), reduction="none").numpy()
+    np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-8)
     m = M.ContinuousRankedProbabilityScore()
-    m.update({k: v[:100] for k, v in qd.items()}, _t(y[:100]))
-    m.update({k: v[100:] for k, v in qd.items()}, _t(y[100:]))
-    assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)  # float32 state
+    m.update(QuantileDistribution(levels.tolist(), _t(q[:15])), _t(y[:15]))
+    m.update(QuantileDistribution(levels.tolist(), _t(q[15:])), _t(y[15:]))
+    assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
 @covers("energy_score", "EnergyScore", ref="scoringrules.energy_score(estimator='fair')")
@@ -190,11 +198,11 @@ def test_energy_score_fair():
     rng = _rng(5)
     ens, y = rng.normal(size=(30, 60, 3)), rng.normal(size=(60, 3))
     ref = sr.energy_score(y, np.swapaxes(ens, 0, 1), estimator="fair")
-    got = M.energy_score(_t(ens), _t(y), reduction="none").numpy()
+    got = M.energy_score(Empirical(_t(ens), event_dims=1), _t(y), reduction="none").numpy()
     np.testing.assert_allclose(got, ref, rtol=1e-9)
     m = M.EnergyScore()
-    m.update(_t(ens[:, :25]), _t(y[:25]))
-    m.update(_t(ens[:, 25:]), _t(y[25:]))
+    m.update(Empirical(_t(ens[:, :25]), event_dims=1), _t(y[:25]))
+    m.update(Empirical(_t(ens[:, 25:]), event_dims=1), _t(y[25:]))
     assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
@@ -204,71 +212,45 @@ def test_variogram_score_half_of_scoringrules():
     rng = _rng(6)
     ens, y = rng.normal(size=(30, 40, 4)), rng.normal(size=(40, 4))
     ref = sr.variogram_score(y, np.swapaxes(ens, 0, 1), p=0.5, estimator="nrg") / 2.0
-    got = M.variogram_score(_t(ens), _t(y), p=0.5, reduction="none").numpy()
+    pred = Empirical(_t(ens), event_dims=1)
+    got = M.variogram_score(pred, _t(y), p=0.5, reduction="none").numpy()
     np.testing.assert_allclose(got, ref, rtol=1e-9)
     m = M.VariogramScore(p=0.5)
-    m.update(_t(ens[:, :15]), _t(y[:15]))
-    m.update(_t(ens[:, 15:]), _t(y[15:]))
+    m.update(Empirical(_t(ens[:, :15]), event_dims=1), _t(y[:15]))
+    m.update(Empirical(_t(ens[:, 15:]), event_dims=1), _t(y[15:]))
     assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
-@covers("vario_score", "VarioScore", ref="-scoringrules.crps_ensemble(fair) at rho=1; numpy U-stat")
-@pytest.mark.parametrize("rho", [1.0, 0.5, 2.0])
-def test_vario_score(rho):
-    sr = _sr()
-    rng = _rng(7)
-    ens, y = rng.normal(size=(25, 50)), rng.normal(size=50)
-    n = ens.shape[0]
-    pair = np.abs(ens[:, None, :] - ens[None, :, :]) ** rho
-    half_spread = pair.sum((0, 1)) / (n * (n - 1)) / 2.0
-    ref = half_spread - (np.abs(ens - y) ** rho).mean(0)
-    if rho == 1.0:
-        np.testing.assert_allclose(ref, -sr.crps_ensemble(y, ens.T, estimator="fair"), rtol=1e-9)
-    # vario_score reduces through the metric's float32 state
-    assert M.vario_score(_t(ens), _t(y), rho=rho) == pytest.approx(ref.mean(), rel=1e-6)
-    m = M.VarioScore(rho=rho)
-    m.update(_t(ens[:, :20]), _t(y[:20]))
-    m.update(_t(ens[:, 20:]), _t(y[20:]))
-    assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
-    assert M.VarioScore.higher_is_better is True
-
-
-@covers("dss_score", "DawidSebastianiScore", ref="2 * -scipy.stats.norm.logpdf - log(2 pi)")
+@covers("dawid_sebastiani", "DawidSebastianiScore", ref="2 * -scipy.stats.norm.logpdf - log(2 pi)")
 def test_dawid_sebastiani():
     rng = _rng(8)
     mu, sig, y = rng.normal(size=100), rng.uniform(0.2, 2, 100), rng.normal(size=100)
     ref = 2.0 * -st.norm.logpdf(y, mu, sig) - math.log(2 * math.pi)
-    assert M.dss_score(_t(mu), _t(sig), _t(y)) == pytest.approx(ref.mean(), rel=1e-6)
+    got = M.dawid_sebastiani(_normal(mu, sig), _t(y), reduction="none").numpy()
+    np.testing.assert_allclose(got, ref, rtol=1e-10)
     m = M.DawidSebastianiScore()
-    m.update(_t(mu[:40]), _t(sig[:40]), _t(y[:40]))
-    m.update(_t(mu[40:]), _t(sig[40:]), _t(y[40:]))
+    m.update(_normal(mu[:40], sig[:40]), _t(y[:40]))
+    m.update(_normal(mu[40:], sig[40:]), _t(y[40:]))
     assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
-@covers(
-    "pinball_loss",
-    "pinball_metric",
-    "PinballMetric",
-    ref="sklearn.metrics.mean_pinball_loss, scoringrules.quantile_score",
-)
+@covers("pinball", "PinballScore", ref="sklearn.metrics.mean_pinball_loss, scoringrules.quantile_score")
 def test_pinball():
     sr = _sr()
     rng = _rng(9)
     y = rng.normal(size=120)
     levels = [0.1, 0.5, 0.8]
-    qd = {lv: y + rng.normal(size=120) * 0.5 for lv in levels}
-    np.testing.assert_allclose(
-        M.pinball_loss(0.8, _t(qd[0.8]), _t(y)).numpy(),
-        sr.quantile_score(y, qd[0.8], 0.8),
-        rtol=RTOL,
-    )
-    ref = np.mean([skm.mean_pinball_loss(y, qd[lv], alpha=lv) for lv in levels])
-    assert M.pinball_metric({k: _t(v) for k, v in qd.items()}, _t(y)) == pytest.approx(
-        ref, rel=1e-6
-    )
-    m = M.PinballMetric()
-    m.update({k: _t(v[:50]) for k, v in qd.items()}, _t(y[:50]))
-    m.update({k: _t(v[50:]) for k, v in qd.items()}, _t(y[50:]))
+    centre = y + rng.normal(size=120) * 0.5  # increasing in the level, as a quantile set must be
+    q = centre[:, None] + st.norm.ppf(levels)[None, :]
+    dist = QuantileDistribution(levels, _t(q))
+    ref = np.mean([skm.mean_pinball_loss(y, q[:, i], alpha=lv) for i, lv in enumerate(levels)])
+    assert _f(M.pinball(dist, _t(y))) == pytest.approx(ref, rel=1e-10)
+    mu, sig = rng.normal(size=120), rng.uniform(0.5, 2, 120)
+    got = M.pinball(_normal(mu, sig), _t(y), levels=[0.8], reduction="none").numpy()
+    np.testing.assert_allclose(got, sr.quantile_score(y, st.norm.ppf(0.8, mu, sig), 0.8), rtol=1e-9)
+    m = M.PinballScore()
+    m.update(QuantileDistribution(levels, _t(q[:50])), _t(y[:50]))
+    m.update(QuantileDistribution(levels, _t(q[50:])), _t(y[50:]))
     assert _f(m.compute()) == pytest.approx(ref, rel=1e-6)
 
 
@@ -279,94 +261,70 @@ def _bures_w2(m1, c1, m2, c2) -> float:
     return math.sqrt(max(w2, 0.0))
 
 
-@covers("wasserstein_gaussian_p2", ref="Bures formula with scipy.linalg.sqrtm")
-def test_wasserstein_gaussian_p2():
+@covers("wasserstein2", ref="Bures formula with scipy.linalg.sqrtm")
+def test_wasserstein2():
     rng = _rng(10)
     a, b = rng.normal(size=(3, 3)), rng.normal(size=(3, 3))
     c1, c2 = a @ a.T + 0.1 * np.eye(3), b @ b.T + 0.1 * np.eye(3)
     m1, m2 = rng.normal(size=3), rng.normal(size=3)
-    assert M.wasserstein_gaussian_p2(_t(m1), _t(c1), _t(m2), _t(c2)) == pytest.approx(
-        _bures_w2(m1, c1, m2, c2), rel=1e-8
-    )
+    p = torch.distributions.MultivariateNormal(_t(m1), covariance_matrix=_t(c1))
+    q = torch.distributions.MultivariateNormal(_t(m2), covariance_matrix=_t(c2))
+    assert _f(M.wasserstein2(p, q)) == pytest.approx(_bures_w2(m1, c1, m2, c2), rel=1e-8)
     s1, s2 = rng.uniform(0.1, 2, 3), rng.uniform(0.1, 2, 3)
-    assert M.wasserstein_gaussian_p2(_t(m1), _t(s1), _t(m2), _t(s2)) == pytest.approx(
-        _bures_w2(m1, np.diag(s1**2), m2, np.diag(s2**2)), rel=1e-8
-    )
-
-
-@covers("WassersteinGaussian", ref="Bures formula (scipy.linalg.sqrtm) to a Dirac")
-def test_wasserstein_gaussian_metric():
-    rng = _rng(11)
-    mu, sig, y = rng.normal(size=20), rng.uniform(0.1, 2, 20), rng.normal(size=20)
-    ref = np.mean(
-        [
-            _bures_w2(
-                np.array([mu[i]]), np.array([[sig[i] ** 2]]), np.array([y[i]]), np.zeros((1, 1))
-            )
-            for i in range(20)
-        ]
-    )
-    m = M.WassersteinGaussian()
-    m.update(_t(mu), _t(sig), _t(y))
-    assert _f(m.compute()) == pytest.approx(ref, rel=1e-6)
+    got = M.wasserstein2(_normal(m1, s1), _normal(m2, s2), reduction="none").numpy()
+    ref = [_bures_w2(m1[i : i + 1], np.diag(s1[i : i + 1] ** 2), m2[i : i + 1],
+                     np.diag(s2[i : i + 1] ** 2)) for i in range(3)]
+    np.testing.assert_allclose(got, ref, rtol=1e-8)
 
 
 @covers(
-    "probability_integral_transform",
+    "pit",
     "kolmogorov_smirnov_uniform_statistic",
-    ref="scipy.stats.norm.cdf, numpy.histogram, scipy.stats.kstest",
+    ref="scipy.stats.norm.cdf, scipy.stats.kstest",
 )
 def test_pit_and_ks():
     rng = _rng(12)
     mu, sig = rng.normal(size=500), rng.uniform(0.5, 2, 500)
     y = mu + sig * rng.normal(size=500) * 1.3
-    dist = torch.distributions.Normal(_t(mu), _t(sig))
-    out = M.probability_integral_transform(dist.cdf, _t(y), n_bins=10, return_histogram=True)
-    assert isinstance(out, dict)
+    pit = M.pit(_normal(mu, sig), _t(y)).numpy()
     pit_ref = st.norm.cdf(y, mu, sig)
-    np.testing.assert_allclose(np.asarray(out["pit_values"]), pit_ref, rtol=1e-12, atol=1e-15)
-    counts, _ = np.histogram(pit_ref, bins=10, range=(0.0, 1.0))
-    np.testing.assert_array_equal(np.asarray(out["histogram_counts"]), counts)
+    np.testing.assert_allclose(pit, pit_ref, rtol=1e-12, atol=1e-15)
     ks_ref = st.kstest(pit_ref, "uniform").statistic
-    assert _f(out["uniformity_ks"]) == pytest.approx(ks_ref, rel=1e-12)
     assert _f(M.kolmogorov_smirnov_uniform_statistic(_t(pit_ref))) == pytest.approx(
         ks_ref, rel=1e-12
     )
 
 
-def _gaussian_grid(n: int = 200, seed: int = 13):
+def _gaussian_case(n: int = 200, seed: int = 13):
     rng = _rng(seed)
     mu, sig = rng.normal(size=n) * 0.5, rng.uniform(0.5, 1.5, n)
     y = mu + sig * rng.normal(size=n)
-    support = np.linspace(-10, 10, 4001)
-    dens = st.norm.pdf(support[None, :], mu[:, None], sig[:, None])
-    return mu, sig, y, support, dens
+    return mu, sig, y
 
 
-@covers(
-    "highest_posterior_density_level",
-    "highest_posterior_density_coverage",
-    ref="2 * scipy.stats.norm.cdf(|z|) - 1 for Gaussian densities (grid accuracy)",
-)
+@covers("hpd_level", "hpd_coverage", ref="2 * scipy.stats.norm.cdf(|z|) - 1 for Gaussians")
 def test_hpd_level_and_coverage():
-    mu, sig, y, support, dens = _gaussian_grid()
+    mu, sig, y = _gaussian_case()
     ref = 2 * st.norm.cdf(np.abs(y - mu) / sig) - 1
-    got = M.highest_posterior_density_level(_t(support), _t(dens), _t(y)).numpy()
-    np.testing.assert_allclose(got, ref, atol=5e-3)  # endpoint-width grid error
-    cov = M.highest_posterior_density_coverage(_t(support), _t(dens), _t(y), alpha=0.5)
-    # +/- a few samples whose level lies within the grid error of alpha
-    assert cov == pytest.approx(np.mean(ref <= 0.5), abs=3 / len(y))
+    got = M.hpd_level(_normal(mu, sig), _t(y)).numpy()
+    np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-12)
+    cov = M.hpd_coverage(_normal(mu, sig), _t(y), credibility=[0.5, 0.9]).numpy()
+    np.testing.assert_allclose(cov, [np.mean(ref <= 0.5), np.mean(ref <= 0.9)])
 
 
 @covers(
     "conditional_density_estimation_loss",
-    ref="Gaussian closed form 1/(2 sqrt(pi) sigma) - 2 scipy.stats.norm.pdf (grid accuracy)",
+    ref="Gaussian closed form 1/(2 sqrt(pi) sigma) - 2 scipy.stats.norm.pdf (bin accuracy)",
 )
 def test_cde_loss():
-    mu, sig, y, support, dens = _gaussian_grid()
+    mu, sig, y = _gaussian_case()
+    edges = np.linspace(-10, 10, 8001)
+    probs = np.diff(st.norm.cdf(edges[None, :], mu[:, None], sig[:, None]), axis=-1)
     ref = 1 / (2 * math.sqrt(math.pi) * sig) - 2 * st.norm.pdf(y, mu, sig)
-    got = M.conditional_density_estimation_loss(_t(support), _t(dens), _t(y), reduction="none")
-    np.testing.assert_allclose(np.asarray(got), ref, atol=1e-4)  # linear interpolation on grid
+    got = M.conditional_density_estimation_loss(
+        Histogram(_t(edges), _t(probs)), _t(y), reduction="none"
+    )
+    np.testing.assert_allclose(got.numpy(), ref, atol=2e-3)  # piecewise-constant density
 
 
 @covers(
@@ -378,13 +336,16 @@ def test_distribution_metrics_report():
     rng = _rng(14)
     mu, sig = rng.normal(size=400), rng.uniform(0.5, 2, 400)
     y = mu + sig * rng.normal(size=400)
-    rep = M.distribution_metrics_report(dist={"loc": _t(mu), "scale": _t(sig)}, y_true=_t(y))
+    rep = M.distribution_metrics_report(_normal(mu, sig), _t(y), alpha=0.1)
     assert rep["crps"] == pytest.approx(sr.crps_normal(y, mu, sig).mean(), rel=1e-10)
-    assert rep["log_prob"] == pytest.approx(st.norm.logpdf(y, mu, sig).mean(), rel=1e-10)
+    assert rep["nll"] == pytest.approx(-st.norm.logpdf(y, mu, sig).mean(), rel=1e-10)
     ks = st.kstest(st.norm.cdf(y, mu, sig), "uniform").statistic
-    assert _f(rep["pit_ks"]) == pytest.approx(ks, rel=1e-10)
+    assert rep["pit_ks"] == pytest.approx(ks, rel=1e-10)
+    z = st.norm.ppf(0.95)
+    assert rep["coverage"] == pytest.approx(np.mean(np.abs(y - mu) <= z * sig))
+    assert rep["interval_width"] == pytest.approx(np.mean(2 * z * sig), rel=1e-10)
     ens = mu[None, :] + sig[None, :] * rng.normal(size=(50, 400))
-    rep = M.distribution_metrics_report(samples=_t(ens), y_true=_t(y))
+    rep = M.distribution_metrics_report(Empirical(_t(ens)), _t(y))
     ref = sr.crps_ensemble(y, ens.T, estimator="fair").mean()
     assert rep["crps"] == pytest.approx(ref, rel=1e-10)
 
@@ -406,23 +367,22 @@ def test_interval_score():
     lo, hi, y = _intervals()
     ref = sr.interval_score(y, lo, hi, 0.1)
     np.testing.assert_allclose(
-        np.asarray(M.interval_score(_t(lo), _t(hi), _t(y), alpha=0.1, reduction="none")),
+        np.asarray(M.interval_score((_t(lo), _t(hi)), _t(y), alpha=0.1, reduction="none")),
         ref,
         rtol=RTOL,
     )
-    assert _f(M.interval_score(_t(lo), _t(hi), _t(y), alpha=0.1)) == pytest.approx(ref.mean())
+    assert _f(M.interval_score((_t(lo), _t(hi)), _t(y), alpha=0.1)) == pytest.approx(ref.mean())
     m = M.IntervalScore(alpha=0.1)
-    m.update(_t(lo[:100]), _t(hi[:100]), _t(y[:100]))
-    m.update(_t(lo[100:]), _t(hi[100:]), _t(y[100:]))
+    m.update((_t(lo[:100]), _t(hi[:100])), _t(y[:100]))
+    m.update((_t(lo[100:]), _t(hi[100:])), _t(y[100:]))
     assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
 @covers(
-    "prediction_interval_coverage_probability",
-    "PredictionIntervalCoverageProbability",
-    "MeanPredictionIntervalWidth",
-    "Sharpness",
-    "sharpness",
+    "coverage",
+    "Coverage",
+    "interval_width",
+    "IntervalWidth",
     ref="numpy closed form: mean(l <= y <= u), mean(u - l)",
 )
 def test_coverage_and_width():
@@ -430,27 +390,24 @@ def test_coverage_and_width():
     lo[0], y[0] = y[0], y[0]  # closed interval boundary
     cov_ref = np.mean((lo <= y) & (y <= hi))
     width_ref = np.mean(hi - lo)
-    assert _f(M.prediction_interval_coverage_probability(_t(lo), _t(hi), _t(y))) == pytest.approx(
-        cov_ref
-    )
-    m = M.PredictionIntervalCoverageProbability()
-    m.update(_t(lo), _t(hi), _t(y))
+    assert _f(M.coverage((_t(lo), _t(hi)), _t(y))) == pytest.approx(cov_ref)
+    m = M.Coverage()
+    m.update((_t(lo), _t(hi)), _t(y))
     assert _f(m.compute()) == pytest.approx(cov_ref)
-    for cls in (M.MeanPredictionIntervalWidth, M.Sharpness):
-        w = cls()
-        w.update(_t(lo), _t(hi))
-        assert _f(w.compute()) == pytest.approx(width_ref, rel=1e-6)
-    assert M.sharpness(_t(np.stack([lo, hi], axis=-1))) == pytest.approx(width_ref, rel=1e-12)
+    w = M.IntervalWidth()
+    w.update((_t(lo), _t(hi)), _t(y))
+    assert _f(w.compute()) == pytest.approx(width_ref, rel=1e-6)
+    assert _f(M.interval_width((_t(lo), _t(hi)))) == pytest.approx(width_ref, rel=1e-12)
 
 
 @covers("interval_metrics_report", ref="scoringrules.interval_score + numpy coverage/width")
 def test_interval_metrics_report():
     sr = _sr()
     lo, hi, y = _intervals()
-    rep = M.interval_metrics_report({"m": {"lower": _t(lo), "upper": _t(hi)}}, _t(y), alpha=0.2)
-    assert _f(rep["m"]["score"]) == pytest.approx(sr.interval_score(y, lo, hi, 0.2).mean())
-    assert _f(rep["m"]["picp"]) == pytest.approx(np.mean((lo <= y) & (y <= hi)))
-    assert _f(rep["m"]["mpiw"]) == pytest.approx(np.mean(hi - lo))
+    rep = M.interval_metrics_report({"m": (_t(lo), _t(hi))}, _t(y), alpha=0.2)
+    assert rep["m"]["interval_score"] == pytest.approx(sr.interval_score(y, lo, hi, 0.2).mean())
+    assert rep["m"]["coverage"] == pytest.approx(np.mean((lo <= y) & (y <= hi)))
+    assert rep["m"]["interval_width"] == pytest.approx(np.mean(hi - lo))
 
 
 # =========================================================================== ensemble
@@ -491,25 +448,21 @@ def test_ensemble_moments():
 
 
 @covers(
-    "gaussian_nll_ensemble",
-    "GaussianNLLEnsemble",
+    "ensemble_mixture",
     "ensemble_interval_bounds",
     "ensemble_interval_metrics",
     "EnsembleIntervalMetrics",
-    ref="scipy.stats.norm.logpdf / norm.ppf on the moment-matched Gaussian; scoringrules.interval_score",
+    ref="mean of scipy.stats.norm.pdf over members; norm.ppf on the moment-matched Gaussian; "
+    "scoringrules.interval_score",
 )
 def test_ensemble_gaussian_metrics():
     sr = _sr()
     means, variances, y = _ensemble()
     mu, sd = means.mean(0), np.sqrt(means.var(0) + variances.mean(0))
-    nll_ref = -st.norm.logpdf(y, mu, sd).mean()
-    assert _f(M.gaussian_nll_ensemble(_t(means), _t(variances), _t(y))) == pytest.approx(
-        nll_ref, rel=1e-6
-    )
-    m = M.GaussianNLLEnsemble()
-    m.update(_t(means[:, :80]), _t(variances[:, :80]), _t(y[:80]))
-    m.update(_t(means[:, 80:]), _t(variances[:, 80:]), _t(y[80:]))
-    assert _f(m.compute()) == pytest.approx(nll_ref, rel=1e-6)
+    # A true equal-weight mixture of the members, not a moment-matched Gaussian.
+    mix_ref = -np.log(st.norm.pdf(y[None, :], means, np.sqrt(variances)).mean(0))
+    got = M.nll(M.ensemble_mixture(_t(means), _t(variances)), _t(y), reduction="none")
+    np.testing.assert_allclose(got.numpy(), mix_ref, rtol=1e-10)
     lo, hi = M.ensemble_interval_bounds(_t(means), _t(variances), alpha=0.1)
     z = st.norm.ppf(0.95)
     np.testing.assert_allclose(lo.numpy(), mu - z * sd, rtol=1e-6)
@@ -519,7 +472,7 @@ def test_ensemble_gaussian_metrics():
     assert _f(out["interval_score"]) == pytest.approx(
         sr.interval_score(y, lo_r, hi_r, 0.1).mean(), rel=1e-5
     )
-    assert _f(out["picp"]) == pytest.approx(np.mean((lo_r <= y) & (y <= hi_r)))
+    assert _f(out["coverage"]) == pytest.approx(np.mean((lo_r <= y) & (y <= hi_r)))
     em = M.EnsembleIntervalMetrics(alpha=0.1)
     em.update(_t(means), _t(variances), _t(y))
     assert _f(em.compute()["interval_score"]) == pytest.approx(_f(out["interval_score"]))
@@ -557,7 +510,7 @@ def test_basic_point_metrics(shape):
         (M.rmse, rmse_ref),
     ]:
         assert _f(fn(_t(yp), _t(yt))) == pytest.approx(ref(yt, yp), rel=1e-12)
-        assert _f(fn(_t(yp), _t(yt), sample_weight=_t(w))) == pytest.approx(
+        assert _f(fn(_t(yp), _t(yt), weights=_t(w))) == pytest.approx(
             ref(yt, yp, sample_weight=w), rel=1e-12
         )
     assert _f(M.r2_score(_t(yp), _t(yt))) == pytest.approx(skm.r2_score(yt, yp), rel=1e-12)
@@ -583,7 +536,6 @@ def test_median_absolute_error(shape):
 @covers(
     "median_absolute_deviation",
     "MedianAbsoluteDeviation",
-    "NormalizedMedianAbsoluteDeviation",
     ref="1.482602218505602 * scipy.stats.median_abs_deviation",
 )
 @pytest.mark.parametrize("n", [100, 101])
@@ -595,15 +547,12 @@ def test_mad_and_nmad(n):
     m = M.MedianAbsoluteDeviation()
     m.update(_t(yp), _t(yt))
     assert _f(m.compute()) == pytest.approx(ref, rel=1e-12)
-    nmad = M.NormalizedMedianAbsoluteDeviation()
-    nmad.update(_t(yp), _t(yt))
-    assert _f(nmad.compute()) == pytest.approx(
-        1.482602218505602 * st.median_abs_deviation(yp - yt), rel=1e-12
-    )
-    rel = M.NormalizedMedianAbsoluteDeviation(normalization="relative")
+    rel = M.MedianAbsoluteDeviation(relative=True)
     rel.update(_t(yp), _t(yt))
     ref_rel = 1.482602218505602 * st.median_abs_deviation((yp - yt) / (1 + yt))
     assert _f(rel.compute()) == pytest.approx(ref_rel, rel=1e-12)
+    rel_fn = M.median_absolute_deviation(_t(yp), _t(yt), relative=True)
+    assert _f(rel_fn) == pytest.approx(ref_rel, rel=1e-12)
 
 
 @covers(
@@ -694,9 +643,6 @@ def test_regression_metrics_report():
     assert _f(rep["huber_loss"]) == pytest.approx(ssp.huber(1.0, e).mean(), rel=1e-12)
     assert _f(rep["mad"]) == pytest.approx(
         1.482602218505602 * st.median_abs_deviation(e), rel=1e-12
-    )
-    assert _f(rep["nmad"]) == pytest.approx(
-        1.482602218505602 * st.median_abs_deviation(-e), rel=1e-12
     )
 
 
@@ -1024,8 +970,8 @@ def _naive_sample_hpd_level(lp_target: np.ndarray, lp_samples: np.ndarray) -> np
     return levels
 
 
-@covers("sample_hpd_level", ref="numpy naive loop over scipy.stats.multivariate_normal.logpdf")
-def test_sample_hpd_level_matches_naive_loop():
+def test_rank_level_matches_naive_loop():
+    """The draw-ranking HPD level behind ``hpd_level`` and ``JointPredictive``."""
     rng = _rng(41)
     cov = np.array([[1.0, 0.6, 0.0], [0.6, 2.0, 0.3], [0.0, 0.3, 0.5]])
     mvn = st.multivariate_normal(np.zeros(3), cov)
@@ -1033,40 +979,5 @@ def test_sample_hpd_level_matches_naive_loop():
     draws = rng.multivariate_normal(np.zeros(3), cov, size=(40, 64))
     lp_target, lp_samples = mvn.logpdf(y), mvn.logpdf(draws)
     lp_samples[0, :8] = lp_target[0]  # exercise the half-credit ties
-    got = M.sample_hpd_level(_t(lp_target), _t(lp_samples)).numpy()
+    got = _rank_level(_t(lp_target), _t(lp_samples).T).numpy()
     np.testing.assert_allclose(got, _naive_sample_hpd_level(lp_target, lp_samples), atol=0)
-
-
-@covers("sample_hpd_coverage", ref="numpy naive loop")
-def test_sample_hpd_coverage_matches_naive_loop():
-    rng = _rng(42)
-    lp_target, lp_samples = rng.normal(size=50), rng.normal(size=(50, 30))
-    credibility = np.array([0.0, 0.25, 0.5, 0.9, 1.0])
-    levels = _naive_sample_hpd_level(lp_target, lp_samples)
-    expected = np.array([(levels <= c).mean() for c in credibility])
-    got = M.sample_hpd_coverage(_t(lp_target), _t(lp_samples), credibility=credibility).numpy()
-    np.testing.assert_allclose(got, expected, atol=0)
-
-
-@covers("model_hpd_level", ref="scipy.stats.multivariate_normal.logpdf on the model's own draws")
-def test_model_hpd_level_matches_scipy_density_ranking():
-    class _FixedDrawsGaussian:
-        def __init__(self, cov: np.ndarray, draws: np.ndarray) -> None:
-            self.mvn, self.draws = st.multivariate_normal(np.zeros(2), cov), draws
-
-        def log_prob(self, context: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-            centred = target.numpy() - context.numpy()
-            return torch.from_numpy(np.atleast_1d(self.mvn.logpdf(centred)))
-
-        def sample(self, context: torch.Tensor, n_samples: int = 1) -> torch.Tensor:
-            return torch.from_numpy(self.draws + context.numpy()[:, None, :])
-
-    rng = _rng(43)
-    cov = np.array([[1.0, -0.4], [-0.4, 0.7]])
-    context = rng.normal(size=(25, 2))
-    draws = rng.multivariate_normal(np.zeros(2), cov, size=(25, 32))
-    target = context + rng.multivariate_normal(np.zeros(2), cov, size=25)
-    model = _FixedDrawsGaussian(cov, draws)
-    expected = _naive_sample_hpd_level(model.mvn.logpdf(target - context), model.mvn.logpdf(draws))
-    got = M.model_hpd_level(model, _t(context), _t(target), n_samples=32).numpy()
-    np.testing.assert_allclose(got, expected, atol=1e-12)

@@ -716,14 +716,14 @@ class TestMultivariateRelationships:
         cov_factor = torch.randn(batch, dim, rank) * 0.5
         cov_diag = torch.full((batch, dim), 1e-6)
 
-        lr_loss = LowRankGaussianLoss(reduction="mean")(mean, target, cov_factor, cov_diag)
+        lr_loss = LowRankGaussianLoss(reduction="mean")((mean, cov_factor, cov_diag), target)
         # ``torch.diag_embed`` does not accept device=/dtype= natively; pin
         # via chained ``.to`` so the fixture doesn't implicitly rely on the
         # loss module handling dtype/device of input fixtures internally.
         cov_full = cov_factor @ cov_factor.transpose(-1, -2) + torch.diag_embed(cov_diag).to(
             device=cov_factor.device, dtype=cov_factor.dtype
         )
-        mv_loss = MultivariateGaussianLoss(reduction="mean")(mean, target, cov_full)
+        mv_loss = MultivariateGaussianLoss(reduction="mean")((mean, cov_full), target)
 
         torch.testing.assert_close(lr_loss, mv_loss, atol=1e-4, rtol=1e-2)
 
@@ -737,7 +737,7 @@ class TestMultivariateRelationships:
         cov = _make_spd_cov(batch, dim)
 
         mv = MultivariateGaussianLoss(jitter=1e-6, reduction="none")
-        loss = mv(mean, target, cov)
+        loss = mv((mean, cov), target)
 
         dist = torch.distributions.MultivariateNormal(
             mean, covariance_matrix=cov + torch.eye(dim, device=cov.device, dtype=cov.dtype) * 1e-6
@@ -758,7 +758,7 @@ class TestMultivariateRelationships:
         cov_factor, cov_diag = _make_low_rank_params(batch, dim, rank)
 
         lr = LowRankGaussianLoss(reduction="none", jitter=1e-6, min_variance=1e-6)
-        loss = lr(mean, target, cov_factor, cov_diag)
+        loss = lr((mean, cov_factor, cov_diag), target)
 
         # Reproduce the clamping + jitter that _prepare_low_rank applies
         diag_clamped = cov_diag.clamp(min=1e-6) + 1e-6
@@ -786,10 +786,10 @@ class TestMultivariateRelationships:
         cov[0, 2, 2] = 1e-12
 
         fn = MultivariateGaussianLoss(jitter=1e-8, reduction="mean")
-        loss = fn(mean, target, cov)
+        loss = fn((mean, cov), target)
         assert torch.isfinite(loss), f"Near-singular cov produced {loss.item()}"
         mean.requires_grad_(True)
-        loss2 = fn(mean, target, cov)
+        loss2 = fn((mean, cov), target)
         loss2.backward()
         assert torch.isfinite(mean.grad).all()
 
@@ -804,7 +804,7 @@ class TestMultivariateRelationships:
 
         # Cholesky path via MultivariateGaussianLoss
         mv = MultivariateGaussianLoss(jitter=1e-8, reduction="none")
-        loss_chol = mv(mean, target, cov)
+        loss_chol = mv((mean, cov), target)
 
         # Manually run eigh path.  ``torch.eye`` pinned to ``cov``
         # so the fixture doesn't implicitly rely on the loss module
@@ -832,10 +832,12 @@ class TestMultivariateRelationships:
         fn_mean = MultivariateGaussianLoss(reduction="mean")
         fn_sum = MultivariateGaussianLoss(reduction="sum")
 
-        none = fn_none(mean, target, cov)
+        none = fn_none((mean, cov), target)
         assert none.shape == (batch,), f"none shape: {none.shape}"
-        torch.testing.assert_close(none.mean(), fn_mean(mean, target, cov))
-        torch.testing.assert_close(fn_sum(mean, target, cov) / batch, fn_mean(mean, target, cov))
+        torch.testing.assert_close(none.mean(), fn_mean((mean, cov), target))
+        torch.testing.assert_close(
+            fn_sum((mean, cov), target) / batch, fn_mean((mean, cov), target)
+        )
 
     def test_low_rank_reduction_consistency(self):
         batch, dim, rank = 6, 4, 2
@@ -847,11 +849,11 @@ class TestMultivariateRelationships:
         fn_mean = LowRankGaussianLoss(reduction="mean")
         fn_sum = LowRankGaussianLoss(reduction="sum")
 
-        none = fn_none(mean, target, cf, cd)
+        none = fn_none((mean, cf, cd), target)
         assert none.shape == (batch,), f"none shape: {none.shape}"
-        torch.testing.assert_close(none.mean(), fn_mean(mean, target, cf, cd))
+        torch.testing.assert_close(none.mean(), fn_mean((mean, cf, cd), target))
         torch.testing.assert_close(
-            fn_sum(mean, target, cf, cd) / batch, fn_mean(mean, target, cf, cd)
+            fn_sum((mean, cf, cd), target) / batch, fn_mean((mean, cf, cd), target)
         )
 
     # ── mask contract ─────────────────────────────────────────────────
@@ -865,8 +867,8 @@ class TestMultivariateRelationships:
         mask[0] = False
 
         fn = MultivariateGaussianLoss(reduction="mean")
-        loss_full = fn(mean, target, cov)
-        loss_masked = fn(mean, target, cov, mask=mask)
+        loss_full = fn((mean, cov), target)
+        loss_masked = fn((mean, cov), target, mask=mask)
         assert loss_masked != loss_full, "mask did not change loss"
 
     def test_low_rank_mask_changes_loss(self):
@@ -878,8 +880,8 @@ class TestMultivariateRelationships:
         mask[0] = False
 
         fn = LowRankGaussianLoss(reduction="mean")
-        loss_full = fn(mean, target, cf, cd)
-        loss_masked = fn(mean, target, cf, cd, mask=mask)
+        loss_full = fn((mean, cf, cd), target)
+        loss_masked = fn((mean, cf, cd), target, mask=mask)
         assert loss_masked != loss_full, "mask did not change loss"
 
     def test_multivariate_mask_all_false_no_crash(self):
@@ -890,7 +892,7 @@ class TestMultivariateRelationships:
         mask = torch.zeros(batch, dtype=torch.bool)
 
         fn = MultivariateGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cov, mask=mask)
+        loss = fn((mean, cov), target, mask=mask)
         assert isinstance(loss, torch.Tensor), "output is not a tensor"
 
     def test_low_rank_mask_all_false_no_crash(self):
@@ -901,7 +903,7 @@ class TestMultivariateRelationships:
         mask = torch.zeros(batch, dtype=torch.bool)
 
         fn = LowRankGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cf, cd, mask=mask)
+        loss = fn((mean, cf, cd), target, mask=mask)
         assert isinstance(loss, torch.Tensor), "output is not a tensor"
 
     # ── weight contract ───────────────────────────────────────────────
@@ -916,8 +918,8 @@ class TestMultivariateRelationships:
         w2[0] = 2.0
 
         fn = MultivariateGaussianLoss(reduction="none")
-        out1 = fn(mean, target, cov, weights=w1)
-        out2 = fn(mean, target, cov, weights=w2)
+        out1 = fn((mean, cov), target, weights=w1)
+        out2 = fn((mean, cov), target, weights=w2)
 
         torch.testing.assert_close(
             out2[0] / out1[0], torch.tensor(2.0), msg="weight scaling failed"
@@ -932,7 +934,7 @@ class TestMultivariateRelationships:
         w[0] = 0.0
 
         fn = MultivariateGaussianLoss(reduction="none")
-        out = fn(mean, target, cov, weights=w)
+        out = fn((mean, cov), target, weights=w)
         assert out[0] == 0.0, f"zero weight gave {out[0].item()}"
 
     def test_low_rank_weights_double_loss(self):
@@ -945,8 +947,8 @@ class TestMultivariateRelationships:
         w2[0] = 2.0
 
         fn = LowRankGaussianLoss(reduction="none")
-        out1 = fn(mean, target, cf, cd, weights=w1)
-        out2 = fn(mean, target, cf, cd, weights=w2)
+        out1 = fn((mean, cf, cd), target, weights=w1)
+        out2 = fn((mean, cf, cd), target, weights=w2)
 
         torch.testing.assert_close(
             out2[0] / out1[0], torch.tensor(2.0), msg="weight scaling failed"
@@ -961,7 +963,7 @@ class TestMultivariateRelationships:
         cov_2d = _make_spd_cov(1, dim).squeeze(0)
 
         fn = MultivariateGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cov_2d)
+        loss = fn((mean, cov_2d), target)
         assert torch.isfinite(loss)
 
     def test_low_rank_accepts_2d_params(self):
@@ -972,7 +974,7 @@ class TestMultivariateRelationships:
         cd_1d = torch.rand(dim) + 0.5
 
         fn = LowRankGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cf_2d, cd_1d)
+        loss = fn((mean, cf_2d, cd_1d), target)
         assert torch.isfinite(loss)
 
     # ── gradient finiteness ───────────────────────────────────────────
@@ -984,7 +986,7 @@ class TestMultivariateRelationships:
         cov = _make_spd_cov(batch, dim)
 
         fn = MultivariateGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cov)
+        loss = fn((mean, cov), target)
         loss.backward()
         assert mean.grad is not None
         assert torch.isfinite(mean.grad).all()
@@ -996,7 +998,7 @@ class TestMultivariateRelationships:
         cf, cd = _make_low_rank_params(batch, dim, rank)
 
         fn = LowRankGaussianLoss(reduction="mean")
-        loss = fn(mean, target, cf, cd)
+        loss = fn((mean, cf, cd), target)
         loss.backward()
         assert mean.grad is not None
         assert torch.isfinite(mean.grad).all()

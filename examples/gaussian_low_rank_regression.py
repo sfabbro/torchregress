@@ -91,7 +91,7 @@ def train(epochs=40):
         for batch_x, batch_y in loader:
             optimizer.zero_grad()
             mean, cov_factor, cov_diag = model(batch_x)
-            loss = loss_fn(mean, batch_y, cov_factor=cov_factor, cov_diag=cov_diag)
+            loss = loss_fn((mean, cov_factor, cov_diag), batch_y)
             loss.backward()
             optimizer.step()
             running += loss.item()

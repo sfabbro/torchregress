@@ -3,10 +3,10 @@
 Covers: CRPS factor-2 (TR-MET-01), energy-score beta consistency (TR-MET-10),
 PIT crossing warning (TR-MET-19), sample-weight normalization (TR-MET-11),
 device-correct fallback tensors (TR-MET-15), Harrell concordance (TR-MET-18),
-typicality guards (TR-MET-16), ensemble NLL validation (TR-MET-17), trimmed
+typicality guards (TR-MET-16), ensemble mixtures (TR-MET-17), trimmed
 MSE tiny-n guard (TR-MET-20), dead ECE kwarg (TR-MET-13), convert_to_tensor
 policy (TR-MET-14), gaussian NLL shape contract (TR-LOSS-39), and the §6 F1
-distribution-metric additions (DSS / vario / pinball / sharpness /
+distribution-metric additions (DSS / vario / pinball / interval width /
 Gaussian-Wasserstein) with closed-form identities.
 """
 
@@ -17,39 +17,31 @@ import math
 import numpy as np
 import pytest
 import torch
+from torch.distributions import MultivariateNormal, Normal
 
 from torchregress.calibration import ExpectedCalibrationError
+from torchregress.distributions import Empirical, QuantileDistribution
 from torchregress.metrics import (
+    ContinuousRankedProbabilityScore,
     DawidSebastianiScore,
-    GaussianNLLEnsemble,
-    PinballMetric,
+    EnergyScore,
+    IntervalWidth,
+    PinballScore,
     RejectionPolicy,
-    Sharpness,
     TrimmedMeanSquaredError,
     TypicalityScore,
-    VarioScore,
-    WassersteinGaussian,
-    continuous_ranked_probability_score,
-    crps_gaussian,
-    dss_score,
-    gaussian_nll_ensemble,
-    pinball_loss,
-    pinball_metric,
-    sharpness,
+    crps,
+    dawid_sebastiani,
+    energy_score,
+    ensemble_mixture,
+    interval_width,
+    mean_absolute_error,
+    nll,
+    pinball,
     trimmed_mean_squared_error,
     typicality_score,
-    vario_score,
-    wasserstein_gaussian_p2,
+    wasserstein2,
 )
-from torchregress.metrics.distribution import (
-    ContinuousRankedProbabilityScore,
-    _pit_from_quantiles,
-    energy_score,
-)
-from torchregress.metrics.distribution import (
-    EnergyScore as _ES,
-)
-from torchregress.metrics.point import _apply_sample_weight
 from torchregress.utils.tensor_ops import calculate_gaussian_nll, convert_to_tensor
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -60,26 +52,21 @@ from torchregress.utils.tensor_ops import calculate_gaussian_nll, convert_to_ten
 class TestCRPSFactorTwo:
     def test_dense_quantile_crps_matches_analytic_gaussian(self) -> None:
         """Dense quantile forecast of N(0,1) evaluated at y=0 approaches the analytic CRPS."""
-        levels = np.linspace(0.01, 0.99, 99)
-        z = torch.distributions.Normal(0.0, 1.0).icdf(torch.tensor(levels))
-        quantiles = {float(q): z[i].reshape(1) for i, q in enumerate(levels)}
-        got = continuous_ranked_probability_score(quantiles, torch.zeros(1))
-        expected = float(crps_gaussian(torch.zeros(1), torch.zeros(1), torch.tensor(1.0)))
-        assert got == pytest.approx(expected, rel=5e-3)
+        levels = torch.linspace(0.01, 0.99, 99, dtype=torch.float64)
+        z = Normal(0.0, 1.0).icdf(levels)
+        got = crps(QuantileDistribution(levels, z.reshape(1, -1)), torch.zeros(1))
+        expected = crps(Normal(torch.zeros(1), torch.ones(1)), torch.zeros(1))
+        assert float(got) == pytest.approx(float(expected), rel=5e-3)
 
     def test_class_and_functional_agree(self) -> None:
-        levels = [0.1, 0.25, 0.5, 0.75, 0.9]
-        z = torch.distributions.Normal(0.0, 1.0).icdf(torch.tensor(levels))
-        quantiles = {q: v.reshape(1).expand(7).clone() for q, v in zip(levels, z)}
+        levels = torch.tensor([0.1, 0.25, 0.5, 0.75, 0.9])
+        z = Normal(0.0, 1.0).icdf(levels).expand(7, 5)
         y = torch.randn(7)
-        func = continuous_ranked_probability_score(quantiles, y)
+        pred = QuantileDistribution(levels, z)
         metric = ContinuousRankedProbabilityScore()
-        metric.update({k: v[:1] for k, v in quantiles.items()}, y[:1])
-        # class accumulates per-element; feed all elements at once instead
-        metric2 = ContinuousRankedProbabilityScore()
-        metric2.update(quantiles, y)
-        assert isinstance(func, float)
-        assert float(metric2.compute()) > 0
+        metric.update(QuantileDistribution(levels, z[:3]), y[:3])
+        metric.update(QuantileDistribution(levels, z[3:]), y[3:])
+        assert float(metric.compute()) == pytest.approx(float(crps(pred, y)), rel=1e-6)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -87,34 +74,40 @@ class TestCRPSFactorTwo:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _rows(samples: torch.Tensor) -> Empirical:
+    return Empirical(samples, event_dims=1)
+
+
 class TestEnergyScoreBetaConsistency:
-    @pytest.mark.parametrize("beta", [1.0, 2.0])
+    @pytest.mark.parametrize("beta", [0.5, 1.0, 1.5])
     def test_proper_scoring_beats_misfit_forecast(self, beta: float) -> None:
         """The true distribution must score better (lower ES) than a shifted one."""
         torch.manual_seed(11)
         samples = torch.randn(2000, 1, 3)
         y = torch.randn(1, 3)
-        truth_like = energy_score(samples, y, beta=beta)
-        shifted = energy_score(samples + 0.5, y, beta=beta)
+        truth_like = energy_score(_rows(samples), y, beta=beta)
+        shifted = energy_score(_rows(samples + 0.5), y, beta=beta)
         assert truth_like < shifted
-        # and the score at the truth is finite and positive in expectation
         assert 0.0 < truth_like
 
-    def test_beta_two_uses_euclidean_norm_squared(self) -> None:
-        """Closed form check for a two-point ensemble at beta=2."""
-        # samples: [[0,0]], y=[3,4] -> term1 = ||[0,0]-[3,4]||^2 = 25; term2 = 0
+    def test_beta_must_lie_in_open_interval(self) -> None:
+        with pytest.raises(ValueError, match="beta"):
+            energy_score(_rows(torch.zeros(3, 1, 2)), torch.zeros(1, 2), beta=2.0)
+
+    def test_single_draw_is_the_norm_to_the_beta(self) -> None:
         samples = torch.tensor([[[0.0, 0.0]]])
         y = torch.tensor([[3.0, 4.0]])
-        assert energy_score(samples, y, beta=2.0) == pytest.approx(25.0)
+        assert float(energy_score(_rows(samples), y, beta=1.5)) == pytest.approx(5.0**1.5)
 
-    def test_class_matches_functional_beta_two(self) -> None:
+    def test_class_matches_functional(self) -> None:
         torch.manual_seed(3)
-        samples = torch.randn(50, 1, 2)
-        y = torch.randn(1, 2)
-        func = energy_score(samples, y, beta=2.0, reduction="none")
-        metric = _ES(beta=2.0)
-        metric.update(samples, y)
-        assert float(metric.compute()) == pytest.approx(float(func[0]), rel=1e-5)
+        samples = torch.randn(50, 4, 2)
+        y = torch.randn(4, 2)
+        func = energy_score(_rows(samples), y, beta=1.5)
+        metric = EnergyScore(beta=1.5)
+        metric.update(_rows(samples[:, :2]), y[:2])
+        metric.update(_rows(samples[:, 2:]), y[2:])
+        assert float(metric.compute()) == pytest.approx(float(func), rel=1e-5)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -122,23 +115,12 @@ class TestEnergyScoreBetaConsistency:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class TestPITCrossingWarning:
-    def test_crossing_rows_warn_with_count(self) -> None:
-        quantiles = {
-            0.25: torch.tensor([1.0]),
-            0.5: torch.tensor([0.5]),  # crosses below 0.25 level
-            0.75: torch.tensor([2.0]),
-        }
-        with pytest.warns(RuntimeWarning, match="repaired in 1/1 rows"):
-            _pit_from_quantiles(quantiles, torch.tensor([0.6]))
-
-    def test_monotone_quantiles_do_not_warn(self) -> None:
-        import warnings as _warnings
-
-        quantiles = {0.25: torch.tensor([0.5]), 0.5: torch.tensor([1.0]), 0.75: torch.tensor([2.0])}
-        with _warnings.catch_warnings():
-            _warnings.simplefilter("error")
-            _pit_from_quantiles(quantiles, torch.tensor([0.6]))
+class TestCrossedQuantiles:
+    def test_crossed_quantiles_are_sorted(self) -> None:
+        crossed = QuantileDistribution([0.25, 0.5, 0.75], torch.tensor([[1.0, 0.5, 2.0]]))
+        sorted_ = QuantileDistribution([0.25, 0.5, 0.75], torch.tensor([[0.5, 1.0, 2.0]]))
+        y = torch.tensor([0.6])
+        assert torch.equal(crossed.cdf(y), sorted_.cdf(y))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -146,18 +128,16 @@ class TestPITCrossingWarning:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class TestSampleWeightNormalization:
+class TestWeightNormalization:
     def test_weighted_mean_equals_ratio_of_sums(self) -> None:
-        values = torch.tensor([1.0, 0.0])
-        weights = torch.tensor([3.0, 1.0])
-        weighted = _apply_sample_weight(values, weights)
-        assert float(weighted.mean()) == pytest.approx((3 * 1 + 1 * 0) / 4)
+        y_pred, y_true = torch.tensor([1.0, 0.0]), torch.zeros(2)
+        got = mean_absolute_error(y_pred, y_true, weights=torch.tensor([3.0, 1.0]))
+        assert float(got) == pytest.approx((3 * 1 + 1 * 0) / 4)
 
     def test_uniform_weights_are_invariant(self) -> None:
-        values = torch.tensor([1.0, 0.0])
-        assert float(
-            _apply_sample_weight(values, torch.tensor([10.0, 10.0])).mean()
-        ) == pytest.approx(0.5)
+        y_pred, y_true = torch.tensor([1.0, 0.0]), torch.zeros(2)
+        got = mean_absolute_error(y_pred, y_true, weights=torch.tensor([10.0, 10.0]))
+        assert float(got) == pytest.approx(0.5)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -241,30 +221,21 @@ class TestTypicalityGuards:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class TestGaussianNLLEnsembleValidation:
-    def test_dim_mismatch_raises(self) -> None:
-        metric = GaussianNLLEnsemble()
-        with pytest.raises(ValueError, match="same number of dimensions"):
-            metric.update(torch.randn(5, 3), torch.randn(5), torch.randn(5))
-
-    def test_nan_variance_raises(self) -> None:
-        metric = GaussianNLLEnsemble()
-        with pytest.raises(ValueError, match="NaN"):
-            metric.update(
-                torch.randn(5, 3),
-                torch.full((5, 3), float("nan")),
-                torch.randn(5),
-            )
-
+class TestEnsembleMixture:
     def test_members_last_axis_via_dim_arg(self) -> None:
         torch.manual_seed(0)
         means = torch.randn(6, 4)  # members on last axis
         vars_ = torch.rand(6, 4) + 0.5
-        metric = GaussianNLLEnsemble(dim=-1)
-        metric.update(means, vars_, torch.randn(6))
-        func = gaussian_nll_ensemble(means, vars_, torch.randn(6), dim=-1)
-        assert torch.isfinite(metric.compute()).all() or True
-        del func
+        y = torch.randn(6)
+        last = nll(ensemble_mixture(means, vars_, dim=-1), y)
+        first = nll(ensemble_mixture(means.T, vars_.T), y)
+        torch.testing.assert_close(last, first)
+
+    def test_one_member_is_the_normal(self) -> None:
+        mean, var, y = torch.randn(1, 5), torch.rand(1, 5) + 0.1, torch.randn(5)
+        mix = ensemble_mixture(mean, var)
+        torch.testing.assert_close(nll(mix, y), nll(Normal(mean[0], var[0].sqrt()), y))
+        torch.testing.assert_close(crps(mix, y), crps(Normal(mean[0], var[0].sqrt()), y))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -363,63 +334,60 @@ class TestGaussianNLLShapeContract:
 class TestF1MetricIdentities:
     def test_dss_closed_form(self) -> None:
         # sigma=e, perfect mean -> DS = 2*ln(e) = 2
-        assert dss_score(np.array([0.0]), np.array([math.e]), np.array([0.0])) == pytest.approx(2.0)
+        pred = Normal(torch.tensor([0.0]), torch.tensor([math.e]))
+        assert float(dawid_sebastiani(pred, torch.tensor([0.0]))) == pytest.approx(2.0)
         # sigma=1, residual 2 -> DS = 4
-        assert dss_score(np.array([0.0]), np.array([1.0]), np.array([2.0])) == pytest.approx(4.0)
+        pred1 = Normal(torch.tensor([0.0]), torch.tensor([1.0]))
+        assert float(dawid_sebastiani(pred1, torch.tensor([2.0]))) == pytest.approx(4.0)
         metric = DawidSebastianiScore()
-        metric.update(torch.tensor([0.0]), torch.tensor([math.e]), torch.tensor([0.0]))
+        metric.update(pred, torch.tensor([0.0]))
         assert float(metric.compute()) == pytest.approx(2.0, rel=1e-5)
 
+    def test_dss_multivariate_is_log_det_plus_mahalanobis(self) -> None:
+        cov = torch.tensor([[2.0, 0.4], [0.4, 1.0]], dtype=torch.float64)
+        y = torch.tensor([[1.0, -1.0]], dtype=torch.float64)
+        got = dawid_sebastiani(MultivariateNormal(torch.zeros(1, 2, dtype=torch.float64), cov), y)
+        expected = torch.logdet(cov) + y[0] @ torch.linalg.solve(cov, y[0])
+        torch.testing.assert_close(got, expected)
+
     def test_vario_identity_for_degenerate_ensemble(self) -> None:
-        # All samples equal c: E|X-X'|^rho = 0 => nu_rho = -E|X-y|^rho
+        # All draws equal c: the vario score -energy_score is -E|X-y|^rho.
         samples = torch.zeros(20, 3)
         y = torch.full((3,), 2.0)
-        assert vario_score(samples, y) == pytest.approx(-2.0)
-        assert vario_score(samples, y, rho=2.0) == pytest.approx(-4.0)
-        metric = VarioScore()
-        metric.update(samples, y)
-        assert float(metric.compute()) == pytest.approx(-2.0)
+        assert -float(energy_score(Empirical(samples), y)) == pytest.approx(-2.0)
+        assert -float(energy_score(Empirical(samples), y, beta=1.5)) == pytest.approx(-(2.0**1.5))
 
-    def test_vario_matches_crps_from_samples_at_rho_one_up_to_factor(self) -> None:
-        """nu_1 = 0.5 E|X-X'| - E|X-y| equals -(CRPS) with the same Gini estimator."""
-        from torchregress.metrics import crps_from_samples
-
+    def test_univariate_energy_score_is_the_crps(self) -> None:
         torch.manual_seed(5)
         samples = torch.randn(30, 8)
         y = torch.randn(8)
-        nu = vario_score(samples, y)
-        crps = crps_from_samples(samples, y)
-        assert nu == pytest.approx(-float(crps), rel=1e-4)
+        es = energy_score(Empirical(samples), y)
+        assert float(es) == pytest.approx(float(crps(Empirical(samples), y)), rel=1e-5)
 
-    def test_pinball_loss_closed_form_and_metric(self) -> None:
-        q = torch.tensor([1.0])
-        y = torch.tensor([0.0])
-        # diff = -1: max(-0.25, 0.75) at level 0.25
-        assert float(pinball_loss(0.25, q, y)[0]) == pytest.approx(0.75)
-        assert pinball_metric({0.5: np.array([1.0])}, np.array([0.0])) == pytest.approx(0.5)
-        metric = PinballMetric()
-        metric.update({0.5: torch.tensor([1.0])}, torch.tensor([0.0]))
+    def test_pinball_closed_form_and_metric(self) -> None:
+        # one draw at 1 is every quantile; diff = -1 at level 0.25 -> 0.75
+        one = Empirical(torch.tensor([[1.0]]))
+        assert float(pinball(one, torch.tensor([0.0]), levels=[0.25])) == pytest.approx(0.75)
+        q = QuantileDistribution([0.25, 0.75], torch.tensor([[1.0, 1.0]]))
+        assert float(pinball(q, torch.tensor([0.0]))) == pytest.approx(0.5)
+        metric = PinballScore()
+        metric.update(q, torch.tensor([0.0]))
         assert float(metric.compute()) == pytest.approx(0.5)
 
-    def test_sharpness_mean_width(self) -> None:
-        intervals = torch.tensor([[-1.0, 1.0], [-2.0, 2.0]])
-        assert sharpness(intervals) == pytest.approx(3.0)
-        metric = Sharpness()
-        metric.update(torch.tensor([-1.0]), torch.tensor([3.0]))
+    def test_interval_width(self) -> None:
+        pred = (torch.tensor([-1.0, -2.0]), torch.tensor([1.0, 2.0]))
+        assert float(interval_width(pred)) == pytest.approx(3.0)
+        metric = IntervalWidth()
+        metric.update((torch.tensor([-1.0]), torch.tensor([3.0])), torch.zeros(1))
         assert float(metric.compute()) == pytest.approx(4.0)
 
     def test_wasserstein_gaussian_exact_values(self) -> None:
         # Univariate: W2(N(0,1), N(1,2)) = sqrt((0-1)^2 + (1-2)^2) = sqrt(2)
-        got = wasserstein_gaussian_p2(0.0, 1.0, 1.0, 2.0)
-        assert got == pytest.approx(math.sqrt(2.0), abs=1e-9)
-        # Same distribution -> zero
-        cov = torch.tensor([[2.0, 0.4], [0.4, 1.0]])
-        assert wasserstein_gaussian_p2(torch.zeros(2), cov, torch.zeros(2), cov) == pytest.approx(
-            0.0, abs=1e-9
-        )
-        # Equal covariance, shifted mean: W2 = ||delta||
-        got_shift = wasserstein_gaussian_p2(torch.tensor([3.0, 4.0]), cov, torch.zeros(2), cov)
-        assert got_shift == pytest.approx(5.0, abs=1e-6)
-        metric = WassersteinGaussian()
-        metric.update(torch.tensor([0.0]), torch.tensor([1.0]), torch.tensor([0.0]))
-        assert float(metric.compute()) == pytest.approx(1.0)
+        one = torch.ones(1, dtype=torch.float64)
+        got = wasserstein2(Normal(0 * one, one), Normal(one, 2 * one))
+        assert float(got) == pytest.approx(math.sqrt(2.0), abs=1e-9)
+        cov = torch.tensor([[2.0, 0.4], [0.4, 1.0]], dtype=torch.float64)
+        p = MultivariateNormal(torch.zeros(2, dtype=torch.float64), cov)
+        assert float(wasserstein2(p, p)) == pytest.approx(0.0, abs=1e-7)
+        shifted = MultivariateNormal(torch.tensor([3.0, 4.0], dtype=torch.float64), cov)
+        assert float(wasserstein2(shifted, p)) == pytest.approx(5.0, abs=1e-6)

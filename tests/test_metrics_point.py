@@ -10,7 +10,6 @@ from torchregress.metrics.point import (
     HuberMetric,
     MedianAbsoluteDeviation,
     MedianAbsoluteError,
-    NormalizedMedianAbsoluteDeviation,
     NormalizedRMSE,
     OutlierFraction,
     TrimmedMeanSquaredError,
@@ -337,11 +336,11 @@ class TestOutlierFraction:
         assert value == 0.0
 
 
-class TestNormalizedMedianAbsoluteDeviation:
-    """NormalizedMedianAbsoluteDeviation — torchmetrics Metric subclass."""
+class TestMedianAbsoluteDeviationNMAD:
+    """MedianAbsoluteDeviation with the default NMAD scale."""
 
     def test_default_median_normalization(self) -> None:
-        metric = NormalizedMedianAbsoluteDeviation()
+        metric = MedianAbsoluteDeviation()
         y_pred = torch.tensor([1.0, 2.0, 3.0])
         y_true = torch.tensor([0.0, 0.0, 0.0])
         metric.update(y_pred, y_true)
@@ -350,7 +349,7 @@ class TestNormalizedMedianAbsoluteDeviation:
         assert val == pytest.approx(1.482602218505602)
 
     def test_relative_normalization(self) -> None:
-        metric = NormalizedMedianAbsoluteDeviation(normalization="relative")
+        metric = MedianAbsoluteDeviation(relative=True)
         # Use non-zero y_true so the (1 + y_true) denominator has an effect
         y_pred = torch.tensor([6.0, 10.0, 14.0])
         y_true = torch.tensor([3.0, 3.0, 3.0])
@@ -362,12 +361,12 @@ class TestNormalizedMedianAbsoluteDeviation:
         assert val == pytest.approx(1.482602218505602, rel=1e-4)
 
     def test_exact_match_yields_zero(self) -> None:
-        metric = NormalizedMedianAbsoluteDeviation()
+        metric = MedianAbsoluteDeviation()
         metric.update(torch.ones(10), torch.ones(10))
         assert float(metric.compute()) == pytest.approx(0.0)
 
     def test_multiple_updates_pools_diffs(self) -> None:
-        metric = NormalizedMedianAbsoluteDeviation()
+        metric = MedianAbsoluteDeviation()
         metric.update(torch.tensor([1.0, 2.0]), torch.tensor([0.0, 0.0]))
         metric.update(torch.tensor([3.0, 4.0]), torch.tensor([0.0, 0.0]))
         # diffs: [1, 2, 3, 4]; median = 2.5
@@ -519,10 +518,15 @@ class TestR2Score:
         r2 = float(r2_score(y_pred, y_true))
         assert r2 < 0  # negative R²
 
-    def test_as_numpy(self) -> None:
-        result = r2_score(torch.ones(5), torch.ones(5), as_numpy=True)
-        # create_metric_result converts 0-d tensor → Python float
-        assert isinstance(result, float)
+    def test_returns_tensor(self) -> None:
+        assert isinstance(r2_score(torch.ones(5), torch.ones(5)), torch.Tensor)
+
+    def test_weights_match_repetition(self) -> None:
+        y_true = torch.tensor([1.0, 2.0, 3.0, 4.0])
+        y_pred = torch.tensor([1.5, 1.5, 3.5, 3.0])
+        weighted = r2_score(y_pred, y_true, weights=torch.tensor([2.0, 1.0, 1.0, 1.0]))
+        repeated = r2_score(torch.cat([y_pred[:1], y_pred]), torch.cat([y_true[:1], y_true]))
+        assert float(weighted) == pytest.approx(float(repeated), rel=1e-6)
 
     def test_numpy_input(self) -> None:
         r2_score(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]))
@@ -557,12 +561,24 @@ class TestExistingMetricReductions:
         weights = torch.tensor([1.0, 0.0])
         # TR-MET-11: weights normalize to sum=n, so the result is
         # sum(w*v)/sum(w) = (1*1 + 0*4)/1 = 1.0
-        result = float(mean_squared_error(y_pred, y_true, sample_weight=weights))
+        result = float(mean_squared_error(y_pred, y_true, weights=weights))
         assert result == pytest.approx(1.0)
 
-    def test_mse_numpy_input_returns_scalar(self) -> None:
+    def test_mse_numpy_input_returns_tensor(self) -> None:
         result = mean_squared_error(np.array([1.0, 2.0]), np.array([1.0, 2.0]))
-        assert isinstance(result, (float, np.floating))
+        assert isinstance(result, torch.Tensor) and result.dim() == 0
+
+    def test_mse_mask_drops_entries(self) -> None:
+        y_pred = torch.tensor([[0.0, 0.0], [0.0, 0.0]])
+        y_true = torch.tensor([[1.0, 2.0], [3.0, 100.0]])
+        mask = torch.tensor([[True, True], [True, False]])
+        assert float(mean_squared_error(y_pred, y_true, mask=mask)) == pytest.approx(14 / 3)
+
+    def test_row_weights_apply_to_every_output(self) -> None:
+        y_pred = torch.zeros(2, 2)
+        y_true = torch.tensor([[1.0, 1.0], [2.0, 2.0]])
+        got = mean_absolute_error(y_pred, y_true, weights=torch.tensor([3.0, 1.0]))
+        assert float(got) == pytest.approx((3 * 2 + 1 * 4) / 8)
 
     def test_mae_sum_reduction(self) -> None:
         y_pred = torch.tensor([0.0, 0.0])
@@ -580,7 +596,7 @@ class TestExistingMetricReductions:
         y_pred = torch.tensor([0.0, 0.0])
         y_true = torch.tensor([1.0, 2.0])
         weights = torch.tensor([2.0, 0.0])
-        result = float(mean_absolute_error(y_pred, y_true, sample_weight=weights))
+        result = float(mean_absolute_error(y_pred, y_true, weights=weights))
         # weighted: (2*1 + 0*2)/2 = 1.0
         assert result == pytest.approx(1.0)
 
@@ -603,7 +619,7 @@ class TestExistingMetricReductions:
         y_pred = torch.tensor([0.0, 0.0])
         y_true = torch.tensor([1.0, 2.0])
         weights = torch.tensor([0.0, 1.0])
-        result = float(rmse(y_pred, y_true, sample_weight=weights))
+        result = float(rmse(y_pred, y_true, weights=weights))
         # TR-MET-11: weighted mean of squared errors = (0*1 + 1*4)/1 = 4;
         # sqrt(4) = 2.0
         assert result == pytest.approx(2.0)
@@ -619,7 +635,7 @@ class TestExistingMetricReductions:
         y_pred = torch.tensor([0.0, 0.0])
         y_true = torch.tensor([0.5, 1.5])
         weights = torch.tensor([1.0, 0.0])
-        result = float(huber_loss(y_pred, y_true, sample_weight=weights))
+        result = float(huber_loss(y_pred, y_true, weights=weights))
         # TR-MET-11: weighted mean = (1*0.125 + 0*1.0)/1 = 0.125
         assert result == pytest.approx(0.125)
 
@@ -642,26 +658,22 @@ class TestAttenuationFactorEdgeCases:
         y_pred = y_true.clone()
         # Uniform weights → same as unweighted
         w = torch.ones(16)
-        lam = float(attenuation_factor(y_pred, y_true, sample_weight=w))
+        lam = float(attenuation_factor(y_pred, y_true, weights=w))
         assert lam == pytest.approx(1.0, abs=1e-6)
 
-    def test_sample_weight_shape_mismatch_raises(self) -> None:
-        with pytest.raises(ValueError, match="sample_weight shape"):
-            attenuation_factor(torch.ones(5), torch.ones(5), sample_weight=torch.ones(3))
+    def test_weights_shape_mismatch_raises(self) -> None:
+        with pytest.raises(ValueError, match="weights shape"):
+            attenuation_factor(torch.ones(5), torch.ones(5), weights=torch.ones(3))
 
-    def test_sample_weight_nan_raises(self) -> None:
-        with pytest.raises(ValueError, match="NaN or Inf"):
+    def test_weights_nan_raises(self) -> None:
+        with pytest.raises(ValueError, match="finite"):
             attenuation_factor(
-                torch.ones(3), torch.ones(3), sample_weight=torch.tensor([1.0, float("nan"), 1.0])
+                torch.ones(3), torch.ones(3), weights=torch.tensor([1.0, float("nan"), 1.0])
             )
-
-    def test_as_numpy(self) -> None:
-        result = attenuation_factor(torch.ones(5), torch.ones(5), as_numpy=True)
-        assert isinstance(result, float)
 
     def test_numpy_input(self) -> None:
         result = attenuation_factor(np.ones(5), np.ones(5))
-        assert isinstance(result, float)
+        assert isinstance(result, torch.Tensor)
 
 
 class TestMedianAbsoluteErrorFunc:
@@ -696,13 +708,9 @@ class TestTrimmedMSEFunc:
         with pytest.raises(ValueError, match="0 and 0.5"):
             trimmed_mean_squared_error(torch.ones(5), torch.ones(5), proportion=0.5)
 
-    def test_as_numpy(self) -> None:
-        result = trimmed_mean_squared_error(torch.ones(5), torch.ones(5), as_numpy=True)
-        assert isinstance(result, float)
-
     def test_numpy_input(self) -> None:
         result = trimmed_mean_squared_error(np.ones(5), np.ones(5))
-        assert isinstance(result, float)
+        assert isinstance(result, torch.Tensor)
 
 
 class TestNormalizedRMSEFunc:
@@ -721,10 +729,6 @@ class TestNormalizedRMSEFunc:
         result = float(normalized_rmse(torch.tensor([1.0, 1.1]), torch.tensor([5.0, 5.0])))
         assert result == float("inf")
 
-    def test_as_numpy(self) -> None:
-        result = normalized_rmse(torch.tensor([1.0, 2.0]), torch.tensor([1.0, 2.0]), as_numpy=True)
-        assert isinstance(result, float)
-
 
 class TestRegressionMetricsReportEdgeCases:
     """regression_metrics_report edge cases."""
@@ -740,21 +744,19 @@ class TestRegressionMetricsReportEdgeCases:
             "r2",
             "huber_loss",
             "mad",
-            "nmad",
             "outlier_fraction",
         }
         assert set(report.keys()) == expected_keys
 
-    def test_numpy_output(self) -> None:
-        report = regression_metrics_report(np.ones(5), np.ones(5), as_numpy=True)
-        # create_metric_result converts scalar tensors to Python float
+    def test_floats_out(self) -> None:
+        report = regression_metrics_report(np.ones(5), np.ones(5))
         assert all(isinstance(v, float) for v in report.values())
 
     def test_with_sample_weight(self) -> None:
         y_pred = torch.randn(20)
         y_true = torch.randn(20)
         weights = torch.ones(20)
-        report = regression_metrics_report(y_pred, y_true, sample_weight=weights)
+        report = regression_metrics_report(y_pred, y_true, weights=weights)
         assert set(report.keys()) == {
             "mse",
             "rmse",
@@ -762,7 +764,6 @@ class TestRegressionMetricsReportEdgeCases:
             "r2",
             "huber_loss",
             "mad",
-            "nmad",
             "outlier_fraction",
         }
 
@@ -779,4 +780,4 @@ class TestHuberLossEdgeCases:
 
     def test_numpy_input(self) -> None:
         result = huber_loss(np.array([1.0, 2.0]), np.array([1.0, 2.0]))
-        assert isinstance(result, float)
+        assert isinstance(result, torch.Tensor)

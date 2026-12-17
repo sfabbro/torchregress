@@ -93,7 +93,7 @@ import math
 
 import torch
 
-from torchregress.losses import StudentTMixture
+from torchregress.distributions import StudentTMixture
 
 torch.manual_seed(0)
 B, K, P = 256, 3, 5

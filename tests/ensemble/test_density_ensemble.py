@@ -9,7 +9,15 @@ import torch
 from torch import Tensor, nn
 
 from torchregress.ensemble import DensityEnsemble
-from torchregress.metrics import model_hpd_level, sample_hpd_coverage, sample_hpd_level
+from torchregress.joint import ConditionalModelJoint
+from torchregress.metrics.distribution import _rank_level
+
+
+def _hpd_coverage(lp_target, lp_draws, credibility):
+    """Coverage of sample HPD regions; ``lp_draws`` is ``[N, S]``."""
+    level = _rank_level(lp_target, lp_draws.T)
+    nominal = torch.as_tensor(credibility, dtype=level.dtype).reshape(-1)
+    return (level.unsqueeze(0) <= nominal.unsqueeze(1)).to(level.dtype).mean(dim=1)
 
 
 class GaussianHead(nn.Module):
@@ -127,7 +135,7 @@ def test_calibrated_ensemble_has_uniform_joint_hpd_levels() -> None:
     ensemble = DensityEnsemble([GaussianHead(-1.0, 0.8), GaussianHead(1.5, 0.5)])
     x = torch.randn(3000, 3)
     y = ensemble.sample(x)
-    levels = model_hpd_level(ensemble, x, y, n_samples=200)
+    levels = ConditionalModelJoint(ensemble, x).hpd_level(y, n_samples=200)
     nominal = torch.tensor([0.5, 0.68, 0.9, 0.95])
     coverage = (levels.unsqueeze(0) <= nominal.unsqueeze(1)).to(torch.float32).mean(dim=1)
     assert float((coverage - nominal).abs().max()) < 0.03
@@ -144,9 +152,9 @@ def test_overconfident_member_fails_joint_hpd_coverage() -> None:
         draws = narrow.sample(x, n_samples=200)
         lp_samples = narrow.log_prob(x.repeat_interleave(200, dim=0), draws.reshape(-1, 2))
         lp_target = narrow.log_prob(x, y)
-    coverage = sample_hpd_coverage(lp_target, lp_samples.reshape(2000, 200), credibility=0.9)
+    coverage = _hpd_coverage(lp_target, lp_samples.reshape(2000, 200), 0.9)
     assert float(coverage) < 0.7
-    assert float(sample_hpd_level(lp_target, lp_samples.reshape(2000, 200)).mean()) > 0.6
+    assert float(_rank_level(lp_target, lp_samples.reshape(2000, 200).T).mean()) > 0.6
 
 
 def test_ensemble_is_a_conformal_density_score() -> None:
@@ -177,7 +185,7 @@ def test_flow_heads_integrate() -> None:
     parts = ensemble.entropy_decomposition(x, n_samples=8)
     assert set(parts) == {"total", "aleatoric", "epistemic"}
     assert all(value.shape == (5,) and torch.isfinite(value).all() for value in parts.values())
-    assert model_hpd_level(ensemble, x, y, n_samples=16).shape == (5,)
+    assert ConditionalModelJoint(ensemble, x).hpd_level(y, n_samples=16).shape == (5,)
 
 
 # ---------------------------------------------------------------------------

@@ -35,6 +35,7 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
+from torchregress.distributions import Empirical
 from torchregress.losses import MixtureDensityLoss, create_gaussian_nll
 from torchregress.metrics import energy_score
 
@@ -297,7 +298,7 @@ def _sample_metrics(
     """Shared metric block; ``samples`` is ``[S, B, D]``."""
     point = compute_point_metrics(point_pred, y_test)
     mce = marginal_calibration_error(samples, y_test)["marginal_calibration_error"]
-    es = energy_score(samples, y_test, max_pairs=min(32, n_samples))
+    es = energy_score(Empirical(samples, event_dims=1), y_test)
     return {**point, "NLL": nll, "Energy": float(es), "MCE": float(mce)}
 
 

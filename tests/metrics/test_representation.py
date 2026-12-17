@@ -8,7 +8,6 @@ import pytest
 from torchregress.metrics.representation import (
     frozen_readout_metrics,
     neighbour_target_gap,
-    nmad,
     representation_geometry_report,
     target_ordering,
 )
@@ -32,12 +31,6 @@ def test_gap_and_ordering() -> None:
     fr = rng.normal(size=f.shape)
     assert neighbour_target_gap(fr, y, k=10) > gap
     assert target_ordering(fr, y) < order
-
-
-def test_nmad() -> None:
-    y = np.array([0.0, 1.0, 2.0])
-    assert nmad(y, y) == 0.0
-    assert nmad(y + 0.1, y) > 0.0
 
 
 def test_frozen_readouts_and_report() -> None:
