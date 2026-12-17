@@ -359,6 +359,16 @@ def _index(pages: list[Page], counts: dict[str, int]) -> str:
         "[Math](../math/index.md) section.\n\n"
         "```python\nimport torchregress as tr\n```\n\n"
     )
+    import torchregress
+
+    top = ", ".join(
+        f"[`{name}`][torchregress.{package}.{name}]"
+        for name, package in torchregress._TOP_LEVEL.items()
+    )
+    head += (
+        "The top level holds the subpackages below and the names most workflows start "
+        f"with, so `tr.fit_tabular` is `tr.models.fit_tabular`: {top}.\n\n"
+    )
     cards = ['<div class="grid cards" markdown>', ""]
     for p in pages:
         icon = ":" + p.icon.replace("/", "-") + ":"

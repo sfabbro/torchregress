@@ -29,11 +29,20 @@ EXPECTED_EXPORTS = {
         "models",
         "estimators",
         "joint",
-        "BaseLoss",
-        "RegressionLoss",
-        "DistributionLoss",
-        "iteratively_reweighted_fit",
-        "reweight_fixed_predictions",
+        "GaussianNLLLoss",
+        "MultiQuantileLoss",
+        "WeightedHuberLoss",
+        "crps",
+        "coverage",
+        "interval_score",
+        "rmse",
+        "SplitConformal",
+        "CQR",
+        "ConformalRegressor",
+        "CalibratedRegressor",
+        "TabularMLP",
+        "fit_tabular",
+        "fit_tabular_ensemble",
         "__version__",
     ],
     "metrics": [
@@ -1069,3 +1078,11 @@ def test_top_level_submodules_are_lazy_loaded() -> None:
     _ = module.metrics
     assert "viz" in module.__dict__
     assert "metrics" in module.__dict__
+
+
+def test_top_level_names_resolve_to_their_subpackage() -> None:
+    from torchregress import _TOP_LEVEL
+
+    assert set(_TOP_LEVEL) <= set(tr.__all__)
+    for name, package in _TOP_LEVEL.items():
+        assert getattr(tr, name) is getattr(getattr(tr, package), name), name

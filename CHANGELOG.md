@@ -61,6 +61,20 @@ shims: replace the old names with the new ones below.
 | `ensemble_interval_metrics(...)["picp"]`, `EnsembleIntervalMetrics` key `picp` | key `coverage` |
 | `regression_metrics_report(..., as_numpy=...)["nmad"]` | `regression_metrics_report(...)["mad"]` (tensors elsewhere: drop `as_numpy`) |
 
+### Changed (breaking): a curated top level
+
+`import torchregress as tr` now exposes the subpackages and 14 names most workflows start
+with: `GaussianNLLLoss`, `MultiQuantileLoss`, `WeightedHuberLoss`, `crps`, `coverage`,
+`interval_score`, `rmse`, `SplitConformal`, `CQR`, `ConformalRegressor`,
+`CalibratedRegressor`, `TabularMLP`, `fit_tabular` and `fit_tabular_ensemble`. Each is the
+subpackage's own object (`tr.fit_tabular is tr.models.fit_tabular`), and everything is
+imported on first use. The five old top-level names moved:
+
+| Old (0.5) | New (0.6) |
+|-----------|-----------|
+| `tr.BaseLoss`, `tr.RegressionLoss`, `tr.DistributionLoss` | `tr.losses.BaseLoss`, `tr.losses.RegressionLoss`, `tr.losses.DistributionLoss` |
+| `tr.iteratively_reweighted_fit`, `tr.reweight_fixed_predictions` | `tr.algorithms.iteratively_reweighted_fit`, `tr.algorithms.reweight_fixed_predictions` |
+
 ### Added
 
 - `losses.AdaptiveQuantileLoss` (AdaQR, Rudenko et al. 2026, arXiv:2610.13909): pinball
