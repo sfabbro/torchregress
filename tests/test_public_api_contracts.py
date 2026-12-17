@@ -869,6 +869,8 @@ EXPECTED_PARAM_ORDERS = {
         "fit_floor",
         "clip",
         "temperature_bounds",
+        "inlier_prob",
+        "outlier_density",
     ],
     "calibration.VarianceTemperatureScaler.transform": ["self", "pred_var"],
     "calibration.IsotonicMeanCalibrator.fit": ["self", "pred_mean", "target"],

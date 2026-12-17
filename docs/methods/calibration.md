@@ -47,7 +47,7 @@ scaler.fit(pred_mean_cal, pred_var_cal, y_cal)
 calibrated_var = scaler.transform(pred_var_test)
 ```
 
-Three optional extensions, all off by default:
+Four optional extensions, all off by default:
 
 * `fit_floor=True` also fits an additive variance floor $f \ge 0$, giving
   $\sigma_{\text{cal}}^2 = T\,\sigma_{\text{pred}}^2 + f$. Use it when the
@@ -62,8 +62,21 @@ Three optional extensions, all off by default:
   deviations from the median residual, so catastrophic failures do not set
   the scale.
 
+* `inlier_prob=...` gives each calibration target a prior probability
+  $\pi_i$ of being a draw from the predictive at all, for labels that carry
+  their own confidence (a redshift survey's probability that the redshift is
+  right, a crowd label's agreement). The rest follow a broad density $q$
+  (`outlier_density`, default uniform over the span of the residuals), and
+  the fit maximises the mixture likelihood
+  $\prod_i \big[\pi_i\,\mathcal N(y_i;\mu_i,T\sigma^2_{\text{pred},i}+f)
+  + (1-\pi_i)\,q_i\big]$, so wrong labels inflate neither $T$ nor $f$.
+  Unlike `clip`, nothing is dropped: each sample counts by its posterior
+  probability of being right. With $T$ alone the fit is EM with closed-form
+  updates; with a floor or noisy targets, Adam minimises the mixture NLL.
+
 ```python
 scaler.fit(mu_cal, var_cal, y_cal, target_var=label_var_cal, fit_floor=True, clip=5.0)
+scaler.fit(mu_cal, var_cal, y_cal, inlier_prob=label_confidence_cal)
 ```
 
 Without `fit_floor`, `target_var` or a preset `variance_floor`, the NLL

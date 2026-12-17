@@ -79,6 +79,12 @@ imported on first use. The five old top-level names moved:
 
 ### Added
 
+- `VarianceTemperatureScaler.fit(inlier_prob=..., outlier_density=...)`: calibration
+  targets with a per-sample probability of being right (e.g. a redshift catalogue's
+  confidence) are fitted by the mixture likelihood
+  `pi N(y; mu, T var + f) + (1 - pi) q` (EM for `T` alone, Adam with a floor or
+  noisy targets), so wrong labels inflate neither `T` nor `f`. Docs:
+  `docs/methods/calibration.md`.
 - `losses.AdaptiveQuantileLoss` (AdaQR, Rudenko et al. 2026, arXiv:2610.13909): pinball
   loss with a learned per-input Gaussian smoothing of the target (half the squared energy
   distance plus a scale penalty). Head width `Q + 1`; `point_prediction` and

@@ -34,6 +34,16 @@ class VarianceTemperatureScaler:
       a photon-noise error), which shows up as under-coverage for the
       best-measured samples and over-coverage for the worst.
 
+    * ``inlier_prob``: per-sample prior probability that the target is a draw
+      from the predictive at all (e.g. a label-confidence score such as a
+      redshift catalogue's probability that the redshift is right). The rest
+      come from a broad outlier density ``outlier_density`` (default: uniform
+      over the span of the observed residuals), and the fit maximises the
+      mixture likelihood ``pi N(y; mu, T var + f) + (1 - pi) q``, so wrong
+      labels inflate neither ``T`` nor ``f``. Without ``fit_floor`` or
+      ``target_var`` this is solved by EM (closed-form ``T`` updates from the
+      inlier responsibilities); otherwise Adam minimises the mixture NLL.
+
     ``clip`` drops calibration samples whose residual lies more than ``clip``
     robust standard deviations (1.482602218505602 MAD) from the median before fitting, so
     a few catastrophic failures do not set the scale. This is a trade-off: the
@@ -88,6 +98,8 @@ class VarianceTemperatureScaler:
         fit_floor: bool = False,
         clip: float | None = None,
         temperature_bounds: tuple[float, float] | None = None,
+        inlier_prob: Tensor | None = None,
+        outlier_density: float | Tensor | None = None,
     ) -> "VarianceTemperatureScaler":
         """Fit the temperature (and optionally the floor) on a calibration split.
 
@@ -107,6 +119,13 @@ class VarianceTemperatureScaler:
             Drop samples with residuals beyond ``clip`` robust sigmas first.
         temperature_bounds : tuple of float, optional
             ``(t_min, t_max)`` box for ``T``; ``None`` (default) leaves it free.
+        inlier_prob : Tensor, optional
+            Per-sample prior probability in ``[0, 1]`` that the target is a draw
+            from the predictive; the rest follow ``outlier_density``.
+        outlier_density : float or Tensor, optional
+            Density of the outlier component in target units (scalar or per
+            sample). Default with ``inlier_prob``: ``1 / (max r - min r)`` over
+            the residuals ``r = target - pred_mean`` that are kept.
 
         Returns
         -------
@@ -119,6 +138,13 @@ class VarianceTemperatureScaler:
             raise ValueError("target_var must share shape with pred_var")
         if clip is not None and not clip > 0:
             raise ValueError("clip must be positive")
+        if inlier_prob is not None:
+            if inlier_prob.shape != pred_var.shape:
+                raise ValueError("inlier_prob must share shape with pred_var")
+            if bool(((inlier_prob < 0) | (inlier_prob > 1)).any()):
+                raise ValueError("inlier_prob must lie in [0, 1]")
+        elif outlier_density is not None:
+            raise ValueError("outlier_density needs inlier_prob")
         if temperature_bounds is not None:
             t_lo, t_hi = (float(b) for b in temperature_bounds)
             if not 0.0 < t_lo <= t_hi:
@@ -139,6 +165,9 @@ class VarianceTemperatureScaler:
         )
         keep = torch.isfinite(mean) & torch.isfinite(var) & torch.isfinite(y)
         keep &= torch.isfinite(noise)
+        prior = None if inlier_prob is None else inlier_prob.detach().double()
+        if prior is not None:
+            keep &= torch.isfinite(prior)
         if clip is not None:
             residual = (y - mean)[keep]
             centre = _median(residual)
@@ -148,6 +177,19 @@ class VarianceTemperatureScaler:
         if int(keep.sum()) < 2:
             raise ValueError("need at least two finite calibration samples")
         mean, var, y, noise = mean[keep], var[keep], y[keep], noise[keep]
+        log_q = None
+        if prior is not None:
+            prior = prior[keep]
+            if outlier_density is None:
+                span = float((y - mean).max() - (y - mean).min())
+                if not span > 0:
+                    raise ValueError("residuals have no spread for the default outlier_density")
+                q = torch.full_like(y, 1.0 / span)
+            else:
+                q = torch.as_tensor(outlier_density, dtype=torch.float64).to(y.device)
+                q = q.expand_as(keep)[keep] if q.dim() > 0 else torch.full_like(y, float(q))
+                if not bool((q > 0).all()) or not bool(torch.isfinite(q).all()):
+                    raise ValueError("outlier_density must be positive and finite")
 
         # Work in units of the typical predicted variance, so the optimiser sees
         # O(1) numbers whatever the physical scale of the target.
@@ -155,6 +197,16 @@ class VarianceTemperatureScaler:
         var_u, noise_u = (var / unit).clamp_min(self.eps), noise / unit
         residual_sq = (y - mean) ** 2 / unit
         floor_u = self.variance_floor / float(unit)
+        if prior is not None:
+            # the outlier density in the scaled residual units r / sqrt(unit)
+            log_q = torch.log(q * unit.sqrt())
+            log_in, log_out = torch.log(prior), torch.log1p(-prior)
+
+        def nll_terms(total: Tensor) -> Tensor:
+            gauss = -0.5 * (torch.log(total) + residual_sq / total + math.log(2.0 * math.pi))
+            if log_q is None:
+                return -gauss
+            return -torch.logaddexp(log_in + gauss, log_out + log_q)
 
         def project(log_t_value: float) -> float:
             if log_bounds is None:
@@ -166,6 +218,24 @@ class VarianceTemperatureScaler:
         excess = (residual_sq - noise_u - floor_u).clamp_min(0.0) / var_u
         t_closed = float(excess.mean())
         exact = target_var is None and not fit_floor and floor_u == 0.0
+        if exact and prior is not None:
+            # EM: inlier responsibilities, then the weighted closed-form T.
+            t_em = float((prior * excess).sum() / prior.sum().clamp_min(1e-300))
+            t_em = t_em if t_em > 0.0 else self.temperature
+            for _ in range(max(max_iter, 1000)):
+                total = (var_u * t_em).clamp_min(self.eps)
+                gauss = -0.5 * (torch.log(total) + residual_sq / total + math.log(2.0 * math.pi))
+                resp = torch.sigmoid(log_in + gauss - (log_out + log_q))
+                new = float((resp * excess).sum() / resp.sum().clamp_min(1e-300))
+                new = math.exp(project(math.log(new))) if new > 0.0 else t_em
+                done = abs(new - t_em) <= 1e-10 * max(t_em, 1e-300)
+                t_em = new
+                if done:
+                    break
+            self.temperature = t_em
+            return self
+        if prior is not None:
+            t_closed = float((prior * excess).sum() / prior.sum().clamp_min(1e-300))
         if exact and t_closed > 0.0:
             # The NLL is convex in log T, so projecting the optimum onto the
             # bounds gives the constrained optimum.
@@ -194,8 +264,7 @@ class VarianceTemperatureScaler:
         for _ in range(max_iter):
             optimizer.zero_grad(set_to_none=True)
             total = total_variance()
-            nll = 0.5 * (torch.log(total) + residual_sq / total + math.log(2.0 * math.pi))
-            loss = nll.mean()
+            loss = nll_terms(total).mean()
             loss.backward()
             optimizer.step()
             if log_bounds is not None:

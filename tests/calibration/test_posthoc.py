@@ -102,6 +102,73 @@ def test_vts_refit_updates_temperature():
     assert scaler.temperature != pytest.approx(t_before)
 
 
+def _contaminated(n=20000, t_true=4.0, p_in=0.8, seed=0):
+    """Inliers with variance t_true * pred_var; the rest uniform over +-40."""
+    g = torch.Generator().manual_seed(seed)
+    mean = torch.randn(n, generator=g, dtype=torch.float64)
+    var = torch.exp(torch.randn(n, generator=g, dtype=torch.float64) * 0.5)
+    inl = torch.rand(n, generator=g, dtype=torch.float64) < p_in
+    y = mean + torch.where(
+        inl,
+        (t_true * var).sqrt() * torch.randn(n, generator=g, dtype=torch.float64),
+        80.0 * torch.rand(n, generator=g, dtype=torch.float64) - 40.0,
+    )
+    return mean, var, y
+
+
+def test_vts_inlier_prob_recovers_temperature_under_contamination():
+    mean, var, y = _contaminated()
+    plain = VarianceTemperatureScaler().fit(mean, var, y)
+    mix = VarianceTemperatureScaler().fit(mean, var, y, inlier_prob=torch.full_like(y, 0.8))
+    assert plain.temperature > 20.0  # the outliers set the plain scale
+    assert mix.temperature == pytest.approx(4.0, rel=0.05)
+    # the known outlier density gives the same answer
+    known = VarianceTemperatureScaler().fit(
+        mean, var, y, inlier_prob=torch.full_like(y, 0.8), outlier_density=1.0 / 80.0
+    )
+    assert known.temperature == pytest.approx(4.0, rel=0.05)
+
+
+def test_vts_inlier_prob_one_matches_the_closed_form():
+    mean, var, y = _contaminated(p_in=1.0)
+    plain = VarianceTemperatureScaler().fit(mean, var, y)
+    mix = VarianceTemperatureScaler().fit(mean, var, y, inlier_prob=torch.ones_like(y))
+    assert mix.temperature == pytest.approx(plain.temperature, rel=1e-6)
+
+
+def test_vts_inlier_prob_with_floor_uses_the_mixture_likelihood():
+    g = torch.Generator().manual_seed(1)
+    n = 20000
+    mean = torch.zeros(n, dtype=torch.float64)
+    var = torch.exp(torch.randn(n, generator=g, dtype=torch.float64))
+    inl = torch.rand(n, generator=g, dtype=torch.float64) < 0.7
+    sd = (2.0 * var + 0.5).sqrt()
+    y = torch.where(
+        inl,
+        sd * torch.randn(n, generator=g, dtype=torch.float64),
+        60.0 * torch.rand(n, generator=g, dtype=torch.float64) - 30.0,
+    )
+    s = VarianceTemperatureScaler().fit(
+        mean, var, y, fit_floor=True, inlier_prob=torch.full_like(y, 0.7), max_iter=2000
+    )
+    assert s.temperature == pytest.approx(2.0, rel=0.1)
+    assert s.variance_floor == pytest.approx(0.5, rel=0.25)
+
+
+def test_vts_inlier_prob_validation():
+    mean, var, y = _contaminated(n=100)
+    with pytest.raises(ValueError, match="share shape"):
+        VarianceTemperatureScaler().fit(mean, var, y, inlier_prob=torch.ones(3))
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        VarianceTemperatureScaler().fit(mean, var, y, inlier_prob=torch.full_like(y, 1.5))
+    with pytest.raises(ValueError, match="needs inlier_prob"):
+        VarianceTemperatureScaler().fit(mean, var, y, outlier_density=0.1)
+    with pytest.raises(ValueError, match="positive"):
+        VarianceTemperatureScaler().fit(
+            mean, var, y, inlier_prob=torch.ones_like(y), outlier_density=0.0
+        )
+
+
 # ── IsotonicMeanCalibrator (PAVA) ────────────────────────────────────
 
 
