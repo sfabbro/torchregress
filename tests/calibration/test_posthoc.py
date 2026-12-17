@@ -169,6 +169,80 @@ def test_vts_inlier_prob_validation():
         )
 
 
+def _power_t(n=40000, df=None, seed=2):
+    """True variance 2 * v ** 0.7 (power c = -0.3 about v0 = 1), Gaussian or t noise."""
+    g = torch.Generator().manual_seed(seed)
+    mean = torch.zeros(n, dtype=torch.float64)
+    var = torch.exp(2.0 * torch.randn(n, generator=g, dtype=torch.float64))
+    scale = (2.0 * var**0.7).sqrt()
+    if df is None:
+        eps = torch.randn(n, generator=g, dtype=torch.float64)
+    else:
+        eps = torch.distributions.StudentT(df).sample((n,)).double()
+    return mean, var, scale * eps, scale**2
+
+
+def test_vts_fit_power_recovers_the_exponent():
+    torch.manual_seed(0)
+    mean, var, y, true_var = _power_t()
+    s = VarianceTemperatureScaler().fit(mean, var, y, fit_power=True)
+    assert s.power == pytest.approx(-0.3, abs=0.02)
+    ratio = s.transform(var) / true_var
+    assert float(ratio.median()) == pytest.approx(1.0, rel=0.05)
+    assert float(ratio.max() / ratio.min()) < 1.3  # the exponent, not one scale
+    plain = VarianceTemperatureScaler().fit(mean, var, y)
+    assert (
+        float((plain.transform(var) / true_var).max() / (plain.transform(var) / true_var).min()) > 5
+    )
+
+
+def test_vts_student_t_tails_match_both_levels():
+    torch.manual_seed(0)
+    mean, var, y, true_var = _power_t(df=4.0)
+    t = VarianceTemperatureScaler().fit(mean, var, y, fit_power=True, tails="student_t")
+    assert t.df == pytest.approx(4.0, rel=0.2)
+    assert t.power == pytest.approx(-0.3, abs=0.03)
+    g = VarianceTemperatureScaler().fit(mean, var, y, fit_power=True)
+    for level in (0.6826894921370859, 0.95):
+        lo, hi = t.interval(mean, var, level)
+        assert float(((y > lo) & (y < hi)).double().mean()) == pytest.approx(level, abs=0.01)
+    # the Gaussian fit matches the variance, so its 68 % interval is far too wide
+    lo, hi = g.interval(mean, var)
+    assert float(((y > lo) & (y < hi)).double().mean()) > 0.74
+
+
+def test_vts_power_and_t_with_inlier_prob():
+    torch.manual_seed(0)
+    mean, var, y, _ = _power_t(df=4.0, seed=3)
+    g = torch.Generator().manual_seed(4)
+    out = torch.rand(y.shape, generator=g, dtype=torch.float64) < 0.25
+    y = torch.where(out, 200.0 * torch.rand(y.shape, generator=g, dtype=torch.float64) - 100.0, y)
+    s = VarianceTemperatureScaler().fit(
+        mean, var, y, fit_power=True, tails="student_t", inlier_prob=torch.full_like(y, 0.75)
+    )
+    assert s.df == pytest.approx(4.0, rel=0.25)
+    assert s.power == pytest.approx(-0.3, abs=0.04)
+
+
+def test_vts_defaults_stay_gaussian_and_refit_resets():
+    mean, var, y, _ = _power_t(n=2000)
+    s = VarianceTemperatureScaler().fit(mean, var, y, fit_power=True, tails="student_t")
+    assert s.power != 0.0 and math.isfinite(s.df)
+    s.fit(mean, var, y)
+    assert s.power == 0.0 and math.isinf(s.df)
+    lo, hi = s.interval(mean, var)
+    torch.testing.assert_close(hi - mean, s.transform(var).sqrt())
+    torch.testing.assert_close(mean - lo, s.transform(var).sqrt())
+
+
+def test_vts_power_and_tails_validation():
+    mean, var, y, _ = _power_t(n=100)
+    with pytest.raises(ValueError, match="tails"):
+        VarianceTemperatureScaler().fit(mean, var, y, tails="cauchy")
+    with pytest.raises(ValueError, match="level"):
+        VarianceTemperatureScaler().interval(mean, var, 1.0)
+
+
 # ── IsotonicMeanCalibrator (PAVA) ────────────────────────────────────
 
 

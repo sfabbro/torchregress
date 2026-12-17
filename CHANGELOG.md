@@ -85,6 +85,11 @@ imported on first use. The five old top-level names moved:
   `pi N(y; mu, T var + f) + (1 - pi) q` (EM for `T` alone, Adam with a floor or
   noisy targets), so wrong labels inflate neither `T` nor `f`. Docs:
   `docs/methods/calibration.md`.
+- `VarianceTemperatureScaler.fit(fit_power=..., tails=...)` and
+  `VarianceTemperatureScaler.interval`: a power law about the median predicted variance,
+  `T v0 (var / v0)^(1 + c) + f`, for coverage that drifts with the predicted width, and
+  Student t tails with fitted `df` so the 68 % and 95 % intervals can both cover.
+  `max_iter` now defaults to 200, or 2000 with either option.
 - `losses.AdaptiveQuantileLoss` (AdaQR, Rudenko et al. 2026, arXiv:2610.13909): pinball
   loss with a learned per-input Gaussian smoothing of the target (half the squared energy
   distance plus a scale penalty). Head width `Q + 1`; `point_prediction` and

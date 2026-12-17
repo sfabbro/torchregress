@@ -47,7 +47,7 @@ scaler.fit(pred_mean_cal, pred_var_cal, y_cal)
 calibrated_var = scaler.transform(pred_var_test)
 ```
 
-Four optional extensions, all off by default:
+Six optional extensions, all off by default:
 
 * `fit_floor=True` also fits an additive variance floor $f \ge 0$, giving
   $\sigma_{\text{cal}}^2 = T\,\sigma_{\text{pred}}^2 + f$. Use it when the
@@ -73,10 +73,26 @@ Four optional extensions, all off by default:
   Unlike `clip`, nothing is dropped: each sample counts by its posterior
   probability of being right. With $T$ alone the fit is EM with closed-form
   updates; with a floor or noisy targets, Adam minimises the mixture NLL.
+* `fit_power=True` also fits an exponent $c$ about the median predicted
+  variance $v_0$ (stored as `power_unit`):
+  $\sigma_{\text{cal}}^2 = T\,v_0\,(\sigma_{\text{pred}}^2/v_0)^{1+c} + f$.
+  $c < 0$ widens the sharpest predictions relative to the broadest. A floor
+  only lifts the very smallest variances, while a power law shifts the whole
+  range, as needed when coverage drifts steadily with the predicted width.
+* `tails="student_t"` makes the calibrated predictive a Student $t$ with scale
+  $\sigma_{\text{cal}}$ and $\nu$ degrees of freedom fitted with the rest
+  (stored as `df`). Use it when the residuals have heavier tails than a
+  Gaussian: a Gaussian that matches the 68 % interval then under-covers the
+  95 % one, and one that matches the variance over-covers the 68 % one.
+  `interval(mean, var, level)` returns central intervals from the fitted
+  family (Gaussian or $t$); `transform` returns $\sigma_{\text{cal}}^2$, the
+  squared $t$ scale, whose variance is $\nu/(\nu-2)$ times larger.
 
 ```python
 scaler.fit(mu_cal, var_cal, y_cal, target_var=label_var_cal, fit_floor=True, clip=5.0)
 scaler.fit(mu_cal, var_cal, y_cal, inlier_prob=label_confidence_cal)
+scaler.fit(mu_cal, var_cal, y_cal, fit_floor=True, fit_power=True, tails="student_t")
+lo95, hi95 = scaler.interval(mu_test, var_test, 0.95)
 ```
 
 Without `fit_floor`, `target_var` or a preset `variance_floor`, the NLL
@@ -85,7 +101,8 @@ optimum has a closed form and `fit` returns it exactly (no iterations):
 $$\hat T = \frac{1}{n}\sum_{i=1}^{n} \frac{(y_i - \mu_i)^2}{\sigma^2_{\text{pred},i}}$$
 
 With a floor or noisy targets, the closed-form value seeds the Adam
-optimisation over $\log T$ (and $\log f$).
+optimisation over $\log T$ (and $\log f$, $c$, $\log\nu$). The default
+`max_iter` is 200, or 2000 with `fit_power` or $t$ tails.
 
 !!! info "Temperature bounds (changed in 0.3)"
     $T$ is unbounded by default. Earlier versions silently clamped it to

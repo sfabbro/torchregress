@@ -8,6 +8,8 @@ from typing import Any
 
 import numpy as np
 import torch
+from scipy.stats import norm
+from scipy.stats import t as student_t
 from torch import Tensor
 
 from torchregress.utils.distributions import normal_cdf
@@ -43,6 +45,17 @@ class VarianceTemperatureScaler:
       labels inflate neither ``T`` nor ``f``. Without ``fit_floor`` or
       ``target_var`` this is solved by EM (closed-form ``T`` updates from the
       inlier responsibilities); otherwise Adam minimises the mixture NLL.
+
+    * ``fit_power``: also fit an exponent ``c``, so that the calibrated variance is
+      ``T * v0 * (pred_var / v0) ** (1 + c) + f`` with ``v0`` the median predicted
+      variance of the calibration split (stored as ``power_unit``). ``c < 0``
+      widens the sharpest predictions relative to the broadest, which a floor
+      alone does only at the very small end.
+    * ``tails="student_t"``: the calibrated predictive is a Student t with scale
+      ``sqrt(transform(pred_var))`` and ``df`` degrees of freedom fitted with
+      the rest, for residuals with heavier tails than a Gaussian (a Gaussian
+      that matches the 68 % interval then under-covers the 95 % one).
+      :meth:`interval` gives central intervals from either family.
 
     ``clip`` drops calibration samples whose residual lies more than ``clip``
     robust standard deviations (1.482602218505602 MAD) from the median before fitting, so
@@ -85,6 +98,9 @@ class VarianceTemperatureScaler:
     temperature: float = 1.0
     eps: float = 1e-8
     variance_floor: float = 0.0
+    power: float = 0.0
+    power_unit: float = 1.0
+    df: float = math.inf
 
     def fit(
         self,
@@ -92,7 +108,7 @@ class VarianceTemperatureScaler:
         pred_var: Tensor,
         target: Tensor,
         *,
-        max_iter: int = 200,
+        max_iter: int | None = None,
         lr: float = 0.05,
         target_var: Tensor | None = None,
         fit_floor: bool = False,
@@ -100,6 +116,8 @@ class VarianceTemperatureScaler:
         temperature_bounds: tuple[float, float] | None = None,
         inlier_prob: Tensor | None = None,
         outlier_density: float | Tensor | None = None,
+        fit_power: bool = False,
+        tails: str = "gaussian",
     ) -> "VarianceTemperatureScaler":
         """Fit the temperature (and optionally the floor) on a calibration split.
 
@@ -107,8 +125,9 @@ class VarianceTemperatureScaler:
         ----------
         pred_mean, pred_var, target : Tensor
             Predicted mean, predicted variance and targets (same shape).
-        max_iter : int
-            Adam iterations when no closed form applies.
+        max_iter : int, optional
+            Adam iterations when no closed form applies (default 200, or 2000
+            with ``fit_power`` or Student t tails, which add slow directions).
         lr : float
             Adam learning rate (on ``log T`` / ``log f``).
         target_var : Tensor, optional
@@ -126,6 +145,10 @@ class VarianceTemperatureScaler:
             Density of the outlier component in target units (scalar or per
             sample). Default with ``inlier_prob``: ``1 / (max r - min r)`` over
             the residuals ``r = target - pred_mean`` that are kept.
+        fit_power : bool
+            Also fit the exponent ``c`` of ``(pred_var / v0) ** (1 + c)``.
+        tails : {"gaussian", "student_t"}
+            Family of the calibrated predictive; ``"student_t"`` also fits ``df``.
 
         Returns
         -------
@@ -145,6 +168,11 @@ class VarianceTemperatureScaler:
                 raise ValueError("inlier_prob must lie in [0, 1]")
         elif outlier_density is not None:
             raise ValueError("outlier_density needs inlier_prob")
+        if tails not in ("gaussian", "student_t"):
+            raise ValueError("tails must be 'gaussian' or 'student_t'")
+        student = tails == "student_t"
+        if max_iter is None:
+            max_iter = 2000 if fit_power or student else 200
         if temperature_bounds is not None:
             t_lo, t_hi = (float(b) for b in temperature_bounds)
             if not 0.0 < t_lo <= t_hi:
@@ -202,11 +230,19 @@ class VarianceTemperatureScaler:
             log_q = torch.log(q * unit.sqrt())
             log_in, log_out = torch.log(prior), torch.log1p(-prior)
 
-        def nll_terms(total: Tensor) -> Tensor:
-            gauss = -0.5 * (torch.log(total) + residual_sq / total + math.log(2.0 * math.pi))
+        def nll_terms(total: Tensor, df: Tensor | None = None) -> Tensor:
+            if df is None:
+                dens = -0.5 * (torch.log(total) + residual_sq / total + math.log(2.0 * math.pi))
+            else:  # Student t with scale^2 ``total``
+                dens = (
+                    torch.lgamma((df + 1.0) / 2.0)
+                    - torch.lgamma(df / 2.0)
+                    - 0.5 * torch.log(df * math.pi * total)
+                    - (df + 1.0) / 2.0 * torch.log1p(residual_sq / (df * total))
+                )
             if log_q is None:
-                return -gauss
-            return -torch.logaddexp(log_in + gauss, log_out + log_q)
+                return -dens
+            return -torch.logaddexp(log_in + dens, log_out + log_q)
 
         def project(log_t_value: float) -> float:
             if log_bounds is None:
@@ -218,6 +254,8 @@ class VarianceTemperatureScaler:
         excess = (residual_sq - noise_u - floor_u).clamp_min(0.0) / var_u
         t_closed = float(excess.mean())
         exact = target_var is None and not fit_floor and floor_u == 0.0
+        exact = exact and not fit_power and not student
+        self.power, self.power_unit, self.df = 0.0, 1.0, math.inf
         if exact and prior is not None:
             # EM: inlier responsibilities, then the weighted closed-form T.
             t_em = float((prior * excess).sum() / prior.sum().clamp_min(1e-300))
@@ -250,7 +288,16 @@ class VarianceTemperatureScaler:
             start = max(floor_u, 1e-2)
             log_f = torch.nn.Parameter(torch.tensor(math.log(start), dtype=torch.float64))
             parameters.append(log_f)
+        c = None
+        if fit_power:
+            c = torch.nn.Parameter(torch.zeros((), dtype=torch.float64))
+            parameters.append(c)
+        log_df = None
+        if student:
+            log_df = torch.nn.Parameter(torch.tensor(math.log(10.0), dtype=torch.float64))
+            parameters.append(log_df)
         optimizer = torch.optim.Adam(parameters, lr=lr)
+        log_var_u = torch.log(var_u)
 
         def total_variance() -> Tensor:
             t = torch.exp(log_t)
@@ -259,12 +306,13 @@ class VarianceTemperatureScaler:
                 if log_f is not None
                 else torch.tensor(floor_u, dtype=torch.float64)
             )
-            return (var_u * t + floor + noise_u).clamp_min(self.eps)
+            scaled = var_u if c is None else torch.exp((1.0 + c) * log_var_u)
+            return (scaled * t + floor + noise_u).clamp_min(self.eps)
 
         for _ in range(max_iter):
             optimizer.zero_grad(set_to_none=True)
             total = total_variance()
-            loss = nll_terms(total).mean()
+            loss = nll_terms(total, None if log_df is None else torch.exp(log_df)).mean()
             loss.backward()
             optimizer.step()
             if log_bounds is not None:
@@ -274,15 +322,41 @@ class VarianceTemperatureScaler:
         self.temperature = float(torch.exp(log_t).item())
         if log_f is not None:
             self.variance_floor = float(torch.exp(log_f).item() * float(unit))
+        if c is not None:
+            self.power, self.power_unit = float(c.item()), float(unit)
+        if log_df is not None:
+            self.df = float(torch.exp(log_df).item())
         return self
 
     def transform(self, pred_var: Tensor) -> Tensor:
         """Calibrated variance ``T * pred_var + f``, clamped below at ``eps``.
 
+        With a fitted ``power`` it is ``T * v0 * (pred_var / v0) ** (1 + c) + f``;
+        with ``tails="student_t"`` it is the squared scale of the t predictive
+        (its variance is ``df / (df - 2)`` times larger for ``df > 2``).
         ``eps`` is in the caller's variance units: set it below the smallest
         meaningful variance when targets live on tiny scales.
         """
-        return (pred_var * self.temperature + self.variance_floor).clamp_min(self.eps)
+        if self.power == 0.0:
+            scaled = pred_var * self.temperature
+        else:
+            v0 = self.power_unit
+            scaled = self.temperature * v0 * (pred_var / v0) ** (1.0 + self.power)
+        return (scaled + self.variance_floor).clamp_min(self.eps)
+
+    def interval(
+        self, pred_mean: Tensor, pred_var: Tensor, level: float = 0.6826894921370859
+    ) -> tuple[Tensor, Tensor]:
+        """Central ``level`` interval of the calibrated predictive (Gaussian or t).
+
+        The default level is the Gaussian one-sigma probability.
+        """
+        if not 0.0 < level < 1.0:
+            raise ValueError("level must lie in (0, 1)")
+        p = 0.5 + level / 2.0
+        z = float(norm.ppf(p) if math.isinf(self.df) else student_t.ppf(p, self.df))
+        half = z * self.transform(pred_var).sqrt()
+        return pred_mean - half, pred_mean + half
 
 
 @dataclass
