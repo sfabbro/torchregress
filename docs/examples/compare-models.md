@@ -14,7 +14,7 @@ import torch
 from sklearn.datasets import load_diabetes
 from torch.distributions import Normal
 
-from torchregress.distributions import Empirical, QuantileDistribution
+from torchregress.distributions import QuantileDistribution
 from torchregress.losses import (
     GaussianNLLLoss,
     MultiQuantileLoss,
@@ -62,9 +62,7 @@ preds = {
     "MSE + constant spread": Normal(point[test], resid_std),
     "Gaussian head": Normal(gauss[:, 0], gauss[:, 1].exp().sqrt()),
     "19 quantiles": QuantileDistribution(levels, quant.predict(X[test])),
-    "deep ensemble (5)": Empirical(
-        ensemble_mixture(members[..., 0], members[..., 1].exp()).sample((4000,))
-    ),
+    "deep ensemble (5)": ensemble_mixture(members[..., 0], members[..., 1].exp()),
 }
 scores = {
     name: (
