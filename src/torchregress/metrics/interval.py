@@ -27,11 +27,47 @@ __all__ = [
 ]
 
 
+def _icdf_by_bisection(dist: Distribution, q: Tensor, n_iter: int = 80) -> Tensor:
+    """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
+
+    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
+    starts at ``mean +/- 10 stddev`` and doubles until it holds ``q``.
+    """
+    if len(dist.event_shape) != 0:
+        raise NotImplementedError(
+            f"{type(dist).__name__} has no icdf, and bisection needs a scalar event"
+        )
+    with torch.no_grad():
+        mean, std = dist.mean, dist.stddev.clamp_min(torch.finfo(q.dtype).eps)
+        lo, hi = mean - 10.0 * std, mean + 10.0 * std
+        for _ in range(60):
+            below = dist.cdf(lo) > q
+            above = dist.cdf(hi) < q
+            if not bool(below.any() or above.any()):
+                break
+            width = hi - lo
+            lo = torch.where(below, lo - width, lo)
+            hi = torch.where(above, hi + width, hi)
+        for _ in range(n_iter):
+            mid = 0.5 * (lo + hi)
+            left = dist.cdf(mid) < q
+            lo = torch.where(left, mid, lo)
+            hi = torch.where(left, hi, mid)
+    return 0.5 * (lo + hi)
+
+
+def _quantile(dist: Distribution, q: Tensor) -> Tensor:
+    try:
+        return dist.icdf(q)
+    except NotImplementedError:
+        return _icdf_by_bisection(dist, q)
+
+
 def _bounds(pred: Any, alpha: float) -> Tuple[Tensor, Tensor]:
     if isinstance(pred, Distribution):
         ref = pred.mean
-        lo = pred.icdf(torch.full_like(ref, alpha / 2.0))
-        hi = pred.icdf(torch.full_like(ref, 1.0 - alpha / 2.0))
+        lo = _quantile(pred, torch.full_like(ref, alpha / 2.0))
+        hi = _quantile(pred, torch.full_like(ref, 1.0 - alpha / 2.0))
         return lo, hi
     if isinstance(pred, (tuple, list)) and len(pred) == 2:
         lo = torch.as_tensor(pred[0])

@@ -71,7 +71,13 @@ def _decoupled_gaussian(dist: Distribution, target: Tensor, mask: Tensor) -> Ten
     else:
         # Sigma' = [M L | I - M] [M L | I - M]^T; its lower factor comes from a QR of the
         # transposed root (no Cholesky of a near-singular submatrix).
-        root = torch.cat([dist.scale_tril * m.unsqueeze(-1), torch.diag_embed(1.0 - m)], dim=-1)
+        root = torch.cat(
+            [
+                dist.scale_tril * m.unsqueeze(-1),
+                torch.diag_embed(1.0 - m).to(device=m.device, dtype=m.dtype),
+            ],
+            dim=-1,
+        )
         lp = MultivariateNormal(loc, scale_tril=lower_factor(root), validate_args=False).log_prob(
             target
         )

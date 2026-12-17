@@ -20,6 +20,8 @@ shims: replace the old names with the new ones below.
   (`distributions.crps.crps`) and the exact marginal for partially masked rows
   (`distributions.masking.observed_log_prob`).
 - New losses `DistributionNLLLoss` and `CRPSLoss` score any distribution.
+- Interval metrics on a distribution without `icdf` (e.g. `MixtureSameFamily`) find the
+  central interval by bisection on its `cdf`.
 - Every distribution loss accepts its distribution type, keeps `(pred, target)` order and
   takes `mask=` and `weights=`. A partially masked row of a joint Gaussian, mixture or
   Student-t mixture is scored by the exact marginal of its observed entries.

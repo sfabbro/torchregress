@@ -339,3 +339,21 @@ def test_interval_metrics_take_tuples_or_distributions() -> None:
     torch.testing.assert_close(M.interval_score(dist, y, alpha=0.1), M.interval_score(bounds, y))
     torch.testing.assert_close(M.coverage(dist, y, alpha=0.1), M.coverage(bounds, y))
     torch.testing.assert_close(M.interval_width(dist, alpha=0.1), M.interval_width(bounds))
+
+
+def test_interval_metrics_on_a_mixture_without_icdf() -> None:
+    """MixtureSameFamily has no icdf; interval metrics bisect its cdf."""
+    from torch.distributions import Categorical, MixtureSameFamily, Normal
+
+    from torchregress.metrics import coverage, interval_width
+
+    torch.manual_seed(0)
+    logits = torch.zeros(5, 2)
+    comp = Normal(torch.tensor([[-2.0, 2.0]]).expand(5, 2), torch.ones(5, 2))
+    mix = MixtureSameFamily(Categorical(logits=logits), comp)
+    width = interval_width(mix, alpha=0.1, reduction="none")
+    draws = mix.sample((200_000,))
+    lo, hi = torch.quantile(draws, 0.05, dim=0), torch.quantile(draws, 0.95, dim=0)
+    torch.testing.assert_close(width, hi - lo, atol=0.03, rtol=0)
+    y = mix.sample((1,)).squeeze(0)
+    assert 0.0 <= float(coverage(mix, y, alpha=0.1)) <= 1.0

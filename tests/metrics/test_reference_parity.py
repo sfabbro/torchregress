@@ -234,7 +234,9 @@ def test_dawid_sebastiani():
     assert _f(m.compute()) == pytest.approx(ref.mean(), rel=1e-6)
 
 
-@covers("pinball", "PinballScore", ref="sklearn.metrics.mean_pinball_loss, scoringrules.quantile_score")
+@covers(
+    "pinball", "PinballScore", ref="sklearn.metrics.mean_pinball_loss, scoringrules.quantile_score"
+)
 def test_pinball():
     sr = _sr()
     rng = _rng(9)
@@ -272,8 +274,12 @@ def test_wasserstein2():
     assert _f(M.wasserstein2(p, q)) == pytest.approx(_bures_w2(m1, c1, m2, c2), rel=1e-8)
     s1, s2 = rng.uniform(0.1, 2, 3), rng.uniform(0.1, 2, 3)
     got = M.wasserstein2(_normal(m1, s1), _normal(m2, s2), reduction="none").numpy()
-    ref = [_bures_w2(m1[i : i + 1], np.diag(s1[i : i + 1] ** 2), m2[i : i + 1],
-                     np.diag(s2[i : i + 1] ** 2)) for i in range(3)]
+    ref = [
+        _bures_w2(
+            m1[i : i + 1], np.diag(s1[i : i + 1] ** 2), m2[i : i + 1], np.diag(s2[i : i + 1] ** 2)
+        )
+        for i in range(3)
+    ]
     np.testing.assert_allclose(got, ref, rtol=1e-8)
 
 
