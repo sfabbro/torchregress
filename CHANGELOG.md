@@ -80,6 +80,10 @@ shims: replace the old names with the new ones below.
 
 ### Fixed
 
+- `fit_tabular` with `AdaptiveQuantileLoss`: `TabularFit.predict` multiplied the raw scale
+  output by the target std but left the loss's `scale_offset` unscaled, so the smoothing
+  scale (and the loss) on predicted outputs were wrong whenever the target std was not 1.
+  The scale block now maps to `(raw + b0) * sigma - b0`; `TabularFit.scale_offset` holds `b0`.
 - Docs: display equations on 31 pages rendered as raw `$$` text, and a `|` inside table math
   split table cells. `tests/test_docs_math_delimiters.py` guards the patterns.
 - Docs: links to private repositories (benchmark harness, research) are gone;

@@ -73,7 +73,7 @@ Rudenko et al. 2026, arXiv:2610.13909).
 |:--|:--|:--|
 | `"location"` | point and quantile heads | `mu + sigma * out` |
 | `"gaussian"` / `"variance"` | `GaussianNLLLoss` | mean as location; log-variance `+ 2 log sigma` / variance `× sigma²` |
-| `"location_scale"` | `AdaptiveQuantileLoss` | quantiles as location, last (scale) block `× sigma` |
+| `"location_scale"` | `AdaptiveQuantileLoss` | quantiles as location, last (raw scale) block `(raw + b0) × sigma − b0`, so the smoothing scale is `× sigma` |
 | `"none"` | `BinnedDensityLoss`, or no target standardisation | raw outputs (bin logits; edges in standardised units) |
 
 ## TabularFit
