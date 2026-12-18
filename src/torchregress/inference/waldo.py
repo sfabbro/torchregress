@@ -14,9 +14,9 @@ The confidence region is the Neyman inversion
 ``{y0 : tau(y0|x) <= C(y0)}``.  The original method estimates the critical
 value function ``C`` by quantile regression on simulated parameters.  This
 module implements the same score and a deterministic binned quantile estimate
-of ``C(y0)`` (or a user-supplied callable) for regression targets; it is a
-practical tabular adaptation, not a reproduction of the SBI simulator
-pipeline.
+of ``C(y0)`` (or a user-supplied callable or regressor) for regression
+targets; it is a practical tabular adaptation, not a reproduction of the SBI
+simulator pipeline.
 
 The split-conformal threshold is the special case of a constant ``C``.  With
 the binned critical-value function the region can be locally tighter, but the
@@ -27,16 +27,20 @@ always validate empirical coverage by parameter region.
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional, Protocol
+import warnings
+from typing import Callable, Optional, Protocol, Self
 
 import torch
 from torch import Tensor
+from torch.distributions import Distribution, Independent
 
+from .._rows import check_fresh, mark, records_fit, row_keys
+from ..conformal import _outputs as _out
 from ..conformal.predictors import finite_sample_quantile
+from ..distributions.empirical import Empirical
+from ..distributions.intervals import _candidates
 
-# Elements per vectorised chunk in the grid/region searches (bounded memory).
-_ELEMENT_BUDGET = 1 << 22
-# Sample vectors (rows x n_samples) per ``sample_fn`` call / moment chunk.
+# Draws (rows x draws) per chunk of the moments of ``Empirical`` draws (bounded memory).
 _SAMPLE_BUDGET = 1 << 20
 
 
@@ -82,18 +86,38 @@ def waldo_statistic(
         target = target.unsqueeze(-1)
     if mean.shape != target.shape:
         raise ValueError("mean and target must have the same shape")
-    diff = target - mean
     if covariance is None:
-        return (diff**2).sum(dim=-1)
+        return (target - mean).square().sum(dim=-1)
     if covariance_type == "diagonal":
-        var = covariance.reshape(mean.shape).clamp_min(eps)
-        return (diff**2 / var).sum(dim=-1)
-    if covariance_type == "full":
+        cov = covariance.reshape(mean.shape)
+    elif covariance_type == "full":
         cov = covariance.reshape(mean.shape[0], mean.shape[1], mean.shape[1])
-        cov = cov + eps * torch.eye(cov.shape[-1], device=cov.device, dtype=cov.dtype)
-        solved = torch.linalg.solve(cov, diff.unsqueeze(-1)).squeeze(-1)
-        return (diff * solved).sum(dim=-1).clamp_min(0.0)
-    raise ValueError("covariance_type must be 'diagonal' or 'full'")
+    else:
+        raise ValueError("covariance_type must be 'diagonal' or 'full'")
+    return _wald(mean, _regularized(cov, eps), target)
+
+
+def _regularized(cov: Tensor, eps: float) -> Tensor:
+    """The covariance the statistic uses: variances floored at ``eps`` (diagonal,
+    ``[..., d]``), or ``eps`` added to the diagonal (full, ``[..., d, d]``)."""
+    if cov.dim() >= 3:
+        return cov + eps * torch.eye(cov.shape[-1], device=cov.device, dtype=cov.dtype)
+    return cov.clamp_min(eps)
+
+
+def _wald(mean: Tensor, cov: Tensor, y: Tensor) -> Tensor:
+    """``(y - mean)^T cov^{-1} (y - mean)`` of ``y [*S, *batch, d]`` under ``mean
+    [*batch, d]`` and a regularized ``cov`` (``[*batch, d]`` diagonal or ``[*batch, d,
+    d]``): ``[*S, *batch]``."""
+    if cov.dim() == mean.dim():
+        return ((y - mean).square() / cov).sum(dim=-1)
+    try:
+        return _out.gaussian_score(mean, cov, y, "mahalanobis")
+    except torch.linalg.LinAlgError as err:
+        raise ValueError(
+            "the WALDO statistic needs a positive definite predictive covariance on every "
+            "row; with draws, take more draws than targets, or covariance_type='diagonal'"
+        ) from err
 
 
 def _interp_critical(left: Tensor, right: Tensor, frac: Tensor) -> Tensor:
@@ -192,6 +216,14 @@ class WaldoCriticalValueRegressor:
         else:
             self.centers_ = torch.stack(centers)
             self.values_ = torch.stack(values).clamp_min(0.0)
+            if not bool(torch.isfinite(self.values_).all()):
+                warnings.warn(
+                    f"WaldoCriticalValueRegressor: some of the {len(centers)} bins hold too "
+                    f"few rows for alpha={self.alpha:g}, so their critical value is infinite "
+                    "and regions hold every target there; use fewer n_bins or more rows",
+                    UserWarning,
+                    skip_file_prefixes=(_out._PACKAGE,),
+                )
         self.is_fitted = True
         return self
 
@@ -214,586 +246,326 @@ class WaldoCriticalValueRegressor:
         return _interp_critical(values[left], values[right], frac)
 
 
+def _draw_moments(draws: Tensor, full: bool) -> tuple[Tensor, Tensor]:
+    """Mean ``[n, d]`` and covariance (``[n, d, d]``, or variances ``[n, d]``) of draws
+    ``[S, n, d]``, in row chunks, so that no temporary is as large as the draws."""
+    s, n, d = draws.shape
+    if s < 2:
+        raise ValueError("the moments of draws need at least two draws per row")
+    rows = max(1, _SAMPLE_BUDGET // s)
+    means, covs = [], []
+    for a in range(0, n, rows) if n else [0]:
+        chunk = draws[:, a : a + rows]
+        mean = chunk.mean(dim=0)
+        centred = chunk - mean
+        if full:
+            covs.append(torch.einsum("sni,snj->nij", centred, centred) / (s - 1))
+        else:
+            covs.append(centred.square().sum(dim=0) / (s - 1))
+        means.append(mean)
+    return torch.cat(means), torch.cat(covs)
+
+
+def _moments(pred: Distribution, full: bool, n_samples: int, who: str) -> tuple[Tensor, Tensor]:
+    """Mean ``[n, d]`` and covariance (``[n, d, d]``, or variances ``[n, d]``) of the rows
+    of ``pred``: its own moments where it has them, else those of its draws."""
+    if not isinstance(pred, Distribution):
+        raise TypeError(
+            f"{who} takes the predictive distributions of the rows (Normal, Independent, "
+            f"MultivariateNormal, Empirical draws, or any distribution that draws); got "
+            f"{type(pred).__name__}"
+        )
+    batch, event = pred.batch_shape, pred.event_shape
+    if len(batch) != 1 or len(event) > 1:
+        raise ValueError(
+            f"{who} needs batch shape [n] and event shape [] or [d], got {tuple(batch)} and "
+            f"{tuple(event)}: wrap one distribution per target as Independent(dist, 1), "
+            "and draws [S, n, d] as Empirical(draws, event_dims=1)"
+        )
+    n, d = batch[0], (event[0] if event else 1)
+    # The components of an Independent distribution are uncorrelated: their variances
+    # are its whole covariance.
+    full = full and bool(event) and not isinstance(pred, Independent)
+    if isinstance(pred, Empirical):
+        return _draw_moments(pred.samples.reshape(pred.n_samples, n, d), full)
+    try:
+        mean = pred.mean
+        cov = getattr(pred, "covariance_matrix", None) if full else pred.variance
+    except NotImplementedError:
+        cov = None
+    if cov is None:  # no moments (a flow), or no covariance (a mixture over targets)
+        with torch.no_grad():
+            draws = pred.sample((n_samples,))
+        return _draw_moments(draws.reshape(n_samples, n, d), full)
+    return mean.reshape(n, d), cov.reshape((n, d, d) if full else (n, d))
+
+
+class _Critical:
+    """The critical value ``C(y)`` of a fitted :class:`WaldoConformal`: targets ``[M, d]
+    -> [M]``."""
+
+    def __init__(
+        self,
+        q_hat: Tensor,
+        fn: Optional[Callable[[Tensor], Tensor]],
+        regressor: Optional[_CriticalValueModel],
+    ) -> None:
+        self.q_hat = q_hat
+        self.fn = fn
+        self.regressor = regressor
+
+    @property
+    def constant(self) -> bool:
+        return self.fn is None and self.regressor is None
+
+    def __call__(self, target: Tensor) -> Tensor:
+        if self.fn is not None:
+            return self.fn(target).reshape(-1)
+        if self.regressor is not None:
+            return self.regressor.predict_critical(target).reshape(-1)
+        return self.q_hat.to(target.device, target.dtype).expand(target.shape[0])
+
+
+class _WaldoSet:
+    """``{y : tau(y | x) <= C(y)}`` for each row (:class:`WaldoConformal`), an ellipsoid
+    when ``C`` is constant."""
+
+    def __init__(
+        self,
+        mean: Tensor,
+        cov: Tensor,
+        critical: _Critical,
+        event: torch.Size,
+        alpha: float,
+        grid_size: int,
+    ) -> None:
+        self.mean = mean  # [*batch, d]
+        self.cov = cov  # regularized: [*batch, d] or [*batch, d, d]
+        self.critical = critical
+        self.event = torch.Size(event)
+        self.alphas = (float(alpha),)
+        self.grid_size = int(grid_size)
+
+    def contains(self, y: Tensor, alpha: float) -> Tensor:
+        batch, d = self.mean.shape[:-1], self.mean.shape[-1]
+        y = _candidates(y, torch.Size(batch + self.event), self.mean).to(self.mean.dtype)
+        y = y.reshape(y.shape[: y.dim() - len(batch) - len(self.event)] + self.mean.shape)
+        tau = _wald(self.mean, self.cov, y)
+        return tau <= self.critical(y.reshape(-1, d)).reshape(tau.shape).to(tau)
+
+    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
+        batch, d = self.mean.shape[:-1], self.mean.shape[-1]
+        shape = batch + self.event
+        variance = self.cov if self.cov.dim() == self.mean.dim() else self.cov.diagonal(0, -2, -1)
+        if self.critical.constant:
+            half = (self.critical.q_hat.to(self.mean) * variance).sqrt()
+            return (self.mean - half).reshape(shape), (self.mean + half).reshape(shape)
+        if d != 1:
+            raise TypeError(
+                "a WALDO region whose critical value follows the target has no bounding box "
+                "in closed form for vector targets: test membership with contains(out, y) "
+                "(y may lead with axes of candidates), or fit without a critical-value "
+                "model for ellipsoids, whose boxes interval gives"
+            )
+        mean, std = self.mean[..., 0], variance[..., 0].sqrt()
+        # The region always holds the mean (tau = 0); start the search 8 radii out.
+        at_mean = self.critical(self.mean.reshape(-1, 1)).reshape(mean.shape).to(mean)
+        radius = torch.where(torch.isfinite(at_mean), at_mean, torch.ones_like(at_mean))
+        reach = 8.0 * radius.clamp(min=1.0).sqrt() * std
+
+        def score_of(v: Tensor) -> Tensor:  # v [*S, *batch]: tau - C, inside where <= 0
+            tau = ((v - mean) / std).square()
+            return tau - self.critical(v.reshape(-1, 1)).reshape(v.shape).to(tau)
+
+        lower, upper = _out.level_hull(
+            score_of, torch.zeros_like(mean), mean - reach, mean + reach, self.grid_size
+        )
+        return lower.reshape(shape), upper.reshape(shape)
+
+    def map(self, fn: Callable[..., Tensor], *others: _WaldoSet) -> _WaldoSet:
+        sets = (self, *others)
+        _out._same_levels(sets)
+        if any(s.critical is not self.critical or s.event != self.event for s in others):
+            raise TypeError("these WALDO regions come from different fits")
+        mean = fn(*(s.mean for s in sets))
+        cov = fn(
+            *(_out._by_rows(s.cov, s.mean.shape[:-1], s.cov.dim() - s.mean.dim() + 1) for s in sets)
+        )
+        return _WaldoSet(mean, cov, self.critical, self.event, self.alphas[0], self.grid_size)
+
+
 class WaldoConformal:
-    """WALDO-style confidence regions for conditional regression targets.
+    """WALDO confidence regions (Masserano et al. 2023): the Wald statistic of each
+    row's predictive mean and covariance, inverted against a critical value.
+
+    Fitted on held-out rows, then called on new predictions::
+
+        cp = WaldoConformal(alpha=0.1).fit(pred_cal, y_cal)
+        calibrated = cp(pred_test)          # the input, carrying its WALDO regions
+        inside = contains(calibrated, y_test)
+        lower, upper = interval(calibrated)
+
+    The score of a target ``y`` is ``tau(y | x) = (mu - y)^T Sigma^{-1} (mu - y)``, with
+    the predictive mean ``mu`` and covariance ``Sigma`` of the row, and the region of a
+    row is ``{y : tau(y | x) <= C(y)}``. The moments are those of the prediction: of a
+    ``Normal``, an ``Independent`` or a ``MultivariateNormal`` (or any distribution with
+    a mean and a covariance), the sample moments of
+    :class:`~torchregress.distributions.Empirical` draws (``[S, n, d]`` with
+    ``event_dims=1``), and for a distribution without them (a normalizing flow, a
+    mixture over several targets) the moments of ``n_samples`` of its draws.
+
+    Without a critical-value model, ``C`` is the split-conformal threshold of the
+    calibration scores: each region is an ellipsoid (for Gaussian predictions, the
+    region of :class:`~torchregress.conformal.MultivariateScoreConformal` with the
+    Mahalanobis score), and ``interval`` gives its exact bounding box. With one
+    (``critical_value_regressor`` or ``critical_value_fn``), ``C(y)`` follows the target
+    (Neyman inversion): ``contains`` tests the region itself, and ``interval``, for
+    scalar targets, is the smallest interval that holds it, found on a grid of
+    ``grid_size`` points and refined by bisection.
 
     Args:
         alpha: Nominal miscoverage; regions target ``1 - alpha`` coverage.
-        critical_bins: If >1, estimate a target-dependent critical value
-            ``C(y)`` with that many quantile bins (Neyman inversion).  ``None``
-            uses one global split-conformal threshold.
-        critical_value_fn: Optional callable ``target -> critical value`` used
-            instead of the binned estimate (for externally fitted quantile
-            regression).  It must accept ``[N, D]`` and return ``[N]``.
-        critical_value_regressor: Optional regressor fitted on the calibration
-            targets and Wald scores at :meth:`calibrate` (``fit(target, scores)``,
-            ``predict_critical(target)``): :class:`WaldoCriticalValueRegressor`
-            (binned 1-D key) or the multi-parameter
-            :class:`torchregress.inference.CriticalValueRegressor` (quantile MLP
-            or k-NN on the full target vector, LF2I-style).
-        min_variance: Variance floor used by the score.
+        critical_value_regressor: Optional regressor of ``C(y)`` at level ``alpha``,
+            fitted at :meth:`fit` on the calibration targets and Wald scores
+            (``fit(target, scores)``, ``predict_critical(target)``):
+            :class:`WaldoCriticalValueRegressor` (quantiles of the scores in bins of
+            the targets) or the multi-parameter
+            :class:`torchregress.inference.CriticalValueRegressor` (quantile MLP or
+            k-NN on the full target vector, LF2I-style).
+        critical_value_fn: Optional callable ``target [M, d] -> [M]``, an externally
+            fitted critical value, used as it is.
+        covariance_type: ``"full"`` (default) uses the full covariance where the
+            prediction has one (``MultivariateNormal``, draws); ``"diagonal"`` uses
+            the variance of each target alone.
+        n_samples: Draws per row for distributions without moments.
+        grid_size: Grid points of the interval search with a target-dependent
+            critical value.
+        min_variance: Variance floor (added to the diagonal of full covariances).
 
-    Shapes:
-        Fitted statistics are tensors; scalar targets are accepted as ``[N]``.
-        Multi-target intervals are not manufactured: use
-        :meth:`contains`/:meth:`predict_region` for joint Wald ellipsoids.
-
-    Examples:
+    Example:
         >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import contains, interval
         >>> from torchregress.inference import WaldoConformal
         >>> _ = torch.manual_seed(0)
-        >>> mean, std = torch.zeros(500, 1), torch.ones(500, 1)
-        >>> y = torch.randn(500, 1)
-        >>> waldo = WaldoConformal(alpha=0.1)
-        >>> waldo.calibrate(mean, y, std**2)
-        >>> lo, hi = waldo.predict_interval(torch.zeros(2), torch.ones(2))
-        >>> (hi - lo).round(decimals=1)
-        tensor([[3.1000],
-                [3.1000]])
+        >>> y = torch.randn(500)
+        >>> cp = WaldoConformal(alpha=0.1).fit(Normal(torch.zeros(500), 1.0), y)
+        >>> calibrated = cp(Normal(torch.zeros(2), 1.0))
+        >>> lower, upper = interval(calibrated)
+        >>> (upper - lower).round(decimals=2)
+        tensor([3.1700, 3.1700])
+        >>> contains(calibrated, torch.tensor([0.5, 3.0]))
+        tensor([ True, False])
     """
 
     def __init__(
         self,
         alpha: float = 0.1,
         *,
-        critical_bins: Optional[int] = None,
-        critical_value_fn: Optional[Callable[[Tensor], Tensor]] = None,
         critical_value_regressor: Optional[_CriticalValueModel] = None,
-        covariance_type: str = "diagonal",
+        critical_value_fn: Optional[Callable[[Tensor], Tensor]] = None,
+        covariance_type: str = "full",
+        n_samples: int = 256,
+        grid_size: int = 500,
         min_variance: float = 1e-8,
     ) -> None:
         if not 0.0 < alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-        if critical_bins is not None and int(critical_bins) < 2:
-            raise ValueError("critical_bins must be None or >= 2")
         if covariance_type not in ("diagonal", "full"):
             raise ValueError("covariance_type must be 'diagonal' or 'full'")
-        self.alpha = float(alpha)
-        self.critical_bins = None if critical_bins is None else int(critical_bins)
         if critical_value_fn is not None and critical_value_regressor is not None:
             raise ValueError("pass critical_value_fn or critical_value_regressor, not both")
+        level = getattr(critical_value_regressor, "alpha", None)
+        if isinstance(level, (int, float)) and not math.isclose(level, alpha):
+            raise ValueError(
+                f"critical_value_regressor estimates C(y) at alpha={level:g}, but "
+                f"WaldoConformal has alpha={alpha:g}: give both the same level"
+            )
+        if int(n_samples) < 2:
+            raise ValueError(f"n_samples must be at least 2, got {n_samples}")
+        if int(grid_size) < 2:
+            raise ValueError(f"grid_size must be at least 2, got {grid_size}")
+        self.alpha = float(alpha)
         self.critical_value_fn = critical_value_fn
         self.critical_value_regressor = critical_value_regressor
-        self._critical_fitted = False
         self.covariance_type = covariance_type
+        self.n_samples = int(n_samples)
+        self.grid_size = int(grid_size)
         self.min_variance = float(min_variance)
         self.q_hat: Optional[Tensor] = None
-        self._bin_centers: Optional[Tensor] = None
-        self._bin_values: Optional[Tensor] = None
-        self._cal_scores: Optional[Tensor] = None
-        self._cal_targets: Optional[Tensor] = None
+        self._critical: Optional[_Critical] = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @property
     def threshold(self) -> Optional[Tensor]:
-        """Global calibrated Wald threshold (``None`` before calibration)."""
+        """Global split-conformal threshold of the scores (``None`` before :meth:`fit`)."""
         return self.q_hat
 
-    def _critical_value(self, target: Tensor) -> Tensor:
-        if self._bin_centers is None or self._bin_values is None:
-            if self.q_hat is None:
-                raise RuntimeError("Call calibrate() first.")
-            return self.q_hat.to(target.device, target.dtype).expand(target.shape[0])
-        centers = self._bin_centers.to(target.device, target.dtype)
-        values = self._bin_values.to(target.device, target.dtype)
-        key = target.reshape(target.shape[0], -1).mean(dim=-1)
-        idx = torch.searchsorted(centers, key)
-        idx = idx.clamp(1, centers.numel() - 1)
-        left, right = idx - 1, idx
-        frac = ((key - centers[left]) / (centers[right] - centers[left]).clamp_min(1e-12)).clamp(
-            0.0, 1.0
-        )
-        return _interp_critical(values[left], values[right], frac)
+    def _moments(self, pred: Distribution) -> tuple[Tensor, Tensor]:
+        full = self.covariance_type == "full"
+        return _moments(pred, full, self.n_samples, type(self).__name__)
 
-    def calibrate(
-        self,
-        mean: Tensor,
-        target: Tensor,
-        covariance: Optional[Tensor] = None,
-    ) -> None:
-        """Calibrate the Wald critical value(s) on held-out data.
+    @records_fit
+    def fit(self, pred: Distribution, y: Tensor, *, rows: Optional[Tensor] = None) -> Self:
+        """Calibrate the critical value on held-out rows.
 
         Args:
-            mean: Conditional mean on the calibration split.
-            target: Observed targets.
-            covariance: Conditional variances/covariances (same shape as mean
-                for diagonal, or ``[N, D, D]`` for full).
-        """
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        scores = waldo_statistic(
-            mean,
-            target_2d,
-            covariance,
-            covariance_type=self.covariance_type,
-            eps=self.min_variance,
-        ).detach()
-        self._fit_scores(scores, target_2d)
+            pred: Predictive distributions of the rows, batch ``[n]`` and event ``[]``
+                or ``[d]`` (see the class docstring).
+            y: Targets, ``[n]`` or ``[n, d]``.
+            rows: Optional integer ids of the rows, compared with the ids that
+                upstream objects were fitted with.
 
-    def _fit_scores(self, scores: Tensor, target_2d: Tensor) -> None:
-        """Fit the threshold and critical-value curve from calibration scores."""
-        self._cal_scores = scores
-        self._cal_targets = target_2d.detach()
+        Raises:
+            ValueError: when some of these rows were used to fit an object upstream
+                of ``pred``, or when they are too few for ``alpha`` and the critical
+                value is constant.
+        """
+        who = type(self).__name__
+        mean, cov = self._moments(pred)
+        value_shape = torch.Size(pred.batch_shape + pred.event_shape)
+        target = _out.target_like(y, value_shape, mean.device, who).to(mean.dtype)
+        keys, ids = row_keys(pred, target, rows)
+        check_fresh(pred, keys, ids, who, cross_fits=False)
+        target = target.reshape(mean.shape).detach()
+        scores = _wald(mean, _regularized(cov, self.min_variance), target).detach()
         self.q_hat = finite_sample_quantile(scores, self.alpha)
         if self.critical_value_regressor is not None:
-            self.critical_value_regressor.fit(target_2d.detach(), scores)
-            self._critical_fitted = True
-        if self.critical_value_fn is not None:
-            self._bin_centers = None
-            self._bin_values = None
-            return
-        if self.critical_bins is None:
-            self._bin_centers = None
-            self._bin_values = None
-            return
-
-        # Neyman-inversion estimate: a quantile of tau at each target bin.
-        key = target_2d.detach().mean(dim=-1)
-        n_bins = min(int(self.critical_bins), max(2, scores.numel() // 10))
-        q = torch.linspace(0.0, 1.0, n_bins + 1, device=key.device, dtype=key.dtype)
-        edges = torch.quantile(key, q).unique()
-        if edges.numel() < 3:
-            self._bin_centers = None
-            self._bin_values = None
-            return
-        centers, values = [], []
-        for left, right in zip(edges[:-1], edges[1:]):
-            mask = (key >= left) & (key <= right)
-            if not bool(mask.any()):
-                continue
-            centers.append((left + right) / 2.0)
-            values.append(finite_sample_quantile(scores[mask], self.alpha))
-        if len(centers) < 2:
-            self._bin_centers = None
-            self._bin_values = None
-        else:
-            self._bin_centers = torch.stack(centers)
-            self._bin_values = torch.stack(values)
-
-    def score(
-        self,
-        mean: Tensor,
-        target: Tensor,
-        covariance: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Wald statistic for candidate targets."""
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        return waldo_statistic(
-            mean,
-            target_2d,
-            covariance,
-            covariance_type=self.covariance_type,
-            eps=self.min_variance,
+            self.critical_value_regressor.fit(target, scores)
+        self._critical = _Critical(
+            self.q_hat, self.critical_value_fn, self.critical_value_regressor
         )
+        if self._critical.constant:
+            _out.require_finite(self.q_hat, self.alpha, mean.shape[0], who, False)
+        self._rows = (keys, ids)
+        return self
 
     def critical_value(self, target: Tensor) -> Tensor:
-        """Critical value used by the Neyman inversion for each target."""
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        if self.critical_value_fn is not None:
-            return self.critical_value_fn(target_2d).reshape(-1)
-        if self.critical_value_regressor is not None:
-            return self.critical_value_regressor.predict_critical(target_2d).reshape(-1)
-        return self._critical_value(target_2d)
+        """Critical value ``C(y)`` at targets ``[M]`` or ``[M, d]``: ``[M]``."""
+        if self._critical is None:
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use")
+        return self._critical(target if target.dim() > 1 else target.unsqueeze(-1))
 
-    def contains(
-        self,
-        mean: Tensor,
-        target: Tensor,
-        covariance: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Joint Wald confidence-set membership per row."""
-        if self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        return self.score(mean, target_2d, covariance) <= self.critical_value(target_2d)
+    def __call__(self, pred: Distribution) -> Distribution:
+        """The input distribution carrying its calibrated WALDO regions, for
+        :func:`~torchregress.distributions.contains` and
+        :func:`~torchregress.distributions.interval`.
 
-    def predict_interval(
-        self,
-        mean: Tensor,
-        std: Tensor,
-        *,
-        y_min: Optional[float] = None,
-        y_max: Optional[float] = None,
-        grid_size: int = 500,
-    ) -> tuple[Tensor, Tensor]:
-        """Scalar WALDO intervals by Neyman inversion on a grid.
-
-        ``std`` is the conditional standard deviation (diagonal covariance).
-        All rows share one grid over ``[y_min, y_max]`` and are evaluated in
-        vectorised row chunks.
-        For multi-target inputs this method raises; use :meth:`contains` or
-        :meth:`predict_region` for joint regions.
+        Args:
+            pred: Predictive distributions of new rows, of the kind passed to
+                :meth:`fit`.
         """
-        if mean.dim() > 1 and mean.shape[-1] != 1:
-            raise ValueError("predict_interval is scalar-only; use contains() for multi-target")
-        if self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-        m = mean.reshape(-1)
-        s = std.reshape(-1).clamp_min(math.sqrt(self.min_variance))
-        if y_min is None or y_max is None:
-            qmax = float(torch.max(self.critical_value(m.reshape(-1, 1))).item())
-            radius = math.sqrt(max(qmax, 1.0)) * 8.0
-            y_min = float((m - radius * s).min())
-            y_max = float((m + radius * s).max())
-        g = int(grid_size)
-        grid = torch.linspace(y_min, y_max, g, device=m.device, dtype=m.dtype)
-        # The grid is shared by all rows, so the critical values are too.
-        crit = self.critical_value(grid.reshape(-1, 1))
-        rows = max(1, _ELEMENT_BUDGET // max(g, 1))
-        lower_parts, upper_parts = [], []
-        for start in range(0, m.numel(), rows):
-            m_b = m[start : start + rows].unsqueeze(1)
-            s_b = s[start : start + rows].unsqueeze(1)
-            accepted = (grid.unsqueeze(0) - m_b) ** 2 / (s_b**2) <= crit.unsqueeze(0)
-            has = accepted.any(dim=1)
-            first = accepted.int().argmax(dim=1)
-            last = g - 1 - accepted.flip(dims=[1]).int().argmax(dim=1)
-            # Rows with an empty acceptance set collapse to the mean.
-            lower_parts.append(torch.where(has, grid[first], m_b.squeeze(1)))
-            upper_parts.append(torch.where(has, grid[last], m_b.squeeze(1)))
-        lower = torch.cat(lower_parts) if lower_parts else torch.empty_like(m)
-        upper = torch.cat(upper_parts) if upper_parts else torch.empty_like(m)
-        return lower.reshape(-1, 1), upper.reshape(-1, 1)
-
-    def predict_region(
-        self,
-        mean: Tensor,
-        target_grid: Tensor,
-        covariance: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Boolean Wald confidence region ``[N, G]`` for a candidate grid.
-
-        Each row of ``target_grid`` is one candidate target; the method computes
-        the Wald statistic and compares it to the critical value at that
-        candidate.  This is the direct Neyman inversion used for multi-target
-        regions where scalar intervals are not meaningful.
-        """
-        if self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-        if mean.dim() == 1:
-            mean = mean.unsqueeze(-1)
-        if target_grid.dim() not in (2, 3):
-            raise ValueError("target_grid must be [G, D] or [N, G, D]")
-        n, d = mean.shape[0], mean.shape[-1]
-        g = target_grid.shape[-2]
-        per_row = g * d * (d if covariance is not None and self.covariance_type == "full" else 1)
-        rows = max(1, _ELEMENT_BUDGET // max(per_row, 1))
-        if n <= rows:
-            return self._predict_region(mean, target_grid, covariance)
-        if target_grid.dim() == 3 and target_grid.shape[0] != n:
-            raise ValueError("per-row target_grid must be [N, G, D]")
-        if covariance is not None:
-            covariance = (
-                covariance.reshape(n, d)
-                if self.covariance_type == "diagonal"
-                else covariance.reshape(n, d, d)
-            )
-        return torch.cat(
-            [
-                self._predict_region(
-                    mean[i : i + rows],
-                    target_grid if target_grid.dim() == 2 else target_grid[i : i + rows],
-                    None if covariance is None else covariance[i : i + rows],
-                )
-                for i in range(0, n, rows)
-            ]
+        who = type(self).__name__
+        if self._critical is None:
+            raise RuntimeError(f"{who} must be fitted before use: call fit(pred, y) first")
+        mean, cov = self._moments(pred)
+        carried = _WaldoSet(
+            mean,
+            _regularized(cov, self.min_variance),
+            self._critical,
+            pred.event_shape,
+            self.alpha,
+            self.grid_size,
         )
-
-    def _predict_region(
-        self,
-        mean: Tensor,
-        target_grid: Tensor,
-        covariance: Optional[Tensor],
-    ) -> Tensor:
-        """Unchunked :meth:`predict_region` for ``[N, D]`` means."""
-        if target_grid.dim() == 2:
-            if target_grid.shape[-1] != mean.shape[-1]:
-                raise ValueError("target_grid last dimension must match mean")
-            diff = target_grid.unsqueeze(0) - mean.unsqueeze(1)  # [N, G, D]
-            if covariance is None:
-                scores = (diff**2).sum(dim=-1)
-            elif self.covariance_type == "diagonal":
-                var = covariance.reshape(mean.shape).clamp_min(self.min_variance)
-                scores = (diff**2 / var.unsqueeze(1)).sum(dim=-1)
-            else:
-                cov = covariance.reshape(mean.shape[0], -1, mean.shape[-1])
-                eye = torch.eye(mean.shape[-1], device=mean.device, dtype=mean.dtype)
-                cov = cov + self.min_variance * eye
-                solved = torch.linalg.solve(cov.unsqueeze(1), diff.unsqueeze(-1)).squeeze(-1)
-                scores = (diff * solved).sum(dim=-1).clamp_min(0.0)
-            crit = self.critical_value(target_grid)  # [G]
-            return scores <= crit.reshape(1, -1)
-        if target_grid.dim() == 3:
-            if target_grid.shape[0] != mean.shape[0] or target_grid.shape[-1] != mean.shape[-1]:
-                raise ValueError("per-row target_grid must be [N, G, D]")
-            n, g, d = target_grid.shape
-            diff = (target_grid - mean.unsqueeze(1)).reshape(n * g, d)
-            if covariance is None:
-                scores = (diff**2).sum(dim=-1)
-            elif self.covariance_type == "diagonal":
-                var = covariance.reshape(n, d).unsqueeze(1).expand(n, g, d).reshape(n * g, d)
-                scores = (diff**2 / var.clamp_min(self.min_variance)).sum(dim=-1)
-            else:
-                cov = (
-                    covariance.reshape(n, d, d).unsqueeze(1).expand(n, g, d, d).reshape(n * g, d, d)
-                )
-                scores = torch.linalg.solve(
-                    cov + self.min_variance * torch.eye(d, device=mean.device, dtype=mean.dtype),
-                    diff.unsqueeze(-1),
-                ).squeeze(-1)
-                scores = (diff * scores).sum(dim=-1).clamp_min(0.0)
-            crit = self.critical_value(target_grid.reshape(n * g, d))
-            return (scores <= crit).reshape(n, g)
-        raise ValueError("target_grid must be [G, D] or [N, G, D]")
-
-
-def _sample_moments(samples: Tensor) -> tuple[Tensor, Tensor]:
-    """Mean and covariance from ``[N, S, D]`` predictive samples."""
-    if samples.dim() != 3:
-        raise ValueError("samples must be [N, S, D]")
-    mean = samples.mean(dim=1)
-    centered = samples - mean.unsqueeze(1)
-    cov = centered.transpose(1, 2) @ centered / max(samples.shape[1] - 1, 1)
-    return mean, cov
-
-
-def _moments_for(samples: Tensor, covariance_type: str) -> tuple[Tensor, Tensor]:
-    """Sample mean and the covariance in the layout ``covariance_type`` expects."""
-    mean, cov = _sample_moments(samples)
-    if covariance_type == "diagonal":
-        cov = cov.diagonal(dim1=-2, dim2=-1)  # per-target sample variances [N, D]
-    return mean, cov
-
-
-def _resolve_chunk_rows(chunk_size: Optional[int], n_samples: int) -> int:
-    """Rows per chunk: explicit ``chunk_size`` or the sample-vector budget."""
-    if chunk_size is not None:
-        if int(chunk_size) < 1:
-            raise ValueError(f"chunk_size must be None or a positive integer, got {chunk_size}")
-        return int(chunk_size)
-    return max(1, _SAMPLE_BUDGET // max(int(n_samples), 1))
-
-
-def _row_chunks(n: int, rows: int) -> list[tuple[int, int]]:
-    return [(i, min(i + rows, n)) for i in range(0, n, rows)] or [(0, 0)]
-
-
-class WaldoPosteriorCalibrator:
-    """WALDO calibration from predictive samples (posterior-estimator mode).
-
-    The conditional mean/covariance are estimated from samples (e.g. a flow or
-    ensemble); the Wald statistic and critical values are then the same as in
-    :class:`WaldoConformal`.  For multi-target targets, :meth:`contains` and
-    :meth:`predict_region` define joint ellipsoidal Wald regions; scalar
-    intervals are not manufactured.
-
-    The sample moments and Wald scores are computed in row chunks, so no
-    temporary as large as ``samples`` is created; the caller still holds the
-    full ``[N, S, D]`` tensor.  To stream the samples themselves, use
-    :class:`WaldoDensityConformal` with a sampler callable.
-
-    Args:
-        alpha: Miscoverage rate.
-        critical_bins: Optional target-binned critical values.
-        covariance_type: ``"diagonal"`` or ``"full"``.
-        chunk_size: Rows per moment/score chunk.  ``None`` (default) uses
-            ``max(1, 2**20 // S)`` rows for ``S`` samples per row.  Results do
-            not depend on it.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.inference import WaldoPosteriorCalibrator
-        >>> _ = torch.manual_seed(0)
-        >>> samples = torch.randn(300, 200, 1)  # [N, n_samples, D]
-        >>> y = torch.randn(300, 1)
-        >>> cal = WaldoPosteriorCalibrator(alpha=0.1)
-        >>> cal.calibrate(samples, y)
-        >>> cal.contains(samples[:5], torch.tensor([[0.0], [0.5], [1.0], [3.0], [6.0]]))
-        tensor([ True,  True,  True, False, False])
-    """
-
-    def __init__(
-        self,
-        alpha: float = 0.1,
-        *,
-        critical_bins: Optional[int] = None,
-        critical_value_regressor: Optional[_CriticalValueModel] = None,
-        covariance_type: str = "full",
-        chunk_size: Optional[int] = None,
-    ) -> None:
-        self.calibrator = WaldoConformal(
-            alpha=alpha,
-            critical_bins=critical_bins,
-            critical_value_regressor=critical_value_regressor,
-            covariance_type=covariance_type,
-        )
-        self.alpha = float(alpha)
-        self.covariance_type = covariance_type
-        if chunk_size is not None:
-            _resolve_chunk_rows(chunk_size, 1)  # validate early
-        self.chunk_size = chunk_size
-
-    @property
-    def threshold(self) -> Optional[Tensor]:
-        return self.calibrator.threshold
-
-    def _chunks(self, samples: Tensor) -> list[tuple[int, int]]:
-        if samples.dim() != 3:
-            raise ValueError("samples must be [N, S, D]")
-        rows = _resolve_chunk_rows(self.chunk_size, samples.shape[1])
-        return _row_chunks(samples.shape[0], rows)
-
-    def calibrate(self, samples: Tensor, target: Tensor) -> None:
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        scores = []
-        for a, b in self._chunks(samples):
-            mean, cov = _moments_for(samples[a:b], self.covariance_type)
-            scores.append(self.calibrator.score(mean, target_2d[a:b], cov).detach())
-        self.calibrator._fit_scores(torch.cat(scores), target_2d.detach())
-        self._is_calibrated = True
-
-    def contains(self, samples: Tensor, target: Tensor) -> Tensor:
-        parts = []
-        for a, b in self._chunks(samples):
-            mean, cov = _moments_for(samples[a:b], self.covariance_type)
-            parts.append(self.calibrator.contains(mean, target[a:b], cov))
-        return torch.cat(parts)
-
-    def predict_region(self, samples: Tensor, target_grid: Tensor) -> Tensor:
-        parts = []
-        for a, b in self._chunks(samples):
-            mean, cov = _moments_for(samples[a:b], self.covariance_type)
-            grid = target_grid if target_grid.dim() != 3 else target_grid[a:b]
-            parts.append(self.calibrator.predict_region(mean, grid, cov))
-        return torch.cat(parts)
-
-
-class WaldoDensityConformal:
-    """WALDO regions for any conditional density sampler, without a simulator.
-
-    The conditional mean/covariance are estimated from samples of the density
-    (flow, MDN, ensemble, or bootstrap), so WALDO's prediction/posterior score
-    can be applied to a standard conditional-density model.  Calibration uses a
-    held-out split of observed targets; this is a split-conformal guarantee
-    (marginal), with optional target-binned critical values for a local
-    approximation.  No simulator or parameter prior is required.
-
-    ``sample_fn`` is called on consecutive row chunks of ``context`` (in row
-    order), so only ``[chunk, n_samples, D]`` samples exist at a time.  When the
-    split has at most ``chunk`` rows this is the single call of earlier
-    releases and the result is bit-identical for a fixed seed.  With several
-    chunks the per-row Monte Carlo moments are drawn from the same
-    distribution, but a sampler that draws its noise as one ``[S, N, D]`` block
-    (e.g. ``flow(c).sample((S,))``) consumes the generator in a different order,
-    so individual draws, and hence thresholds, differ by Monte Carlo error
-    (the score distribution is unchanged).  Deterministic samplers, or samplers
-    whose draws for a row depend only on that row (e.g. per-row seeding), give
-    identical results for any ``chunk_size``.
-
-    Args:
-        alpha: Miscoverage rate.
-        critical_bins: Optional target bins for a local critical-value curve.
-        covariance_type: ``"diagonal"`` or ``"full"``.
-        n_samples: Number of density samples used per context at calibration
-            and prediction time.
-        chunk_size: Context rows per ``sample_fn`` call.  ``None`` (default)
-            uses ``max(1, 2**20 // n_samples)`` rows (4096 for 256 samples).
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.inference import WaldoDensityConformal
-        >>> _ = torch.manual_seed(0)
-        >>> def sample_fn(context, n):  # N(context, 1) sampler, returns [N, n, 1]
-        ...     return context.unsqueeze(1) + torch.randn(context.shape[0], n, context.shape[1])
-        ...
-        >>> ctx, y = torch.zeros(300, 1), torch.randn(300, 1)
-        >>> waldo = WaldoDensityConformal(alpha=0.1, n_samples=128)
-        >>> waldo.calibrate(sample_fn, ctx, y)
-        >>> waldo.contains(sample_fn, torch.zeros(3, 1), torch.tensor([[0.0], [1.0], [5.0]]))
-        tensor([ True,  True, False])
-    """
-
-    def __init__(
-        self,
-        alpha: float = 0.1,
-        *,
-        critical_bins: Optional[int] = None,
-        critical_value_regressor: Optional[_CriticalValueModel] = None,
-        covariance_type: str = "full",
-        n_samples: int = 256,
-        chunk_size: Optional[int] = None,
-    ) -> None:
-        self.alpha = float(alpha)
-        self.n_samples = int(n_samples)
-        self.covariance_type = covariance_type
-        self.calibrator = WaldoConformal(
-            alpha=alpha,
-            critical_bins=critical_bins,
-            critical_value_regressor=critical_value_regressor,
-            covariance_type=covariance_type,
-        )
-        self._chunk_rows = _resolve_chunk_rows(chunk_size, self.n_samples)
-        self.chunk_size = chunk_size
-
-    @property
-    def threshold(self) -> Optional[Tensor]:
-        return self.calibrator.threshold
-
-    def calibrate(
-        self,
-        sample_fn: Callable[[Tensor, int], Tensor],
-        context: Tensor,
-        target: Tensor,
-    ) -> None:
-        """Calibrate on held-out contexts and observed targets."""
-        target_2d = target if target.dim() > 1 else target.unsqueeze(-1)
-        scores = []
-        for a, b in _row_chunks(context.shape[0], self._chunk_rows):
-            mean, cov = _moments_for(sample_fn(context[a:b], self.n_samples), self.covariance_type)
-            scores.append(self.calibrator.score(mean, target_2d[a:b], cov).detach())
-        self.calibrator._fit_scores(torch.cat(scores), target_2d.detach())
-
-    def contains(
-        self,
-        sample_fn: Callable[[Tensor, int], Tensor],
-        context: Tensor,
-        target: Tensor,
-    ) -> Tensor:
-        parts = []
-        for a, b in _row_chunks(context.shape[0], self._chunk_rows):
-            mean, cov = _moments_for(sample_fn(context[a:b], self.n_samples), self.covariance_type)
-            parts.append(self.calibrator.contains(mean, target[a:b], cov))
-        return torch.cat(parts)
-
-    def predict_region(
-        self,
-        sample_fn: Callable[[Tensor, int], Tensor],
-        context: Tensor,
-        target_grid: Tensor,
-    ) -> Tensor:
-        parts = []
-        for a, b in _row_chunks(context.shape[0], self._chunk_rows):
-            mean, cov = _moments_for(sample_fn(context[a:b], self.n_samples), self.covariance_type)
-            grid = target_grid if target_grid.dim() != 3 else target_grid[a:b]
-            parts.append(self.calibrator.predict_region(mean, grid, cov))
-        return torch.cat(parts)
-
-    def predict_interval(
-        self,
-        sample_fn: Callable[[Tensor, int], Tensor],
-        context: Tensor,
-        *,
-        y_min: Optional[float] = None,
-        y_max: Optional[float] = None,
-        grid_size: int = 500,
-    ) -> tuple[Tensor, Tensor]:
-        means, stds = [], []
-        for a, b in _row_chunks(context.shape[0], self._chunk_rows):
-            samples = sample_fn(context[a:b], self.n_samples)
-            means.append(samples.mean(dim=1))
-            stds.append(samples.std(dim=1))
-        return self.calibrator.predict_interval(
-            torch.cat(means),
-            torch.cat(stds),
-            y_min=y_min,
-            y_max=y_max,
-            grid_size=grid_size,
-        )
+        out = _out.set_level(_out.with_set(pred, carried), self.alpha)
+        return mark(out, pred, self)

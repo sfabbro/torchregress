@@ -400,8 +400,6 @@ EXPECTED_EXPORTS = {
         "smooth_conditional_coverage",
         "WaldoConformal",
         "WaldoCriticalValueRegressor",
-        "WaldoDensityConformal",
-        "WaldoPosteriorCalibrator",
         "waldo_statistic",
     ],
     "constraints": [

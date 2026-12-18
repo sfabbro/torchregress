@@ -8,7 +8,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `172`
+- Total methods: `170`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -19,7 +19,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `calibration_transform` | 13 |
 | `causal` | 2 |
 | `censored` | 2 |
-| `conformal` | 17 |
+| `conformal` | 15 |
 | `constraints` | 1 |
 | `density_loss` | 2 |
 | `distribution_operator` | 3 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 19 |
-| `Available` | 146 |
+| `Available` | 144 |
 
 ## Method Rows
 
@@ -108,10 +108,8 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `SLSConformal` | `conformal` | `Available` | `coverage_guarantees`, `multimodal`, `calibration` | `calibration`, `ood*` | `torchregress.conformal.SLSConformal` |
 | `SplitConformal` | `conformal` | `Core` | `coverage_guarantees`, `calibration`, `baseline` | `calibration`, `ood*` | `torchregress.conformal.SplitConformal` |
 | `UACQR` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.UACQR` |
-| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target` | `calibration`, `ood*` | `torchregress.inference.WaldoConformal` |
+| `WaldoConformal` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `multi_target`, `posterior`, `conditional_density` | `calibration`, `ood*` | `torchregress.inference.WaldoConformal` |
 | `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.inference.WaldoCriticalValueRegressor` |
-| `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoDensityConformal` |
-| `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoPosteriorCalibrator` |
 | `NonCrossingSort` | `constraints` | `Available` | `constraints`, `ordered_outputs` | `calibration*`, `ood*` | `torchregress.constraints.NonCrossingSort` |
 | `BinnedDensityLoss` | `density_loss` | `Available` | `scalar_targets`, `conditional_density`, `soft_targets` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.BinnedDensityLoss` |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | `multi_target`, `conditional_density`, `soft_targets`, `low_dimensional` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.JointBinnedDensityLoss` |

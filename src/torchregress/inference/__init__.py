@@ -57,8 +57,6 @@ from .ratio import (
 from .waldo import (
     WaldoConformal,
     WaldoCriticalValueRegressor,
-    WaldoDensityConformal,
-    WaldoPosteriorCalibrator,
     waldo_statistic,
 )
 from .wifi import MixtureFractionEstimate, WifiRatioEnsemble
@@ -109,7 +107,5 @@ __all__ = [
     "smooth_conditional_coverage",
     "WaldoConformal",
     "WaldoCriticalValueRegressor",
-    "WaldoDensityConformal",
-    "WaldoPosteriorCalibrator",
     "waldo_statistic",
 ]

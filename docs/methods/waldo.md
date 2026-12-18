@@ -23,67 +23,69 @@ special case.
 
 ## `WaldoConformal`
 
+Fit on held-out rows, then call it on new predictions: the output is the input
+distribution carrying its WALDO regions, for `contains` and `interval`.
+
 ```python
+from torch.distributions import Normal
+from torchregress.distributions import contains, interval
 from torchregress.inference import WaldoConformal
 
-cp = WaldoConformal(alpha=0.1, critical_bins=10)
-cp.calibrate(mean_cal, y_cal, variance_cal)       # diagonal variances
-lo, hi = cp.predict_interval(mean_test, std_test, y_min=-3, y_max=3)
-inside = cp.contains(mean_test, y_test, variance_test)
+cp = WaldoConformal(alpha=0.1).fit(Normal(mean_cal, std_cal), y_cal)
+calibrated = cp(Normal(mean_test, std_test))
+lower, upper = interval(calibrated)
+inside = contains(calibrated, y_test)
 ```
 
-- **Scalar targets**: intervals from Neyman inversion on a grid.
-- **Multi-target targets**: use `contains` or `predict_region` for the joint
-  Wald ellipsoid; the class deliberately does not manufacture per-axis intervals
-  that would promise joint coverage they do not have.
-- **Critical values**: `critical_bins` estimates a target-binned quantile of
-  $\tau$; pass `critical_value_fn` for an externally fitted quantile regression.
-  A constant threshold (no bins) is the safest split-conformal fallback.
-- **Covariance type**: `"diagonal"` or `"full"`.
+- **Moments**: those of the prediction. A `Normal` (one target), an
+  `Independent` (diagonal) or a `MultivariateNormal` (full covariance) give
+  their own; `Empirical` draws `[S, n, d]` with `event_dims=1` give their sample
+  mean and covariance; a distribution without them (a normalizing flow, a
+  mixture over several targets) gives the moments of `n_samples` of its draws
+  (default 256). `covariance_type="diagonal"` keeps the variance of each target
+  alone.
+- **Critical values**: without a model, $C$ is the split-conformal threshold of
+  the calibration scores, and each region is an ellipsoid (for Gaussian
+  predictions, the region of `MultivariateScoreConformal` with the Mahalanobis
+  score). `critical_value_regressor` fits $C(y)$ on the calibration targets and
+  scores (below); `critical_value_fn` takes an externally fitted $C$ as it is.
+- **Intervals**: with a constant $C$, `interval` is the exact bounding box of
+  the ellipsoid, $\hat\mu_j \pm \sqrt{C\,\hat\Sigma_{jj}}$. With $C(y)$ and a
+  scalar target, it is the smallest interval that holds the region, found on a
+  grid of `grid_size` points (default 500) and refined by bisection. With $C(y)$
+  and vector targets it raises: the class does not manufacture per-axis
+  intervals that would promise joint coverage they do not have.
+- **Regions on a grid**: `contains` takes candidates with leading axes, so
+  `contains(calibrated, grid[:, None, :].expand(-1, n, -1))` is `[G, n]`, one
+  answer per candidate and row.
 
-## Posterior/sample mode
-
-`WaldoDensityConformal` is the simulator-free conditional-density wrapper: pass
-a sampler `sample_fn(context, n)`, calibrate on held-out targets, and use
-`contains`/`predict_region`/`predict_interval`.  It estimates conditional
-moments from the density itself, so no simulator or parameter prior is required.
-`sample_fn` is called on row chunks of `context` (keyword-only `chunk_size`,
-default `2**20 // n_samples` rows), so at most `[chunk_size, n_samples, D]`
-samples exist at once.  With `covariance_type="diagonal"` the per-target sample
-variances are used.  When the split fits in one chunk, a fixed seed gives the
-same draws as a single call; with several chunks, a sampler that draws one
-`[n_samples, N, D]` noise block (e.g. `flow(c).sample((n,))`) uses the generator
-in a different order, so thresholds differ by Monte Carlo error.  Deterministic
-or per-row-seeded samplers give identical results for any `chunk_size`.
-
-`WaldoPosteriorCalibrator` estimates the conditional mean/covariance from
-predictive samples (e.g. a flow):
+Draws stand for the posterior-estimator mode of WALDO: the conditional mean and
+covariance come from predictive samples (a flow, an ensemble).
 
 ```python
-from torchregress.inference import WaldoPosteriorCalibrator
+from torchregress.distributions import Empirical
 
-cp = WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")
-cp.calibrate(samples_cal, y_cal)          # samples_cal: [N, S, D] (joint.sample((S,)).movedim(0, 1))
-inside = cp.contains(samples_test, y_test)
-region = cp.predict_region(samples_test, candidate_grid)
+cp = WaldoConformal(alpha=0.1).fit(Empirical(draws_cal, event_dims=1), y_cal)  # [S, n, d]
+inside = contains(cp(Empirical(draws_test, event_dims=1)), y_test)
+cp = WaldoConformal(alpha=0.1, n_samples=256).fit(flow(ctx_cal), y_cal)  # draws itself
 ```
 
-Moments and Wald scores are computed in row chunks (`chunk_size`, same default
-as above), so no second `[N, S, D]` temporary is created; the samples tensor
-itself must still fit in memory.  To stream the samples too, use
-`WaldoDensityConformal` with a sampler.
+The moments of given draws are computed in row chunks, so no second temporary
+as large as the draws is created. A distribution that WALDO draws from is
+sampled for all rows at once (`n_samples` draws of each). If those draws do not
+fit in memory, compute the moments over parts of the rows yourself and pass
+`MultivariateNormal(mean, cov)`: only the moments of every row are needed.
 
-This is the WALDO "posterior estimator" mode.  It is a **calibration** layer: a
-bad posterior can still produce a valid but wide region; validate empirical
-coverage by parameter region.
+It is a **calibration** layer: a bad posterior can still produce a valid but
+wide region; validate empirical coverage by parameter region.
 
 !!! warning "Regression adaptation, not the full SBI pipeline"
     The original WALDO uses simulator draws at each parameter and estimates
     conditional critical values with quantile regression.  This implementation
     uses observed calibration targets and a binned critical-value approximation
-    unless you supply `critical_value_fn`; the finite-sample guarantee of the
-    constant-threshold version is split-conformal, while the binned version
-    depends on the quality of the critical-value regression.
+    unless you supply another regressor or `critical_value_fn`; the finite-sample
+    guarantee of the constant-threshold version is split-conformal, while a
+    target-dependent one depends on the quality of the critical-value regression.
 
 ## Critical-value regression without a simulator
 
@@ -102,10 +104,13 @@ simulator draws.  When only observed calibration data are available,
 from torchregress.inference import WaldoConformal, WaldoCriticalValueRegressor
 
 reg = WaldoCriticalValueRegressor(alpha=0.1, n_bins=8, min_samples_per_bin=10)
-cp = WaldoConformal(alpha=0.1, critical_value_regressor=reg)
-cp.calibrate(mean_cal, y_cal, variance_cal)
-inside = cp.contains(mean_test, y_test, variance_test)
+cp = WaldoConformal(alpha=0.1, critical_value_regressor=reg).fit(pred_cal, y_cal)
+inside = contains(cp(pred_test), y_test)
 ```
+
+The regressor and `WaldoConformal` must share one `alpha`. A bin with too few
+rows for `alpha` has an infinite critical value, with a warning: the region
+holds every target there.
 
 This is a **simulator-free local approximation**.  It can tighten regions where
 the Wald statistic is heteroscedastic, but it does not recover WALDO's original
@@ -122,7 +127,7 @@ from torchregress.inference import CriticalValueRegressor
 from torchregress.inference import WaldoConformal
 
 cp = WaldoConformal(alpha=0.1, critical_value_regressor=CriticalValueRegressor(0.1))
-cp.calibrate(mean_cal, y_cal, variance_cal)
+cp.fit(pred_cal, y_cal)
 ```
 
 ## References

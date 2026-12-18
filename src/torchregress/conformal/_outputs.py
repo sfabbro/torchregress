@@ -464,31 +464,48 @@ def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
 @torch.no_grad()
 def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple[Tensor, Tensor]:
     """Lowest and highest point of ``{y : -log p(y) <= t}`` for each row of a
-    distribution over one value (a scalar event, or an event of one element), found
-    on a grid over its ``[1e-6, 1 - 1e-6]`` quantile range (the range of draws without
-    a CDF), walking outward when the set reaches past it, and refined by bisection;
-    both bounds sit just outside the set. A row whose set holds no grid point gets the
-    point of the grid with the highest density, twice, and a row with an infinite
-    threshold gets infinite bounds. Bounds have the batch shape."""
+    distribution over one value (a scalar event, or an event of one element): the
+    search of :func:`level_hull`, started on its ``[1e-6, 1 - 1e-6]`` quantile range
+    (the range of draws without a CDF). Bounds have the batch shape."""
     ref = _reference_tensor(dist)
-    batch, event = dist.batch_shape, dist.event_shape
-    t = threshold.to(device=ref.device, dtype=ref.dtype).expand(batch)
-    every = t == math.inf  # the set holds every value
+    event = dist.event_shape
     lo, hi = _search_range(dist, ref)
     anchor = _anchor(dist)
 
     def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
         return -log_density(dist, v.reshape(v.shape + event), anchor)
 
+    return level_hull(score_of, threshold, lo, hi, grid_size)
+
+
+@torch.no_grad()
+def level_hull(
+    score_of: Callable[[Tensor], Tensor],
+    threshold: Tensor,
+    lo: Tensor,
+    hi: Tensor,
+    grid_size: int,
+) -> tuple[Tensor, Tensor]:
+    """Lowest and highest point of the set ``{v : score_of(v) <= t}`` of each row, for
+    scores of one value per row (``score_of`` maps values ``[*S, *batch]`` to scores of
+    the same shape), found on a grid over ``[lo, hi]`` (batch shape), walking outward
+    when the set reaches past it, and refined by bisection; both bounds sit just
+    outside the set. A row whose set holds no grid point gets the point of the grid
+    with the lowest score, twice, and a row with an infinite threshold gets infinite
+    bounds. Bounds have the batch shape."""
+    batch = lo.shape
+    t = threshold.to(device=lo.device, dtype=lo.dtype).expand(batch)
+    every = t == math.inf  # the set holds every value
+
     def outside(v: Tensor) -> Tensor:
         return score_of(v) > t
 
-    frac = torch.linspace(0.0, 1.0, grid_size, dtype=ref.dtype, device=ref.device)
+    frac = torch.linspace(0.0, 1.0, grid_size, dtype=lo.dtype, device=lo.device)
     grid = lo + (hi - lo) * frac.reshape((-1,) + (1,) * len(batch))  # [G, *batch]
     step = max(1, _PAIRS // max(1, batch.numel()))
     if grid_size <= step or torch.compiler.is_compiling():
         score = score_of(grid)
-    else:  # bounded memory for densities that cost a network per pair (flows)
+    else:  # bounded memory for scores that cost a network per pair (flows)
         score = torch.cat([score_of(grid[i : i + step]) for i in range(0, grid_size, step)])
     inside = score <= t
     has = inside.any(0)
@@ -498,7 +515,7 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     in_hi = grid.gather(0, last).squeeze(0)
     out_lo = grid.gather(0, (first - 1).clamp(min=0)).squeeze(0)
     out_hi = grid.gather(0, (last + 1).clamp(max=grid_size - 1)).squeeze(0)
-    span = (hi - lo).clamp(min=torch.finfo(ref.dtype).tiny)
+    span = (hi - lo).clamp(min=torch.finfo(lo.dtype).tiny)
     out_lo = _walk_out(outside, in_lo, -span, has & ~every & (first.squeeze(0) == 0), out_lo)
     out_hi = _walk_out(
         outside, in_hi, span, has & ~every & (last.squeeze(0) == grid_size - 1), out_hi

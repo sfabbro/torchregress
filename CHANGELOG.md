@@ -526,6 +526,50 @@ other fitted objects that still had `calibrate` are fitted with `fit`.
 | `DriftRobustConformal(alpha, ...).calibrate(scores, w)` | `DriftRobustConformal(alpha, ...).fit(scores, w)` |
 | `NeymanConfidenceSet.calibrate(theta, stat, alpha, x=x, **kw)` | `NeymanConfidenceSet(CriticalValueRegressor(alpha, **kw).fit(theta, stat, x))` |
 
+### Changed (breaking): WALDO is fitted and called (0.7, fourteenth part)
+
+`WaldoConformal` takes and returns distributions, like the conformal predictors:
+`cp = WaldoConformal(alpha=0.1).fit(pred_cal, y_cal)`, then `contains(cp(pred), y)` and
+`interval(cp(pred))`.
+
+- The moments come from the prediction: a `Normal`, `Independent` or
+  `MultivariateNormal` gives its own, `Empirical` draws (`[S, n, d]`, `event_dims=1`)
+  their sample moments, and a distribution without moments (a flow, a mixture over
+  several targets) those of `n_samples` of its draws. `WaldoPosteriorCalibrator`
+  (draws) and `WaldoDensityConformal` (a sampler) are therefore `WaldoConformal`, and
+  their `chunk_size` goes: a distribution cannot be cut into rows (given draws are
+  still read in row chunks).
+- `critical_bins=k` goes: it repeated `WaldoCriticalValueRegressor`, which gives the
+  same curve as `critical_value_regressor=WaldoCriticalValueRegressor(alpha, n_bins=k,
+  min_samples_per_bin=10)` (bins of fewer than 10 rows aside). The regressor and the
+  predictor must share one `alpha` (a mismatch raises), and a bin with too few rows
+  for `alpha` warns that its critical value is infinite.
+- With a constant critical value, `interval` is the exact box of each Wald ellipsoid,
+  `mean +- sqrt(q_hat * variance)`, where `predict_interval` searched a grid. With a
+  target-dependent one (scalar targets), the grid search starts around each row
+  without `y_min` and `y_max`, and bisection refines it; `grid_size` moves to the
+  constructor. Vector targets with a target-dependent critical value have no
+  interval: `contains` tests their regions, also on grids of candidates.
+- `fit` raises when the rows are too few for `alpha` and the critical value is
+  constant (every region would hold everything), and refuses rows that a post-hoc
+  object upstream of the prediction was fitted on.
+- `covariance_type` defaults to `"full"`, the full covariance where the prediction
+  has one; a `Normal` or `Independent` prediction gives the diagonal as before.
+- `waldo_statistic` uses a Cholesky factor for full covariances, and raises on one
+  that is not positive definite, where it returned a statistic clamped at 0.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `WaldoConformal(alpha).calibrate(mean, y, var)` | `WaldoConformal(alpha).fit(Independent(Normal(mean, var.sqrt()), 1), y)` (`Normal` for one target) |
+| `WaldoConformal(alpha, covariance_type="full").calibrate(mean, y, cov)` | `WaldoConformal(alpha).fit(MultivariateNormal(mean, cov), y)` |
+| `cp.contains(mean, y, cov)` | `contains(cp(MultivariateNormal(mean, cov)), y)` |
+| `cp.predict_interval(mean, std, y_min=a, y_max=b, grid_size=g)` | `cp = WaldoConformal(alpha, grid_size=g).fit(...)`; `interval(cp(Normal(mean, std)))` |
+| `cp.predict_region(mean, grid, cov)`, `[N, G]` | `contains(cp(pred), grid[:, None].expand(-1, n, -1))`, `[G, n]` |
+| `cp.score(mean, y, cov)` | `waldo_statistic(mean, y, cov)` |
+| `WaldoPosteriorCalibrator(alpha).calibrate(samples, y)`, samples `[N, S, D]` | `WaldoConformal(alpha).fit(Empirical(samples, sample_dim=1, event_dims=1), y)` |
+| `WaldoDensityConformal(alpha, n_samples=k).calibrate(sample_fn, ctx, y)` | `WaldoConformal(alpha, n_samples=k).fit(head.distribution(ctx), y)`, or `Empirical(sample_fn(ctx, k), sample_dim=1, event_dims=1)` |
+| `WaldoConformal(alpha, critical_bins=k)` | `WaldoConformal(alpha, critical_value_regressor=WaldoCriticalValueRegressor(alpha, n_bins=k, min_samples_per_bin=10))` |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

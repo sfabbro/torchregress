@@ -104,7 +104,7 @@ _Generated date_: `2026-12-21`
 | `calibration_transform` (13) | yes | no | yes | no | no | no | yes | partial | no | no |
 | `causal` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `censored` (2) | yes | no | yes | no | no | no | partial | partial | no | no |
-| `conformal` (17) | yes | yes | yes | partial | no | no | yes | partial | yes | no |
+| `conformal` (15) | yes | yes | yes | partial | no | no | yes | partial | yes | no |
 | `constraints` (1) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `density_loss` (2) | yes | yes | yes | no | yes | no | partial | partial | no | no |
 | `distribution_operator` (3) | yes | partial | yes | no | yes | no | partial | partial | no | no |
@@ -203,8 +203,6 @@ _Generated date_: `2026-12-21`
 | `UACQR` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
 | `WaldoConformal` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
 | `WaldoCriticalValueRegressor` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
-| `WaldoDensityConformal` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
-| `WaldoPosteriorCalibrator` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
 | `NonCrossingSort` | `constraints` | `Available` | yes | no | no | no | no | partial | partial |
 | `BinnedDensityLoss` | `density_loss` | `Available` | no | yes | no | yes | no | partial | partial |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | yes | yes | no | yes | no | partial | partial |
@@ -347,7 +345,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `calibration_transform` | 13 | yes | no | yes | no | no | no | yes | partial | no | no |
 | `causal` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `censored` | 2 | yes | no | yes | no | no | no | partial | partial | no | no |
-| `conformal` | 17 | yes | yes | yes | partial | no | no | yes | partial | yes | no |
+| `conformal` | 15 | yes | yes | yes | partial | no | no | yes | partial | yes | no |
 | `constraints` | 1 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `density_loss` | 2 | yes | yes | yes | no | yes | no | partial | partial | no | no |
 | `distribution_operator` | 3 | yes | partial | yes | no | yes | no | partial | partial | no | no |
@@ -390,7 +388,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | Need | Catalog Filter (conceptual) | Suggested Methods |
 |---|---|---|
 | OOD + epistemic signals | `task_tag='ood'` + `epistemic=yes` | `BayesianNeuralNetwork`, `HeteroscedasticBNN`, `BaseEnsembleModel`, `BatchEnsembleRegressor`, `HeteroscedasticBatchEnsembleModel`, `HeteroscedasticEnsembleModel`, `MultiSWAG`, `SWAG` |
-| Coverage / calibration | `calibration=yes` | `BinnedLabelShiftEstimator`, `BinnedPITCalibrator`, `CalibratedRegressor`, `DriftRobustConformal`, `IsotonicMeanCalibrator`, `LatentRecalibrator`, `MarginalRecalibrator`, `PITCalibrator`, `ScaleRecalibrator`, `VarianceRestoringCalibrator`, `VarianceTemperatureScaler`, `environment_threshold`, `CQR`, `CTI`, `CVPlus`, `ConformalLoss`, `ConformalRegressor`, `DensityConformal`, `EnsembleBatchCP`, `JointConformal`, `MonteCarloConformal`, `PrevalenceAdjustedCP`, `SLSConformal`, `SplitConformal`, `UACQR`, `WaldoConformal`, `WaldoCriticalValueRegressor`, `WaldoDensityConformal`, `WaldoPosteriorCalibrator`, `RegressionCalibration`, `JointRegressor`, `WifiRatioEnsemble`, `NeymanConfidenceSet`, `MultiQuantileLoss`, `QuantileLoss` |
+| Coverage / calibration | `calibration=yes` | `BinnedLabelShiftEstimator`, `BinnedPITCalibrator`, `CalibratedRegressor`, `DriftRobustConformal`, `IsotonicMeanCalibrator`, `LatentRecalibrator`, `MarginalRecalibrator`, `PITCalibrator`, `ScaleRecalibrator`, `VarianceRestoringCalibrator`, `VarianceTemperatureScaler`, `environment_threshold`, `CQR`, `CTI`, `CVPlus`, `ConformalLoss`, `ConformalRegressor`, `DensityConformal`, `EnsembleBatchCP`, `JointConformal`, `MonteCarloConformal`, `PrevalenceAdjustedCP`, `SLSConformal`, `SplitConformal`, `UACQR`, `WaldoConformal`, `WaldoCriticalValueRegressor`, `RegressionCalibration`, `JointRegressor`, `WifiRatioEnsemble`, `NeymanConfidenceSet`, `MultiQuantileLoss`, `QuantileLoss` |
 | Multimodal targets | `multimodal=yes` | `SLSConformal`, `BinnedDensityLoss`, `JointBinnedDensityLoss`, `InputNoiseBinnedPDFLoss`, `InputNoiseMDNLoss`, `DensityEnsemble`, `ContrastiveFlowLoss`, `NormalizingFlowLoss`, `SLSLoss`, `NormalizingFlowMap`, `FlowMatchingMLP`, `JointRegressor`, `MixtureDensityLoss`, `StudentTMixture`, `EnhancedPoissonGaussianContaminationMixtureLoss`, `PoissonGaussianContaminationMixtureLoss` |
 | Imbalanced / rare targets | `imbalance=yes` | `DensityConformal`, `PrevalenceAdjustedCP`, `ContinuousGroupDRO`, `GroupDROTrainer`, `VIRLoss`, `VIRRegressor`, `BalancedMSEBMC`, `BalancedMSELoss`, `BinReweightedMSELoss`, `ConR`, `DensityWeightedLoss`, `FeatureDistributionSmoother`, `FocalRLoss`, `LDSLoss`, `PrimeLoss`, `PropensityWeightedLoss`, `RankSimLoss`, `UncertaintyAwareConR` |
 | Noisy features / EIV | `noisy_features_eiv=yes` | `CorrectedScoreEIVLoss`, `ErrorAwareFeatureEncoder`, `ForwardInversionRegressor`, `FunctionalEIVLoss`, `InputNoiseAugmentationLoss`, `InputNoiseBinnedPDFLoss`, `InputNoiseMDNLoss`, `LatentMarginalizationLoss`, `LatentNN`, `NoiseAwareRegressor`, `NoisyInputPredictor`, `OrthogonalDistanceRegressionLoss`, `RegressionCalibration`, `SIMEX`, `SplitMeasurementLoss`, `StructuralEIVLoss` |

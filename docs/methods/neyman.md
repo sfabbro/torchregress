@@ -269,9 +269,9 @@ masks = cs.region(statistic_fn, theta_bank, x_test, chunk_size=1024)  # [N, K, 2
 With several levels the masks are nested (the 68 % set lies inside the 95 % set)
 because the critical values never cross.  The WALDO statistic works the same
 way, and a single-level `CriticalValueRegressor` can be passed directly as
-`critical_value_regressor` to [`WaldoConformal`](waldo.md) and its sample-based
-variants, replacing the binned one-dimensional critical-value curve with one
-learned on the full parameter vector.
+`critical_value_regressor` to [`WaldoConformal`](waldo.md), replacing the binned
+one-dimensional critical-value curve with one learned on the full parameter
+vector.
 
 ---
 

@@ -191,8 +191,6 @@ The matrix above covers the core loss surface; these additional public symbols a
 | `StudentTLoss` | `student_t.py` | `tests/losses/test_student_t.py::test_extreme_residuals` | DIRECT-LIGHT |
 | `WaldoConformal` | `waldo.py` | `tests/losses/test_waldo.py::test_waldo_conformal_with_regressor_coverage` | DEDICATED |
 | `WaldoCriticalValueRegressor` | `waldo.py` | `tests/losses/test_waldo.py::test_waldo_critical_value_regressor_fit_predict` | DEDICATED |
-| `WaldoDensityConformal` | `waldo.py` | `tests/losses/test_waldo.py::test_waldo_density_conformal` | DEDICATED |
-| `WaldoPosteriorCalibrator` | `waldo.py` | `tests/losses/test_waldo.py::test_waldo_posterior_calibrator` | DEDICATED |
 | `waldo_statistic` | `waldo.py` | `tests/losses/test_waldo.py::test_waldo_statistic_shapes` | DEDICATED |
 | `DiscreteWasserstein1Loss` | `wasserstein1d.py` | `tests/losses/test_wasserstein1d.py::test_default_unit_bins_and_validation` | DIRECT-LIGHT |
 | `discrete_wasserstein1` | `wasserstein1d.py` | `tests/losses/test_wasserstein1d.py::test_metric_properties` | DIRECT-LIGHT |

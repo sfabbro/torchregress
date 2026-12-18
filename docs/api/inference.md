@@ -232,14 +232,6 @@ import torchregress.inference
     options:
       heading_level: 3
 
-::: torchregress.inference.WaldoDensityConformal
-    options:
-      heading_level: 3
-
-::: torchregress.inference.WaldoPosteriorCalibrator
-    options:
-      heading_level: 3
-
 ::: torchregress.inference.waldo_statistic
     options:
       heading_level: 3

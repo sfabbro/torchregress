@@ -70,34 +70,31 @@ Two calibration layers are available for conditional density models:
   or latent scores, missing or nuisance targets, volumes and sampling, use
   `JointConformal` with the same score (`DensityScore`) on a `JointPredictive`
   (→ See [Joint Multi-Target Regression](../guide/joint-regression.md#2-i-have-x-call-y)).
-- `WaldoConformal` / `WaldoPosteriorCalibrator` / `WaldoDensityConformal` — WALDO's Wald statistic
-  `(mean - y)^T Cov^{-1}(mean - y)` with Neyman inversion and optionally binned
-  critical values.  The posterior calibrator estimates moments from predictive
-  samples (flow/ensemble) and supports joint multi-target regions.
+- `WaldoConformal` — WALDO's Wald statistic `(mean - y)^T Cov^{-1}(mean - y)`
+  with Neyman inversion and optionally a target-dependent critical value.  It
+  takes the moments of the prediction, or of its draws (a flow, an ensemble, or
+  `Empirical` draws), and gives joint multi-target regions.
 
 ```python
 from torchregress.conformal import CTI
 from torchregress.distributions import contains, interval
-from torchregress.inference import WaldoPosteriorCalibrator
+from torchregress.inference import WaldoConformal
 
 cp = CTI(alpha=0.1).fit(flow_loss.distribution(ctx_cal), y_cal)
 calibrated = cp(flow_loss.distribution(ctx_test))
 inside = contains(calibrated, y_test)  # the level set itself
 lower, upper = interval(calibrated)  # the smallest interval that holds it
 
-waldo = WaldoPosteriorCalibrator(alpha=0.1)
-waldo.calibrate(samples_cal, y_cal)
-inside = waldo.contains(samples_test, y_test)
+waldo = WaldoConformal(alpha=0.1).fit(flow_loss.distribution(ctx_cal), y_cal)
+inside = contains(waldo(flow_loss.distribution(ctx_test)), y_test)  # Wald ellipsoids
 ```
 
 !!! tip "Large calibration and test splits"
     `CTI` scores each split with one `log_prob` call, and `interval` scores its
     search grid in slices of at most 131 072 (row, candidate) pairs.
-    `WaldoDensityConformal(..., chunk_size=None)` bounds the contexts per
-    `sample_fn` call (default `2**20 // n_samples`); lower `chunk_size` if one
-    call runs out of GPU memory.  Draws of a random sampler split over several
-    chunks come from the generator in a different order, so a WALDO threshold
-    changes by Monte Carlo error.
+    `WaldoConformal` draws `n_samples` values of every row at once from a
+    distribution without moments; if that runs out of GPU memory, compute the
+    moments over parts of the rows and pass `MultivariateNormal(mean, cov)`.
 
 `MultivariateScoreConformal` (Mahalanobis or Gaussian-NLL score of a
 multivariate Gaussian predictive) and `CTI` share their threshold rule

@@ -6,9 +6,11 @@ Times one case per invocation and reports wall time and peak memory as JSON:
 - ``cti_contains``: ``contains`` of the calibrated level sets on the test split.
 - ``cti_interval``: ``interval`` of the level sets of a 1-D NSF (grid search and
   bisection, without a CDF).
-- ``waldo_density_calibrate``: ``WaldoDensityConformal.calibrate`` with an MDN sampler.
-- ``waldo_posterior_calibrate``: ``WaldoPosteriorCalibrator.calibrate`` on given samples.
-- ``waldo_interval``: scalar ``WaldoConformal.predict_interval``.
+- ``waldo_density_fit``: ``WaldoConformal.fit`` on an MDN (no covariance: the
+  moments of ``n_samples`` draws).
+- ``waldo_draws_fit``: ``WaldoConformal.fit`` on given draws (``Empirical``).
+- ``waldo_interval``: ``interval`` of scalar WALDO regions with a binned critical
+  value (grid search and bisection).
 
 Peak memory is ``torch.cuda.max_memory_allocated`` on CUDA and the growth of the
 process ``ru_maxrss`` high-water mark on CPU (run one case per process for a clean
@@ -35,19 +37,15 @@ import zuko
 from torch import Tensor, nn
 
 from torchregress.conformal import CTI
-from torchregress.distributions import contains, interval
-from torchregress.inference import (
-    WaldoConformal,
-    WaldoDensityConformal,
-    WaldoPosteriorCalibrator,
-)
+from torchregress.distributions import Empirical, contains, interval
+from torchregress.inference import WaldoConformal, WaldoCriticalValueRegressor
 
 CASES = (
     "cti_fit",
     "cti_contains",
     "cti_interval",
-    "waldo_density_calibrate",
-    "waldo_posterior_calibrate",
+    "waldo_density_fit",
+    "waldo_draws_fit",
     "waldo_interval",
 )
 
@@ -78,7 +76,7 @@ class _MDN(nn.Module):
         return torch.distributions.MixtureSameFamily(mix, comp)
 
     def sample(self, context: Tensor, n: int) -> Tensor:
-        return self.dist(context).sample((n,)).transpose(0, 1)  # [N, S, D]
+        return self.dist(context).sample((n,))  # [S, N, D]
 
 
 def _scalar(value: Tensor | None) -> float | None:
@@ -161,37 +159,32 @@ def main() -> None:
                 with torch.no_grad():
                     elapsed, peak = _timed(device, lambda: out.append(interval(cp(flow(tctx)))))
                 detail["mean_width"] = float((out[0][1] - out[0][0]).mean())
-    elif case in ("waldo_density_calibrate", "waldo_posterior_calibrate"):
+    elif case in ("waldo_density_fit", "waldo_draws_fit"):
         mdn = _MDN(args.context, args.dim).to(device)
         ctx, _ = data(args.n_cal, args.dim)
         with torch.no_grad():
-            y = mdn.sample(ctx[: min(args.n_cal, 50_000)], 1)[:, 0]
+            y = mdn.sample(ctx[: min(args.n_cal, 50_000)], 1)[0]
             y = y.repeat((args.n_cal + y.shape[0] - 1) // y.shape[0], 1)[: args.n_cal]
-        if case == "waldo_density_calibrate":
-            wd = WaldoDensityConformal(alpha=0.1, covariance_type="full", n_samples=args.n_samples)
-            elapsed, peak = _timed(device, lambda: wd.calibrate(mdn.sample, ctx, y))
-            detail["threshold"] = _scalar(wd.threshold)
+        wc = WaldoConformal(alpha=0.1, n_samples=args.n_samples)
+        if case == "waldo_density_fit":
+            elapsed, peak = _timed(device, lambda: wc.fit(mdn.dist(ctx), y))
         else:
             # Plain Gaussian draws: no sampler intermediates inflate the RSS baseline.
-            samples = y.unsqueeze(1) + 0.5 * torch.randn(
-                args.n_cal, args.n_samples, args.dim, generator=gen
-            ).to(device)
-            wp = WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")
-            elapsed, peak = _timed(device, lambda: wp.calibrate(samples, y))
-            detail["threshold"] = _scalar(wp.threshold)
+            samples = y + 0.5 * torch.randn(args.n_samples, args.n_cal, args.dim, generator=gen).to(
+                device
+            )
+            draws = Empirical(samples, event_dims=1)
+            elapsed, peak = _timed(device, lambda: wc.fit(draws, y))
             detail["samples_mib"] = samples.numel() * samples.element_size() / 2**20
+        detail["threshold"] = _scalar(wc.threshold)
     else:  # waldo_interval
-        gen_mean = torch.randn(args.n_cal, 1, generator=gen).to(device)
-        std = torch.full_like(gen_mean, 0.5)
-        target = gen_mean + std * torch.randn(args.n_cal, 1, generator=gen).to(device)
-        wc = WaldoConformal(alpha=0.1, critical_bins=10)
-        wc.calibrate(gen_mean, target, std**2)
-        tm = torch.randn(args.n_interval, 1, generator=gen).to(device)
-        ts = torch.full_like(tm, 0.5)
-        elapsed, peak = _timed(
-            device,
-            lambda: wc.predict_interval(tm, ts, y_min=-6, y_max=6, grid_size=args.grid_size),
-        )
+        gen_mean = torch.randn(args.n_cal, generator=gen).to(device)
+        target = gen_mean + 0.5 * torch.randn(args.n_cal, generator=gen).to(device)
+        reg = WaldoCriticalValueRegressor(alpha=0.1, n_bins=10)
+        wc = WaldoConformal(alpha=0.1, critical_value_regressor=reg, grid_size=args.grid_size)
+        wc.fit(torch.distributions.Normal(gen_mean, 0.5), target)
+        tm = torch.randn(args.n_interval, generator=gen).to(device)
+        elapsed, peak = _timed(device, lambda: interval(wc(torch.distributions.Normal(tm, 0.5))))
 
     print(
         json.dumps(

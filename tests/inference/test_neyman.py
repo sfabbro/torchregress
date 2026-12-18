@@ -7,8 +7,10 @@ import math
 import pytest
 import torch
 from scipy.stats import chi2
+from torch.distributions import Independent, Normal
 
 from torchregress.conformal.predictors import finite_sample_quantile
+from torchregress.distributions import contains
 from torchregress.inference import (
     BinnedCoverage,
     CriticalValueRegressor,
@@ -390,16 +392,15 @@ def test_waldo_conformal_accepts_the_regressor() -> None:
     target = theta
     mean = theta + (0.3 + 0.5 * theta) * torch.randn(theta.shape, generator=g, dtype=torch.float64)
     reg = CriticalValueRegressor(0.1, method="knn")
-    cp = WaldoConformal(alpha=0.1, critical_value_regressor=reg)
-    cp.calibrate(mean, target)
+    pred = Independent(Normal(mean, torch.ones_like(mean)), 1)
+    cp = WaldoConformal(alpha=0.1, critical_value_regressor=reg).fit(pred, target)
     torch.testing.assert_close(cp.critical_value(theta[:5]), reg.predict(theta[:5]))
-    covered = cp.contains(mean, target)
+    covered = contains(cp(pred), target)
     rare = theta[:, 0] > 1.5
     assert abs(float(covered[rare].double().mean()) - 0.9) < 0.05
     # The constant WALDO threshold under-covers the same region.
-    constant = WaldoConformal(alpha=0.1)
-    constant.calibrate(mean, target)
-    assert float(constant.contains(mean, target)[rare].double().mean()) < 0.8
+    constant = WaldoConformal(alpha=0.1).fit(pred, target)
+    assert float(contains(constant(pred), target)[rare].double().mean()) < 0.8
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

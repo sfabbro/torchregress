@@ -1156,43 +1156,23 @@ _METHODS: tuple[MethodMetadata, ...] = (
         name="WaldoConformal",
         family="conformal",
         public_path="torchregress.inference.WaldoConformal",
-        task_tags=("conformal", "calibration", "confidence_regions", "multi_target"),
-        maturity="Available",
-        multi_target="yes",
-        calibration="yes",
-        notes=(
-            "WALD-statistic Neyman-inversion regions from conditional mean/covariance; "
-            "binned critical values approximate WALDO's quantile regression. Valid "
-            "marginal coverage; conditional coverage depends on critical-value fit."
+        task_tags=(
+            "conformal",
+            "calibration",
+            "confidence_regions",
+            "multi_target",
+            "posterior",
+            "conditional_density",
         ),
-    ),
-    MethodMetadata(
-        name="WaldoPosteriorCalibrator",
-        family="conformal",
-        public_path="torchregress.inference.WaldoPosteriorCalibrator",
-        task_tags=("conformal", "calibration", "posterior", "confidence_regions"),
-        maturity="Available",
-        multi_target="yes",
-        calibration="yes",
-        notes=(
-            "WALD regions using conditional moments estimated from predictive samples "
-            "(flows/ensembles); supports joint multi-target regions."
-        ),
-    ),
-    MethodMetadata(
-        name="WaldoDensityConformal",
-        family="conformal",
-        public_path="torchregress.inference.WaldoDensityConformal",
-        task_tags=("conformal", "calibration", "conditional_density", "confidence_regions"),
         maturity="Available",
         multi_target="yes",
         non_gaussian="yes",
         calibration="yes",
         notes=(
-            "Simulator-free WALDO adaptation for any conditional-density sampler: "
-            "moments estimated from samples, split-conformal calibration on held-out "
-            "targets. Marginal coverage; binned critical values approximate conditional "
-            "coverage. Not the full simulator-based WALDO guarantee."
+            "WALD-statistic Neyman-inversion regions from the moments of any predictive "
+            "distribution (or of its draws: flows, ensembles); a critical-value regressor "
+            "approximates WALDO's quantile regression. Valid marginal coverage; "
+            "conditional coverage depends on the critical-value fit."
         ),
     ),
     MethodMetadata(

@@ -190,8 +190,9 @@ event shape `[d]` (`Marginals`: batch `[n, d]`, event `[]`). Layouts follow torc
 `log_prob` maps `[n, d] -> [n]` and `[*S, n, d] -> [*S, n]`; moments are the
 properties `mean`, `covariance_matrix`, `variance`, `center`. Conditional-model
 protocols stay batch first (`model.sample(context, n) -> [n, S, d]`, the
-`log_ratio(theta [n, S, d], x)` of `RatioPosterior`), and so do the SBI metrics and
-WALDO (`[N, S, D]`): pass `draws.movedim(0, 1)` there. A boolean `[n, d]` mask (`True` =
+`log_ratio(theta [n, S, d], x)` of `RatioPosterior`), and so do the SBI metrics
+(`[N, S, D]`): pass `draws.movedim(0, 1)` there. `WaldoConformal` takes the predictive
+itself, or its draws as `Empirical(draws, event_dims=1)`. A boolean `[n, d]` mask (`True` =
 observed) integrates missing targets out; this differs from the reduction masks
 of `MultivariateGaussianLoss` / `LowRankGaussianLoss`. New joint functionality
 reuses the library primitives: conformal thresholds from the `conformal.predictors`

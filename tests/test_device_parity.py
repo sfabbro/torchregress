@@ -32,7 +32,13 @@ import torchregress.conformal as CP
 import torchregress.inference as INF
 import torchregress.losses as L
 import torchregress.metrics as M
-from torchregress.distributions import Empirical, Histogram, QuantileDistribution, contains
+from torchregress.distributions import (
+    Empirical,
+    Histogram,
+    QuantileDistribution,
+    contains,
+    interval,
+)
 from torchregress.models import GaussianCopulaSplineHead
 
 pytestmark = pytest.mark.cuda
@@ -1176,22 +1182,29 @@ def _cti_density_case(d: int) -> Builder:
     return build
 
 
-def _waldo_density_conformal(r: _Rng) -> Built:
+def _waldo_conformal_draws(r: _Rng) -> Built:
+    # Deterministic draws (no RNG: CPU and CUDA streams differ), full sample covariance.
     def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-        cp = INF.WaldoDensityConformal(alpha=0.2, n_samples=16, chunk_size=5)
-        cp.calibrate(_rational_sampler, ctx, y)
-        return cp.threshold, cp.contains(_rational_sampler, ctx_t, y_t)
+        def draws(c: torch.Tensor) -> Empirical:
+            return Empirical(_rational_sampler(c, 16), sample_dim=1, event_dims=1)
+
+        cp = INF.WaldoConformal(alpha=0.2).fit(draws(ctx), y)
+        return cp.threshold, contains(cp(draws(ctx_t)), y_t)
 
     return run, (r.normal(3 * N, 3), r.normal(3 * N, 2), r.normal(N, 3), r.normal(N, 2)), {}
 
 
-def _waldo_posterior_calibrator(r: _Rng) -> Built:
-    def run(samples: torch.Tensor, y: torch.Tensor) -> Any:
-        cp = INF.WaldoPosteriorCalibrator(alpha=0.2, chunk_size=5)
-        cp.calibrate(samples[: 3 * N], y[: 3 * N])
-        return cp.threshold, cp.contains(samples[3 * N :], y[3 * N :])
+def _waldo_conformal_regressor(r: _Rng) -> Built:
+    # A target-dependent critical value: membership and the interval search.
+    def run(m: torch.Tensor, y: torch.Tensor, m_t: torch.Tensor) -> Any:
+        reg = INF.WaldoCriticalValueRegressor(alpha=0.2, n_bins=4)
+        cp = INF.WaldoConformal(alpha=0.2, critical_value_regressor=reg, grid_size=25)
+        cp.fit(torch.distributions.Normal(m, 0.5), y)
+        out = cp(torch.distributions.Normal(m_t, 0.5))
+        lower, upper = interval(out)
+        return cp.threshold, contains(out, m_t), lower, upper
 
-    return run, (r.normal(4 * N, 16, 2), r.normal(4 * N, 2)), {}
+    return run, (r.normal(3 * N), r.normal(3 * N), r.normal(N)), {}
 
 
 METRIC_CASES: dict[str, Builder] = {
@@ -1324,8 +1337,8 @@ METRIC_CASES: dict[str, Builder] = {
     # Density-conformal calibrators
     "CTI[density, one target]": _cti_density_case(1),
     "CTI[density, three targets]": _cti_density_case(3),
-    "WaldoDensityConformal": _waldo_density_conformal,
-    "WaldoPosteriorCalibrator": _waldo_posterior_calibrator,
+    "WaldoConformal[draws]": _waldo_conformal_draws,
+    "WaldoConformal[critical value regressor]": _waldo_conformal_regressor,
 }
 
 XFAIL_METRICS_PARITY: dict[str, str] = {}

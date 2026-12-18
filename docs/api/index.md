@@ -78,7 +78,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Prediction-powered inference, estimating equations, likelihood and Neyman sets. <small>48 names</small>
+    Prediction-powered inference, estimating equations, likelihood and Neyman sets. <small>46 names</small>
 
 -   :lucide-cog:{ .lg .middle } **[Algorithms](algorithms.md)**
 
