@@ -42,7 +42,6 @@ Optional dependencies are noted where a script needs one (`zuko` for flows,
 | `basic_usage.py` | tutorial | Point, quantile and Gaussian-NLL losses on one toy problem, with a plot. | fast |
 | `native_api_usage.py` | tutorial | Using the losses as plain PyTorch modules inside normal training loops. | fast |
 | `ensemble_tutorial.py` | tutorial | Deep ensembles with aleatoric/epistemic uncertainty decomposition. | fast |
-| `tabular_mlp_tutorial.py` | tutorial | `TabularMLP` + `fit_tabular` with MSE and `GaussianNLLLoss` (2 outputs) heads on bundled Diabetes, and `TabularPreprocessor` NaN imputation with missing indicators (`--epochs`, `--seed`). | fast (about 6 s) |
 | `evidential_regression.py` | tutorial | Evidential (NIG) regression and its uncertainty split. | slow (about 80-110 s) |
 | `gaussian_full_covariance_regression.py` | tutorial | Full-covariance Gaussian head for correlated targets: learned vs true covariance, held-out log score, conformal ellipsoid. | fast |
 | `gaussian_low_rank_regression.py` | tutorial | Low-rank-plus-diagonal Gaussian head for many correlated targets, with the same checks. | fast |
@@ -90,7 +89,7 @@ Optional dependencies are noted where a script needs one (`zuko` for flows,
 | `sls_multimodal_regression.py` | comparison | SLS vs CQR vs CTI for multimodal targets. | fast |
 | `transformed_target_regression_comparison.py` | comparison | Transformed-target losses. | fast |
 | `uncertain_gt_density_conformal_comparison.py` | comparison | Uncertain labels with density-aware conformal methods (`--dataset synthetic\|diabetes`). | fast |
-| `calibrated_regressor_comparison.py` | comparison | `CalibratedRegressor` (`vts`, `isotonic+vts`), `ConformalRegressor(method="split")` and `calibrated_deep_ensemble` vs an uncalibrated Gaussian `TabularMLP`: RMSE, 90% coverage, width, NLL, runtime (`--epochs`, `--seed`, `--n-members`). | fast (about 10 s) |
+| `calibrated_regressor_comparison.py` | comparison | `CalibratedRegressor` (`vts`, `isotonic+vts`), `ConformalRegressor(method="split")` and a calibrated deep ensemble vs an uncalibrated Gaussian MLP trained with a plain PyTorch loop: RMSE, 90% coverage, width, NLL, runtime (`--epochs`, `--seed`, `--n-members`). | fast (about 10 s) |
 | `nsf_tail_bound_comparison.py` | comparison | NSF head with `create_flow_model(bound=recommended_tail_bound(y_std))` vs the fixed bound 5 on Student-t(3) noise: test NLL, 90% coverage and width (needs `zuko`; `--epochs`, `--seed`). | fast (about 11 s) |
 
 ## Real-data comparisons

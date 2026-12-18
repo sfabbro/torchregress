@@ -16,17 +16,33 @@ from sklearn.datasets import load_diabetes
 from torchregress.conformal import SplitConformal
 from torchregress.losses import GaussianNLLLoss
 from torchregress.metrics import coverage
-from torchregress.models import TabularMLP, fit_tabular
 
 X, y = load_diabetes(return_X_y=True)
+X = torch.tensor(X, dtype=torch.float32)
 y = torch.tensor(y, dtype=torch.float32)
 
-torch.manual_seed(0)
-fit = fit_tabular(
-    TabularMLP(10, 2), GaussianNLLLoss(), X[:250], y[:250], epochs=200
-)
-out = fit.predict(X[250:])  # the 192 rows the model never saw
-mean, std, y_new = out[:, 0], out[:, 1].exp().sqrt(), y[250:]
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
+net, ym, ys = train(X[:250], y[:250], 2, GaussianNLLLoss())
+out = net(X[250:])  # the 192 rows the model never saw
+mean, std, y_new = ym + ys * out[:, 0], ys * (0.5 * out[:, 1]).exp(), y[250:]
 
 levels = torch.linspace(0.5, 0.95, 10)
 gauss, conf = torch.zeros(10), torch.zeros(10)

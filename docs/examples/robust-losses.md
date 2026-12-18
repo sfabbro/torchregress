@@ -20,11 +20,30 @@ from torchregress.losses import (
     WeightedMSELoss,
 )
 from torchregress.metrics import rmse
-from torchregress.models import TabularMLP, fit_tabular
 
 X, y = load_diabetes(return_X_y=True)
+X = torch.tensor(X, dtype=torch.float32)
 y = torch.tensor(y, dtype=torch.float32)
 X_train, X_test, y_test = X[:340], X[340:], y[340:]
+
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
 
 g = torch.Generator().manual_seed(0)
 fractions = [0.0, 0.1, 0.2, 0.3]
@@ -42,9 +61,9 @@ for frac in fractions:
     )  # replace a fraction of labels by gross errors
     y_dirty[bad] += 400 * torch.rand(int(bad.sum()), generator=g)
     for name, loss in losses.items():
-        torch.manual_seed(0)
-        fit = fit_tabular(TabularMLP(10, 1), loss, X_train, y_dirty, epochs=150)
-        scores[name].append(float(rmse(fit.predict(X_test)[:, 0], y_test)))
+        net, ym, ys = train(X_train, y_dirty, 1, loss)
+        pred = ym + ys * net(X_test)[:, 0]
+        scores[name].append(float(rmse(pred, y_test)))
 
 fig, ax = plt.subplots(figsize=(5.5, 4))
 for name, s in scores.items():

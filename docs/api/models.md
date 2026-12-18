@@ -4,7 +4,7 @@ icon: lucide/network
 
 # Models
 
-Tabular MLP, FT-Transformer, flows and flow matching.
+FT-Transformer, flows, flow matching and density heads.
 
 ```python
 import torchregress.models
@@ -61,45 +61,5 @@ import torchregress.models
 <small>`torchregress.models.normalizing_flow_map`</small>
 
 ::: torchregress.models.NormalizingFlowMap
-    options:
-      heading_level: 3
-
-## Tabular MLP with periodic numeric embeddings
-
-<small>`torchregress.models.tabular_mlp`</small>
-
-::: torchregress.models.TabularMLP
-    options:
-      heading_level: 3
-
-::: torchregress.models.PeriodicEmbedding
-    options:
-      heading_level: 3
-
-## Input preprocessing for tabular neural networks
-
-<small>`torchregress.models.preprocessing`</small>
-
-::: torchregress.models.TabularPreprocessor
-    options:
-      heading_level: 3
-
-## Training
-
-<small>`torchregress.models.training`</small>
-
-::: torchregress.models.TabularFit
-    options:
-      heading_level: 3
-
-::: torchregress.models.TabularEnsembleFit
-    options:
-      heading_level: 3
-
-::: torchregress.models.fit_tabular
-    options:
-      heading_level: 3
-
-::: torchregress.models.fit_tabular_ensemble
     options:
       heading_level: 3

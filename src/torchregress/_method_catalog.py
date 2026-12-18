@@ -935,9 +935,9 @@ _METHODS: tuple[MethodMetadata, ...] = (
         calibration="yes",
         notes=(
             "Experimental sklearn-style wrapper (may change in 0.4): split, normalized, CQR, "
-            "CV+ and Jackknife+ intervals on any base (scikit-learn, LightGBM, torch module, "
-            "TabularFit) through SplitConformal / CQR / CVPlus; parity with MAPIE on shared "
-            "bases is tested."
+            "CV+ and Jackknife+ intervals on any base (scikit-learn, LightGBM, torch module) "
+            "through SplitConformal / CQR / CVPlus; parity with MAPIE on shared bases is "
+            "tested."
         ),
     ),
     MethodMetadata(
@@ -952,23 +952,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
             "Experimental wrapper (may change in 0.4): variance temperature (optionally with an "
             "isotonic mean map) fitted on a held-out split for any Gaussian-output base; "
             "optional conformal intervals."
-        ),
-    ),
-    MethodMetadata(
-        name="calibrated_deep_ensemble",
-        family="ensemble",
-        public_path="torchregress.estimators.calibrated_deep_ensemble",
-        task_tags=("uq_decomposition", "epistemic_uq", "aleatoric_uq", "calibration", "tabular"),
-        maturity="Available",
-        multi_target="no",
-        epistemic="yes",
-        aleatoric="yes",
-        decomposition="partial",
-        calibration="yes",
-        notes=(
-            "Experimental one-call recipe (may change in 0.4): Gaussian TabularMLP ensemble with "
-            "mixture moments, variance temperature on a held-out carve and optional conformal "
-            "intervals. Evidence so far is synthetic."
         ),
     ),
     MethodMetadata(
@@ -1757,23 +1740,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         ood_support="partial",
         calibration="partial",
         notes="Shared-weight ensemble variant for lower-latency uncertainty decomposition.",
-    ),
-    MethodMetadata(
-        name="TabularMLP",
-        family="tabular_network",
-        public_path="torchregress.models.TabularMLP",
-        task_tags=("baseline", "tabular", "heteroscedastic"),
-        maturity="Available",
-        multi_target="yes",
-        non_gaussian="partial",
-        aleatoric="partial",
-        calibration="partial",
-        notes=(
-            "Strong-default tabular backbone (periodic embeddings, robust-scaled inputs, "
-            "AdamW + one-cycle, early stopping via fit_tabular); head width is set to match "
-            "any torchregress loss. Evidence so far is synthetic and diabetes benchmarks, "
-            "not real medium-size tabular suites."
-        ),
     ),
     MethodMetadata(
         name="BatchEnsembleRegressor",

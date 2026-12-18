@@ -23,7 +23,3 @@ import torchregress.estimators
 ::: torchregress.estimators.CalibratedRegressor
     options:
       heading_level: 3
-
-::: torchregress.estimators.calibrated_deep_ensemble
-    options:
-      heading_level: 3
