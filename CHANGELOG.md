@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: compose and store distributions (0.7, first part)
+
+- Every `torch.distributions` family and transform (except the two relaxed Gumbel-softmax
+  families) and every torchregress distribution is a pytree node whose leaves are its
+  parameters, each with the batch shape in front. So
+  `torch.func.vmap`, `torch.export` and `torch.compile(fullgraph=True)` take and return
+  distributions, and `distributions.tree_map(fn, dist)` maps a function over the
+  parameters (index rows, stack, cast, move) and returns the same family.
+- Five operators in `torchregress.distributions`, each taking and returning a
+  `Distribution`: `mixture` (any families, weighted), `convolve` (add independent noise:
+  closed forms for Gaussians and Gaussian mixtures, else Gauss-Hermite or Monte Carlo),
+  `censor` (mass at the bounds: Tobit and upper-limit likelihoods), `truncate`
+  (renormalised to the bounds) and `marginal` (a subset of the event components).
+  Losses, metrics and `crps` accept their results; `crps` has closed forms for a censored
+  or truncated Normal.
+- `to_table(dist, kind)` and `from_table(columns, meta)` store predictions as tensor
+  columns plus string metadata (`TRKIND`, `TRVERS`, `TRMETA`) that a FITS header or Parquet
+  schema metadata takes as is. Kinds: `params` (exact), `quantiles`, `samples`, `histogram`
+  and `mixture`. Reading back runs no pickle.
+- `QuantileDistribution` takes per-row levels `[..., Q]`; it and `Histogram` skip their
+  value checks with `validate_args=False`, as `vmap` and `torch.export` need.
+
 ### Changed (breaking): losses and metrics take distributions
 
 Losses and probabilistic metrics now take a `torch.distributions.Distribution` as the

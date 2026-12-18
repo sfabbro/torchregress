@@ -1,0 +1,514 @@
+"""Distributions as pytrees: parameters are the leaves, the class is the node.
+
+Importing :mod:`torchregress.distributions` registers every concrete class of
+:mod:`torch.distributions` (except the relaxed Gumbel-softmax ones), torch's
+transforms and every torchregress distribution as a pytree node. A distribution
+then behaves like a tree of tensors: :func:`torch.func.vmap` returns one,
+:func:`torch.export.export` accepts one as an output, and :func:`tree_map`
+indexes, moves, casts or stacks one.
+
+Every leaf has the distribution's batch shape as its leading axes. Parameters
+shared by all rows (quantile levels, histogram edges, an unbatched mixture
+weight, transform constants) are expanded to that shape, which copies nothing.
+A function of each leaf therefore acts on rows::
+
+    tree_map(lambda t: t[idx], d)                 # rows idx
+    tree_map(lambda t: t.to("cuda"), d)           # device or dtype
+    tree_map(lambda *t: torch.stack(t), d1, d2)   # a new leading batch axis
+
+A distribution is rebuilt from its constructor with ``validate_args=False``:
+the original checked its arguments, and checks that branch on tensor values
+cannot run under ``vmap`` or ``torch.export``.
+
+``torch.utils._pytree`` is private, but ``torch.export`` and Hugging Face rely
+on it. A class that torch (or another library) has registered already is left
+alone.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Generator, Sequence
+from typing import Any, TypeVar
+
+import torch
+import torch.distributions as D
+import torch.distributions.transforms as T
+import torch.utils._pytree as _pytree
+from torch import Tensor
+from torch.distributions import Distribution
+
+from .empirical import Empirical, Histogram, QuantileDistribution
+from .families import (
+    GEV,
+    AsymmetricLaplace,
+    JohnsonSU,
+    SinhArcsinh,
+    SkewNormal,
+    SkewT,
+    ZeroInflatedPoisson,
+)
+from .student_t_mixture import StudentTMixture
+
+__all__ = ["tree_map"]
+
+_T = TypeVar("_T")
+
+# parts(obj) -> (names, children, context); build(children, context) -> obj
+_Parts = Callable[[Any], tuple[Sequence[str], list[Any], Any]]
+_Build = Callable[[list[Any], Any], Any]
+
+
+def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
+    """Apply ``fn`` to every tensor of a distribution (or any pytree of them).
+
+    The same as :func:`torch.utils._pytree.tree_map`, here so that user code
+    needs no private import. Leaves carry the batch shape first, so
+    ``tree_map(lambda t: t[idx], d)`` selects rows, ``tree_map(lambda t:
+    t.to(device), d)`` moves ``d``, and ``tree_map(lambda *t: torch.stack(t),
+    d1, d2)`` stacks two distributions of the same structure.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import tree_map
+        >>> d = Normal(torch.arange(4.0), torch.ones(4))
+        >>> tree_map(lambda t: t[1:3], d).loc
+        tensor([1., 2.])
+    """
+    return _pytree.tree_map(fn, tree, *rests)
+
+
+def _tuplify(value: Any) -> Any:
+    """Lists back to tuples, so a context read from JSON equals the original."""
+    if isinstance(value, list):
+        return tuple(_tuplify(v) for v in value)
+    return value
+
+
+# Attribute of a structural stand-in: see ``_register``.
+_SKELETON = "_pytree_skeleton"
+
+
+def _is_built(child: Any) -> bool:
+    if isinstance(child, Tensor):
+        return True
+    return isinstance(child, (Distribution, T.Transform)) and _SKELETON not in child.__dict__
+
+
+@contextlib.contextmanager
+def _validation_off() -> Generator[None]:
+    Distribution.set_default_validate_args(False)
+    try:
+        yield
+    finally:
+        Distribution.set_default_validate_args(True)
+
+
+def _no_default_validation() -> contextlib.AbstractContextManager[None]:
+    """Under ``vmap``, rebuild without the argument checks that torch's
+    constructors run on the distributions they create inside (``StudentT``
+    builds a ``Chi2``): those checks branch on tensor values, which ``vmap``
+    forbids. ``torch.compile`` traces the checks, and cannot trace the switch."""
+    if (
+        torch.compiler.is_compiling()
+        or not Distribution._validate_args
+        or not torch._C._are_functorch_transforms_active()
+    ):
+        return contextlib.nullcontext()
+    return _validation_off()
+
+
+def _public_name(cls: type) -> str:
+    """The import path users know (``torch.distributions.Normal``), which stays
+    valid when a library moves a class between its private modules."""
+    for public in (
+        "torch.distributions.transforms",
+        "torch.distributions",
+        "torchregress.distributions",
+    ):
+        if cls.__module__ == public or cls.__module__.startswith(public + "."):
+            if (
+                public == "torch.distributions"
+                and cls.__module__ == "torch.distributions.transforms"
+            ):
+                continue
+            return f"{public}.{cls.__qualname__}"
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _register(cls: type, parts: _Parts, build: _Build) -> None:
+    """Register ``cls`` as a pytree node.
+
+    torch's own pytree utilities rebuild trees from placeholder leaves (torch
+    2.16's ``vmap`` unflattens ``[0] * n`` to match ``out_dims``). A tree with a
+    leaf that is not a tensor is therefore rebuilt as a stand-in of ``cls`` that
+    only remembers its children, and flattens back to them.
+    """
+    if cls in _pytree.SUPPORTED_NODES:
+        return
+
+    def split(obj: Any) -> tuple[Sequence[str], list[Any], Any]:
+        stored = obj.__dict__.get(_SKELETON)
+        if stored is not None:
+            children, context = stored
+            return tuple(str(i) for i in range(len(children))), list(children), context
+        return parts(obj)
+
+    def flatten(obj: Any) -> tuple[list[Any], Any]:
+        _, children, context = split(obj)
+        return children, context
+
+    def flatten_with_keys(obj: Any) -> tuple[list[tuple[Any, Any]], Any]:
+        names, children, context = split(obj)
+        keyed = [(_pytree.GetAttrKey(n), c) for n, c in zip(names, children, strict=True)]
+        return keyed, context
+
+    def unflatten(children: Any, context: Any) -> Any:
+        children = list(children)
+        if all(_is_built(c) for c in children):
+            with _no_default_validation():
+                return build(children, context)
+        skeleton = object.__new__(cls)
+        skeleton.__dict__[_SKELETON] = (children, context)
+        return skeleton
+
+    _pytree.register_pytree_node(
+        cls,
+        flatten,
+        unflatten,
+        serialized_type_name=_public_name(cls),
+        to_dumpable_context=lambda c: c,
+        from_dumpable_context=_tuplify,
+        flatten_with_keys_fn=flatten_with_keys,
+    )
+
+
+def _by_params(cls: type, names: tuple[str, ...]) -> None:
+    """Leaves are the constructor's keyword arguments, read back as attributes."""
+
+    def parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        return names, [getattr(d, n) for n in names], None
+
+    def build(children: list[Any], context: Any) -> Any:
+        return cls(**dict(zip(names, children, strict=True)), validate_args=False)
+
+    _register(cls, parts, build)
+
+
+def _kind(d: Any) -> str:
+    """``"probs"`` or ``"logits"``: the parameterization ``d`` was built with."""
+    param = d.__dict__.get("_param")
+    if param is not None:
+        return "probs" if param is d.__dict__.get("probs") else "logits"
+    # Geometric keeps no ``_param``; the argument is set before any cached twin.
+    return next(k for k in d.__dict__ if k in ("probs", "logits"))
+
+
+def _by_probs(cls: type, extra: tuple[str, ...] = (), inner: str | None = None) -> None:
+    """Families parameterized by ``probs`` or ``logits`` (plus tensor ``extra``)."""
+
+    def parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        kind = _kind(getattr(d, inner) if inner else d)
+        names = (*extra, kind)
+        return names, [getattr(d, n) for n in names], kind
+
+    def build(children: list[Any], kind: Any) -> Any:
+        names = (*extra, kind)
+        return cls(**dict(zip(names, children, strict=True)), validate_args=False)
+
+    _register(cls, parts, build)
+
+
+def _register_torch_families() -> None:
+    params: dict[type, tuple[str, ...]] = {
+        D.Beta: ("concentration1", "concentration0"),
+        D.Cauchy: ("loc", "scale"),
+        D.Chi2: ("df",),
+        D.Dirichlet: ("concentration",),
+        D.Exponential: ("rate",),
+        D.FisherSnedecor: ("df1", "df2"),
+        D.Gamma: ("concentration", "rate"),
+        D.GeneralizedPareto: ("loc", "scale", "concentration"),
+        D.Gumbel: ("loc", "scale"),
+        D.HalfCauchy: ("scale",),
+        D.HalfNormal: ("scale",),
+        D.InverseGamma: ("concentration", "rate"),
+        D.Kumaraswamy: ("concentration1", "concentration0"),
+        D.Laplace: ("loc", "scale"),
+        D.LogNormal: ("loc", "scale"),
+        D.LogisticNormal: ("loc", "scale"),
+        D.LowRankMultivariateNormal: ("loc", "cov_factor", "cov_diag"),
+        D.MultivariateNormal: ("loc", "scale_tril"),
+        D.Normal: ("loc", "scale"),
+        D.Pareto: ("scale", "alpha"),
+        D.Poisson: ("rate",),
+        D.StudentT: ("df", "loc", "scale"),
+        D.Uniform: ("low", "high"),
+        D.VonMises: ("loc", "concentration"),
+        D.Weibull: ("scale", "concentration"),
+        D.Wishart: ("df", "scale_tril"),
+    }
+    for cls, names in params.items():
+        _by_params(cls, names)
+
+    for cls in (D.Bernoulli, D.Categorical, D.Geometric):
+        _by_probs(cls)
+    for cls in (D.Binomial, D.NegativeBinomial):
+        _by_probs(cls, extra=("total_count",))
+    for cls in (D.OneHotCategorical, D.OneHotCategoricalStraightThrough):
+        _by_probs(cls, inner="_categorical")
+
+    def multinomial_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        kind = _kind(d._categorical)
+        return (kind,), [getattr(d, kind)], (kind, d.total_count)
+
+    def multinomial_build(children: list[Any], context: Any) -> Any:
+        kind, total_count = context
+        return D.Multinomial(total_count, validate_args=False, **{kind: children[0]})
+
+    _register(D.Multinomial, multinomial_parts, multinomial_build)
+
+    def cb_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        kind = _kind(d)
+        return (kind,), [getattr(d, kind)], (kind, tuple(d._lims))
+
+    def cb_build(children: list[Any], context: Any) -> Any:
+        kind, lims = context
+        # validate_args=False would still run torch's check on probs (it tests ``is not
+        # None``), so build with the default and switch the checks off afterwards.
+        with _validation_off():
+            d = D.ContinuousBernoulli(lims=tuple(lims), **{kind: children[0]})
+        d._validate_args = False
+        return d
+
+    _register(D.ContinuousBernoulli, cb_parts, cb_build)
+
+    def lkj_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        return ("concentration",), [d.concentration], d.dim
+
+    def lkj_build(children: list[Any], dim: Any) -> Any:
+        return D.LKJCholesky(dim, children[0], validate_args=False)
+
+    _register(D.LKJCholesky, lkj_parts, lkj_build)
+
+    def independent_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        return ("base_dist",), [d.base_dist], d.reinterpreted_batch_ndims
+
+    def independent_build(children: list[Any], ndims: Any) -> Any:
+        return D.Independent(children[0], ndims, validate_args=False)
+
+    _register(D.Independent, independent_parts, independent_build)
+
+    def mixture_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        mix = d.mixture_distribution
+        if mix.batch_shape != d.batch_shape:  # one weight vector shared by every row
+            mix = mix.expand(d.batch_shape)
+        names = ("mixture_distribution", "component_distribution")
+        return names, [mix, d.component_distribution], None
+
+    def mixture_build(children: list[Any], context: Any) -> Any:
+        return D.MixtureSameFamily(children[0], children[1], validate_args=False)
+
+    _register(D.MixtureSameFamily, mixture_parts, mixture_build)
+
+    def transformed_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        base = d.base_dist
+        shape = base.batch_shape + base.event_shape
+        transforms = []
+        for t in d.transforms:
+            t, shape = _expand_transform(t, shape)
+            transforms.append(t)
+        names = ("base_dist", *(f"transforms[{i}]" for i in range(len(transforms))))
+        return names, [base, *transforms], None
+
+    def transformed_build(children: list[Any], context: Any) -> Any:
+        return D.TransformedDistribution(children[0], children[1:], validate_args=False)
+
+    _register(D.TransformedDistribution, transformed_parts, transformed_build)
+
+
+def _expand_param(value: Tensor | float, shape: torch.Size) -> Tensor | float:
+    if isinstance(value, Tensor):
+        return value.expand(shape)
+    return value
+
+
+def _expand_transform(t: T.Transform, shape: torch.Size) -> tuple[T.Transform, torch.Size]:
+    """``t`` with its constants expanded to the shape of the values it maps (batch
+    and event axes), and the shape of its output. A transform whose constants
+    broadcast the values to a larger shape is kept as it is."""
+    if type(t) is T.ComposeTransform:
+        parts = []
+        for part in t.parts:
+            part, shape = _expand_transform(part, shape)
+            parts.append(part)
+        return T.ComposeTransform(parts, cache_size=t._cache_size), shape
+    out = torch.Size(t.forward_shape(shape))
+    if out != shape:
+        return t, out
+    if type(t) is T.AffineTransform:
+        loc = _expand_param(t.loc, shape)
+        scale = _expand_param(t.scale, shape)
+        return T.AffineTransform(loc, scale, t.event_dim, cache_size=t._cache_size), out
+    if type(t) is T.PowerTransform:
+        return T.PowerTransform(t.exponent.expand(shape), cache_size=t._cache_size), out
+    return t, out
+
+
+def _register_transforms() -> None:
+    plain = (
+        T.AbsTransform,
+        T.CorrCholeskyTransform,
+        T.ExpTransform,
+        T.LowerCholeskyTransform,
+        T.PositiveDefiniteTransform,
+        T.SigmoidTransform,
+        T.SoftmaxTransform,
+        T.SoftplusTransform,
+        T.StickBreakingTransform,
+        T.TanhTransform,
+    )
+    for cls in plain:
+
+        def plain_build(children: list[Any], cache_size: Any, cls: type = cls) -> Any:
+            return cls(cache_size=cache_size)
+
+        _register(cls, lambda t: ((), [], t._cache_size), plain_build)
+
+    def affine_parts(t: Any) -> tuple[Sequence[str], list[Any], Any]:
+        names = tuple(n for n in ("loc", "scale") if isinstance(getattr(t, n), Tensor))
+        consts = tuple(None if n in names else float(getattr(t, n)) for n in ("loc", "scale"))
+        return names, [getattr(t, n) for n in names], (t.event_dim, t._cache_size, *consts)
+
+    def affine_build(children: list[Any], context: Any) -> Any:
+        event_dim, cache_size, loc, scale = context
+        leaves = iter(children)
+        loc = next(leaves) if loc is None else loc
+        scale = next(leaves) if scale is None else scale
+        return T.AffineTransform(loc, scale, event_dim, cache_size=cache_size)
+
+    _register(T.AffineTransform, affine_parts, affine_build)
+
+    _register(
+        T.PowerTransform,
+        lambda t: (("exponent",), [t.exponent], t._cache_size),
+        lambda c, cache_size: T.PowerTransform(c[0], cache_size=cache_size),
+    )
+
+    def seq_names(prefix: str, n: int) -> tuple[str, ...]:
+        return tuple(f"{prefix}[{i}]" for i in range(n))
+
+    _register(
+        T.ComposeTransform,
+        lambda t: (seq_names("parts", len(t.parts)), list(t.parts), t._cache_size),
+        lambda c, cache_size: T.ComposeTransform(c, cache_size=cache_size),
+    )
+    _register(
+        T.IndependentTransform,
+        lambda t: (
+            ("base_transform",),
+            [t.base_transform],
+            (t.reinterpreted_batch_ndims, t._cache_size),
+        ),
+        lambda c, ctx: T.IndependentTransform(c[0], ctx[0], cache_size=ctx[1]),
+    )
+    _register(
+        T.ReshapeTransform,
+        lambda t: ((), [], (tuple(t.in_shape), tuple(t.out_shape), t._cache_size)),
+        lambda c, ctx: T.ReshapeTransform(
+            torch.Size(ctx[0]), torch.Size(ctx[1]), cache_size=ctx[2]
+        ),
+    )
+    _register(
+        T.CatTransform,
+        lambda t: (
+            seq_names("transforms", len(t.transforms)),
+            list(t.transforms),
+            (t.dim, tuple(t.lengths), t._cache_size),
+        ),
+        lambda c, ctx: T.CatTransform(c, ctx[0], list(ctx[1]), cache_size=ctx[2]),
+    )
+    _register(
+        T.StackTransform,
+        lambda t: (
+            seq_names("transforms", len(t.transforms)),
+            list(t.transforms),
+            (t.dim, t._cache_size),
+        ),
+        lambda c, ctx: T.StackTransform(c, ctx[0], cache_size=ctx[1]),
+    )
+    _register(
+        T.CumulativeDistributionTransform,
+        lambda t: (("distribution",), [t.distribution], t._cache_size),
+        lambda c, cache_size: T.CumulativeDistributionTransform(c[0], cache_size=cache_size),
+    )
+    _register(
+        type(T.ExpTransform().inv),
+        lambda t: (("inv",), [t._inv], None),
+        lambda c, context: c[0].inv,
+    )
+
+
+def _register_torchregress() -> None:
+    for cls in (GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT):
+        _by_params(cls, cls._param_names)
+    _by_params(ZeroInflatedPoisson, ZeroInflatedPoisson._param_names)
+
+    def empirical_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        # [S, *batch, *event] -> [*batch, S, *event], so the batch leads.
+        return ("samples",), [d.samples.movedim(0, len(d.batch_shape))], d.event_dims
+
+    def empirical_build(children: list[Any], event_dims: Any) -> Any:
+        return Empirical(children[0], -(event_dims + 1), event_dims, validate_args=False)
+
+    _register(Empirical, empirical_parts, empirical_build)
+
+    def quantile_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        levels = d.levels.expand(d.batch_shape + d.levels.shape[-1:])
+        return ("levels", "values"), [levels, d.values], d.min_width
+
+    def quantile_build(children: list[Any], min_width: Any) -> Any:
+        return QuantileDistribution(children[0], children[1], min_width, validate_args=False)
+
+    _register(QuantileDistribution, quantile_parts, quantile_build)
+
+    def histogram_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        edges = d.edges.expand(d.batch_shape + d.edges.shape[-1:])
+        return ("edges", "probs"), [edges, d.probs], None
+
+    def histogram_build(children: list[Any], context: Any) -> Any:
+        return Histogram(children[0], children[1], validate_args=False)
+
+    _register(Histogram, histogram_parts, histogram_build)
+
+    factor_kw = {
+        "diag": "scale_diag",
+        "scale_tril": "scale_tril",
+        "precision_tril": "precision_tril",
+    }
+
+    def stm_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
+        names = ("logits", "loc", factor_kw[d._form], "df")
+        return names, [d.log_weights, d.loc, d._factor, d.df], d._form
+
+    def stm_build(children: list[Any], form: Any) -> Any:
+        logits, loc, factor, df = children
+        kwargs = {factor_kw[form]: factor}
+        return StudentTMixture(logits, loc, df=df, validate_args=False, **kwargs)
+
+    _register(StudentTMixture, stm_parts, stm_build)
+
+
+def _reference_tensor(d: Distribution) -> Tensor:
+    """A floating tensor of ``d``, for its dtype and device (``d.mean`` for an
+    unregistered class)."""
+    for leaf in _pytree.tree_leaves(d):
+        if isinstance(leaf, Tensor) and leaf.is_floating_point():
+            return leaf
+    return d.mean
+
+
+_register_torch_families()
+_register_transforms()
+_register_torchregress()

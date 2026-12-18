@@ -1036,6 +1036,52 @@ _METHODS: tuple[MethodMetadata, ...] = (
         ),
     ),
     MethodMetadata(
+        name="censor",
+        family="distribution_operator",
+        public_path="torchregress.distributions.censor",
+        task_tags=("censored", "interval_censored", "non_gaussian"),
+        maturity="Available",
+        multi_target="partial",
+        non_gaussian="yes",
+        aleatoric="yes",
+        notes=(
+            "Censors any univariate predictive at per-row bounds (mass at the bounds); "
+            "nll of the result is the Tobit or upper-limit likelihood for any family "
+            "with a cdf. Vector targets through Independent; closed-form CRPS for Normal."
+        ),
+    ),
+    MethodMetadata(
+        name="truncate",
+        family="distribution_operator",
+        public_path="torchregress.distributions.truncate",
+        task_tags=("selection_bias", "non_gaussian"),
+        maturity="Available",
+        multi_target="partial",
+        non_gaussian="yes",
+        aleatoric="yes",
+        notes=(
+            "Renormalises any univariate predictive to per-row bounds, for samples "
+            "that never contain rows outside them (selection cuts); tail-stable mass, "
+            "closed-form CRPS for Normal."
+        ),
+    ),
+    MethodMetadata(
+        name="convolve",
+        family="distribution_operator",
+        public_path="torchregress.distributions.convolve",
+        task_tags=("noisy_labels", "known_noise", "measurement_error", "multi_target"),
+        maturity="Available",
+        multimodal="partial",
+        multi_target="yes",
+        non_gaussian="yes",
+        aleatoric="yes",
+        notes=(
+            "Adds known independent label noise to a predictive (extreme deconvolution "
+            "for Gaussians and Gaussian mixtures, exact); other families use "
+            "Gauss-Hermite quadrature (scalar, Gaussian noise) or Monte Carlo."
+        ),
+    ),
+    MethodMetadata(
         name="NoiseAwareDensityLoss",
         family="density_loss",
         public_path="torchregress.losses.NoiseAwareDensityLoss",

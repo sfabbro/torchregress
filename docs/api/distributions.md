@@ -4,11 +4,27 @@ icon: lucide/chart-area
 
 # Distributions
 
-Predictive distributions that losses and metrics accept: draws, quantiles, histograms and flexible-shape families.
+Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, and tables that store them.
 
 ```python
-import torchregress.distributions
+import torch
+from torch.distributions import Normal
+from torchregress.distributions import censor, convolve, from_table, to_table, tree_map
+from torchregress.metrics import nll
+
+pred = Normal(torch.zeros(4), torch.ones(4))            # what a model returns
+limit = torch.tensor([-1.0, -float("inf"), 0.5, -float("inf")])
+y = torch.tensor([-1.0, 0.3, 0.5, -0.2])                # rows 0 and 2: upper limits
+noisy = convolve(pred, Normal(0.0, 0.5))                # known label noise
+loss = nll(censor(noisy, low=limit), y)                 # Tobit with deconvolution
+
+first_two = tree_map(lambda t: t[:2], pred)             # any distribution is a pytree
+columns, meta = to_table(pred, "quantiles", levels=[0.16, 0.5, 0.84])
+back = from_table(columns, meta)                        # a QuantileDistribution
 ```
+
+The math is in [Special targets](../math/special.md) (censoring, truncation,
+convolution) and [Scoring rules](../math/scores.md#eq-crps-censored).
 
 <!-- generated below: scripts/gen_api_pages.py -->
 
@@ -65,6 +81,50 @@ import torchregress.distributions
 <small>`torchregress.distributions.student_t_mixture`</small>
 
 ::: torchregress.distributions.StudentTMixture
+    options:
+      heading_level: 3
+
+## Operators: mixture, convolve, censor, truncate, marginal
+
+<small>`torchregress.distributions.operators`</small>
+
+::: torchregress.distributions.censor
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.convolve
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.marginal
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.mixture
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.truncate
+    options:
+      heading_level: 3
+
+## Distributions as pytrees
+
+<small>`torchregress.distributions.pytree`</small>
+
+::: torchregress.distributions.tree_map
+    options:
+      heading_level: 3
+
+## Distributions as tables
+
+<small>`torchregress.distributions.table`</small>
+
+::: torchregress.distributions.from_table
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.to_table
     options:
       heading_level: 3
 

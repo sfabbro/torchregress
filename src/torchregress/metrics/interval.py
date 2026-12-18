@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from torchregress.distributions._special import _icdf_by_bisection
 from torchregress.metrics.distribution import _ScoreMetric
 from torchregress.metrics.utils import reduce_scores
 
@@ -25,35 +26,6 @@ __all__ = [
     "interval_score",
     "interval_width",
 ]
-
-
-def _icdf_by_bisection(dist: Distribution, q: Tensor, n_iter: int = 80) -> Tensor:
-    """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
-
-    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
-    starts at ``mean +/- 10 stddev`` and doubles until it holds ``q``.
-    """
-    if len(dist.event_shape) != 0:
-        raise NotImplementedError(
-            f"{type(dist).__name__} has no icdf, and bisection needs a scalar event"
-        )
-    with torch.no_grad():
-        mean, std = dist.mean, dist.stddev.clamp_min(torch.finfo(q.dtype).eps)
-        lo, hi = mean - 10.0 * std, mean + 10.0 * std
-        for _ in range(60):
-            below = dist.cdf(lo) > q
-            above = dist.cdf(hi) < q
-            if not bool(below.any() or above.any()):
-                break
-            width = hi - lo
-            lo = torch.where(below, lo - width, lo)
-            hi = torch.where(above, hi + width, hi)
-        for _ in range(n_iter):
-            mid = 0.5 * (lo + hi)
-            left = dist.cdf(mid) < q
-            lo = torch.where(left, mid, lo)
-            hi = torch.where(left, hi, mid)
-    return 0.5 * (lo + hi)
 
 
 def _quantile(dist: Distribution, q: Tensor) -> Tensor:

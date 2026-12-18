@@ -38,6 +38,7 @@ from torchmetrics import Metric
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions.crps import crps as _crps
 from torchregress.distributions.masking import match_target, observed_log_prob
+from torchregress.distributions.pytree import _reference_tensor
 from torchregress.metrics.utils import metric_state_tensor, reduce_scores, score_parts
 
 __all__ = [
@@ -78,7 +79,7 @@ def _dist(pred: Any, what: str) -> Distribution:
 
 def _target(dist: Distribution, y_true: Any) -> Tensor:
     y = torch.as_tensor(y_true)
-    ref = dist.mean if not isinstance(dist, Empirical) else dist.samples
+    ref = dist.samples if isinstance(dist, Empirical) else _reference_tensor(dist)
     if not y.is_floating_point() or y.dtype != ref.dtype:
         y = y.to(ref.dtype)
     return match_target(dist, y.to(ref.device))
@@ -515,7 +516,7 @@ def pit(pred: Pred, y_true: Any, *, generator: Optional[torch.Generator] = None)
             generator = torch.Generator().manual_seed(_PIT_TAIL_SEED)
         u = torch.rand(value.shape, generator=generator, dtype=value.dtype).to(value.device)
         lo, hi = dist.values[..., 0], dist.values[..., -1]
-        tau_lo, tau_hi = dist.levels[0], dist.levels[-1]
+        tau_lo, tau_hi = dist.levels[..., 0], dist.levels[..., -1]
         value = torch.where(y < lo, u * tau_lo, value)
         value = torch.where(y > hi, tau_hi + u * (1.0 - tau_hi), value)
     return value
