@@ -88,6 +88,58 @@ when `S != n`. Moments are properties: closed form where the head has one, other
   `BinnedDensityLoss(edges, sigma=0.5).proper` is `False`.
 - `Mixture.support` is the components' support when all of them are discrete.
 
+### Changed (breaking): calibrators take and return distributions (0.7, fourth part)
+
+Every post-hoc calibrator is fitted on held-out rows and then called on predictions:
+`cal = PITCalibrator().fit(dist_cal, y_cal)`, then `cal(dist)`. Predictions are
+`torch.distributions` objects and the calibrators return one, so calls chain as Python,
+`pit(scaler(model(x)))`, and the result goes to any loss, metric, operator or
+`interval`. Point predictions stay plain tensors. A fitted calibrator remembers its
+calibration rows (a 64-bit fingerprint of each row's base prediction and target, plus
+optional ids given as `rows=`), and the distributions or tensors it returns carry them,
+so that a conformal step downstream can refuse rows that an upstream step was fitted on.
+`tree_map`, the operators and `to_table` build new distributions and drop what they
+carry. No aliases or shims: replace the old calls with the new ones below.
+
+- `VarianceTemperatureScaler` fits `T` (and the optional floor, power and Student t
+  tails) from the mean and variance of any distribution. Called on a distribution it
+  returns a `Normal` for a `Normal` input, and otherwise the input family rescaled about
+  its mean (location-scale families in their own family, mixtures, `Independent`
+  per component, anything else as an affine `TransformedDistribution` with a mean and
+  a variance); with `tails="student_t"` a `StudentT`.
+- `IsotonicMeanCalibrator` maps a tensor of point predictions to `g(pred)` and shifts a
+  distribution so that its mean is `g(mean)`.
+- `PITCalibrator` and `BinnedPITCalibrator` return the distribution with CDF
+  `R(F(y))` (Kuleshov et al. 2018): `cdf`, `log_prob`, `icdf` (by bisection when the
+  input has none), `sample`, and `mean` and `variance` by quadrature of the quantile
+  function. `R` is linear between the PIT values of the calibration rows at levels
+  `(i + 1/2) / n` (ties share a knot; at most 512 knots), and these distributions
+  store as tables.
+- `VarianceRestoringCalibrator` maps point predictions only, and raises a `TypeError`
+  on a distribution: a calibrated predictive distribution already has the targets'
+  marginal as its average over rows.
+- `ScaleRecalibrator`, `LatentRecalibrator` and `MarginalRecalibrator` (in
+  `torchregress.joint`) follow the same protocol, and `CalibratedRegressor` uses it.
+- Affine calibrators refuse discrete distributions, which a rescaling would take off
+  their support.
+- `Empirical.cdf` and `Empirical.icdf` take values with leading sample axes.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `VarianceTemperatureScaler().fit(mean, var, y, ...)` | `VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y, ...)`, or any distribution with a mean and a variance |
+| `scaler.transform(var)` | `scaler(dist).variance` (`scaler(dist)` is the calibrated distribution) |
+| `scaler.interval(mean, var, level)` | `interval(scaler(dist), alpha=1 - level)` |
+| `IsotonicMeanCalibrator().fit(mean, y)`; `iso.transform(mean)` | the same `fit`; `iso(mean)`, or `iso(dist)` for a shifted distribution |
+| `PITCalibrator.pit_from_gaussian(mean, std, y)` | `Normal(mean, std).cdf(y)` |
+| `PITCalibrator().fit(pit)` | `PITCalibrator().fit(dist, y)` |
+| `pit_cal.transform(u)` (recalibrated PIT values) | `pit_cal(dist).cdf(y)` |
+| `pit_cal.inverse(probs)` (model levels of calibrated probabilities) | `pit_cal(dist).icdf(probs)`, or `interval(pit_cal(dist), alpha)` |
+| `BinnedPITCalibrator().fit(pit, covariates)` | `BinnedPITCalibrator().fit(dist, y, covariates)` |
+| `binned.transform(u, covariates)`; `binned.levels(probs)` (model levels per cell) | `binned(dist, covariates).cdf(y)`; `binned(dist, covariates).icdf(probs)` (quantiles per row) |
+| `VarianceRestoringCalibrator().transform(pred)` | `VarianceRestoringCalibrator()(pred)` |
+| `ScaleRecalibrator().fit(pred, y).transform(pred)` (and `LatentRecalibrator`, `MarginalRecalibrator`) | `ScaleRecalibrator().fit(pred, y)(pred)` |
+| error "must be fitted before transform" | "must be fitted before use" |
+
 ### Added
 
 - `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within

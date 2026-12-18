@@ -469,12 +469,11 @@ class TestCalibratedRegressor:
         base = _MisCalibrated(var_scale=0.3)
         cal = CalibratedRegressor(base).fit(self.Xc, self.yc)
         mean, var = base.predict(self.Xc)
-        vts = VarianceTemperatureScaler().fit(_t(mean), _t(var), _t(self.yc))
+        vts = VarianceTemperatureScaler().fit(Normal(_t(mean), _t(var).sqrt()), _t(self.yc))
         assert cal.temperature_ == pytest.approx(vts.temperature, rel=1e-12)
         _, std = cal.predict_dist(self.Xt)
-        np.testing.assert_allclose(
-            std, np.sqrt(vts.transform(_t(base.predict(self.Xt)[1])).numpy())
-        )
+        tmean, tvar = base.predict(self.Xt)
+        np.testing.assert_allclose(std, vts(Normal(_t(tmean), _t(tvar).sqrt())).stddev.numpy())
 
     def test_isotonic_fixes_a_distorted_mean(self):
         # Monotone distortion of the mean that the isotonic map can undo.
@@ -504,8 +503,8 @@ class TestCalibratedRegressor:
         cmean, cvar = base.predict(self.Xc)
         from torchregress.calibration import VarianceTemperatureScaler
 
-        vts = VarianceTemperatureScaler().fit(_t(cmean), _t(cvar), _t(self.yc))
-        cstd = vts.transform(_t(cvar)).sqrt()
+        vts = VarianceTemperatureScaler().fit(Normal(_t(cmean), _t(cvar).sqrt()), _t(self.yc))
+        cstd = vts(Normal(_t(cmean), _t(cvar).sqrt())).stddev
         cp.calibrate(_t(cmean), _t(self.yc), x=cstd)
         e_lo, e_hi = cp.predict_interval(_t(mean), x=_t(std))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-10)

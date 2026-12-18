@@ -129,18 +129,22 @@ class Empirical(Distribution):
 
     def cdf(self, value: Tensor) -> Tensor:
         self._univariate("cdf")
-        return (self.samples <= value).to(self.samples.dtype).mean(dim=0)
+        draws = self.samples.movedim(0, -1)  # batch + (draws,)
+        value = torch.as_tensor(value, dtype=draws.dtype, device=draws.device)
+        return (draws <= value.unsqueeze(-1)).to(draws.dtype).mean(dim=-1)
 
     def icdf(self, value: Tensor) -> Tensor:
         self._univariate("icdf")
-        ordered = self.samples.sort(dim=0).values
+        ordered = self.samples.sort(dim=0).values.movedim(0, -1)  # batch + (draws,)
         value = torch.as_tensor(value, dtype=ordered.dtype, device=ordered.device)
-        pos = value.expand(self.batch_shape) * (self.n_samples - 1)
+        shape = torch.broadcast_shapes(value.shape, self.batch_shape)
+        pos = value.expand(shape) * (self.n_samples - 1)
         lo = pos.floor().clamp(0, self.n_samples - 1).long()
         hi = (lo + 1).clamp(max=self.n_samples - 1)
         frac = pos - lo.to(pos.dtype)
-        q_lo = torch.gather(ordered, 0, lo.unsqueeze(0)).squeeze(0)
-        q_hi = torch.gather(ordered, 0, hi.unsqueeze(0)).squeeze(0)
+        ordered = ordered.expand(shape + (self.n_samples,))
+        q_lo = torch.gather(ordered, -1, lo.unsqueeze(-1)).squeeze(-1)
+        q_hi = torch.gather(ordered, -1, hi.unsqueeze(-1)).squeeze(-1)
         return q_lo + frac * (q_hi - q_lo)
 
 

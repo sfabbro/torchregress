@@ -104,6 +104,11 @@ def _t64(a: Any) -> torch.Tensor:
     return torch.as_tensor(np.asarray(a, dtype=np.float64))
 
 
+def _gaussian(mean: Any, var: Any) -> torch.distributions.Normal:
+    """Float64 ``Normal`` from NumPy means and variances, for the calibrators."""
+    return torch.distributions.Normal(_t64(mean), _t64(var).sqrt(), validate_args=False)
+
+
 def _cast_out(ref: Any, arr: Any) -> Any:
     """``arr`` as NumPy, or as a tensor on ``ref``'s device and dtype if ``ref`` is one."""
     out = np.asarray(arr, dtype=np.float64)
@@ -885,16 +890,16 @@ class CalibratedRegressor:
             self.isotonic_ = IsotonicMeanCalibrator().fit(
                 _t64(mean_cal[idx_iso]), _t64(yc[idx_iso])
             )
-            mean_cal = _np1(self.isotonic_.transform(_t64(mean_cal)))
+            mean_cal = _np1(self.isotonic_(_t64(mean_cal)))
         scaler = VarianceTemperatureScaler().fit(
-            _t64(mean_cal[idx_vts]), _t64(var_cal[idx_vts]), _t64(yc[idx_vts])
+            _gaussian(mean_cal[idx_vts], var_cal[idx_vts]), _t64(yc[idx_vts])
         )
         self._scaler = scaler
         self.temperature_ = float(scaler.temperature)
         self.n_calibration_ = len(idx_vts)
 
         if self.conformal:
-            std_cal = np.sqrt(_np1(scaler.transform(_t64(var_cal[idx_vts]))))
+            std_cal = _np1(scaler(_gaussian(mean_cal[idx_vts], var_cal[idx_vts])).stddev)
             pred_t, y_t, std_t = _t64(mean_cal[idx_vts]), _t64(yc[idx_vts]), _t64(std_cal)
 
             def make(a: float) -> ConformalPredictor:
@@ -911,8 +916,8 @@ class CalibratedRegressor:
             raise RuntimeError("call fit() before predicting")
         mean, var = self._active.gauss(_as_data(X))
         if self.isotonic_ is not None:
-            mean = _np1(self.isotonic_.transform(_t64(mean)))
-        std = np.sqrt(_np1(self._scaler.transform(_t64(var))))
+            mean = _np1(self.isotonic_(_t64(mean)))
+        std = _np1(self._scaler(_gaussian(mean, var)).stddev)
         return mean, std
 
     def predict(self, X: ArrayLike) -> ArrayLike:

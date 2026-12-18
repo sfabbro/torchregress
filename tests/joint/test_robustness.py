@@ -190,8 +190,8 @@ def test_scale_recalibration_of_a_sampled_mean_is_reproducible() -> None:
     y = 2.0 * torch.randn(30, 2, generator=gen)
     recal = ScaleRecalibrator(n_samples=64).fit(pred, y)
     state = torch.get_rng_state()
-    first = recal.transform(pred)
-    second = recal.transform(pred)
+    first = recal(pred)
+    second = recal(pred)
     assert torch.equal(torch.get_rng_state(), state)
     assert torch.equal(first.loc, second.loc)
 

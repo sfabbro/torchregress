@@ -32,7 +32,7 @@ import torchregress.calibration
     options:
       heading_level: 3
 
-## Post-hoc calibration transforms for regression outputs
+## Post-hoc calibration of predictive distributions
 
 <small>`torchregress.calibration.posthoc`</small>
 

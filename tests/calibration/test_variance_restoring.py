@@ -57,7 +57,7 @@ class TestAffineMap:
         # Default prior mean is the calibration-target mean.
         assert cal.prior_mean_ == pytest.approx(float(target_d.mean()), rel=1e-12)
         # The transformed predictions have the target's empirical variance.
-        assert _var_ratio(cal.transform(pred), target) == pytest.approx(1.0, rel=1e-5)
+        assert _var_ratio(cal(pred), target) == pytest.approx(1.0, rel=1e-5)
 
     def test_prior_mean_override_is_honoured(self):
         pred, target = _attenuated_split(seed=2)
@@ -65,8 +65,8 @@ class TestAffineMap:
         assert cal.prior_mean_ == 0.0
         # The map is a pure stretch about zero.
         expected = cal.scale_ * pred
-        torch.testing.assert_close(cal.transform(pred), expected, rtol=1e-6, atol=1e-6)
-        torch.testing.assert_close(cal.transform(torch.zeros(4)), torch.zeros(4))
+        torch.testing.assert_close(cal(pred), expected, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(cal(torch.zeros(4)), torch.zeros(4))
 
     def test_prior_mean_scalar_tensor_accepted(self):
         pred, target = _attenuated_split(seed=3)
@@ -109,7 +109,7 @@ class TestQuantileMap:
         cal, pred, target = self._fit()
         x_sorted = pred.sort().values
         y_sorted = target.sort().values
-        torch.testing.assert_close(cal.transform(x_sorted), y_sorted, rtol=0.0, atol=1e-5)
+        torch.testing.assert_close(cal(x_sorted), y_sorted, rtol=0.0, atol=1e-5)
         # The fitted grids are the sorted calibration samples.
         torch.testing.assert_close(cal._x, pred.double().sort().values)
         torch.testing.assert_close(cal._y, target.double().sort().values)
@@ -119,21 +119,21 @@ class TestQuantileMap:
     def test_map_is_monotone(self):
         cal, pred, _ = self._fit(seed=11)
         grid = torch.linspace(float(pred.min()) - 1.0, float(pred.max()) + 1.0, 501)
-        out = cal.transform(grid)
+        out = cal(grid)
         assert torch.all(out[1:] >= out[:-1])
 
     def test_out_of_bounds_clip_holds_end_values(self):
         cal, pred, target = self._fit(seed=12)
         x_sorted = pred.sort().values
         y_sorted = target.sort().values
-        out = cal.transform(torch.tensor([x_sorted[0] - 5.0, x_sorted[-1] + 5.0]))
+        out = cal(torch.tensor([x_sorted[0] - 5.0, x_sorted[-1] + 5.0]))
         torch.testing.assert_close(out, torch.tensor([y_sorted[0], y_sorted[-1]]))
 
     def test_out_of_bounds_linear_extrapolates_finitely(self):
         cal, pred, target = self._fit(seed=13, out_of_bounds="linear")
         x_sorted = pred.sort().values
         y_sorted = target.sort().values
-        out = cal.transform(torch.tensor([x_sorted[0] - 5.0, x_sorted[-1] + 5.0]))
+        out = cal(torch.tensor([x_sorted[0] - 5.0, x_sorted[-1] + 5.0]))
         assert torch.all(torch.isfinite(out))
         assert float(out[0]) < float(y_sorted[0])
         assert float(out[1]) > float(y_sorted[-1])
@@ -149,24 +149,24 @@ class TestShapesDtypesAndInputValidation:
     """Shape/dtype preservation, non-finite filtering, and error paths."""
 
     @pytest.mark.parametrize("method", ["affine", "quantile"])
-    def test_transform_preserves_shape_and_dtype(self, method):
+    def test_call_preserves_shape_and_dtype(self, method):
         pred, target = _attenuated_split(n=100, seed=20)
         cal = VarianceRestoringCalibrator(method=method).fit(pred, target)
         for shape in [(10,), (10, 1), (2, 5)]:
-            out = cal.transform(torch.randn(*shape))
+            out = cal(torch.randn(*shape))
             assert out.shape == shape
-        out = cal.transform(pred)
+        out = cal(pred)
         assert out.dtype == torch.float32
 
         cal64 = VarianceRestoringCalibrator(method=method).fit(pred.double(), target.double())
-        assert cal64.transform(pred.double()).dtype == torch.float64
+        assert cal64(pred.double()).dtype == torch.float64
 
     def test_fit_accepts_equal_numel_different_shape(self):
         pred = torch.randn(50, 1)
         target = torch.randn(50)
         cal = VarianceRestoringCalibrator().fit(pred, target)
         assert cal.scale_ is not None
-        assert cal.transform(pred).shape == pred.shape
+        assert cal(pred).shape == pred.shape
 
     @pytest.mark.parametrize("method", ["affine", "quantile"])
     def test_non_finite_calibration_samples_dropped(self, method):
@@ -195,11 +195,20 @@ class TestShapesDtypesAndInputValidation:
         with pytest.raises(ValueError, match="non-zero variance"):
             cal.fit(torch.ones(10), torch.randn(10))
 
-    def test_transform_and_describe_before_fit_raise(self):
-        with pytest.raises(ValueError, match="fitted before transform"):
-            VarianceRestoringCalibrator().transform(torch.randn(10))
-        with pytest.raises(ValueError, match="fitted before transform"):
+    def test_call_and_describe_before_fit_raise(self):
+        with pytest.raises(ValueError, match="fitted before use"):
+            VarianceRestoringCalibrator()(torch.randn(10))
+        with pytest.raises(ValueError, match="fitted before use"):
             VarianceRestoringCalibrator().describe(torch.randn(10), torch.randn(10))
+
+    def test_distributions_are_refused(self):
+        pred, target = _attenuated_split(n=50, seed=23)
+        cal = VarianceRestoringCalibrator().fit(pred, target)
+        dist = torch.distributions.Normal(pred, 1.0)
+        with pytest.raises(TypeError, match="maps point predictions"):
+            cal(dist)
+        with pytest.raises(TypeError, match="maps point predictions"):
+            VarianceRestoringCalibrator().fit(dist, target)
 
     def test_unknown_method_and_eps_raise(self):
         with pytest.raises(ValueError, match="unknown method"):

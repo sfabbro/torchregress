@@ -528,7 +528,7 @@ class TestMonteCarloMoments:
         torch.testing.assert_close(again.scale_, recal.scale_, rtol=0, atol=0)
         # the transform itself (location and scale of the affine map), not a Monte Carlo
         # summary of its output
-        moved, reference = recal.transform(second), recal.transform(first)
+        moved, reference = recal(second), recal(first)
         torch.testing.assert_close(moved.loc, reference.loc, rtol=0, atol=0)
         torch.testing.assert_close(moved.scale, reference.scale, rtol=0, atol=0)
 
@@ -768,5 +768,5 @@ class TestSeededBlock:
         recal = ScaleRecalibrator(objective="variance", n_samples=64)
         recal.fit(SampleJoint(store), torch.randn(20, 2))
         torch.manual_seed(5)
-        recal.transform(SampleJoint(store))
+        recal(SampleJoint(store))
         torch.testing.assert_close(torch.randn(4, device="mps").cpu(), expected, rtol=0, atol=0)
