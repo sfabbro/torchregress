@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within
+  each cell of the columns before it, so cells hold equal counts when covariates are
+  correlated (e.g. a predictive median and width).
+
 ### Changed (breaking): losses and metrics take distributions
 
 Losses and probabilistic metrics now take a `torch.distributions.Distribution` as the

@@ -184,7 +184,10 @@ al. \[6\]). Use covariates computed from the inputs or the prediction, such as t
 predictive width or median, never from the target. `fit` fails closed when a cell
 has fewer than `min_count` calibration rows. `levels(probs)` returns the model CDF
 levels that give the calibrated probabilities in each cell, e.g. the recalibrated
-68 % interval.
+68 % interval. With correlated covariates (a predictive median and its width, say)
+a product grid of marginal quantiles leaves some cells nearly empty; `nested=True`
+takes the bins of each column as quantiles within each cell of the columns before
+it, so all cells hold about the same number of rows.
 
 ```python
 import torch
