@@ -43,7 +43,7 @@ $$
 \qquad \Omega = 2\beta(1+\nu),
 $$
 
-so the predictive is a Student-$t$ with $2\alpha$ degrees of freedom, location $\gamma$ and squared scale $\Omega/(2\alpha\nu)$ — the quantity `predict_interval` inverts. Using $2\beta$ in place of $\Omega$ gives the Student-$t$ of the *mean* $\mu$, not the predictive of $y$, and under-covers; 0.3.0 fixed that. Matches [`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss] with regularisation coefficient `coeff_nig`.
+so the predictive is a Student-$t$ with $2\alpha$ degrees of freedom, location $\gamma$ and squared scale $\Omega/(2\alpha\nu)$, which `loss_fn.distribution(params)` returns. Using $2\beta$ in place of $\Omega$ gives the Student-$t$ of the *mean* $\mu$, not the predictive of $y$, and under-covers; 0.3.0 fixed that. Matches [`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss] with regularisation coefficient `coeff_nig`.
 
 ---
 
@@ -76,12 +76,14 @@ class EvidentialModel(nn.Module):
         return torch.cat([gamma, nu, alpha, beta], dim=-1)
 
 model = EvidentialModel(in_dim=10)
-loss_fn = EvidentialRegressionLoss(coeff_nig=0.01)
+# The head already constrains nu, alpha and beta, so the loss takes them as given.
+loss_fn = EvidentialRegressionLoss(coeff_nig=0.01, unconstrained_inputs=False)
 ```
 
 | Parameter | Type | Default | Description |
 |:----------|:-----|:--------|:------------|
 | `coeff_nig` | `float` | `0.01` | Regularisation strength $\lambda$ |
+| `unconstrained_inputs` | `bool` | `True` | Constrain raw outputs with `softplus(x) + {0.01, 1.01, 0.01}`; `False` for a head that already does |
 
 ---
 
@@ -96,22 +98,20 @@ model.eval()
 with torch.no_grad():
     params = model(x_test)
     mean, aleatoric, epistemic = loss_fn.predict_with_uncertainty(params)
-
-    total_unc = aleatoric + epistemic
-    lower = mean - 1.96 * torch.sqrt(total_unc)
-    upper = mean + 1.96 * torch.sqrt(total_unc)
 ```
 
-### `predict_interval`
+### `distribution`
 
-Get proper prediction intervals using the Student-t predictive distribution:
+The predictive of $y$, the Student-$t$ above, as a `torch.distributions.StudentT`; [`interval`][torchregress.distributions.interval] gives its central interval:
 
 ```python
-lower, upper = loss_fn.predict_interval(params, confidence=0.95)
+from torchregress.distributions import interval
+
+lower, upper = interval(loss_fn.distribution(params), alpha=0.05)  # 95% interval
 ```
 
-!!! tip "Prefer `predict_interval` over Gaussian approximation"
-    The true predictive distribution is **Student-t** with $2\alpha$ degrees of freedom, not Gaussian.  `predict_interval` uses the exact distribution; `predict_interval_gaussian` is an approximation valid only when $\alpha \gg 1$.
+!!! tip "Student-$t$, not Gaussian"
+    The predictive has $2\alpha$ degrees of freedom. A Gaussian of the same variance, `mean ± 1.96 * sqrt(aleatoric + epistemic)`, is close only when $\alpha \gg 1$ and under-covers when the evidence is low.
 
 ### `sample_predictions`
 
@@ -144,7 +144,7 @@ samples = loss_fn.sample_predictions(params, n_samples=100)
 
 1. **Start with `coeff_nig=0.01`** and tune in log-space over `{0.001, 0.01, 0.1, 1.0}` on a validation set. Monitor epistemic uncertainty — if it collapses below 1% of aleatoric, increase $\lambda$; if the model underfits (train loss plateaus high), decrease $\lambda$.
 2. **Verify $\alpha > 1$ consistently**: $\alpha$ (the NIG shape) must stay above 1 for finite variance. Enforce with `F.softplus(...) + 1.01`. If $\alpha$ drifts near 1 during training, the Student-t predictive distribution has infinite variance — increase `coeff_nig` to penalise overconfident wrong predictions harder.
-3. **Use `predict_interval` over `predict_interval_gaussian`**: The true predictive is Student-t with $2\alpha$ degrees of freedom. The Gaussian approximation is only reliable when $\alpha \gg 1$ (typically $\alpha > 5$). For safety, default to the exact Student-t method.
+3. **Take intervals from the Student-$t$ predictive**, `interval(loss_fn.distribution(params), alpha)`: it has $2\alpha$ degrees of freedom. The Gaussian approximation `mean ± z * sqrt(aleatoric + epistemic)` is only reliable when $\alpha \gg 1$ (typically $\alpha > 5$).
 4. **Batch size $\geq 32$**: The per-sample NIG regulariser is noisy at small batch sizes. Below 16, gradient variance destabilises the $\nu$ and $\alpha$ parameters. Use gradient accumulation if memory-constrained.
 5. **Monitor OOD calibration, not just in-distribution error**: Evidential models can achieve low in-distribution RMSE while producing severely overconfident epistemic estimates on shifted data. Validate on covariate-shifted or worst-slice hold-out sets.
 6. **Compare with ensembles for critical applications**: Evidential single-pass uncertainty is fast but less reliable than [BaseEnsembleModel](../methods/ensemble/index.md) disagreement for epistemic decomposition. When safety-critical, use both and flag disagreements.

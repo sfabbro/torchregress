@@ -96,7 +96,7 @@ The precision form is linear in $T_k$ and needs no triangular solve, which makes
     Keep the default `"precision"`: it wins clearly on many targets (scm20d: 3.11 → 0.33). For low-dimensional targets ($d \le 2$ here) the covariance form did better, so also train with `full_parameterization="covariance"` and keep whichever has the lower **validation** NLL.
 
 !!! warning "Sampling from a precision factor"
-    In precision mode `_extract_distribution_parameters` returns the precision factor $T$ ($P = T T^\top$), not a covariance Cholesky factor. A covariance square root is $T^{-\top}$: a draw is $\mu + T^{-\top}\varepsilon$, **not** $\mu + T\varepsilon$. Use `loss_fn.sample(...)` (and `predict_interval`), which handle both parameterisations, rather than sampling from the extracted factors yourself. A harness suite that used $T$ as if it were $L$ got 0.00 interval coverage.
+    In precision mode `_extract_distribution_parameters` returns the precision factor $T$ ($P = T T^\top$), not a covariance Cholesky factor. A covariance square root is $T^{-\top}$: a draw is $\mu + T^{-\top}\varepsilon$, **not** $\mu + T\varepsilon$. Use `loss_fn.sample(...)` and `loss_fn.distribution(...)`, which handle both parameterisations, rather than sampling from the extracted factors yourself. A harness suite that used $T$ as if it were $L$ got 0.00 interval coverage.
 
 ### Student-t components
 
@@ -153,14 +153,16 @@ mean, std = loss_fn.predict_mean_std(model(x_test))
 ```
 
 !!! warning "Multimodal caveat"
-    For genuinely multimodal distributions, the mean may fall **between** modes where no data exists.  Use `predict_interval` (exact marginal quantiles) or `sample` instead.
+    For genuinely multimodal distributions, the mean may fall **between** modes where no data exists.  Use intervals from the exact marginal quantiles (below) or `sample` instead.
 
-### `predict_interval`
+### `distribution` and intervals
 
-Central intervals from the exact quantiles of each target's marginal mixture CDF (`StudentTMixture.marginal_quantile`): deterministic, and valid for multimodal mixtures and heavy tails. (`n_samples` is accepted and ignored; it was the Monte Carlo sample size of earlier releases.)
+`loss_fn.distribution(output)` is the predicted mixture as a [`StudentTMixture`][torchregress.distributions.StudentTMixture]. [`interval`][torchregress.distributions.interval] gives each target's central interval from the exact quantiles of its marginal mixture CDF: deterministic, valid for multimodal mixtures and heavy tails, and differentiable (implicit-function gradient), so an interval score can train the head.
 
 ```python
-lower, upper = loss_fn.predict_interval(model(x_test), confidence=0.95)
+from torchregress.distributions import interval
+
+lower, upper = interval(loss_fn.distribution(model(x_test)), alpha=0.05)  # [n, d] each
 ```
 
 ### `sample`

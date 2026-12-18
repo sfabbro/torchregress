@@ -1,8 +1,9 @@
 """``interval(dist, alpha)``: central prediction intervals of any distribution.
 
 Closed-form quantiles against scipy, bisected ones against the CDF they invert,
-gradients of bisected quantiles against finite differences, and the rule registry
-that lets calibrated outputs return their own prediction set.
+gradients of bisected quantiles against finite differences, per-target intervals of
+vector events from their marginals, and the rule registry that lets calibrated
+outputs return their own prediction set.
 """
 
 from __future__ import annotations
@@ -13,8 +14,18 @@ import torch.distributions as D
 from scipy import stats
 
 import torchregress.metrics as M
-from torchregress.distributions import censor, contains, interval, mixture, truncate
+from torchregress.distributions import (
+    Empirical,
+    censor,
+    contains,
+    interval,
+    marginal,
+    mixture,
+    truncate,
+)
 from torchregress.distributions import intervals as intervals_module
+from torchregress.joint import GaussianJoint
+from torchregress.losses import MixtureDensityLoss
 
 F64 = torch.float64
 
@@ -78,10 +89,84 @@ def test_independent_gives_per_component_intervals() -> None:
     torch.testing.assert_close(hi, ref_hi)
 
 
-def test_vector_events_and_bad_alpha_raise() -> None:
-    mvn = D.MultivariateNormal(torch.zeros(2, 3), torch.eye(3, dtype=torch.float32))
-    with pytest.raises(TypeError, match="marginal"):
-        interval(mvn)
+def test_vector_events_give_marginal_intervals() -> None:
+    """One axis of targets: each target's interval from its marginal, not a joint region."""
+    cov = torch.tensor([[1.0, 0.6, 0.0], [0.6, 4.0, 0.3], [0.0, 0.3, 0.25]], dtype=F64)
+    loc = _r(2, 3)
+    lo, hi = interval(D.MultivariateNormal(loc, cov), alpha=0.1)
+    assert lo.shape == (2, 3)
+    ref_lo, ref_hi = interval(D.Normal(loc, cov.diagonal().sqrt()), alpha=0.1)
+    torch.testing.assert_close(lo, ref_lo)
+    torch.testing.assert_close(hi, ref_hi)
+
+    draws = _r(400, 4, 2, seed=3)  # Empirical draws of two targets: sample quantiles
+    lo, hi = interval(Empirical(draws, event_dims=1), alpha=0.2)
+    torch.testing.assert_close(lo, torch.quantile(draws, 0.1, dim=0))
+    torch.testing.assert_close(hi, torch.quantile(draws, 0.9, dim=0))
+
+
+def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
+    loss = MixtureDensityLoss(n_components=3, n_features=2, df=4.0)
+    out = _r(4, loss.expected_output_size)
+
+    def objective(o: torch.Tensor) -> torch.Tensor:
+        lo, hi = interval(loss.distribution(o), alpha=0.1)
+        return hi.sum() + 2.0 * lo.sum()
+
+    mix = loss.distribution(out)
+    lo, hi = interval(mix, alpha=0.1)
+    exact = mix.marginal_quantile([0.05, 0.95])
+    assert torch.equal(lo, exact[..., 0]) and torch.equal(hi, exact[..., 1])
+
+    leaf = out.clone().requires_grad_()
+    objective(leaf).backward()
+    assert leaf.grad is not None
+    eps, numeric = 1e-6, torch.zeros_like(out)
+    for i in range(out.numel()):
+        plus, minus = out.clone(), out.clone()
+        plus.view(-1)[i] += eps
+        minus.view(-1)[i] -= eps
+        with torch.no_grad():
+            numeric.view(-1)[i] = (objective(plus) - objective(minus)) / (2 * eps)
+    torch.testing.assert_close(leaf.grad, numeric, rtol=1e-5, atol=1e-6)
+
+
+def test_gaussian_mixture_head_marginals_use_normal_components() -> None:
+    loss = MixtureDensityLoss(n_components=2, n_features=2)  # df = inf
+    mix = loss.distribution(_r(4, loss.expected_output_size))
+    part = marginal(mix, 1)
+    assert isinstance(part, D.MixtureSameFamily)
+    assert isinstance(part.component_distribution, D.Normal)
+    lo, hi = interval(mix, alpha=0.1)
+    torch.testing.assert_close(part.cdf(lo[:, 1]), torch.full((4,), 0.05, dtype=F64))
+    torch.testing.assert_close(part.cdf(hi[:, 1]), torch.full((4,), 0.95, dtype=F64))
+
+
+def test_student_t_component_mixture_by_bisection_matches_scipy() -> None:
+    """Univariate Student-t components have no cdf in torch; the mixture still has one."""
+    w = torch.tensor([0.3, 0.7], dtype=F64)
+    df, loc = torch.tensor([3.0, 8.0], dtype=F64), torch.tensor([-1.0, 2.0], dtype=F64)
+    scale = torch.tensor([0.5, 1.5], dtype=F64)
+    lo, hi = interval(
+        D.MixtureSameFamily(D.Categorical(probs=w), D.StudentT(df, loc, scale)), alpha=0.1
+    )
+
+    def cdf(x: float) -> float:
+        return sum(
+            w[k].item() * stats.t.cdf(x, df[k].item(), loc[k].item(), scale[k].item())
+            for k in range(2)
+        )
+
+    assert abs(cdf(lo.item()) - 0.05) < 1e-9
+    assert abs(cdf(hi.item()) - 0.95) < 1e-9
+
+
+def test_joint_predictives_larger_events_and_bad_alpha_raise() -> None:
+    joint = GaussianJoint.from_covariance(torch.zeros(2, 3), torch.eye(3).expand(2, 3, 3))
+    with pytest.raises(TypeError, match="joint region"):
+        interval(joint)
+    with pytest.raises(TypeError, match="univariate"):
+        interval(Empirical(_r(50, 2, 3, 4), event_dims=2))
     for alpha in (0.0, 1.0, -0.1, 1.5):
         with pytest.raises(ValueError, match="alpha"):
             interval(D.Normal(0.0, 1.0), alpha)

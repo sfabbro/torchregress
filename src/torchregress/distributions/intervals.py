@@ -25,8 +25,8 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent
 
-from ._special import _icdf_by_bisection
-from .operators import _cdf
+from ._special import _icdf_by_bisection, _implicit_gradient
+from .operators import _cdf, marginal
 from .pytree import _LEVEL, _SET, _reference_tensor
 
 __all__ = ["contains", "interval"]
@@ -103,9 +103,11 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
     (``MixtureSameFamily``, ``StudentT``). Bisected bounds carry the gradient of the
     implicit function theorem,
     :math:`\partial x / \partial \theta = -(\partial F / \partial \theta) / f(x)`, so an
-    interval score can train a mixture head. For ``Independent`` distributions the
-    interval is taken per component: marginal intervals, not a joint region (see
-    :mod:`torchregress.joint` for joint regions). For the output of a conformal
+    interval score can train a mixture head. For a distribution over several targets
+    (``Independent``, a multivariate Normal, a mixture density head's
+    :class:`StudentTMixture`, draws) the interval is taken per target from its
+    marginal: marginal intervals, not a joint region (see :mod:`torchregress.joint`
+    for joint regions). For the output of a conformal
     predictor, ``alpha`` defaults to the level it was calibrated for, and the interval
     at that level is the conformal set, with the finite-sample coverage guarantee of
     that predictor; at other levels it is an interval of the calibrated distribution,
@@ -116,8 +118,8 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
     tests membership in the set itself.
 
     Args:
-        dist: A predictive distribution with a scalar event, an ``Independent``
-            distribution over a scalar base, or an output of
+        dist: A predictive distribution with a scalar event, one over a vector of
+            targets that :func:`marginal` takes, or an output of
             :mod:`torchregress.conformal`.
         alpha: Miscoverage rate in ``(0, 1)``. Default: the calibrated level of a
             conformal output, else ``0.1``.
@@ -143,12 +145,47 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
     while isinstance(base, Independent):
         base = base.base_dist
     if base.event_shape:
-        raise TypeError(
-            f"interval needs a scalar event, got {type(dist).__name__} with event shape "
-            f"{tuple(dist.event_shape)}; take marginal(dist, j) for one component, or a "
-            "joint region from torchregress.joint"
-        )
+        return _marginal_intervals(dist, alpha)
     return _quantile(base, alpha / 2.0), _quantile(base, 1.0 - alpha / 2.0)
+
+
+def _marginal_intervals(dist: Distribution, alpha: float) -> tuple[Tensor, Tensor]:
+    """The interval of each target's marginal, stacked on the last axis."""
+    parts: list[Distribution] = []
+    if len(dist.event_shape) == 1:
+        try:
+            parts = [marginal(dist, j) for j in range(dist.event_shape[0])]
+        except (NotImplementedError, TypeError, ValueError):
+            parts = []
+    if not parts or any(p.event_shape for p in parts):
+        raise TypeError(
+            "interval takes a scalar event, or one axis of targets with univariate "
+            f"marginals; {type(dist).__name__} with event shape {tuple(dist.event_shape)} "
+            "has none. Use a joint region from torchregress.joint, or the marginal "
+            "intervals of draws: interval(Empirical(dist.sample((n,)), event_dims=1))"
+        )
+    solve = getattr(dist, "marginal_quantile", None)  # every target at once (StudentTMixture)
+    if solve is None:
+        bounds = [interval(part, alpha) for part in parts]
+    else:
+        with torch.no_grad():
+            solved = solve([alpha / 2.0, 1.0 - alpha / 2.0])  # [*batch, targets, 2]
+        bounds = [
+            tuple(
+                _with_gradient(part, solved[..., j, k], level)
+                for k, level in enumerate((alpha / 2.0, 1.0 - alpha / 2.0))
+            )
+            for j, part in enumerate(parts)
+        ]
+    return torch.stack([b[0] for b in bounds], -1), torch.stack([b[1] for b in bounds], -1)
+
+
+def _with_gradient(part: Distribution, x: Tensor, level: float) -> Tensor:
+    """A quantile solved without autograd, with the implicit-function gradient."""
+    if not torch.is_grad_enabled():
+        return x
+    q = torch.full_like(x, level)
+    return _implicit_gradient(part, x, q, lambda v: _cdf(part, v))
 
 
 def _candidates(y: Any, shape: torch.Size, like: Tensor) -> Tensor:

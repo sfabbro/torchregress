@@ -2,6 +2,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from torchregress.distributions import interval
 from torchregress.ensemble import (
     SWAG,
     BayesianNeuralNetwork,
@@ -26,7 +27,7 @@ def test_mc_dropout_wrapper_uncertainty_shapes_and_intervals():
     x = torch.randn(6, 4)
 
     mean, std = model.predict_with_uncertainty(x)
-    lower, upper = model.predict_interval(x, confidence=0.9)
+    lower, upper = interval(model.distribution(x), alpha=0.1)
 
     assert mean.shape == (6, 1)
     assert std.shape == (6, 1)
@@ -108,7 +109,7 @@ def test_mc_dropout_model_interval_monotonicity():
     )
     x = torch.randn(5, 4)
 
-    lower, upper = model.predict_interval(x, confidence=0.9, n_samples=6)
+    lower, upper = interval(model.distribution(x, n_samples=6), alpha=0.1)
     assert lower.shape == (5, 1)
     assert upper.shape == (5, 1)
     assert torch.all(lower <= upper)
@@ -120,7 +121,7 @@ def test_bnn_predict_with_uncertainty_and_intervals_shapes():
     x = torch.randn(7, 4)
 
     mean, std = model.predict_with_uncertainty(x, n_samples=4)
-    lower, upper = model.predict_interval(x, confidence=0.8, n_samples=4)
+    lower, upper = interval(model.distribution(x, n_samples=4), alpha=0.2)
 
     assert mean.shape == (7, 1)
     assert std.shape == (7, 1)

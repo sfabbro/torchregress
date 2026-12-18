@@ -19,11 +19,13 @@ version before writing code.
 Split conformal (CQR-style), calibration on a held-out split ONLY:
 
 ```python
-from torchregress.losses.conformal import SplitConformal
+from torchregress.conformal import SplitConformal
+from torchregress.distributions import contains, interval
 
-cal = SplitConformal(alpha=0.1)                # 90% intervals
-cal.calibrate(y_pred_cal, y_cal)               # calibration split — never train
-lower, upper = cal.predict_interval(y_pred_test)   # (Tensor, Tensor)
+cp = SplitConformal(alpha=0.1).fit(y_pred_cal, y_cal)  # calibration split — never train
+pred = cp(y_pred_test)                 # a distribution carrying the calibrated level
+lower, upper = interval(pred)          # the 90% conformal interval (Tensor, Tensor)
+covered = contains(pred, y_test)       # bool per row
 ```
 
 Rules:

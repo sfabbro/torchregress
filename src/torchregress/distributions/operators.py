@@ -612,9 +612,13 @@ def _log_sf(d: Distribution, x: Tensor) -> Tensor:
 
 
 def _cdf(d: Distribution, x: Tensor) -> Tensor:
-    """``d.cdf(x)``, also for torch's ``StudentT``, which has none."""
+    """``d.cdf(x)``, also for torch's ``StudentT``, which has none, and for mixtures of
+    univariate components without one."""
     if type(d) is StudentT:
         return _log_cdf(d, x).exp()
+    if isinstance(d, MixtureSameFamily) and not d.event_shape:
+        each = _cdf(d.component_distribution, x.unsqueeze(-1))
+        return (each * cast(Tensor, d.mixture_distribution.probs)).sum(-1)
     return d.cdf(x)
 
 
@@ -1106,6 +1110,13 @@ def _marginal_empirical(d: Empirical, idx: list[int], squeeze: bool) -> Distribu
     return Empirical(draws, event_dims=1, validate_args=False)
 
 
+def _t_components(df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:
+    """Student-t components, or Normal ones when every ``df`` is infinite."""
+    if bool(torch.isinf(torch.as_tensor(df)).all()):
+        return Normal(loc, scale, validate_args=False)
+    return StudentT(df, loc, scale, validate_args=False)
+
+
 @_register_marginal(StudentTMixture)
 def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: bool) -> Distribution:
     i = torch.as_tensor(idx, device=d.loc.device)
@@ -1113,7 +1124,7 @@ def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: boo
     if d._form == "diag":
         scale = d._factor.index_select(-1, i)
         if squeeze:
-            comps = StudentT(d.df, loc[..., 0], scale[..., 0], validate_args=False)
+            comps = _t_components(d.df, loc[..., 0], scale[..., 0])
             return MixtureSameFamily(
                 Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
             )
@@ -1125,7 +1136,7 @@ def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: boo
         cov = torch.cholesky_inverse(factor)
     sub = _sub_cov(cov, idx)
     if squeeze:
-        comps = StudentT(d.df, loc[..., 0], sub[..., 0, 0].sqrt(), validate_args=False)
+        comps = _t_components(d.df, loc[..., 0], sub[..., 0, 0].sqrt())
         return MixtureSameFamily(
             Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
         )

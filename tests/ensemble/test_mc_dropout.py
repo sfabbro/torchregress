@@ -7,6 +7,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from torchregress.distributions import Empirical, interval
 from torchregress.ensemble.mc_dropout import (
     MCDropoutWrapper,
     enable_dropout,
@@ -144,27 +145,30 @@ class TestMCDropoutWrapperPredict:
         assert mean.shape == (4, 1)
         assert std.shape == (4, 1)
 
-    def test_predict_interval_shapes(self) -> None:
-        """Returns (lower, upper) with correct shapes."""
+    def test_distribution_interval_shapes(self) -> None:
+        """interval(distribution(x)) returns (lower, upper) with correct shapes."""
         model = _make_dropout_model()
         wrapper = MCDropoutWrapper(model, n_samples=10)
         x = torch.randn(4, 4)
-        lower, upper = wrapper.predict_interval(x)
+        dist = wrapper.distribution(x)
+        assert isinstance(dist, Empirical)
+        assert dist.n_samples == 10
+        lower, upper = interval(dist, alpha=0.05)
         assert lower.shape == (4, 1)
         assert upper.shape == (4, 1)
         assert torch.all(lower <= upper)
 
-    def test_predict_interval_confidence(self) -> None:
-        """Higher confidence gives wider intervals."""
+    def test_distribution_interval_levels(self) -> None:
+        """A smaller alpha gives wider intervals from the same draws."""
         torch.manual_seed(42)
         model = _make_dropout_model()
         wrapper = MCDropoutWrapper(model, n_samples=50)
         x = torch.randn(4, 4)
-        lower_90, upper_90 = wrapper.predict_interval(x, confidence=0.90)
-        lower_99, upper_99 = wrapper.predict_interval(x, confidence=0.99)
-        width_90 = (upper_90 - lower_90).mean()
-        width_99 = (upper_99 - lower_99).mean()
-        assert width_99 > width_90
+        dist = wrapper.distribution(x)
+        lower_90, upper_90 = interval(dist, alpha=0.10)
+        lower_99, upper_99 = interval(dist, alpha=0.01)
+        assert torch.all(upper_99 - lower_99 >= upper_90 - lower_90)
+        assert (upper_99 - lower_99).mean() > (upper_90 - lower_90).mean()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -280,14 +284,14 @@ class TestMCDropoutModelPredict:
         assert mean.shape == (4, 1)
         assert std.shape == (4, 1)
 
-    def test_predict_interval_shapes(self) -> None:
-        """Returns (lower, upper) and lower <= upper."""
+    def test_distribution_interval_shapes(self) -> None:
+        """interval(distribution(x)) returns (lower, upper) and lower <= upper."""
         model = MCDropoutWrapper(
             nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Dropout(0.2), nn.Linear(8, 1)),
             n_samples=10,
         )
         x = torch.randn(4, 4)
-        lower, upper = model.predict_interval(x)
+        lower, upper = interval(model.distribution(x))
         assert lower.shape == (4, 1)
         assert upper.shape == (4, 1)
         assert torch.all(lower <= upper)

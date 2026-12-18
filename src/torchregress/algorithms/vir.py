@@ -160,6 +160,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import StudentT
 from torch.optim import Adam
 
 from ..losses.base import DistributionLoss
@@ -790,7 +791,10 @@ class VIRRegressor:
         >>> mean, std = reg.predict(X[:5], return_std=True)
         >>> mean.shape, std.shape
         (torch.Size([5, 1]), torch.Size([5, 1]))
-        >>> _ = reg.predict_interval(X[:5], confidence=0.9)
+        >>> from torchregress.distributions import interval
+        >>> lower, upper = interval(reg.distribution(X[:5]), alpha=0.1)
+        >>> lower.shape
+        torch.Size([5, 1])
 
     Notes:
         * The encoder is cloned at :meth:`fit`; retrain by calling
@@ -1327,41 +1331,29 @@ class VIRRegressor:
             return prediction, std.reshape(-1, 1)
         return prediction
 
-    def predict_interval(
-        self,
-        X: Tensor,
-        *,
-        confidence: float = 0.9,
-    ) -> tuple[Tensor, Tensor]:
-        """Central Student-t prediction interval from the NIG posterior.
+    def distribution(self, X: Tensor) -> StudentT:
+        """The Student-t predictive of the plug-in NIG posterior, batch shape ``(N, 1)``.
+
+        ``StudentT(df=2α, loc=γ, scale=sqrt(β(1 + ν) / (ν α)))``; take central
+        prediction intervals with :func:`torchregress.distributions.interval`.
 
         Args:
             X: Inputs of shape ``(N, D)`` (or ``(D,)``).
-            confidence: Nominal coverage in ``(0, 1)``.
 
         Returns:
-            ``(lower, upper)`` tensors of shape ``(N, 1)``.
+            The ``StudentT`` predictive of each row.
         """
-        if not 0.0 < float(confidence) < 1.0:
-            raise ValueError(f"confidence must lie in (0, 1), got {confidence}")
-        self._check_fitted()
-        assert self.loss_fn_ is not None
         posterior = self._posterior_for(X)
         scale = (
             (posterior.beta * (1.0 + posterior.nu) / (posterior.alpha * posterior.nu))
             .clamp_min(_VARIANCE_FLOOR)
             .sqrt()
         )
-        from scipy.stats import t as student_t
-
-        degrees_of_freedom = (2.0 * posterior.alpha).detach().cpu().numpy()
-        quantile_np = student_t.ppf((1.0 + float(confidence)) / 2.0, degrees_of_freedom)
-        quantile = torch.as_tensor(
-            quantile_np, dtype=posterior.gamma.dtype, device=posterior.gamma.device
+        return StudentT(
+            (2.0 * posterior.alpha).reshape(-1, 1),
+            posterior.gamma.reshape(-1, 1),
+            scale.reshape(-1, 1),
         )
-        lower = (posterior.gamma - quantile * scale).reshape(-1, 1)
-        upper = (posterior.gamma + quantile * scale).reshape(-1, 1)
-        return lower, upper
 
     def _dtype(self) -> torch.dtype:
         assert self.model_ is not None

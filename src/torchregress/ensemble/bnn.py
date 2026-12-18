@@ -14,6 +14,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import Distribution, Normal
+
+from ..distributions.empirical import Empirical
+from ..distributions.operators import mixture
 
 
 class VariationalLinear(nn.Module):
@@ -282,28 +286,22 @@ class BayesianNeuralNetwork(nn.Module):
         samples = self.mc_forward(x, n_samples)
         return samples.mean(dim=0), samples.std(dim=0)
 
-    def predict_interval(
-        self,
-        x: Tensor,
-        confidence: float = 0.95,
-        n_samples: Optional[int] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """
-        Compute prediction intervals using MC samples.
+    def distribution(self, x: Tensor, n_samples: Optional[int] = None) -> Empirical:
+        """Predictive distribution of the rows of ``x``, as draws: forward passes with
+        weights drawn from the variational posterior.
+
+        ``interval(model.distribution(x), alpha)`` gives the central ``1 - alpha``
+        interval from their quantiles.
 
         Args:
             x: Input tensor [batch_size, ...]
-            confidence: Confidence level (default 0.95)
             n_samples: Number of MC samples (uses default if None)
 
         Returns:
-            Tuple of (lower, upper) bounds
+            An :class:`~torchregress.distributions.Empirical` with batch shape
+            ``[batch_size, output_dim]``.
         """
-        samples = self.mc_forward(x, n_samples)
-        alpha = 1 - confidence
-        lower = torch.quantile(samples, alpha / 2, dim=0)
-        upper = torch.quantile(samples, 1 - alpha / 2, dim=0)
-        return lower, upper
+        return Empirical(self.mc_forward(x, n_samples))
 
 
 class HeteroscedasticBNN(nn.Module):
@@ -445,32 +443,20 @@ class HeteroscedasticBNN(nn.Module):
         total_std = torch.sqrt(aleatoric + epistemic)
         return mean, total_std
 
-    def predict_interval(
-        self,
-        x: Tensor,
-        confidence: float = 0.95,
-        n_samples: Optional[int] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """
-        Compute prediction intervals.
+    def distribution(self, x: Tensor, n_samples: Optional[int] = None) -> Distribution:
+        """Predictive distribution of the rows of ``x``: the equal-weight mixture of the
+        Gaussians that ``n_samples`` weight draws predict, aleatoric and epistemic
+        spread together.
+
+        ``interval(model.distribution(x), alpha)`` gives its central ``1 - alpha``
+        interval, from the mixture's quantiles.
 
         Args:
             x: Input tensor
-            confidence: Confidence level
-            n_samples: Number of MC samples
+            n_samples: Number of MC samples (uses default if None)
 
         Returns:
-            Tuple of (lower, upper) bounds
+            A mixture with batch shape ``[batch_size, output_dim]``.
         """
         means, log_vars = self.mc_forward(x, n_samples)
-
-        # Sample from predicted distributions
-        stds = torch.exp(0.5 * log_vars)
-        eps = torch.randn_like(means)
-        samples = means + stds * eps  # [n_samples, batch, output_dim]
-
-        alpha = 1 - confidence
-        lower = torch.quantile(samples, alpha / 2, dim=0)
-        upper = torch.quantile(samples, 1 - alpha / 2, dim=0)
-
-        return lower, upper
+        return mixture(Normal(means, torch.exp(0.5 * log_vars)), dim=0)

@@ -454,6 +454,45 @@ then `interval(cp(pred))` or `contains(cp(pred), y)`. The 0.6 calls are gone.
 | `JointConformal(score).calibrate(pred, y)` | `JointConformal(score).fit(pred, y)` |
 | `ValueError` from a weighted call with an unbounded set | a `UserWarning`, and infinite bounds for those rows |
 
+### Removed (breaking): `predict_interval` on predictive models (0.7, twelfth part)
+
+A model that predicts a distribution returns it, and `interval` takes its quantiles:
+`interval(model.distribution(x), alpha=0.1)`.
+
+- `MCDropoutWrapper`, `FullNetworkLaplace`, `SnapshotEnsemble` and
+  `BayesianNeuralNetwork` gain `distribution(x, n_samples=None)`, their forward passes
+  as `Empirical` draws, and lose `predict_interval`. The bounds are the same quantiles of
+  the same draws.
+- `HeteroscedasticBNN.distribution(x, n_samples=None)` is the mixture of the Gaussians
+  that its weight draws predict, so its interval holds the aleatoric and epistemic spread
+  exactly. Its `predict_interval` took quantiles of one noisy draw per weight draw.
+- `EvidentialRegressionLoss.distribution(y_pred)` is the Student-t predictive that the
+  NIG prior integrates to (`df = 2 alpha`; its `log_prob` is minus the NLL term of the
+  loss). `predict_interval` and `predict_interval_gaussian` go, and `as_joint` uses it.
+- `VIRRegressor.distribution(X)` is the Student-t of its plug-in NIG posterior, batch
+  `(N, 1)`, and `predict_interval` goes.
+- `MixtureDensityLoss.predict_interval` goes: `interval(loss.distribution(out), alpha)`
+  gives the same exact marginal quantiles, now with gradients.
+- `interval` of a distribution over one axis of targets (a multivariate Normal,
+  `Empirical` draws with `event_dims=1`, a `StudentTMixture`, mixtures of these) is the
+  interval of each target's marginal, with shape `batch + [d]`; it used to raise. Joint
+  predictives still raise: their regions are in `torchregress.joint`.
+- `interval` of a mixture of univariate Student-t components (`MixtureSameFamily` over
+  torch's `StudentT`, which has no CDF) works, and the marginals of a `StudentTMixture`
+  with Gaussian components (`df = inf`) have `Normal` components.
+- `mc_forward`, `predict_with_uncertainty`, `predict_with_decomposition`,
+  `predict_mean_std` and `sample_predictions` stay.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `model.predict_interval(x, confidence=0.9, n_samples=k)` (MC dropout, Laplace, snapshots, BNN) | `interval(model.distribution(x, n_samples=k), alpha=0.1)` |
+| `HeteroscedasticBNN(...).predict_interval(x, confidence=0.9)` | `interval(model.distribution(x), alpha=0.1)`, exact mixture quantiles |
+| `EvidentialRegressionLoss().predict_interval(out, confidence=0.9)` | `interval(loss.distribution(out), alpha=0.1)` |
+| `EvidentialRegressionLoss().predict_interval_gaussian(out, confidence=0.9)` | `mean, ale, epi = loss.predict_with_uncertainty(out)`; `interval(Normal(mean, (ale + epi).sqrt()), alpha=0.1)` |
+| `MixtureDensityLoss(...).predict_interval(out, confidence=0.9)` | `interval(loss.distribution(out), alpha=0.1)` |
+| `VIRRegressor(...).predict_interval(X, confidence=0.9)` | `interval(regressor.distribution(X), alpha=0.1)` |
+| `interval(MultivariateNormal(...))` raised `TypeError` | per-target marginal intervals |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

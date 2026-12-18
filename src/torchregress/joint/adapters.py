@@ -26,7 +26,7 @@ from typing import Any, Optional, Union, cast
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent, StudentT
+from torch.distributions import Distribution, Independent
 from torch.types import _size
 
 from ..conformal.predictors import SLSConformal
@@ -651,9 +651,8 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
         return MixtureJoint([DistributionJoint(obj.base_loss.distribution(p)) for p in draws])
     if isinstance(obj, EvidentialRegressionLoss):
         with torch.no_grad():
-            gamma, nu, alpha, beta = obj._extract_nig_parameters(_need(inputs, "the head output"))
-        scale = (beta * (1.0 + nu) / (nu * alpha)).sqrt()
-        return DistributionJoint(Independent(StudentT(2.0 * alpha, gamma, scale), 1))
+            dist = obj.distribution(_need(inputs, "the head output"))
+        return DistributionJoint(Independent(dist, 1))
     if isinstance(obj, NormalizingFlowLoss):
         return FlowJoint(obj, _need(inputs, "the flow context"))
     if isinstance(obj, JointBinnedDensityLoss):

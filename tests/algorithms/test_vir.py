@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from torchregress.algorithms.vir import VIRLoss, VIRRegressor, _latent_kl
+from torchregress.distributions import interval
 
 DTYPE = torch.float64
 _PRIOR = (0.0, 1.0, 2.0, 0.1)
@@ -359,7 +360,11 @@ def test_fit_predict_shapes_attributes_and_encoder_is_cloned() -> None:
     assert std.shape == (X.shape[0], 1)
     assert torch.isfinite(mean).all() and torch.isfinite(std).all()
     assert bool((std > 0.0).all())
-    lower, upper = regressor.predict_interval(X, confidence=0.8)
+    dist = regressor.distribution(X)
+    assert dist.batch_shape == (X.shape[0], 1)
+    torch.testing.assert_close(dist.mean, mean)
+    torch.testing.assert_close(dist.stddev, std, rtol=1e-4, atol=0.0)
+    lower, upper = interval(dist, alpha=0.2)
     assert lower.shape == (X.shape[0], 1) and upper.shape == (X.shape[0], 1)
     assert bool((lower <= mean).all()) and bool((mean <= upper).all())
 
@@ -459,7 +464,7 @@ def test_vir_improves_tail_error_and_calibration_over_mse() -> None:
         inference_smoothing="two_pass",
     ).fit(X_train, y_train)
     prediction, std = regressor.predict(X_test, return_std=True)
-    lower, upper = regressor.predict_interval(X_test, confidence=0.9)
+    lower, upper = interval(regressor.distribution(X_test), alpha=0.1)
     vir_tail = _tail_mae(prediction, y_test, tail)
     vir_rare = _tail_mae(prediction, y_test, rare)
     vir_all = float((prediction - y_test).abs().mean())
@@ -572,7 +577,7 @@ def test_vir_tail_and_calibration_gains_hold_across_seeds() -> None:
         ).fit(X_train, y_train)
         prediction = regressor.predict(X_test)
         assert isinstance(prediction, torch.Tensor)
-        lower, upper = regressor.predict_interval(X_test, confidence=0.9)
+        lower, upper = interval(regressor.distribution(X_test), alpha=0.1)
         vir_coverage = float(((y_test >= lower) & (y_test <= upper)).float().mean())
         tail_gaps.append(
             _tail_mae(mse_prediction, y_test, tail) - _tail_mae(prediction, y_test, tail)
@@ -654,8 +659,8 @@ def test_vir_regressor_validation() -> None:
     regressor = VIRRegressor(encoder, epochs=1)
     with pytest.raises(RuntimeError, match="fit"):
         regressor.predict(torch.randn(3, 3))
-    with pytest.raises(ValueError, match="confidence"):
-        VIRRegressor(encoder, epochs=1).predict_interval(torch.randn(2, 3), confidence=1.0)
+    with pytest.raises(RuntimeError, match="fit"):
+        regressor.distribution(torch.randn(3, 3))
 
     X, y = _imbalanced_class_data(40, seed=0, n_features=3)
     with pytest.raises(ValueError, match="2-D"):

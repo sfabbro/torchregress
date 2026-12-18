@@ -394,7 +394,18 @@ class MixtureDensityLoss(DistributionLoss):
         """The predicted mixture as a :class:`~torchregress.distributions.StudentTMixture`.
 
         Gives exact log densities of partially observed targets, marginal CDFs and
-        quantiles, conditioning and linear-observation likelihoods for the head.
+        quantiles, conditioning and linear-observation likelihoods for the head, and
+        each target's central prediction interval from its exact marginal through
+        :func:`torchregress.distributions.interval`.
+
+        Example:
+            >>> import torch
+            >>> from torchregress.distributions import interval
+            >>> loss_fn = MixtureDensityLoss(n_components=3, n_features=2)
+            >>> y_pred = torch.randn(8, loss_fn.expected_output_size)  # network outputs
+            >>> lower, upper = interval(loss_fn.distribution(y_pred), alpha=0.05)
+            >>> lower.shape, bool((lower < upper).all())
+            (torch.Size([8, 2]), True)
         """
         return self._mixture(self._extract_distribution_parameters(y_pred))
 
@@ -490,9 +501,10 @@ class MixtureDensityLoss(DistributionLoss):
         """
         Compute the mean and standard deviation of the mixture distribution.
 
-        Note: This uses the Gaussian approximation which may not be accurate
-        for multimodal mixtures. For proper prediction intervals, use
-        `predict_interval()` instead.
+        Note: mean and standard deviation summarise a multimodal mixture poorly.
+        For prediction intervals take the exact marginal quantiles,
+        ``interval(loss.distribution(y_pred), alpha)``
+        (:func:`torchregress.distributions.interval`).
 
         Args:
             y_pred: Model predictions [batch, output_size]
@@ -505,43 +517,6 @@ class MixtureDensityLoss(DistributionLoss):
         # (infinite for df <= 2).
         mixture_std = torch.sqrt(mixture.variance.clamp(min=self.eps))
         return mixture.mean, mixture_std
-
-    def predict_interval(
-        self,
-        y_pred: torch.Tensor,
-        confidence: float = 0.95,
-        n_samples: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Central prediction interval of each target from the exact mixture marginal.
-
-        The bounds are the ``(1 - confidence)/2`` and ``(1 + confidence)/2``
-        quantiles of each feature's marginal mixture CDF
-        (:meth:`StudentTMixture.marginal_quantile`: exact, deterministic, valid for
-        multimodal mixtures and heavy tails), not Monte Carlo estimates.
-
-        Args:
-            y_pred: Model predictions [batch, output_size]
-            confidence: Confidence level in (0, 1) (default 0.95 for 95% CI)
-            n_samples: Ignored (the quantiles are exact); kept for compatibility
-                with the earlier Monte Carlo implementation.
-
-        Returns:
-            tuple: (lower, upper) each of shape [batch, n_features]
-
-        Example:
-            >>> import torch
-            >>> loss_fn = MixtureDensityLoss(n_components=3, n_features=2)
-            >>> y_pred = torch.randn(8, loss_fn.expected_output_size)  # network outputs
-            >>> lower, upper = loss_fn.predict_interval(y_pred, confidence=0.95)
-            >>> lower.shape, bool((lower < upper).all())
-            (torch.Size([8, 2]), True)
-        """
-        if not 0.0 < confidence < 1.0:
-            raise ValueError(f"confidence must be in (0, 1), got {confidence}")
-        alpha = 1.0 - confidence
-        bounds = self.distribution(y_pred).marginal_quantile([alpha / 2, 1.0 - alpha / 2])
-        return bounds[..., 0], bounds[..., 1]
 
     def log_prob(self, y_pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Per-sample log mixture density ``[B]``."""

@@ -20,6 +20,8 @@ import torch.nn as nn
 from torch import Tensor
 from torch.utils.data import DataLoader
 
+from ..distributions.empirical import Empirical
+
 
 class FullNetworkLaplace(nn.Module):
     """
@@ -257,18 +259,22 @@ class FullNetworkLaplace(nn.Module):
         samples = self.mc_forward(x, n_samples)
         return samples.mean(dim=0), samples.std(dim=0)
 
-    def predict_interval(
-        self,
-        x: Tensor,
-        confidence: float = 0.95,
-        n_samples: Optional[int] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Empirical prediction interval from MC posterior sample quantiles."""
-        samples = self.mc_forward(x, n_samples)
-        alpha = 1 - confidence
-        lower = torch.quantile(samples, alpha / 2, dim=0)
-        upper = torch.quantile(samples, 1 - alpha / 2, dim=0)
-        return lower, upper
+    def distribution(self, x: Tensor, n_samples: Optional[int] = None) -> Empirical:
+        """Predictive distribution of the rows of ``x``, as draws: forward passes of
+        networks drawn from the Laplace posterior.
+
+        ``interval(model.distribution(x), alpha)`` gives the central ``1 - alpha``
+        interval from their quantiles.
+
+        Args:
+            x: Input tensor [batch_size, ...]
+            n_samples: Number of posterior draws (uses default if None)
+
+        Returns:
+            An :class:`~torchregress.distributions.Empirical` with batch shape
+            ``[batch_size, output_dim]``.
+        """
+        return Empirical(self.mc_forward(x, n_samples))
 
     def forward(self, x: Tensor) -> Tensor:
         """Posterior mean prediction."""

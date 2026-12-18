@@ -7,6 +7,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from torchregress.distributions import interval
 from torchregress.ensemble import FullNetworkLaplace, SnapshotEnsemble
 
 
@@ -63,8 +64,10 @@ def test_snapshot_ensemble_predict_trio_mirrors_mc_dropout_api():
     torch.testing.assert_close(mean, stacked.mean(dim=0))
     torch.testing.assert_close(std, stacked.std(dim=0))
 
-    lower, upper = ens.predict_interval(x, confidence=0.95)
-    assert torch.all(lower <= upper)
+    lower, upper = interval(ens.distribution(x), alpha=0.05)
+    # The interval is the quantiles of the snapshot predictions.
+    torch.testing.assert_close(lower, torch.quantile(stacked, 0.025, dim=0))
+    torch.testing.assert_close(upper, torch.quantile(stacked, 0.975, dim=0))
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +99,8 @@ def test_full_network_laplace_predict_with_uncertainty():
     mean, std = lap.predict_with_uncertainty(x, n_samples=40)
     assert mean.shape == std.shape == (x.shape[0], 1)
     assert torch.all(std > 0)
-    lower, upper = lap.predict_interval(x, confidence=0.9, n_samples=40)
+    lower, upper = interval(lap.distribution(x, n_samples=40), alpha=0.1)
+    assert lower.shape == (x.shape[0], 1)
     assert torch.all(lower <= upper)
 
 

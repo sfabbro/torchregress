@@ -1,5 +1,7 @@
 import torch
+from torch.distributions import Normal
 
+from torchregress.distributions import interval
 from torchregress.ensemble.bnn import (
     BayesianNeuralNetwork,
     HeteroscedasticBNN,
@@ -101,11 +103,16 @@ class TestBayesianNeuralNetwork:
         assert std.shape == (4, 1)
         assert torch.all(std >= 0)
 
-        # predict_interval
-        lower, upper = model.predict_interval(x, confidence=0.95)
+        # distribution: the MC draws, whose quantiles give the interval
+        torch.manual_seed(3)
+        draws = model.mc_forward(x)
+        torch.manual_seed(3)
+        lower, upper = interval(model.distribution(x), alpha=0.05)
         assert lower.shape == (4, 1)
         assert upper.shape == (4, 1)
         assert torch.all(lower <= upper)
+        torch.testing.assert_close(lower, torch.quantile(draws, 0.025, dim=0))
+        torch.testing.assert_close(upper, torch.quantile(draws, 0.975, dim=0))
 
 
 class TestHeteroscedasticBNN:
@@ -163,8 +170,19 @@ class TestHeteroscedasticBNN:
         expected_total_std = torch.sqrt(aleatoric + epistemic)
         assert torch.allclose(total_std, expected_total_std)
 
-        # predict_interval
-        lower, upper = model.predict_interval(x, confidence=0.95)
+        # distribution: the mixture of the predicted Gaussians over weight draws
+        torch.manual_seed(7)
+        means, log_vars = model.mc_forward(x)
+        torch.manual_seed(7)
+        dist = model.distribution(x)
+        lower, upper = interval(dist, alpha=0.05)
         assert lower.shape == (4, 2)
         assert upper.shape == (4, 2)
         assert torch.all(lower <= upper)
+        torch.testing.assert_close(dist.mean, means.mean(0))
+        # The bounds are the mixture's quantiles: the members' CDFs average to alpha/2.
+        members = Normal(means, torch.exp(0.5 * log_vars))
+        for bound, level in ((lower, 0.025), (upper, 0.975)):
+            torch.testing.assert_close(
+                members.cdf(bound).mean(0), torch.full_like(bound, level), atol=1e-4, rtol=0
+            )

@@ -225,7 +225,7 @@ should land alongside a direct test in
 |---|---|
 | `test_gaussian_consistency.py` | Cross-family Gaussian invariants (input formats, mask/weights contracts, gradient contracts, CRPS stability, Wasserstein relationships). Locks every variant of the Gaussian loss family to the same input contract. |
 | `test_non_gaussian_consistency.py` | Cross-family contracts for Poisson-Gaussian, censored, Tweedie, quantile, ordinal, conformal, EIV, expectile, evidential, robust, balanced-MSE families. |
-| `test_loss_fixes.py` | Regression tests for documented loss bugs — `SLSLoss.step_counter`, `WeightedLossWrapper.reduction`, `MixtureDensityLoss.full-cov Cholesky backward`, `LocalConformal.predict_interval sentinel`, plus CQR calibration invariants (alpha not mutated; empty/all-masked raises). Use this file first when investigating these invariants. |
+| `test_loss_fixes.py` | Regression tests for documented loss bugs — `SLSLoss.step_counter`, `WeightedLossWrapper.reduction`, `MixtureDensityLoss.full-cov Cholesky backward`, `LocalConformal` interval sentinel, plus CQR calibration invariants (alpha not mutated; empty/all-masked raises). Use this file first when investigating these invariants. |
 | `test_sls_internals.py` | SLS internal modules — `VolumePreservingFlow` / `MahalanobisFrontier` (full + low-rank) / `UnionFrontier` / `QuantileNetwork`. |
 | `test_eiv_internals.py` | EIV internal modules — `NoisyInputPredictor` / `BaseEIVLoss._prepare_covariance_from_sigma`. |
 | `test_functional_wrappers.py` | Functional wrappers (`quantile_loss`, `expectile_loss`, `beta_nll_loss`, `tweedie_loss`, `gaussian_wasserstein_bound_loss`). |

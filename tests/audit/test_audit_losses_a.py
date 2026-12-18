@@ -16,7 +16,7 @@ import torch
 from torch.distributions import Normal
 
 import torchregress.losses as L
-from torchregress.distributions import censor, truncate
+from torchregress.distributions import censor, interval, truncate
 from torchregress.losses import (
     AFTLoss,
     BetaNLLLoss,
@@ -492,8 +492,8 @@ def test_A_LOSS_016_evidential_omega() -> None:
     ref = -st.t.logpdf(y.numpy(), df=(2 * a).numpy(), loc=g.numpy(), scale=scale)
     np.testing.assert_allclose(got.detach().numpy(), ref, rtol=1e-8)
 
-    # predict_interval's 95% interval carries 95% of the trained density.
-    lo, hi = loss.predict_interval(torch.cat([g, nu, a, b], dim=-1), confidence=0.95)
+    # The 95% interval of the predictive carries 95% of the trained density.
+    lo, hi = interval(loss.distribution(torch.cat([g, nu, a, b], dim=-1)), alpha=0.05)
     for i in range(3):
         df, sc = 2 * a[i, 0].item(), float(scale[i, 0])
         mass = st.t.cdf(hi[i, 0].item(), df, g[i, 0].item(), sc) - st.t.cdf(

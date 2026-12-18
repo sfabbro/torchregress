@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 from scipy import stats as scipy_stats
 
+from torchregress.distributions import interval
 from torchregress.losses import EvidentialRegressionLoss
 
 
@@ -141,7 +142,7 @@ class TestEvidentialRegressionLoss:
         # Basic statistic sanity check
         assert 0.0 < samples.mean().item() < 2.0
 
-    def test_predict_interval_student_t(self) -> None:
+    def test_distribution_student_t_interval(self) -> None:
         loss_fn = EvidentialRegressionLoss()
         y_pred = torch.tensor(
             [[1.5, 3.0, 4.0, 2.0]], dtype=torch.float64
@@ -154,13 +155,12 @@ class TestEvidentialRegressionLoss:
         beta_c = F.softplus(torch.tensor(2.0, dtype=torch.float64)).item() + 0.01
         df = 2.0 * alpha_c
         scale = math.sqrt(beta_c * (1.0 + 1.0 / nu_c) / alpha_c)
-        conf = 0.90
-        t_val = scipy_stats.t.ppf((1.0 + conf) / 2.0, df)
+        t_val = scipy_stats.t.ppf(0.95, df)
 
         expected_lower = 1.5 - t_val * scale
         expected_upper = 1.5 + t_val * scale
 
-        lower, upper = loss_fn.predict_interval(y_pred, confidence=conf)
+        lower, upper = interval(loss_fn.distribution(y_pred), alpha=0.1)
         assert torch.allclose(
             lower, torch.tensor([[expected_lower]], dtype=torch.float64), rtol=1e-6
         )
@@ -168,27 +168,30 @@ class TestEvidentialRegressionLoss:
             upper, torch.tensor([[expected_upper]], dtype=torch.float64), rtol=1e-6
         )
 
-    def test_predict_interval_gaussian(self) -> None:
+    def test_distribution_is_the_predictive_of_the_nll(self) -> None:
+        """log_prob is minus the NIG NLL; mean and variance are gamma and ale + epi."""
+        loss_fn = EvidentialRegressionLoss(coeff_nig=0.0, reduction="none")
+        torch.manual_seed(0)
+        y_pred = torch.randn(16, 8, dtype=torch.float64)
+        y = torch.randn(16, 2, dtype=torch.float64)
+        dist = loss_fn.distribution(y_pred)
+        assert dist.batch_shape == (16, 2)
+        torch.testing.assert_close(-dist.log_prob(y), loss_fn(y_pred, y))
+        mean, aleatoric, epistemic = loss_fn.predict_with_uncertainty(y_pred)
+        torch.testing.assert_close(dist.mean, mean)
+        torch.testing.assert_close(dist.variance, aleatoric + epistemic, rtol=1e-4, atol=0)
+        # The tuple form gives the same predictive.
+        n = 2
+        parts = tuple(y_pred[:, k * n : (k + 1) * n] for k in range(4))
+        torch.testing.assert_close(loss_fn.distribution(parts).scale, dist.scale)
+
+    def test_distribution_interval_trains_the_head(self) -> None:
         loss_fn = EvidentialRegressionLoss()
-        y_pred = torch.tensor([[1.5, 3.0, 4.0, 2.0]])
-
-        # A4: constrained params (see test above); ale = beta/(alpha-1),
-        # epi = beta/(nu*(alpha-1)), std = sqrt(ale + epi)
-        nu_c = F.softplus(torch.tensor(3.0)).item() + 0.01
-        alpha_c = F.softplus(torch.tensor(4.0)).item() + 1.01
-        beta_c = F.softplus(torch.tensor(2.0)).item() + 0.01
-        std = math.sqrt(beta_c / (alpha_c - 1.0) * (1.0 + 1.0 / nu_c))
-        z_val = scipy_stats.norm.ppf((1.0 + 0.95) / 2.0)  # 0.95 confidence
-        expected_lower = 1.5 - z_val * std
-        expected_upper = 1.5 + z_val * std
-
-        lower, upper = loss_fn.predict_interval_gaussian(y_pred, confidence=0.95)
-        assert torch.allclose(
-            lower, torch.tensor([[expected_lower]], dtype=y_pred.dtype), rtol=1e-5
-        )
-        assert torch.allclose(
-            upper, torch.tensor([[expected_upper]], dtype=y_pred.dtype), rtol=1e-5
-        )
+        y_pred = torch.randn(4, 4, requires_grad=True)
+        lower, upper = interval(loss_fn.distribution(y_pred), alpha=0.1)
+        (upper - lower).sum().backward()
+        assert y_pred.grad is not None
+        assert torch.all(y_pred.grad[:, 1:].abs() > 0)  # nu, alpha and beta set the width
 
     def test_default_path_unchanged_fixed_seed(self) -> None:
         # TR-COR-08: the default constructor must reproduce the legacy

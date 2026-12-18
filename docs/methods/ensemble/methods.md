@@ -259,7 +259,7 @@ result = ensemble.predict(x_test)
     Component 1 in member A is not generally the same mode as component 1 in member B. `MDNEnsembleModel` avoids this label-switching problem by concatenating all member components with a `1 / M` weight factor.
 
 !!! warning "MDNEnsemble memory scaling"
-    `MDNEnsembleModel` creates a mixture with $K \cdot M$ components (where $K$ is per-member components and $M$ is ensemble size). Inference methods (`sample`, `predict_interval`) that evaluate all components scale as $\mathcal{O}(K \cdot M)$. For large ensembles with many components, memory usage during MC sampling can become prohibitive.
+    `MDNEnsembleModel` creates a mixture with $K \cdot M$ components (where $K$ is per-member components and $M$ is ensemble size). Inference that evaluates all components (`sample`, the mixture's densities and intervals) scale as $\mathcal{O}(K \cdot M)$. For large ensembles with many components, memory usage during MC sampling can become prohibitive.
 
 ---
 
@@ -322,10 +322,12 @@ result = ensemble.predict(x_test)
 === "MCDropoutWrapper"
 
     ```python
+    from torchregress.distributions import interval
     from torchregress.ensemble import MCDropoutWrapper
 
     mc = MCDropoutWrapper(model, n_samples=20)
     mean, std = mc.predict_with_uncertainty(x_test)
+    lower, upper = interval(mc.distribution(x_test), alpha=0.1)  # quantiles of the 20 passes
     ```
 
 === "enable_dropout utility"
@@ -359,21 +361,26 @@ result = ensemble.predict(x_test)
 === "BayesianNeuralNetwork"
 
     ```python
+    from torchregress.distributions import interval
     from torchregress.ensemble import BayesianNeuralNetwork
 
     bnn = BayesianNeuralNetwork(input_dim=10, hidden_dims=[64, 32], output_dim=1, n_samples=10)
     # Training loss includes KL divergence term:
     # L_total = E_q[NLL] + KL(q || p) / n_train
     mean, std = bnn.predict_with_uncertainty(x_test)
+    lower, upper = interval(bnn.distribution(x_test), alpha=0.1)  # quantiles of the draws
     ```
 
 === "HeteroscedasticBNN"
 
     ```python
+    from torchregress.distributions import interval
     from torchregress.ensemble import HeteroscedasticBNN
 
     hbnn = HeteroscedasticBNN(input_dim=10, hidden_dims=[64, 32], output_dim=1, n_samples=10)
     mean, aleatoric, epistemic = hbnn.predict_with_decomposition(x_test)
+    # The mixture of the Gaussians that the 10 weight draws predict:
+    lower, upper = interval(hbnn.distribution(x_test), alpha=0.1)
     ```
 
 !!! warning "Mean-Field & Optimization Sensitivity"

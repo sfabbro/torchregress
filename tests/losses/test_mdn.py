@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from torchregress.distributions import interval
 from torchregress.losses.mdn import MixtureDensityLoss
 
 
@@ -549,7 +550,7 @@ class TestStudentTComponents:
         torch.testing.assert_close(samples.mean(0), mean, rtol=0, atol=0.03)
         torch.testing.assert_close(samples.std(0), std, rtol=0.05, atol=0.0)
         mixture = loss_fn.distribution(y_pred)
-        lower, upper = loss_fn.predict_interval(y_pred, confidence=0.9)
+        lower, upper = interval(mixture, alpha=0.1)
         exact = mixture.marginal_quantile([0.05, 0.95])
         torch.testing.assert_close(lower, exact[..., 0], rtol=1e-12, atol=1e-12)
         torch.testing.assert_close(upper, exact[..., 1], rtol=1e-12, atol=1e-12)

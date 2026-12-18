@@ -20,6 +20,7 @@ from typing import Any, Optional, Tuple, cast
 import torch
 import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import StudentT
 
 from .base import DistributionLoss
 from .loss_registry import register_regression_loss
@@ -218,7 +219,7 @@ class EvidentialRegressionLoss(DistributionLoss):
         residual_sq = residual**2
         # Omega = 2*beta*(1 + nu) (Amini et al. 2020, Eq. 8). Using 2*beta
         # alone gives the Student-t of the *mean* mu (scale^2 = beta/(nu*alpha)),
-        # not the predictive of y used by predict_interval.
+        # not the predictive of y that distribution() returns.
         omega = 2.0 * beta * (1.0 + nu)
 
         # Term 1: log normalizing constant
@@ -409,96 +410,32 @@ class EvidentialRegressionLoss(DistributionLoss):
 
         return cast(Tensor, prediction_samples)
 
-    def predict_interval(
-        self,
-        y_pred: Tensor,
-        confidence: float = 0.95,
-    ) -> Tuple[Tensor, Tensor]:
-        """
-        Compute prediction intervals using the Student-t predictive distribution.
+    def distribution(self, y_pred: Tensor | Tuple[Tensor, Tensor, Tensor, Tensor]) -> StudentT:
+        r"""The predictive of ``y``: the Student-t that the NIG prior integrates to.
 
-        The predictive distribution for a Normal-Inverse-Gamma prior is a
-        Student-t distribution with:
-        - Location: γ (predicted mean)
-        - Scale: sqrt(β * (1 + 1/ν) / (α - 1))
-        - Degrees of freedom: 2α
-
-        This method correctly accounts for the heavier tails of the Student-t
-        compared to a Gaussian, especially when α is small (low evidence).
+        Integrating the Gaussian likelihood over the NIG prior gives
+        ``StudentT(df=2α, loc=γ, scale=sqrt(β(1 + ν) / (ν α)))`` (Amini et al. 2020,
+        Eq. 8), with batch shape ``[batch_size, n_features]``. Its ``log_prob`` is minus
+        the NLL term of this loss, and its quantiles, from
+        :func:`torchregress.distributions.interval`, have the heavier tails of a
+        low-evidence prediction (small ``α``) that a Gaussian of the same variance
+        misses.
 
         Args:
-            y_pred: Model output [batch_size, 4*n_features]
-            confidence: Confidence level (default 0.95 for 95% CI)
+            y_pred: Model output [batch_size, 4*n_features], or the tuple
+                ``(gamma, nu, alpha, beta)``.
 
         Returns:
-            Tuple of (lower, upper) bounds, each [batch_size, n_features]
+            The ``StudentT`` predictive.
 
         Example:
             >>> import torch
+            >>> from torchregress.distributions import interval
             >>> from torchregress.losses import EvidentialRegressionLoss
             >>> loss_fn = EvidentialRegressionLoss()
-            >>> params = torch.randn(8, 4)  # raw network output
-            >>> lower, upper = loss_fn.predict_interval(params, confidence=0.95)
-            >>> bool((lower < upper).all())
-            True
-
-        Notes:
-            - For α close to 1, the Student-t has very heavy tails
-            - With α > 30, the Student-t approaches Gaussian (1.96*std works)
-            - The scale parameter differs from sqrt(aleatoric + epistemic)
+            >>> lower, upper = interval(loss_fn.distribution(torch.randn(8, 4)), alpha=0.05)
+            >>> lower.shape, bool((lower < upper).all())
+            (torch.Size([8, 1]), True)
         """
         gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
-
-        # Degrees of freedom for Student-t
-        df = 2 * alpha
-
-        # Scale parameter for Student-t predictive
-        # This is sqrt(β * (1 + 1/ν) / α)
-        # which differs from sqrt(aleatoric + epistemic)
-        scale = torch.sqrt(beta * (1 + 1 / nu) / (alpha + 1e-6))
-
-        from scipy.stats import t as scipy_t
-
-        p = (1.0 + confidence) / 2.0
-        t_q = scipy_t.ppf(p, df.detach().cpu().numpy())
-        t_quantile = torch.tensor(t_q, device=df.device, dtype=df.dtype)
-
-        lower = gamma - t_quantile * scale
-        upper = gamma + t_quantile * scale
-
-        return lower, upper
-
-    def predict_interval_gaussian(
-        self,
-        y_pred: Tensor,
-        confidence: float = 0.95,
-    ) -> Tuple[Tensor, Tensor]:
-        """
-        Compute prediction intervals using Gaussian approximation.
-
-        This uses mean ± z * sqrt(aleatoric + epistemic), which is only
-        accurate when α is large (df > 30). For proper intervals, use
-        `predict_interval()` instead.
-
-        Args:
-            y_pred: Model output [batch_size, 4*n_features]
-            confidence: Confidence level (default 0.95 for 95% CI)
-
-        Returns:
-            Tuple of (lower, upper) bounds, each [batch_size, n_features]
-
-        Warning:
-            This approximation underestimates interval width when α is small,
-            leading to under-coverage. Use predict_interval() for accurate
-            coverage, especially with low-evidence models.
-        """
-        from torch.distributions import Normal
-
-        mean, aleatoric, epistemic = self.predict_with_uncertainty(y_pred)
-        total_std = torch.sqrt(aleatoric + epistemic)
-
-        z = float(Normal(0, 1).icdf(torch.tensor((1 + confidence) / 2)))
-        lower = mean - z * total_std
-        upper = mean + z * total_std
-
-        return lower, upper
+        return StudentT(2.0 * alpha, gamma, (beta * (1.0 + nu) / (nu * alpha)).sqrt())

@@ -14,6 +14,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..distributions.empirical import Empirical
+
 
 def enable_dropout(model: nn.Module) -> None:
     """Enable dropout layers in a model for MC-Dropout inference.
@@ -154,27 +156,19 @@ class MCDropoutWrapper(nn.Module):
 
         return mean, std
 
-    def predict_interval(
-        self,
-        x: Tensor,
-        confidence: float = 0.95,
-        n_samples: Optional[int] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """
-        Compute prediction intervals using MC-Dropout samples.
+    def distribution(self, x: Tensor, n_samples: Optional[int] = None) -> Empirical:
+        """Predictive distribution of the rows of ``x``, as draws: forward passes with
+        dropout on.
+
+        ``interval(model.distribution(x), alpha)`` gives the central ``1 - alpha``
+        interval from their quantiles.
 
         Args:
             x: Input tensor [batch_size, ...]
-            confidence: Confidence level (default 0.95)
             n_samples: Number of MC samples (uses default if None)
 
         Returns:
-            Tuple of (lower, upper) bounds
+            An :class:`~torchregress.distributions.Empirical` with batch shape
+            ``[batch_size, output_dim]``.
         """
-        samples = self.mc_forward(x, n_samples)
-
-        alpha = 1 - confidence
-        lower = torch.quantile(samples, alpha / 2, dim=0)
-        upper = torch.quantile(samples, 1 - alpha / 2, dim=0)
-
-        return lower, upper
+        return Empirical(self.mc_forward(x, n_samples))

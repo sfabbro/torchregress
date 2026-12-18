@@ -23,7 +23,7 @@ Affected fixes:
   ``TestMixtureDensityLossFullCovBackward::test_full_covariance_L_version_zero``,
   even under modern PyTorch's silent absorption of in-place writes.
 * H3 (``conformal.py``): :class:`LocalConformal` and
-  :class:`LocalConformalMAD` ``predict_interval`` append a sentinel True
+  :class:`LocalConformalMAD` ``_predict_interval`` append a sentinel True
   column to the cumulative-weight hit mask so ``argmax`` cannot silently
   return ``0`` when no entry satisfies ``cum_weights >= q_level``. See
   docstring on the H3 class for the detection caveat (modern PyTorch's
@@ -419,7 +419,7 @@ class TestMixtureDensityLossFullCovBackward:
 
 class TestLocalConformalSentinelFallback:
     """When ``cum_weights`` cannot reach ``q_level`` (the float32-underflow
-    edge case at extreme ``alpha``), ``predict_interval`` must surface an
+    edge case at extreme ``alpha``), ``_predict_interval`` must surface an
     unbounded interval bound (``+inf``) via the sentinel column rather than
     silently collapsing to ``idx=0`` (which gives the smallest residual and
     would under-cover).
@@ -522,7 +522,7 @@ class TestLocalConformalSentinelFallback:
             )
 
         assert sentinel_per_class.get("LocalConformal", False), (
-            "H3 regression: LocalConformal.predict_interval does not "
+            "H3 regression: LocalConformal._predict_interval does not "
             "include the sentinel-column fallback.  The post-fix path "
             "is missing (pre-fix: argmax of all-False hits returns 0)."
         )
@@ -536,7 +536,7 @@ class TestLocalConformalSentinelFallback:
             and "self._local_quantiles(" in inspect.getsource(LocalConformalMAD._predict_interval)
         )
         assert sentinel_per_class.get("LocalConformalMAD", False) or shares_search, (
-            "H3 regression: LocalConformalMAD.predict_interval does not "
+            "H3 regression: LocalConformalMAD._predict_interval does not "
             "include the sentinel-column fallback."
         )
 

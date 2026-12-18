@@ -120,7 +120,7 @@ The predictive mean is $\hat y_i=\gamma_i^*$. The total predictive variance of t
 
 $$\operatorname{Var}(y_i)=\frac{\beta_i^*(1+\nu_i^*)}{\nu_i^*(\alpha_i^*-1)},$$
 
-which is the sum of the aleatoric and evidential epistemic variances. `predict(..., return_std=True)` returns the square root of this quantity; `predict_interval(...)` uses the exact Student-t quantiles with $2\alpha_i^*$ degrees of freedom.
+which is the sum of the aleatoric and evidential epistemic variances. `predict(..., return_std=True)` returns the square root of this quantity; `distribution(X)` returns the Student-t itself (a `torch.distributions.StudentT` with $2\alpha_i^*$ degrees of freedom), and [`interval`][torchregress.distributions.interval] takes its exact quantiles.
 
 ---
 
@@ -145,6 +145,7 @@ import torch
 import torch.nn as nn
 
 from torchregress.algorithms import VIRRegressor
+from torchregress.distributions import interval
 
 torch.manual_seed(0)
 y = torch.cat([0.4 * torch.randn(500), 2.5 * torch.randn(50)])
@@ -166,7 +167,7 @@ regressor = VIRRegressor(
 regressor.fit(X, y)
 
 mean, std = regressor.predict(X[:5], return_std=True)
-lower, upper = regressor.predict_interval(X[:5], confidence=0.9)
+lower, upper = interval(regressor.distribution(X[:5]), alpha=0.1)
 print(mean.shape, std.shape, lower.shape, upper.shape)
 ```
 
@@ -215,6 +216,7 @@ import torch
 import torch.nn as nn
 
 from torchregress.algorithms import VIRRegressor
+from torchregress.distributions import interval
 
 
 def make_data(n, seed, probabilities=(0.02, 0.08, 0.80, 0.08, 0.02)):
@@ -280,7 +282,7 @@ vir = VIRRegressor(
 )
 vir.fit(X_train, y_train)
 vir_prediction, vir_std = vir.predict(X_test, return_std=True)
-lower, upper = vir.predict_interval(X_test, confidence=0.9)
+lower, upper = interval(vir.distribution(X_test), alpha=0.1)
 vir_tail = (vir_prediction - y_test).abs()[tail].mean()
 vir_coverage = ((y_test >= lower) & (y_test <= upper)).float().mean()
 
