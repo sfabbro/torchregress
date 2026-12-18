@@ -8,8 +8,9 @@ available in the `torchregress.metrics` module.
 
 import numpy as np
 import torch
+from torch.distributions import Normal
 
-from torchregress.distributions import Empirical
+from torchregress.distributions import Empirical, mixture
 from torchregress.metrics import (
     Coverage,
     IntervalWidth,
@@ -26,7 +27,6 @@ from torchregress.metrics import (
     crps,
     # Distribution
     distribution_metrics_report,
-    ensemble_mixture,
     ensemble_statistics,
     hpd_coverage,
     hpd_level,
@@ -180,7 +180,7 @@ def main():
     print(f"  Ensemble Total Stdev   : {decomp['total_uncertainty'].sqrt().mean().item():.6f}")
 
     ens_nll = NLLScore()
-    ens_nll.update(ensemble_mixture(ensemble_means, ensemble_vars), y_true)
+    ens_nll.update(mixture(Normal(ensemble_means, ensemble_vars.sqrt()), dim=0), y_true)
     print(f"  Ensemble mixture NLL   : {ens_nll.compute().item():.6f}")
 
     # 7. Multivariate & Correlation Metrics

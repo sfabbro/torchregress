@@ -181,11 +181,11 @@ For **partially observed** outcomes — right/left/interval censoring.
 
 | Loss | Censoring Model | Use Case |
 |:-----|:---------------|:---------|
-| `CensoredGaussianNLLLoss` | Gaussian + $\Phi$ | Clipped sensors, detection limits |
+| `censor` (any family with a CDF) | point masses at the bounds | Clipped sensors, detection limits |
 | `CensoredQuantileLoss` | Quantile + censoring | Non-parametric censored regression |
 | `AFTLoss` | Accelerated Failure Time | Survival analysis |
 
-Read the full [Censored losses guide](censored.md) — Gaussian censored NLL, AFT survival models, quantile censoring.
+Read the full [Censored losses guide](censored.md): censored likelihoods for any family, AFT survival models, quantile censoring.
 
 ---
 
@@ -243,7 +243,6 @@ For **arbitrarily complex** conditional distributions:
 | Loss | Description |
 |:-----|:-----------|
 | `NormalizingFlowLoss` | NLL via change-of-variables (requires `zuko`) |
-| `NoiseAwareDensityLoss` | Marginal likelihood with Gaussian label noise (GH/analytic/MC) |
 | `ContrastiveFlowLoss` | InfoNCE/contrastive likelihood-ratio ranking over positive vs alternate contexts (flow log-densities) |
 | `create_flow_model(..., flow_type="bpf")` | Bernstein-polynomial flow (scalar/joint) |
 | `create_flow_model(..., flow_type="cinn")` | Conditional affine-coupling (cINN-style) flow |
@@ -310,8 +309,7 @@ Read the full [Imbalanced regression guide](imbalanced.md) — density weighting
 
 | Loss | Strategy |
 |:-----|:---------|
-| `NoisyTargetGaussianNLL` | Adds known target-noise $\sigma_y^2$ to predicted variance |
-| `NoiseAwareDensityLoss` | Marginal likelihood for flow/MDN density under label noise |
+| `convolve` (any family, flows and MDNs included) | Convolves the predictive with the known label noise |
 | `BinnedDensityLoss` | Smoothed histogram / ordinal-CDF scalar density; HL-Gauss point regression with a fixed `sigma` |
 | `JointBinnedDensityLoss` | Joint low-dimensional multi-target binned density/CDF (capped histogram) |
 | `ConsistencyRegLoss` | Teacher-student consistency |
@@ -372,12 +370,12 @@ Conformal prediction is a **post-hoc** layer, not a likelihood: it turns any poi
 | Count data | `PoissonDevianceLoss` | `NegativeBinomialNLLLoss` for overdispersion |
 | Data with zeros | `TweedieLoss` | `CompoundPoissonLoss` for mixed |
 | Imbalanced targets | `DensityWeightedLoss` | `FocalRLoss` or `LDSLoss` |
-| Noisy labels | `NoisyTargetGaussianNLL` | `ConsistencyRegLoss` |
+| Noisy labels | `convolve` with the label noise | `ConsistencyRegLoss` |
 | Semi-supervised regression | `PseudoLabelConsistencyLoss` | `PseudoLabelNLL` |
 | Strong target skew / multiplicative noise | `TransformedTargetLoss("log")` | `TransformedTargetLoss("boxcox")` or `("sqrt")` |
 | Measurement error | `StructuralEIVLoss` | [RC](../methods/algorithms/rc.md) or [SIMEX](../methods/algorithms/simex.md) |
 | Ordered categories | `CumulativeLinkLoss` | `OrdinalCrossEntropyLoss` |
-| Censored/survival | `CensoredGaussianNLLLoss` | `AFTLoss` |
+| Censored/survival | `censor` | `AFTLoss` |
 
 
 For a generic scalar binned-CDF training objective, use

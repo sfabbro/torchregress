@@ -2,15 +2,15 @@
   "artifact": "method_catalog",
   "version": 1,
   "summary": {
-    "total_methods": 180,
+    "total_methods": 176,
     "families": {
       "bnn": 7,
       "calibration_transform": 14,
       "causal": 2,
-      "censored": 3,
+      "censored": 2,
       "conformal": 19,
-      "constraints": 2,
-      "density_loss": 3,
+      "constraints": 1,
+      "density_loss": 2,
       "distribution_operator": 3,
       "eiv": 16,
       "ensemble": 8,
@@ -44,12 +44,12 @@
       "test_time": 8,
       "tictac": 1,
       "tweedie": 4,
-      "uncertain_gt": 4
+      "uncertain_gt": 3
     },
     "maturity": {
       "Core": 7,
       "Strong": 20,
-      "Available": 153
+      "Available": 149
     },
     "peer_uq_methods_present": {
       "SWAG": true,
@@ -1002,28 +1002,6 @@
       "notes": "Ensemble Batch CP (EnbPI) using out-of-bag ensemble residuals to compute conformal intervals."
     },
     {
-      "name": "NoisyTargetGaussianNLL",
-      "family": "uncertain_gt",
-      "public_path": "torchregress.losses.NoisyTargetGaussianNLL",
-      "task_tags": [
-        "uncertain_ground_truth",
-        "noisy_labels",
-        "weak_supervision"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "yes",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Adds target-noise variance to predictive variance before NLL scoring; strongest when probabilistic label uncertainty is genuinely available."
-    },
-    {
       "name": "ConsistencyRegLoss",
       "family": "uncertain_gt",
       "public_path": "torchregress.losses.ConsistencyRegLoss",
@@ -1218,28 +1196,6 @@
       "imbalance": "no",
       "noisy_features_eiv": "no",
       "notes": "Cumulative-threshold objective with K-1 logits for ordinal labels or soft ordered-bin PMFs."
-    },
-    {
-      "name": "CensoredGaussianNLLLoss",
-      "family": "censored",
-      "public_path": "torchregress.losses.CensoredGaussianNLLLoss",
-      "task_tags": [
-        "censored",
-        "interval_censored",
-        "survival_regression"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Gaussian censored likelihood for left/right/interval-censored targets."
     },
     {
       "name": "CensoredQuantileLoss",
@@ -1579,27 +1535,6 @@
       "notes": "Poisson-Gaussian likelihood-ratio loss for model comparison and hypothesis testing."
     },
     {
-      "name": "BoundedHead",
-      "family": "constraints",
-      "public_path": "torchregress.constraints.BoundedHead",
-      "task_tags": [
-        "constraints",
-        "bounded_outputs"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Enforces bounded output support via sigmoid scaling."
-    },
-    {
       "name": "NonCrossingSort",
       "family": "constraints",
       "public_path": "torchregress.constraints.NonCrossingSort",
@@ -1911,27 +1846,8 @@
         "noisy_labels",
         "known_noise",
         "measurement_error",
-        "multi_target"
-      ],
-      "maturity": "Available",
-      "multimodal": "partial",
-      "multi_target": "yes",
-      "non_gaussian": "yes",
-      "epistemic": "no",
-      "aleatoric": "yes",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Adds known independent label noise to a predictive (extreme deconvolution for Gaussians and Gaussian mixtures, exact); other families use Gauss-Hermite quadrature (scalar, Gaussian noise) or Monte Carlo."
-    },
-    {
-      "name": "NoiseAwareDensityLoss",
-      "family": "density_loss",
-      "public_path": "torchregress.losses.NoiseAwareDensityLoss",
-      "task_tags": [
-        "noisy_labels",
+        "multi_target",
+        "uncertain_ground_truth",
         "conditional_density",
         "measurement_model"
       ],
@@ -1946,7 +1862,7 @@
       "ood_support": "partial",
       "imbalance": "no",
       "noisy_features_eiv": "no",
-      "notes": "Known Gaussian label-error convolution: exact diagonal MDN, scalar-flow quadrature, otherwise Monte Carlo. Joint densities require complete target vectors or whole-row masks; no latent-truth calibration guarantee."
+      "notes": "Adds known independent label noise to any predictive, so the head fits the noise-free target: exact for Gaussians and Gaussian mixtures (extreme deconvolution, MDN heads included); flows and other families with one noisy coordinate use Gauss-Hermite quadrature, the rest Monte Carlo. Mix with a wide component for grossly wrong labels."
     },
     {
       "name": "BinnedDensityLoss",

@@ -45,7 +45,6 @@ canonical way a contract break shows up in CI.
 | `RankSimLoss` | `rank_sim.py` | `tests/losses/test_rank_sim.py` | (per-class suite) | Ranking-similarity regularizer with blackbox rank gradient; hand-computable ranking checks |
 | `BetaNLLLoss` | `beta_nll.py` | `tests/losses/test_beta_nll.py` + `tests/losses/test_functional_wrappers.py` | `TestBetaNLLLossWrapper` | Detached `var⁻ᵝ` rescaling; reduces to vanilla Gaussian NLL at `β=0` |
 | `beta_nll_loss` | `beta_nll.py` | `tests/losses/test_functional_wrappers.py` | `TestBetaNLLLossWrapper::test_parity_with_class` | Functional wrapper parity with `BetaNLLLoss` on tuple & concat inputs |
-| `CensoredGaussianNLLLoss` | `censored.py` | `tests/losses/test_censored.py` | (per-class) | Censoring mask propagates to NLL |
 | `CensoredQuantileLoss` | `censored.py` | `tests/losses/test_censored.py` | (per-class) | Pinball loss with left-/right-censoring adjustments |
 | `AFTLoss` | `censored.py` | `tests/losses/test_censored.py` | (per-class suite) | Accelerated-failure-time log-location residual |
 | `CQR` | `conformal.py` | `tests/losses/test_conformal.py` | `TestCQR` + `tests/losses/test_loss_fixes.py::TestCQRCalibrationInvariants` | Finite-sample quantile thresholds; alpha restoration after calibrate; empty/all-masked calibration raises; calibrated interval is `[q_lo - q_hat, q_hi + q_hat]` |
@@ -133,7 +132,6 @@ canonical way a contract break shows up in CI.
 | `TweedieLoss` | `tweedie.py` | `tests/losses/test_tweedie.py` + `tests/losses/test_functional_wrappers.py` | `TestTweedieLoss`, `TestTweedieLossWrapper` | Routing by `p`: 0→normal, 1→Poisson, 2→gamma, 3→IG, 1<p<2→compound |
 | `tweedie_loss` | `tweedie.py` | `tests/losses/test_functional_wrappers.py` | `TestTweedieLossWrapper` | Wrapper parity |
 | `ConsistencyRegLoss` | `uncertain_gt.py` | `tests/losses/test_uncertain_gt.py` | (per-class) | EMA-style consistency penalty |
-| `NoisyTargetGaussianNLL` | `uncertain_gt.py` | `tests/losses/test_uncertain_gt.py` | (per-class) | Label-noise-aware Gaussian NLL |
 | `PseudoLabelConsistencyLoss` | `uncertain_gt.py` | `tests/losses/test_uncertain_gt.py` | (per-class) | Pseudo-label agreement penalty |
 | `PseudoLabelNLL` | `uncertain_gt.py` | `tests/losses/test_uncertain_gt.py` | (per-class) | NLL under pseudo-label distribution |
 | `low_rank_output_dim` | `utils/gaussian_output.py` | `tests/losses/test_indirect_utilities.py` | `TestLowRankOutputDim` | `2F + F·R` formula; monotonicity; `ValueError` on `n_features<=0` or `rank<=0` |
@@ -173,16 +171,15 @@ The matrix above covers the core loss surface; these additional public symbols a
 | `sqr_loss` | `families.py` | `tests/losses/test_families.py::test_sqr_constant_predictions_equal_mean_pinball` | DIRECT-LIGHT |
 | `FeatureDistributionSmoother` | `imbalanced.py` | `tests/losses/test_imbalanced.py::TestFeatureDistributionSmoother` | DEDICATED |
 | `recommended_tail_bound` | `nflows.py` | `tests/losses/test_nflows_tail_bound.py::test_recommended_tail_bound_is_data_range_with_margin_clipped` | DEDICATED |
-| `BinnedDensityLoss` | `noise_aware_density.py` | `tests/losses/test_noise_density_contract_regressions.py::test_binned_uniform_sampling_density_and_cdf_agree` | DIRECT-LIGHT |
-| `JointBinnedDensityLoss` | `noise_aware_density.py` | `tests/losses/test_binned_joint.py::test_joint_validation` | DIRECT-LIGHT |
-| `NoiseAwareDensityLoss` | `noise_aware_density.py` | `tests/losses/test_noise_aware_density.py::test_noise_aware_flow_gradient_and_contamination` | DIRECT-LIGHT |
+| `BinnedDensityLoss` | `binned_density.py` | `tests/losses/test_noise_density_contract_regressions.py::test_binned_uniform_sampling_density_and_cdf_agree` | DIRECT-LIGHT |
+| `JointBinnedDensityLoss` | `binned_density.py` | `tests/losses/test_binned_joint.py::test_joint_validation` | DIRECT-LIGHT |
 | `NeuralRatioLoss` | `nre.py` | `tests/losses/test_nre.py::_train_gaussian_ratio_estimator` | DIRECT-LIGHT |
 | `build_ratio_classifier` | `nre.py` | `tests/losses/test_nre.py::test_build_ratio_classifier_validation_errors` | DEDICATED |
 | `neural_ratio_logits` | `nre.py` | `tests/losses/test_nre.py::test_neural_ratio_logits_validation_errors` | DEDICATED |
 | `neural_ratio_loss` | `nre.py` | `tests/losses/test_nre.py::test_functional_helper_matches_class` | DIRECT-LIGHT |
 | `ConR` | `prime.py` | `tests/losses/test_prime_conr.py::test_conr_permutation_invariance` | DIRECT-LIGHT |
 | `PrimeLoss` | `prime.py` | `tests/losses/test_prime_conr.py::test_label_range_pins_grid_and_allows_forward_without_fit` | DIRECT-LIGHT |
-| `UncertaintyAwareConR` | `prime.py` | `tests/losses/test_noise_aware_density.py::test_uncertainty_aware_conr` | DIRECT-LIGHT |
+| `UncertaintyAwareConR` | `prime.py` | `tests/losses/test_binned_density.py::test_uncertainty_aware_conr` | DIRECT-LIGHT |
 | `conr_loss` | `prime.py` | `tests/losses/test_prime_conr.py::test_conr_mask_reduction_and_weights` | DIRECT-LIGHT |
 | `uniform_proxy_targets` | `prime.py` | `tests/losses/test_prime_conr.py::test_uniform_proxy_targets_are_equal_width_and_exclude_endpoints` | DEDICATED |
 | `rank_sim_regularizer` | `rank_sim.py` | `tests/losses/test_rank_sim.py::test_invalid_inputs_raise` | DIRECT-LIGHT |

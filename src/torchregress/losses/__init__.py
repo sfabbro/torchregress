@@ -27,12 +27,13 @@ from .base import (
 
 # Heteroscedastic Gaussian: β-NLL
 from .beta_nll import BetaNLLLoss, beta_nll_loss
+from .binned_density import BinnedDensityLoss, JointBinnedDensityLoss
 
 # Neural ratio estimation (classifier-based likelihood ratios)
 from .cdf import CumulativeCDFLoss, cumulative_cdf_loss
 
 # Censored regression
-from .censored import AFTLoss, CensoredGaussianNLLLoss, CensoredQuantileLoss
+from .censored import AFTLoss, CensoredQuantileLoss
 from .conformal_loss import ConformalLoss
 from .contrastive import RankNContrastLoss, rank_n_contrast_loss
 from .eiv import (
@@ -127,7 +128,6 @@ from .nflows import (
     create_flow_model,
     recommended_tail_bound,
 )
-from .noise_aware_density import BinnedDensityLoss, JointBinnedDensityLoss, NoiseAwareDensityLoss
 
 # Neural ratio estimation (classifier-based likelihood ratios)
 from .nre import (
@@ -219,7 +219,6 @@ from .tweedie import (
 )
 from .uncertain_gt import (
     ConsistencyRegLoss,
-    NoisyTargetGaussianNLL,
     PseudoLabelConsistencyLoss,
     PseudoLabelNLL,
 )
@@ -243,7 +242,6 @@ __all__ = [
     "BinReweightedMSELoss",
     "CVaRLoss",
     "CauchyLoss",
-    "CensoredGaussianNLLLoss",
     "CensoredQuantileLoss",
     "CharbonnierLoss",
     "CompoundPoissonLoss",
@@ -296,8 +294,6 @@ __all__ = [
     "NegativeBinomialNLLLoss",
     "NeuralRatioLoss",
     "NoisyInputPredictor",
-    "NoiseAwareDensityLoss",
-    "NoisyTargetGaussianNLL",
     "NormalizingFlowLoss",
     "OrdinalCrossEntropyLoss",
     "PackedObservations",

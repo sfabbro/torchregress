@@ -22,27 +22,45 @@ from typing import Any, Callable
 
 import torch
 import torch.nn as nn
+from torch.distributions import Normal
 
 from torchregress.calibration import calibration_score
 from torchregress.causal import dr_ate
 from torchregress.conformal import DensityConformal, MonteCarloConformal
+from torchregress.distributions import censor, convolve
 from torchregress.inference import PPIConfig, ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
 from torchregress.losses import (
     AFTLoss,
-    CensoredGaussianNLLLoss,
     CumulativeLinkLoss,
     FunctionalEIVLoss,
     GaussianNLLLoss,
     LowRankGaussianLoss,
     MixtureDensityLoss,
     MultivariateGaussianLoss,
-    NoisyTargetGaussianNLL,
     OrdinalCrossEntropyLoss,
     PseudoLabelNLL,
 )
-from torchregress.metrics import ensemble_variance_decomposition, ood_metrics_report
+from torchregress.metrics import ensemble_variance_decomposition, nll, ood_metrics_report
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _censored_gaussian_nll(
+    mean: torch.Tensor, log_var: torch.Tensor, target: torch.Tensor, codes: torch.Tensor
+) -> torch.Tensor:
+    """Gaussian NLL with right- (1) and left-censored (-1) rows, via ``censor``."""
+    inf = torch.full_like(target, float("inf"))
+    low = torch.where(codes == -1, target, -inf)
+    high = torch.where(codes == 1, target, inf)
+    return nll(censor(Normal(mean, (0.5 * log_var).exp()), low=low, high=high), target)
+
+
+def _noisy_target_gaussian_nll(
+    mean: torch.Tensor, log_var: torch.Tensor, target: torch.Tensor, target_var: torch.Tensor
+) -> torch.Tensor:
+    """Gaussian NLL of labels with known noise variance, via ``convolve``."""
+    noise = Normal(torch.zeros_like(mean), target_var.sqrt(), validate_args=False)
+    return nll(convolve(Normal(mean, (0.5 * log_var).exp()), noise), target)
 
 
 @dataclass(frozen=True)
@@ -324,7 +342,6 @@ def run_benchmark_smoke(
     censored_log_var = torch.randn(48, 1, device=device_obj) * 0.2
     censored_target = torch.randn(48, 1, device=device_obj)
     censored_codes = torch.tensor([0, 1, -1], device=device_obj).repeat(16).view(-1, 1)
-    censored_gauss = CensoredGaussianNLLLoss(reduction="mean", log_variance=True).to(device_obj)
 
     aft_loc = torch.randn(48, 1, device=device_obj)
     aft_log_scale = torch.randn(48, 1, device=device_obj) * 0.05 - 0.8
@@ -332,7 +349,6 @@ def run_benchmark_smoke(
     aft_codes = torch.tensor([0, 1, -1], device=device_obj).repeat(16).view(-1, 1)
     aft_loss = AFTLoss(reduction="mean").to(device_obj)
 
-    noisy_target_loss = NoisyTargetGaussianNLL(reduction="mean").to(device_obj)
     noisy_mean = torch.randn(64, 2, device=device_obj)
     noisy_log_var = torch.randn(64, 2, device=device_obj) * 0.15
     noisy_target = torch.randn(64, 2, device=device_obj)
@@ -471,10 +487,8 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="censored_gaussian_nll_forward",
-            fn=lambda: censored_gauss(
-                (censored_mean, censored_log_var),
-                censored_target,
-                censoring=censored_codes,
+            fn=lambda: _censored_gaussian_nll(
+                censored_mean, censored_log_var, censored_target, censored_codes
             ),
             device=device_obj,
             iterations=iterations,
@@ -493,10 +507,8 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="uncertain_gt_noisy_target_gaussian_nll_forward",
-            fn=lambda: noisy_target_loss(
-                (noisy_mean, noisy_log_var),
-                noisy_target,
-                target_variance=noisy_target_var,
+            fn=lambda: _noisy_target_gaussian_nll(
+                noisy_mean, noisy_log_var, noisy_target, noisy_target_var
             ),
             device=device_obj,
             iterations=iterations,
@@ -792,12 +804,11 @@ def run_benchmark_sweep(
                 .repeat((batch * dim + 2) // 3)[: batch * dim]
                 .view(batch, dim)
             )
-            loss = CensoredGaussianNLLLoss(reduction="mean", log_variance=True).to(device_obj)
             results.append(
                 _time_case(
                     name="sweep_censored_gaussian_nll_forward",
-                    fn=lambda m=mean_t, lv=log_var_t, t=target_t, c=codes, loss_fn=loss: loss_fn(
-                        (m, lv), t, censoring=c
+                    fn=lambda m=mean_t, lv=log_var_t, t=target_t, c=codes: _censored_gaussian_nll(
+                        m, lv, t, c
                     ),
                     device=device_obj,
                     iterations=iterations,
@@ -813,12 +824,11 @@ def run_benchmark_sweep(
             log_var_t = torch.randn(batch, dim, device=device_obj) * 0.15
             target_t = torch.randn(batch, dim, device=device_obj)
             target_var_t = torch.rand(batch, dim, device=device_obj) * 0.1
-            loss = NoisyTargetGaussianNLL(reduction="mean").to(device_obj)
             results.append(
                 _time_case(
                     name="sweep_uncertain_gt_noisy_target_gaussian_nll_forward",
-                    fn=lambda m=mean_t, lv=log_var_t, t=target_t, tv=target_var_t, loss_fn=loss: (
-                        loss_fn((m, lv), t, target_variance=tv)
+                    fn=lambda m=mean_t, lv=log_var_t, t=target_t, tv=target_var_t: (
+                        _noisy_target_gaussian_nll(m, lv, t, tv)
                     ),
                     device=device_obj,
                     iterations=iterations,

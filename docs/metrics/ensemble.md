@@ -74,7 +74,7 @@ See also: [uncertainty_decomposition][torchregress.metrics.uncertainty_decomposi
 
 ## Ensemble NLL
 
-`ensemble_mixture` turns member means and variances into the equal-weight Gaussian mixture of the members, which any probabilistic metric then scores. For comparison, the moment-matched Gaussian NLL is
+`mixture` turns the members' Gaussians into their equal-weight mixture, which any probabilistic metric then scores. For comparison, the moment-matched Gaussian NLL is
 
 $$
 \mathcal{L}(y_i) = \frac{1}{2} \log(2\pi \sigma^2_{\text{total}, i}) + \frac{(y_i - \bar{\mu}_i)^2}{2\sigma^2_{\text{total}, i}}
@@ -83,13 +83,15 @@ $$
 where $\bar{\mu}_i$ is the ensemble mean and $\sigma^2_{\text{total}, i}$ is the total uncertainty. The mixture keeps the shape of the members, so it scores multi-modal ensembles correctly; the moment-matched Gaussian does not.
 
 ```python
-from torchregress.metrics import crps, ensemble_mixture, nll
+from torch.distributions import Normal
+from torchregress.distributions import mixture
+from torchregress.metrics import crps, nll
 
-pred = ensemble_mixture(means, variances)   # means, variances: [M, N]
+pred = mixture(Normal(means, variances.sqrt()), dim=0)   # means, variances: [M, N]
 score = nll(pred, y_true)
 crps_score = crps(pred, y_true, n_samples=1000)
 ```
-See also: [ensemble_mixture][torchregress.metrics.ensemble_mixture].
+See also: [mixture][torchregress.distributions.mixture].
 
 !!! info "Variance floor (`min_variance`)"
     `ensemble_interval_bounds`,

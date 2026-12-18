@@ -201,7 +201,7 @@ The latent fit recovers the `pdf` bias (0.201 for 0.200), its missing width (0.1
 
 | Situation | Use |
 |:--|:--|
-| One source, Gaussian label noise, no selection | [`NoiseAwareDensityLoss`](../losses/advanced.md) or a plain NLL |
+| One source, Gaussian label noise, no selection | [`convolve`](../losses/noise_aware_density.md) the predictive with the label noise, or a plain NLL |
 | Several sources measuring one Gaussian latent vector, linearised observation maps, known covariances | [`MarginalizedMultiSourceGaussianNLLLoss`](../losses/multisource.md) |
 | Same, with outlier blocks | `RobustMultiSourceGaussianNLLLoss` ([Multi-source Gaussian](../losses/multisource.md)) |
 | Labels from several sources with unknown biases, scatter, failures, and **selection that may depend on $y$**, plus unlabelled objects | `LatentLabelNLL` (this page) |
@@ -213,7 +213,7 @@ The latent fit recovers the `pdf` bias (0.201 for 0.200), its missing width (0.1
 flowchart TD
     A[Labels from more than one source?] -->|no| B[Selection depends on y?]
     A -->|yes| C[Is one source an anchor?]
-    B -->|no| D[NoiseAwareDensityLoss or NLL]
+    B -->|no| D[convolve with the label noise, or NLL]
     B -->|yes| E[LatentLabelNLL with a known or logistic selection head]
     C -->|no| F[Fix a reference source or add anchors: the latent scale is otherwise unidentified]
     C -->|yes| G[LatentLabelNLL; evaluate with leave_one_source_out]

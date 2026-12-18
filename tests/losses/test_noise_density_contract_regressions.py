@@ -1,6 +1,4 @@
-"""Independent probability/reduction limits for the noise-aware density APIs."""
-
-import math
+"""Independent probability and reduction limits for the binned, ConR and flow density APIs."""
 
 import pytest
 import torch
@@ -8,60 +6,11 @@ import torch
 from torchregress.losses import (
     BinnedDensityLoss,
     ConR,
-    NoiseAwareDensityLoss,
     NormalizingFlowLoss,
     UncertaintyAwareConR,
     create_flow_model,
 )
-from torchregress.losses.base import BaseLoss
 from torchregress.losses.prime import conr_loss
-
-
-class GaussianScore(BaseLoss):
-    def forward(self, y_pred, target, mask=None, weights=None):
-        score = 0.5 * (target - y_pred).square() + 0.5 * math.log(2 * math.pi)
-        return self._reduce(score, mask, weights)
-
-
-def test_noise_wrapper_applies_weights_once_without_sigma():
-    prediction = torch.tensor([[0.0], [1.0]])
-    target = torch.tensor([[1.0], [3.0]])
-    weights = torch.tensor([2.0, 7.0])
-    loss = NoiseAwareDensityLoss(GaussianScore())
-    expected = (
-        (0.5 * (target - prediction).square().flatten() + 0.5 * math.log(2 * math.pi)) * weights
-    ).sum() / weights.sum()
-    torch.testing.assert_close(loss(prediction, target, weights=weights), expected)
-
-
-def test_joint_density_mask_excludes_nan_rows_and_rejects_partial_coordinates():
-    prediction = torch.tensor([[0.1, 0.2], [0.4, 0.5]], requires_grad=True)
-    target = torch.tensor([[0.3, 0.7], [float("nan"), float("nan")]])
-    loss = NoiseAwareDensityLoss(GaussianScore(), mode="mc", n_samples=8)
-    actual = loss(
-        prediction,
-        target,
-        sigma=torch.tensor([0.0, float("nan")]),
-        mask=torch.tensor([True, False]),
-    )
-    expected = GaussianScore()(prediction[:1], target[:1]) * 2
-    torch.testing.assert_close(actual, expected)
-    actual.backward()
-    assert torch.isfinite(prediction.grad).all()
-    assert torch.equal(prediction.grad[1], torch.zeros(2))
-    with pytest.raises(ValueError, match="partial target masks"):
-        loss(
-            prediction,
-            torch.zeros_like(prediction),
-            sigma=0.0,
-            mask=torch.tensor([[True, False], [True, True]]),
-        )
-
-
-@pytest.mark.parametrize("sigma", [-0.1, float("nan"), float("inf")])
-def test_invalid_measurement_errors_raise(sigma):
-    with pytest.raises(ValueError, match="finite nonnegative"):
-        NoiseAwareDensityLoss(GaussianScore())(torch.zeros(2, 1), torch.zeros(2, 1), sigma=sigma)
 
 
 def test_binned_uniform_sampling_density_and_cdf_agree():
@@ -140,17 +89,6 @@ def test_three_output_flow_has_true_joint_density_and_finite_gradients(family):
     (-logp.mean()).backward()
     assert torch.isfinite(context.grad).all()
     assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
-
-
-def test_noise_wrapper_contamination_applies_without_measurement_sigma():
-    y = torch.tensor([[4.0]], dtype=torch.float64)
-    clean = torch.distributions.Normal(0.0, 1.0).log_prob(y).sum(-1)
-    bad = torch.distributions.StudentT(3.0, 0.0, 2.0).log_prob(y).sum(-1)
-    expected = -torch.logaddexp(math.log(0.9) + clean, math.log(0.1) + bad)
-    actual = NoiseAwareDensityLoss(
-        GaussianScore(), contamination_fraction=0.1, contamination_scale=2.0
-    )(torch.zeros_like(y), y)
-    torch.testing.assert_close(actual, expected.mean())
 
 
 def test_binned_missing_sigma_and_label_have_zero_finite_gradient():

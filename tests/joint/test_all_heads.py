@@ -46,7 +46,6 @@ from torchregress.joint import (
     JointConformal,
     JointPredictive,
     JointRegion,
-    MixtureJoint,
     QuantileMarginals,
     SampleBallScore,
     SampleJoint,
@@ -55,6 +54,7 @@ from torchregress.joint import (
     as_joint,
     coverage_by_mask,
 )
+from torchregress.joint.predictive import MixtureJoint
 from torchregress.losses import (
     EvidentialRegressionLoss,
     GaussianNLLLoss,
@@ -65,7 +65,6 @@ from torchregress.losses import (
     MixtureDensityLoss,
     MultiQuantileLoss,
     MultivariateGaussianLoss,
-    NoiseAwareDensityLoss,
     SLSLoss,
     build_ratio_classifier,
     create_contrastive_flow_loss,
@@ -295,20 +294,6 @@ def _contrastive_flow() -> Case:
         lambda c: FlowJoint(loss, c),
         own=lambda c, y: loss.log_prob(c, y),
         flags=(True, True, False),
-    )
-
-
-def _noise_aware() -> Case:
-    torch.manual_seed(5)
-    base = MixtureDensityLoss(n_components=2, n_features=D)
-    loss = NoiseAwareDensityLoss(base, sigma=0.1)
-    return Case(
-        loss,
-        lambda n, seed: torch.randn(n, base.expected_output_size, generator=_gen(seed)),
-        lambda out: DistributionJoint(base.distribution(out)),
-        own=lambda out, y: base.log_prob(out, y),
-        own_masked=lambda out, y, m: base.distribution(out).log_prob(y, mask=m),
-        flags=(True, False, True),
     )
 
 
@@ -556,7 +541,6 @@ CASES: dict[str, Callable[[], Case]] = {
     "evidential": _evidential,
     **{f"flow_{t}": (lambda t=t: _flow(t)) for t in ("nsf", "maf", "realnvp", "bpf", "tarflow")},
     "contrastive_flow": _contrastive_flow,
-    "noise_aware_density": _noise_aware,
     "joint_binned_density": _joint_binned,
     "multi_quantile": _multi_quantile,
     "marginals": _marginals,

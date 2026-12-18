@@ -120,8 +120,9 @@ definite.
 !!! info "Diagonal case and large $D$"
     With only diagonal terms (no dense known covariance, no factor, no whitened
     output) the loss is evaluated elementwise and equals
-    [`NoisyTargetGaussianNLL`](uncertain_ground_truth.md) / `GaussianNLLLoss` with
-    variance `known_variance + s**2`, summed over features (tested). A diagonal known
+    `GaussianNLLLoss` with variance `known_variance + s**2`, and the log density of
+    `convolve(Normal(y_pred, s), Normal(0, known_variance.sqrt()))`, summed over
+    features (tested). A diagonal known
     covariance plus a low-rank term is the linear-nuisance marginal with
     $a\sim\mathcal N(0, I)$: for large $D$ use
     [`marginalize_linear_nuisance`](linear_nuisance.md)`(y_pred, target, 1 / (known_variance + s**2), U, prior_precision=1.0)`,
@@ -209,7 +210,7 @@ equilibration and the validation passes over the `[B, D, D]` matrices.
 
 | Loss | Covariance | Learned part | Masks | Use for |
 |:-----|:-----------|:-------------|:------|:--------|
-| `GaussianNLLLoss`, `NoisyTargetGaussianNLL` | diagonal | predicted variance | per element | independent errors |
+| `GaussianNLLLoss`, `nll(convolve(...))` | diagonal | predicted variance | per element | independent errors |
 | `MultivariateGaussianLoss` | full, given | optional diagonal adjustment | whole rows | small $D$, covariance given |
 | `LowRankGaussianLoss` | $WW^\top + \operatorname{diag}(d)$, predicted | all of it | whole rows | learned correlated outputs |
 | [`MarginalizedNuisanceGaussianNLLLoss`](linear_nuisance.md) | known diagonal $+\,UP^{-1}U^\top$, $U$ given | — | per sample | continuum / baseline marginalisation, large $D$ |

@@ -20,7 +20,7 @@ import torch
 from torch.distributions import MultivariateNormal, Normal
 
 from torchregress.calibration import ExpectedCalibrationError
-from torchregress.distributions import Empirical, QuantileDistribution
+from torchregress.distributions import Empirical, QuantileDistribution, mixture
 from torchregress.metrics import (
     ContinuousRankedProbabilityScore,
     DawidSebastianiScore,
@@ -33,7 +33,6 @@ from torchregress.metrics import (
     crps,
     dawid_sebastiani,
     energy_score,
-    ensemble_mixture,
     interval_width,
     mean_absolute_error,
     nll,
@@ -222,18 +221,20 @@ class TestTypicalityGuards:
 
 
 class TestEnsembleMixture:
+    """An ensemble's means and variances as ``mixture(Normal(means, stds), dim=...)``."""
+
     def test_members_last_axis_via_dim_arg(self) -> None:
         torch.manual_seed(0)
         means = torch.randn(6, 4)  # members on last axis
         vars_ = torch.rand(6, 4) + 0.5
         y = torch.randn(6)
-        last = nll(ensemble_mixture(means, vars_, dim=-1), y)
-        first = nll(ensemble_mixture(means.T, vars_.T), y)
+        last = nll(mixture(Normal(means, vars_.sqrt()), dim=-1), y)
+        first = nll(mixture(Normal(means.T, vars_.T.sqrt()), dim=0), y)
         torch.testing.assert_close(last, first)
 
     def test_one_member_is_the_normal(self) -> None:
         mean, var, y = torch.randn(1, 5), torch.rand(1, 5) + 0.1, torch.randn(5)
-        mix = ensemble_mixture(mean, var)
+        mix = mixture(Normal(mean, var.sqrt()), dim=0)
         torch.testing.assert_close(nll(mix, y), nll(Normal(mean[0], var[0].sqrt()), y))
         torch.testing.assert_close(crps(mix, y), crps(Normal(mean[0], var[0].sqrt()), y))
 

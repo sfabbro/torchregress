@@ -13,12 +13,13 @@ import pytest
 import scipy.special as ss
 import scipy.stats as st
 import torch
+from torch.distributions import Normal
 
 import torchregress.losses as L
+from torchregress.distributions import censor, truncate
 from torchregress.losses import (
     AFTLoss,
     BetaNLLLoss,
-    CensoredGaussianNLLLoss,
     CVaRLoss,
     EvidentialRegressionLoss,
     ExpectileCrossoverLoss,
@@ -430,9 +431,9 @@ def test_A_LOSS_015_censored_tail_saturation(dtype: torch.dtype) -> None:
     m = torch.zeros(2, dtype=dtype, requires_grad=True)
     lv = torch.zeros(2, dtype=dtype)
     y = torch.tensor([6.0, 8.0], dtype=dtype)
-    nll = CensoredGaussianNLLLoss(reduction="none")(
-        (m, lv), y, censoring=torch.ones(2, dtype=torch.long)
-    )
+    del lv  # unit variance
+    # Right-censored rows: the value is only known to exceed y (censor at high=y).
+    nll = -censor(Normal(m, 1.0), high=y).log_prob(y)
     ref = torch.tensor(-st.norm.logsf([6.0, 8.0]), dtype=dtype)
     torch.testing.assert_close(nll.detach(), ref, rtol=1e-4, atol=1e-4)
     nll.sum().backward()
@@ -440,11 +441,8 @@ def test_A_LOSS_015_censored_tail_saturation(dtype: torch.dtype) -> None:
 
     # Left-censored upper limit far below the prediction.
     m8 = torch.tensor([8.0], dtype=F64)
-    left = CensoredGaussianNLLLoss(reduction="none")(
-        (m8, torch.zeros(1, dtype=F64)),
-        torch.zeros(1, dtype=F64),
-        censoring=-torch.ones(1, dtype=torch.long),
-    )
+    zero = torch.zeros(1, dtype=F64)
+    left = -censor(Normal(m8, 1.0), low=zero).log_prob(zero)
     assert abs(left.item() + st.norm.logcdf(-8.0)) < 1e-6
 
     # AFT right-censored far tail.
@@ -460,9 +458,8 @@ def test_A_LOSS_015_interval_censoring_log_difference() -> None:
     m = torch.zeros(3, dtype=F64, requires_grad=True)
     lo = torch.tensor([-1.0, 7.0, -12.0], dtype=F64)
     up = torch.tensor([1.0, 8.0, -11.0], dtype=F64)
-    nll = CensoredGaussianNLLLoss(reduction="none")(
-        (m, torch.zeros(3, dtype=F64)), torch.zeros(3, dtype=F64), lower_bound=lo, upper_bound=up
-    )
+    # Interval-censored rows: the log mass of [lo, up].
+    nll = -truncate(Normal(m, 1.0), low=lo, high=up).log_mass
     ref = -np.log(st.norm.cdf(up.numpy()) - st.norm.cdf(lo.numpy()))
     ref[1] = -np.log(st.norm.sf(7.0) - st.norm.sf(8.0))
     np.testing.assert_allclose(nll.detach().numpy(), ref, rtol=1e-8)

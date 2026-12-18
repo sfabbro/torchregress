@@ -27,13 +27,13 @@ from torchregress.joint import (
     LatentScore,
     MahalanobisScore,
     MarginalRecalibrator,
-    MixtureJoint,
     SampleBallScore,
     SampleJoint,
     SchaakeShuffle,
     SklarJoint,
 )
 from torchregress.joint.estimator import _is_gaussian
+from torchregress.joint.predictive import MixtureJoint
 from torchregress.losses import MixtureDensityLoss, create_flow_loss
 from torchregress.metrics.distribution import _rank_level
 

@@ -354,6 +354,56 @@ its fit.
 | `CausalTTAHarness(delay=d, predict_fn=..., update_unlabeled_fn=..., update_labeled_fn=...)` | `CausalTTAHarness(delay=d)`; adapters implement `update` |
 | `harness.evaluate(adapter, stream_x, stream_y, batch_size=b)` | `harness.evaluate(model, stream_x, stream_y, adapter=adapter, batch_size=b)` |
 
+### Removed (breaking): special cases of the operators and of torch (0.7, tenth part)
+
+One public name per behaviour: what an operator or a torch recipe already does is gone.
+
+- Label noise is `convolve`: `nll(convolve(pred, noise), y)` fits `pred` to the
+  noise-free target for any head. It is exact for Gaussians and for MDN heads with
+  Gaussian components (a `StudentTMixture` with `df = inf` stays one), uses
+  Gauss-Hermite quadrature for any one-target predictive (a flow over one target, event
+  `[1]`, with `Independent(Normal)` noise), and Monte Carlo otherwise (`n_samples=`).
+  Grossly wrong labels are a `mixture` with a wide component.
+- Censoring is `censor`: `nll(censor(pred, low=limit), y)` scores upper limits and
+  `censor(pred, high=y)` right-censored rows; an interval-censored row is
+  `-truncate(pred, low=a, high=b).log_mass`.
+- Output constraints are torch's: `transform_to(constraints.interval(a, b))`,
+  `transform_to(constraints.simplex)`, `SoftplusTransform()` (or
+  `transform_to(constraints.positive)`) on the raw output, and
+  `torch.nn.utils.parametrizations.spectral_norm` on each linear layer.
+  `NonCrossingSort` and the projections stay.
+- Mixtures of joint predictives and of per-target Gaussians are `mixture`:
+  `mixture([joint_a, joint_b], logits)` returns the joint mixture, and
+  `mixture([GaussianMarginals(...), ...], logits)` (logits `[K]` or `[n, d, K]`) the
+  per-target mixtures. Marginals of joint predictives are `marginal(joint, dims)`. The
+  classes behind them stay as the types these calls return
+  (`torchregress.joint.predictive.MixtureJoint`, `ProjectedJoint`, `MaskedMarginalJoint`
+  and `torchregress.joint.marginals.MixtureMarginals`) but leave `torchregress.joint`.
+- `DensityEnsemble.distribution(x)` returns the ensemble mixture as a torch distribution.
+- `KnownCovarianceGaussianNLL` stays: it adds a learned scatter to the known covariance
+  with its own numerics. For known noise alone `convolve` gives the same likelihood.
+- `torchregress.losses.noise_aware_density` is now `torchregress.losses.binned_density`
+  (`BinnedDensityLoss`, `JointBinnedDensityLoss`).
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `metrics.ensemble_mixture(means, variances)` | `mixture(Normal(means, variances.sqrt()), dim=0)` |
+| `NoisyTargetGaussianNLL()(y_pred, y, target_variance=v)`; `metrics.noisy_target_gaussian_nll(mean, var, y, v)` | `nll(convolve(Normal(mean, var.sqrt()), Normal(0.0, v.sqrt())), y)` |
+| `NoiseAwareDensityLoss(head, sigma=s)(out, y)` | `nll(convolve(head.distribution(out), Independent(Normal(torch.zeros_like(s), s), 1)), y)` with `s` of shape `[n, 1]` |
+| `NoiseAwareDensityLoss(..., contamination_fraction=e, contamination_scale=c)` | `nll(mixture([convolve(pred, noise), Independent(StudentT(3.0, torch.zeros_like(y), c), 1)], logits=torch.tensor([1 - e, e]).log()), y)` |
+| `NoiseAwareDensityLoss(..., mode="mc", n_samples=k)` | `convolve(pred, noise, n_samples=k)` |
+| `as_joint(noise_aware_loss, out)` | `as_joint(head, out)` |
+| `CensoredGaussianNLLLoss()((mean, log_var), y, censoring=c)`, `c` = -1 left, 0 observed, 1 right | `nll(censor(Normal(mean, (0.5 * log_var).exp()), low=torch.where(c == -1, y, -inf), high=torch.where(c == 1, y, inf)), y)` |
+| `CensoredGaussianNLLLoss()(..., lower_bound=a, upper_bound=b)` | `-truncate(Normal(mean, sd), low=a, high=b).log_mass` |
+| `NonNegativeHead()` | `SoftplusTransform()` (or `transform_to(constraints.positive)`) on the raw output |
+| `BoundedHead(low, high)` | `transform_to(constraints.interval(low, high))` on the raw output |
+| `SimplexHead()` | `transform_to(constraints.simplex)` on the raw output |
+| `SpectralNormWrapper(model)` | `torch.nn.utils.parametrizations.spectral_norm(layer)` for each `nn.Linear` |
+| `MixtureJoint(members, weights)` | `mixture(members, logits=weights.log())` |
+| `MixtureMarginals(weights, means, stds)` | `mixture([GaussianMarginals(means[..., k], stds[..., k]) for k in range(K)], logits=weights.log())` |
+| `MaskedMarginalJoint(joint, dims)`, `ProjectedJoint(joint, dims)` | `marginal(joint, dims)` |
+| `from torchregress.losses.noise_aware_density import BinnedDensityLoss` | `from torchregress.losses import BinnedDensityLoss` |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

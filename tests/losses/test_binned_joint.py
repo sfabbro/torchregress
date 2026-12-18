@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from torchregress.losses.noise_aware_density import JointBinnedDensityLoss
+from torchregress.losses.binned_density import JointBinnedDensityLoss
 
 
 def _loss() -> JointBinnedDensityLoss:

@@ -2,118 +2,86 @@
 
 > ← [Post-Hoc Calibration](calibration.md) | [Causal Inference](causal.md) →
 
-Output constraints are architectural layers that **enforce** structural properties on your model's predictions — such as non-negativity, boundedness, or monotonicity — **by construction**. Unlike penalty-based methods (which only "encourage" constraints), these layers guarantee zero violations for every single forward pass.
+An output constraint maps a raw network output onto the set the prediction must lie in, so every forward pass satisfies it by construction. Penalties only encourage a property; a constraint guarantees it.
 
----
+torch already names the sets and the maps onto them: `torch.distributions.constraints` names the set and `transform_to(constraint)` returns a differentiable map from the real line onto it. torchregress adds only what torch lacks: sorting, which is not a bijection, and Euclidean projections.
 
-## Why Use Architectural Constraints?
+## One head, several constraints
 
-| Benefit | Description |
-|:--------|:------------|
-| **Exact Enforcement** | Zero constraint violations at any point in the input space. |
-| **Differentiability** | All layers are fully differentiable (even sorting), enabling end-to-end training. |
-| **Physical Validity** | Ensure predictions respect known physical bounds (e.g., mass > 0, probability ∈ $[0, 1]$). |
-| **Numeric Stability** | Prevents $NaN$s and exploding gradients by keeping outputs within valid ranges. |
-
----
-
-## Available Constraints
-
-**torchregress** provides several constraint-enforcing layers that can be added as the final stage of any PyTorch model.
-
-### 1. Positivity ([NonNegativeHead][torchregress.constraints.NonNegativeHead])
-
-Ensures all outputs are non-negative ($\hat{y} \geq 0$) via a **Softplus** transformation:
-
-$$\hat{y} = \log(1 + e^{x})$$
+A head that predicts several quantities splits its raw output and maps each part.
 
 ```python
-import torch.nn as nn
-from torchregress.constraints import NonNegativeHead
+import torch
+from torch import nn
+from torch.distributions import constraints, transform_to
+from torch.distributions.transforms import SoftplusTransform
 
-# NonNegativeHead wraps the final linear layer and applies softplus to its outputs
-model = nn.Sequential(
-    nn.Linear(64, 32), nn.ReLU(),
-    NonNegativeHead(nn.Linear(32, 1), beta=1.0),
-)
+
+class Head(nn.Module):
+    """A mass (positive), a fraction (in [0, 1]) and three weights (on the simplex)."""
+
+    def __init__(self, n_in: int) -> None:
+        super().__init__()
+        self.linear = nn.Linear(n_in, 1 + 1 + 3)
+        self.positive = SoftplusTransform()
+        self.fraction = transform_to(constraints.interval(0.0, 1.0))
+        self.simplex = transform_to(constraints.simplex)
+
+    def forward(self, x: torch.Tensor):
+        mass, frac, weights = self.linear(x).split([1, 1, 3], dim=-1)
+        return self.positive(mass), self.fraction(frac), self.simplex(weights)
+
+
+mass, frac, weights = Head(8)(torch.randn(16, 8))
+assert (mass >= 0).all() and ((frac > 0) & (frac < 1)).all()
+assert torch.allclose(weights.sum(-1), torch.ones(16))
 ```
 
-### 2. Boundedness ([BoundedHead][torchregress.constraints.BoundedHead])
+| Set | `torch.distributions` | Map |
+|:----|:----------------------|:----|
+| $\hat y \ge 0$ | `SoftplusTransform()`, or `transform_to(constraints.positive)` | $\log(1 + e^{x})$, or $e^{x}$ |
+| $a \le \hat y \le b$ | `transform_to(constraints.interval(a, b))` | $a + (b - a)\,\sigma(x)$ |
+| $\sum_i \hat y_i = 1,\ \hat y_i \ge 0$ | `transform_to(constraints.simplex)` | softmax |
+| lower-triangular, positive diagonal | `transform_to(constraints.lower_cholesky)` | a Cholesky factor |
 
-Enforces strict lower and upper bounds ($a \leq \hat{y} \leq b$) via a scaled **Sigmoid**:
+Prefer softplus to the exponential for positivity: the exponential overflows for large raw outputs. Softplus approaches zero only asymptotically, so an exact zero needs a separate zero model.
 
-$$\hat{y} = a + (b - a) \cdot \sigma(x)$$
+## Ordered outputs
 
-```python
-import torch.nn as nn
-from torchregress.constraints import BoundedHead
-
-# Enforce output between 0 and 100
-head = BoundedHead(nn.Linear(64, 1), low=0.0, high=100.0)
-```
-
-### 3. Non-Crossing ([NonCrossingSort][torchregress.constraints.NonCrossingSort])
-
-Ensures that multiple outputs are **monotonically ordered**. This is critical for **Quantile Regression** to prevent "quantile crossing" (where the 90th quantile is predicted to be less than the 50th).
+[NonCrossingSort][torchregress.constraints.NonCrossingSort] sorts outputs along an axis, so a set of predicted quantiles never crosses (Gasthaus et al. 2019). Sorting is differentiable almost everywhere; its gradient jumps where two outputs tie.
 
 ```python
 from torchregress.constraints import NonCrossingSort
 
-# Predict 5 ordered quantiles
-model = nn.Sequential(nn.Linear(64, 5), NonCrossingSort())
+quantile_model = nn.Sequential(nn.Linear(8, 5), NonCrossingSort())   # 5 ordered quantiles
+q = quantile_model(torch.randn(16, 8))
+assert (q[:, 1:] >= q[:, :-1]).all()
 ```
 
-### 4. Simplex ([SimplexHead][torchregress.constraints.SimplexHead])
+Combine it with `QuantileCrossoverLoss` to also penalise crossing in the raw outputs; see [Quantile & Expectile losses](../losses/quantile_expectile.md).
 
-Ensures that outputs sum to 1 and are non-negative ($\sum \hat{y}_i = 1, \hat{y}_i \geq 0$) via **Softmax**. Ideal for mixture weights or compositional data.
+## Spectral normalisation
+
+`torch.nn.utils.parametrizations.spectral_norm` bounds a layer's Lipschitz constant (Miyato et al. 2018). Apply it to each linear layer:
 
 ```python
-import torch.nn as nn
-from torchregress.constraints import SimplexHead
-
-head = SimplexHead(nn.Linear(64, 5), dim=-1)
+model = nn.Sequential(nn.Linear(8, 32), nn.ReLU(), nn.Linear(32, 1))
+for layer in model:
+    if isinstance(layer, nn.Linear):
+        nn.utils.parametrizations.spectral_norm(layer)
+assert model(torch.randn(4, 8)).shape == (4, 1)
 ```
 
-## Method Selection Matrix
+It smooths the model far from the training data, which can help out-of-distribution scores. It is an inductive bias, not an OOD detector.
 
-| Layer | Constraint | API Reference | Best For |
-|:------|:-----------|:--------------|:---------|
-| **`NonNegativeHead`** | $\hat{y} \geq 0$ | [NonNegativeHead][torchregress.constraints.NonNegativeHead] | Price, Variance, Count |
-| **`BoundedHead`** | $[a, b]$ | [BoundedHead][torchregress.constraints.BoundedHead] | Probabilities, Percentages |
-| **`NonCrossingSort`** | $y_1 \leq y_2 \dots$ | [NonCrossingSort][torchregress.constraints.NonCrossingSort] | Quantile Regression |
-| **`SimplexHead`** | $\sum y_i = 1$ | [SimplexHead][torchregress.constraints.SimplexHead] | Mixture Models, Weights |
+## Projections
 
----
+When a constraint must hold after training, or on outputs you do not produce, project onto the set: [project_simplex][torchregress.constraints.project_simplex], [project_simplex_euclidean][torchregress.constraints.project_simplex_euclidean], [project_monotone_cdf][torchregress.constraints.project_monotone_cdf] and the small quadratic-program solver [active_set_qp][torchregress.constraints.active_set_qp].
 
-## Advanced: Spectral Normalisation ([SpectralNormWrapper][torchregress.constraints.SpectralNormWrapper])
+## Limitations
 
-For stability and **Out-of-Distribution (OOD)** detection, **torchregress** provides a `SpectralNormWrapper`. This applies PyTorch [spectral normalization](https://pytorch.org/docs/stable/generated/torch.nn.utils.parametrizations.spectral_norm.html) to bound layer Lipschitz constants, which can improve smoothness on inputs far from the training data \[1\].
-
-```python
-import torch.nn as nn
-from torchregress.constraints import SpectralNormWrapper
-
-base_model = nn.Sequential(nn.Linear(64, 32), nn.ReLU(), nn.Linear(32, 1))
-model = SpectralNormWrapper(base_model)  # spectral_norm on Linear layers
-```
-
-!!! tip "OOD Sensitivity"
-
-    Spectral normalization is a heuristic stabilizer — it is **not** an OOD-detection API. Treat smoother outputs as a practical inductive bias, not a guarantee.
-
----
-
-## Best Practices
-
-!!! tip "Softplus vs Exponential"
-
-    Prefer `Softplus` over `Exponential` for enforcing positivity. `Exp` is numerically unstable for large inputs and can lead to $NaN$ gradients.
-
-!!! warning "Sorting vs Monotonicity"
-
-    `NonCrossingSort` enforces ordering across different output units. If you need a model to be monotonic with respect to an **input** feature, see our [Monotonic Regression Guide](../getting-started/concepts.md).
-
----
+1. Constraints act on outputs only. Monotonicity in an input feature needs a monotone architecture.
+2. A constrained model can still be wrong inside the set: constraints give validity, not accuracy.
 
 ## References
 
@@ -121,27 +89,3 @@ model = SpectralNormWrapper(base_model)  # spectral_norm on Linear layers
 |:-:|:----------|
 | 1 | Miyato et al. ["Spectral Normalization for Generative Adversarial Networks."](https://arxiv.org/abs/1802.05957) *ICLR*, 2018. |
 | 2 | Gasthaus et al. ["Probabilistic Forecasting with Spline Quantile Function RNNs."](https://proceedings.mlr.press/v89/gasthaus19a.html) *AISTATS*, 2019. |
-| 3 | Koenker, R. ["Quantile Regression."](https://www.cambridge.org/core/books/quantile-regression/D316277B1A409C3B14B8881E60B2163A) *Cambridge University Press*, 2005. |
-
----
-
-## Limitations
-
-1. **Output-dimension only**: Constraints enforce structure on model **outputs** (non-negativity, ordering, sum-to-one). They do not enforce monotonicity with respect to input features — for input monotonicity, use specialised architectures.
-2. **NonCrossingSort is not convexity-preserving**: Sorting enforces pairwise ordering but can create non-smooth prediction surfaces. The sorted output is differentiable, but gradients can be discontinuous at tie points.
-3. **SpectralNormWrapper is a heuristic**: Spectral normalisation bounds Lipschitz constants for smoother OOD behaviour, but is not an OOD-detection API. Treat as a practical inductive bias, not a guarantee.
-4. **Softplus vs Exponential**: `NonNegativeHead` uses Softplus ($\log(1+e^x)$) which is numerically stable but has a soft lower bound near zero (not exactly zero). For exact zero-inflation, combine with a separate zero-model.
-5. **Constraints can mask model errors**: A model with a `BoundedHead(0, 1)` can still produce poor predictions within $[0,1]$. Constraints ensure validity, not accuracy.
-
-## Recommendations
-
-- **Default positivity**: Use `NonNegativeHead` with `beta=1.0` (standard Softplus). Adjust `beta` only if you need sharper or softer lower-bound behaviour.
-- **Quantile regression**: Always use `NonCrossingSort` on multi-quantile outputs to prevent quantile crossing. Combine with `QuantileCrossoverLoss` for loss-level enforcement. See [Quantile & Expectile losses](../losses/quantile_expectile.md).
-- **Probability outputs**: Use `BoundedHead(0, 1)` for probability predictions and `SimplexHead` for categorical/mixture weights.
-- **Spectral normalisation**: Apply `SpectralNormWrapper` when you observe erratic predictions on OOD inputs. It adds minimal overhead (one power iteration per forward pass).
-- **Stack constraints**: Combine multiple constraint heads (e.g., `NonNegativeHead` → `NonCrossingSort`). Order matters — apply domain constraints first, then ordering constraints.
-
-## Next Steps
-- Learn about [Quantile & Expectile Losses](../losses/quantile_expectile.md)
-- Explore [Post-Hoc Calibration](calibration.md)
-- View the [Constraints & Calibration Example](https://github.com/astroai/torchregress/blob/main/examples/constraints_calibration_comparison.py)

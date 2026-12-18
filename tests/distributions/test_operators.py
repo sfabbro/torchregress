@@ -227,6 +227,114 @@ def test_convolve_trains_the_noise_free_distribution() -> None:
     assert abs(log_s.exp().item() - 0.5) < 0.05
 
 
+def _gaussian_mixture(stm: StudentTMixture, noise_cov: torch.Tensor) -> D.MixtureSameFamily:
+    """The convolution of a Gaussian-component StudentTMixture, written out."""
+    tril = stm.scale_tril
+    cov = tril @ tril.transpose(-1, -2) + noise_cov
+    return D.MixtureSameFamily(
+        D.Categorical(logits=stm.log_weights), D.MultivariateNormal(stm.loc, cov)
+    )
+
+
+def test_convolve_gaussian_mdn_head_is_exact() -> None:
+    """An MDN head (StudentTMixture, df = inf) + Gaussian noise stays a StudentTMixture."""
+    logits, loc = _r(6, 3), _r(6, 3, 2, seed=1)
+    sigma = 0.5 * _pos(6, 2, seed=2)
+    diag_noise = D.Independent(D.Normal(torch.zeros(6, 2, dtype=F64), sigma), 1)
+    y = _r(6, 2, seed=3)
+    for head in (
+        StudentTMixture(logits, loc, scale_diag=_pos(6, 3, 2, seed=4), df=math.inf),
+        StudentTMixture(logits, loc, scale_tril=_tril(6, 3, p=2, seed=5), df=math.inf),
+    ):
+        exact = convolve(head, diag_noise)
+        assert isinstance(exact, StudentTMixture)
+        reference = _gaussian_mixture(head, torch.diag_embed(sigma.square()).unsqueeze(-3))
+        torch.testing.assert_close(exact.log_prob(y), reference.log_prob(y))
+    full_noise = D.MultivariateNormal(torch.zeros(2, dtype=F64), scale_tril=_tril(p=2, seed=6))
+    exact = convolve(head, full_noise)
+    assert isinstance(exact, StudentTMixture)
+    reference = _gaussian_mixture(head, full_noise.covariance_matrix)
+    torch.testing.assert_close(exact.log_prob(y), reference.log_prob(y))
+    # One target: the closed form agrees with the one-coordinate quadrature.
+    one = StudentTMixture(logits, loc[..., :1], scale_diag=_pos(6, 3, 1, seed=7), df=math.inf)
+    noise = D.Independent(D.Normal(torch.zeros(6, 1, dtype=F64), sigma[:, :1]), 1)
+    torch.testing.assert_close(
+        convolve(one, noise).log_prob(y[:, :1]),
+        Convolved(one, noise, n_points=64).log_prob(y[:, :1]),
+        atol=1e-8,
+        rtol=0,
+    )
+
+
+def test_convolve_student_t_mdn_head_needs_quadrature_or_draws() -> None:
+    logits, loc = _r(4, 2), _r(4, 2, 2, seed=1)
+    heavy = StudentTMixture(logits, loc, scale_diag=_pos(4, 2, 2, seed=2), df=5.0)
+    noise = D.Independent(D.Normal(torch.zeros(4, 2, dtype=F64), _pos(4, 2, seed=3)), 1)
+    with pytest.raises(ValueError, match="n_samples"):
+        convolve(heavy, noise)
+    # One target: Gauss-Hermite quadrature over the noise, no draws needed.
+    one = StudentTMixture(logits, loc[..., :1], scale_diag=_pos(4, 2, 1, seed=2), df=5.0)
+    noise = D.Independent(D.Normal(torch.zeros(4, 1, dtype=F64), _pos(4, 1, seed=3)), 1)
+    conv = convolve(one, noise)
+    assert isinstance(conv, Convolved)
+    torch.manual_seed(0)
+    shifts = noise.sample((200_000,))
+    y = _r(4, 1, seed=4)
+    reference = torch.logsumexp(one.log_prob(y - shifts), 0) - math.log(200_000)
+    torch.testing.assert_close(conv.log_prob(y), reference, atol=1e-2, rtol=0)
+
+
+def test_convolve_one_element_event_matches_the_scalar_event() -> None:
+    params = (_r(3), _pos(3), _r(3, seed=1), _pos(3, seed=1))
+    sigma = 0.5 * _pos(3, seed=2)
+    scalar = convolve(SinhArcsinh(*params), D.Normal(torch.zeros(3, dtype=F64), sigma))
+    vector = convolve(
+        D.Independent(SinhArcsinh(*(t.unsqueeze(-1) for t in params)), 1),
+        D.Independent(D.Normal(torch.zeros(3, 1, dtype=F64), sigma.unsqueeze(-1)), 1),
+    )
+    assert isinstance(vector, Convolved)
+    y = _r(4, 6, 3, seed=3)  # sample axes in front of the batch
+    torch.testing.assert_close(vector.log_prob(y.unsqueeze(-1)), scalar.log_prob(y))
+
+
+def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
+    """Known label noise on a normalizing-flow head, plus a wide component for wrong labels."""
+    from torchregress.losses import NormalizingFlowLoss, create_flow_model
+
+    torch.manual_seed(1)
+    flow = create_flow_model(
+        n_features=1, context_dim=4, flow_type="nsf", n_transforms=2, hidden_features=[16, 16]
+    )
+    head = NormalizingFlowLoss(flow=flow)
+    context = torch.randn(12, 4, requires_grad=True)
+    y = torch.randn(12, 1)
+    pred = head.distribution(context)
+    zero = D.Independent(D.Normal(torch.zeros(12, 1), 0.0, validate_args=False), 1)
+    torch.testing.assert_close(convolve(pred, zero).log_prob(y), pred.log_prob(y))
+    sigma = 0.1
+    observed = convolve(pred, D.Independent(D.Normal(torch.zeros(12, 1), sigma), 1))
+    x, w = np.polynomial.hermite.hermgauss(32)
+    shifted = torch.stack([pred.log_prob(y - math.sqrt(2.0) * sigma * float(t)) for t in x])
+    reference = torch.logsumexp(
+        shifted + torch.tensor(np.log(w) - 0.5 * math.log(math.pi), dtype=y.dtype)[:, None], 0
+    )
+    torch.testing.assert_close(observed.log_prob(y), reference)
+    bad = D.Independent(D.StudentT(3.0, torch.zeros(12, 1), 2.0), 1)
+    contaminated = mixture([observed, bad], logits=torch.tensor([0.95, 0.05]).log())
+    loss = M.nll(contaminated, y)
+    loss.backward()
+    assert context.grad is not None and torch.isfinite(context.grad).all()
+
+
+def test_mixture_with_a_wide_component_is_the_contamination_likelihood() -> None:
+    y = torch.tensor([[4.0]], dtype=F64)
+    clean = D.Independent(D.Normal(torch.zeros(1, 1, dtype=F64), 1.0), 1)
+    bad = D.Independent(D.StudentT(3.0, torch.zeros(1, 1, dtype=F64), 2.0), 1)
+    observed = mixture([clean, bad], logits=torch.tensor([0.9, 0.1], dtype=F64).log())
+    expected = torch.logaddexp(math.log(0.9) + clean.log_prob(y), math.log(0.1) + bad.log_prob(y))
+    torch.testing.assert_close(observed.log_prob(y), expected)
+
+
 # ---------------------------------------------------------------------- censor
 
 

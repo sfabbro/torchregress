@@ -33,36 +33,6 @@ def _log_normal_interval_prob(z_low: Tensor, z_up: Tensor) -> Tensor:
     return log_b + _log1mexp(diff)
 
 
-def _extract_mean_and_var(
-    y_pred: Tensor | tuple[Tensor, Tensor],
-    *,
-    log_variance: bool,
-    kwargs: dict[str, Any],
-    eps: float,
-) -> tuple[Tensor, Tensor]:
-    if isinstance(y_pred, (tuple, list)):
-        if len(y_pred) != 2:
-            raise ValueError("y_pred tuple must have (mean, variance/log_variance)")
-        mean, var_or_log = y_pred
-    else:
-        if "var" in kwargs:
-            mean = y_pred
-            var_or_log = kwargs["var"]
-        elif "log_var" in kwargs:
-            mean = y_pred
-            var_or_log = kwargs["log_var"]
-            log_variance = True
-        else:
-            raise ValueError("Provide y_pred as (mean, var/log_var) or pass var/log_var in kwargs")
-
-    if log_variance:
-        var = torch.exp(var_or_log.clamp(min=-20.0, max=20.0))
-    else:
-        var = var_or_log
-    var = var.clamp(min=eps, max=1e6)
-    return mean, var
-
-
 def _validate_censoring_inputs(
     target: Tensor,
     censoring: Tensor | None,
@@ -78,110 +48,6 @@ def _validate_censoring_inputs(
         raise ValueError("upper_bound must have same shape as target")
     if mask is not None and mask.shape != target.shape:
         raise ValueError("mask must have same shape as target")
-
-
-@register_regression_loss("censored_gaussian_nll")
-class CensoredGaussianNLLLoss(BaseLoss):
-    """Gaussian NLL supporting right/left and interval censoring.
-
-    Censor encoding:
-    - `0`: observed target
-    - `1`: right-censored (true value >= target)
-    - `-1`: left-censored (true value <= target)
-    Interval-censoring can be supplied with explicit `lower_bound`/`upper_bound`.
-
-    Examples:
-        >>> import torch
-        >>> _ = torch.manual_seed(0)
-        >>> from torchregress.losses import CensoredGaussianNLLLoss
-        >>> loss = CensoredGaussianNLLLoss()
-        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))   # mean, log_var
-        >>> censoring = torch.tensor([[0], [1], [-1], [0]])  # observed, right, left, observed
-        >>> loss(pred, torch.zeros(4, 1), censoring=censoring).shape
-        torch.Size([])
-    """
-
-    proper = True
-
-    def __init__(
-        self,
-        reduction: str = "mean",
-        eps: float = 1e-8,
-        log_variance: bool = True,
-    ) -> None:
-        super().__init__(reduction=reduction)
-        self.eps = float(eps)
-        self.log_variance = log_variance
-
-    def forward(
-        self,
-        y_pred: Tensor | tuple[Tensor, Tensor],
-        target: Tensor,
-        censoring: Tensor | None = None,
-        lower_bound: Tensor | None = None,
-        upper_bound: Tensor | None = None,
-        mask: Tensor | None = None,
-        weights: Tensor | None = None,
-        **kwargs: Any,
-    ) -> Tensor:
-        mean, var = _extract_mean_and_var(
-            y_pred,
-            log_variance=self.log_variance,
-            kwargs=kwargs,
-            eps=self.eps,
-        )
-        self._validate_inputs(mean, target, mask)
-        _validate_censoring_inputs(target, censoring, lower_bound, upper_bound, mask)
-
-        if weights is not None:
-            weights = validate_weights(weights, target.shape[0])
-
-        std = torch.sqrt(var).clamp_min(self.eps)
-        z_target = (target - mean) / std
-        # Censored terms via log_ndtr: the previous -log(clamp(Phi, eps)) form
-        # saturated at -log(eps) ~ 18.4 nats with an exactly-zero gradient once
-        # the censoring point was > ~5.6 sigma into the tail.
-        log_cdf_target = torch.special.log_ndtr(z_target)
-        log_surv_target = torch.special.log_ndtr(-z_target)
-        logpdf = -0.5 * z_target.pow(2) - torch.log(std) - _LOG_SQRT_2PI.to(std.device, std.dtype)
-
-        if censoring is None:
-            censoring = torch.zeros_like(target, dtype=torch.int64)
-        censoring_i = censoring.long()
-        if _values_checked() and torch.any(
-            ~((censoring_i == -1) | (censoring_i == 0) | (censoring_i == 1))
-        ):
-            raise ValueError("censoring values must be in {-1, 0, 1}")
-
-        observed_mask = censoring_i == 0
-        right_mask = censoring_i == 1
-        left_mask = censoring_i == -1
-
-        nll = torch.zeros_like(target, dtype=mean.dtype)
-
-        interval_mask = torch.zeros_like(observed_mask)
-        if lower_bound is not None and upper_bound is not None:
-            interval_mask = (
-                (upper_bound > lower_bound)
-                & torch.isfinite(lower_bound)
-                & torch.isfinite(upper_bound)
-            )
-            # Non-interval entries get a dummy finite interval so their
-            # (discarded) branch never produces inf/NaN gradients.
-            low = torch.where(interval_mask, lower_bound, mean.detach() - std.detach())
-            up = torch.where(interval_mask, upper_bound, mean.detach() + std.detach())
-            log_p_int = _log_normal_interval_prob((low - mean) / std, (up - mean) / std)
-            nll[interval_mask] = -log_p_int[interval_mask]
-
-            observed_mask = observed_mask & (~interval_mask)
-            right_mask = right_mask & (~interval_mask)
-            left_mask = left_mask & (~interval_mask)
-
-        nll[observed_mask] = -logpdf[observed_mask]
-        nll[right_mask] = -log_surv_target[right_mask]
-        nll[left_mask] = -log_cdf_target[left_mask]
-
-        return self._reduce(nll, mask=mask, weights=weights)
 
 
 @register_regression_loss("censored_quantile")
@@ -353,7 +219,6 @@ class AFTLoss(BaseLoss):
 
 
 __all__ = [
-    "CensoredGaussianNLLLoss",
     "CensoredQuantileLoss",
     "AFTLoss",
 ]

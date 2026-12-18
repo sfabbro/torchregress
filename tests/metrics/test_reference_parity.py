@@ -49,7 +49,13 @@ from sklearn.neighbors import KernelDensity
 
 import torchregress.calibration as C
 import torchregress.metrics as M
-from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.distributions import (
+    Empirical,
+    Histogram,
+    QuantileDistribution,
+    convolve,
+    mixture,
+)
 from torchregress.metrics.distribution import _rank_level
 
 RTOL = 1e-10
@@ -454,7 +460,6 @@ def test_ensemble_moments():
 
 
 @covers(
-    "ensemble_mixture",
     "ensemble_interval_bounds",
     "ensemble_interval_metrics",
     "EnsembleIntervalMetrics",
@@ -467,7 +472,8 @@ def test_ensemble_gaussian_metrics():
     mu, sd = means.mean(0), np.sqrt(means.var(0) + variances.mean(0))
     # A true equal-weight mixture of the members, not a moment-matched Gaussian.
     mix_ref = -np.log(st.norm.pdf(y[None, :], means, np.sqrt(variances)).mean(0))
-    got = M.nll(M.ensemble_mixture(_t(means), _t(variances)), _t(y), reduction="none")
+    mix = mixture(_normal(means, np.sqrt(variances)), dim=0)
+    got = M.nll(mix, _t(y), reduction="none")
     np.testing.assert_allclose(got.numpy(), mix_ref, rtol=1e-10)
     lo, hi = M.ensemble_interval_bounds(_t(means), _t(variances), alpha=0.1)
     z = st.norm.ppf(0.95)
@@ -861,15 +867,14 @@ def test_kernel_density_score():
 # =========================================================================== uncertain targets
 
 
-@covers("noisy_target_gaussian_nll", ref="-scipy.stats.norm.logpdf(y, mu, sqrt(var_p + var_t))")
-def test_noisy_target_gaussian_nll():
+def test_noisy_target_nll_of_the_convolution():
+    """Label noise convolved with the prediction: -norm.logpdf(y, mu, sqrt(var_p + var_t))."""
     rng = _rng(26)
     mu, vp, vt = rng.normal(size=100), rng.uniform(0.1, 1, 100), rng.uniform(0.1, 1, 100)
     y = mu + rng.normal(size=100)
     ref = -st.norm.logpdf(y, mu, np.sqrt(vp + vt)).mean()
-    assert _f(M.noisy_target_gaussian_nll(_t(mu), _t(vp), _t(y), _t(vt))) == pytest.approx(
-        ref, rel=1e-12
-    )
+    obs = convolve(_normal(mu, np.sqrt(vp)), _normal(np.zeros(100), np.sqrt(vt)))
+    assert _f(M.nll(obs, _t(y))) == pytest.approx(ref, rel=1e-12)
 
 
 # =========================================================================== coverage

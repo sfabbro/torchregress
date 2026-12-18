@@ -93,12 +93,12 @@ and a calibrated region covers fresh draws at the nominal level.
 | A normalizing flow (any `create_flow_model` type), `ContrastiveFlowLoss` | `as_joint(loss, context)` | `FlowJoint`: D L |
 | `GaussianCopulaSplineHead` | `as_joint(head, context)` | `CopulaSplineJoint`: D M L |
 | A quantile head (`MultiQuantileLoss`, `q` of shape `[n, Q, d]`), a one-feature `MixtureDensityLoss` applied per target (output `[n, d, 3K]`), or any `Marginals` | `as_joint(loss, q, dependence=copula)`, `as_joint(mdn, output, dependence=copula)` | `SklarJoint`; independent targets without `dependence` |
-| `EvidentialRegressionLoss`, `JointBinnedDensityLoss`, `NoiseAwareDensityLoss` | `as_joint(loss, output)` | D (independent Student-t targets for the evidential loss; the clean predictive for the noise-aware loss) |
+| `EvidentialRegressionLoss`, `JointBinnedDensityLoss` | `as_joint(loss, output)` | D (independent Student-t targets for the evidential loss) |
 | A model with `log_prob(context, y)` and `sample(context, n)` (`MarginalContrastiveDensity`, `NormalizingFlowMap`) | `as_joint(model, context)` | `ConditionalModelJoint`: D |
 | A generator with `sample(context, n)` and no `log_prob` (your own engression network) | `as_joint(model, context)` | `ConditionalModelJoint`, draws only (drawn on demand) |
 | `FlowMatchingMLP` | `as_joint(model, context, n_samples=256, steps=32)` | draws only |
 | Stored draws `[S, n, d]` (a sampler, a forest, a posterior on a candidate bank) | `SampleJoint(draws)` | draws only |
-| An ensemble of density heads: `DensityEnsemble`, `MDNEnsembleModel`, `HeteroscedasticEnsembleModel`, `HeteroscedasticBatchEnsembleModel`, `HeteroscedasticBNN` | `as_joint(ensemble, x)` | `MixtureJoint` of the members |
+| An ensemble of density heads: `DensityEnsemble`, `MDNEnsembleModel`, `HeteroscedasticEnsembleModel`, `HeteroscedasticBatchEnsembleModel`, `HeteroscedasticBNN` | `as_joint(ensemble, x)` | the members' joint mixture (`mixture([...])` of their predictives) |
 | A `torch.distributions` object with batch `[n]`, event `[d]` | `as_joint(dist)` | `DistributionJoint` |
 | `MarginalRatioEstimator` (`torchregress.inference`) | `as_joint(estimator, x, prior_samples=prior_draws, marginal=(0, 1), prior_log_prob=log_p)` | `RatioPosterior`: importance-resampled prior draws, a Monte-Carlo-normalised density, `effective_sample_size()` and `normalisation()` |
 | A calibrated `SLSConformal` | `as_joint(conformal, x)` | `SLSRegion`: a region, no density |
@@ -723,7 +723,8 @@ engine is cross-fitted for the normal scores. An engine you pass is used as is.
     marginals away from standard normal; the density stays valid but its
     marginals are no longer the $F_j$ (`Dependence.marginal_drift`). PITs are
     clipped to $[10^{-6}, 1 - 10^{-6}]$, so $|z_j| \le 4.75$. Per-target inputs:
-    `GaussianMarginals`, `MixtureMarginals` (quantiles by a safeguarded
+    `GaussianMarginals`, per-target Gaussian mixtures
+    (`mixture([GaussianMarginals(...), ...])`, quantiles by a safeguarded
     Newton–bisection root finder, tail scores from the survival function), and
     `QuantileMarginals`, `BinnedMarginals`, `SampleMarginals`, with exponential
     tails beyond the outer knots.

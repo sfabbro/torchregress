@@ -58,7 +58,7 @@ _LISTED = (
     "torchregress.losses.gaussian",
     "torchregress.losses.known_covariance",
     "torchregress.losses.mdn",
-    "torchregress.losses.noise_aware_density",
+    "torchregress.losses.binned_density",
     "torchregress.losses.sls",
     "torchregress.utils.gaussian_output",
     "torchregress.metrics.distribution",

@@ -53,76 +53,6 @@ def _gaussian_nll(
     return 0.5 * (torch.log(safe_var) + (target - mean) ** 2 / safe_var + math.log(2.0 * math.pi))
 
 
-@register_regression_loss("noisy_target_gaussian_nll")
-class NoisyTargetGaussianNLL(RegressionLoss):
-    """Gaussian NLL with additive target-noise variance support.
-
-    This loss is useful when labels are uncertain (e.g., noisy annotators, uncertain
-    spectroscopy matches, weak labels). Target uncertainty is added to predictive
-    variance before scoring.
-
-    Examples:
-        >>> import torch
-        >>> _ = torch.manual_seed(0)
-        >>> from torchregress.losses import NoisyTargetGaussianNLL
-        >>> loss = NoisyTargetGaussianNLL()
-        >>> pred = (torch.zeros(4, 1), torch.zeros(4, 1))   # mean, log_var
-        >>> loss(pred, torch.zeros(4, 1), target_variance=torch.full((4, 1), 0.1)).shape
-        torch.Size([])
-    """
-
-    proper = True
-
-    def __init__(
-        self,
-        reduction: str = "mean",
-        min_variance: float = 1e-8,
-        propensity_clip: float = 20.0,
-    ) -> None:
-        super().__init__(reduction=reduction)
-        self.min_variance = min_variance
-        self.propensity_clip = propensity_clip
-
-    def forward(
-        self,
-        y_pred: Tensor | Tuple[Tensor, Tensor],
-        target: Tensor,
-        target_variance: Optional[Tensor] = None,
-        propensity_weights: Optional[Tensor] = None,
-        propensity_scores: Optional[Tensor] = None,
-        mask: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-        **kwargs: Any,
-    ) -> Tensor:
-        mean, log_var = _split_gaussian_params(y_pred)
-        if mean.shape != target.shape:
-            raise ValueError(
-                f"target shape {target.shape} must match predicted mean shape {mean.shape}"
-            )
-
-        pred_var = torch.exp(log_var).clamp_min(self.min_variance)
-        if target_variance is None:
-            target_var = torch.zeros_like(pred_var)
-        else:
-            target_var = target_variance.to(pred_var.device, pred_var.dtype)
-            if target_var.shape != pred_var.shape:
-                raise ValueError(
-                    "target_variance shape must match predicted variance shape "
-                    f"{pred_var.shape}, got {target_var.shape}"
-                )
-            target_var = target_var.clamp_min(0.0)
-
-        total_var = pred_var + target_var
-        loss = _gaussian_nll(mean, total_var, target, min_variance=self.min_variance)
-        effective_weights = _combine_external_weights(
-            weights=weights,
-            propensity_weights=propensity_weights,
-            propensity_scores=propensity_scores,
-            propensity_clip=self.propensity_clip,
-        )
-        return self._reduce(loss, mask, effective_weights)
-
-
 @register_regression_loss("consistency_reg")
 class ConsistencyRegLoss(RegressionLoss):
     """Point-regression loss with teacher/student consistency regularization.
@@ -449,7 +379,6 @@ class PseudoLabelConsistencyLoss(RegressionLoss):
 
 
 __all__ = [
-    "NoisyTargetGaussianNLL",
     "ConsistencyRegLoss",
     "PseudoLabelNLL",
     "PseudoLabelConsistencyLoss",

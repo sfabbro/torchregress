@@ -16,11 +16,10 @@ from torchregress.joint import (
     FlowJoint,
     GaussianJoint,
     JointPredictive,
-    MixtureJoint,
-    ProjectedJoint,
     SampleJoint,
 )
 from torchregress.joint._common import moment_draws
+from torchregress.joint.predictive import MixtureJoint, ProjectedJoint
 from torchregress.losses.nflows import NormalizingFlowLoss, create_flow_model
 
 F64 = torch.float64
@@ -182,9 +181,14 @@ class TestDistributionContract:
         with pytest.raises(NotImplementedError, match="keeps its event axis"):
             marginal(joint, 2)
         both = mixture([joint, GaussianJoint(mean + 3.0, tril)])
+        assert isinstance(both, MixtureJoint)  # a list of joint predictives: their joint mixture
         assert both.sample((5,)).shape == (5, 6, 4)
-        want = torch.logaddexp(joint.log_prob(y), both.components[1].log_prob(y)) - math.log(2)
+        want = torch.logaddexp(joint.log_prob(y), both.members[1].log_prob(y)) - math.log(2)
         torch.testing.assert_close(both.log_prob(y), want)
+        weighted = mixture([joint, both.members[1]], logits=torch.tensor([0.2, 0.8]).log())
+        torch.testing.assert_close(weighted.weights, torch.tensor([0.2, 0.8]))
+        with pytest.raises(ValueError, match="list of GaussianJoint"):
+            mixture(joint, dim=0)
 
 
 def test_hpd_levels_are_uniform_for_a_calibrated_predictive() -> None:

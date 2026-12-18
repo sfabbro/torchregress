@@ -1,24 +1,28 @@
 from __future__ import annotations
 
 import torch
+from torch.distributions import Normal
 
+from torchregress.distributions import convolve
+from torchregress.metrics import nll
 from torchregress.metrics.uncertain import (
     consistency_error,
-    noisy_target_gaussian_nll,
     pseudo_label_acceptance_rate,
     uncertain_gt_metrics_report,
 )
 
 
-def test_noisy_target_gaussian_nll_positive() -> None:
+def test_report_noisy_target_nll_is_the_convolved_nll() -> None:
     torch.manual_seed(0)
-    mean = torch.randn(128, 1)
+    mean = torch.randn(128)
     pred_var = torch.full_like(mean, 0.04)
     target = mean + 0.2 * torch.randn_like(mean)
     target_var = torch.full_like(mean, 0.01)
-    value = noisy_target_gaussian_nll(mean, pred_var, target, target_var)
-    assert torch.isfinite(value)
-    assert float(value.item()) > -10.0
+    report = uncertain_gt_metrics_report(
+        pred_mean=mean, pred_variance=pred_var, target=target, target_variance=target_var
+    )
+    obs = convolve(Normal(mean, pred_var.sqrt()), Normal(0.0, target_var.sqrt()))
+    torch.testing.assert_close(report["NoisyTargetNLL"], nll(obs, target))
 
 
 def test_consistency_error_l1_l2() -> None:

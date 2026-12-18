@@ -588,20 +588,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         ),
     ),
     MethodMetadata(
-        name="NoisyTargetGaussianNLL",
-        family="uncertain_gt",
-        public_path="torchregress.losses.NoisyTargetGaussianNLL",
-        task_tags=("uncertain_ground_truth", "noisy_labels", "weak_supervision"),
-        maturity="Available",
-        non_gaussian="partial",
-        aleatoric="yes",
-        calibration="partial",
-        notes=(
-            "Adds target-noise variance to predictive variance before NLL scoring; "
-            "strongest when probabilistic label uncertainty is genuinely available."
-        ),
-    ),
-    MethodMetadata(
         name="ConsistencyRegLoss",
         family="uncertain_gt",
         public_path="torchregress.losses.ConsistencyRegLoss",
@@ -702,16 +688,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
             "Cumulative-threshold objective with K-1 logits for ordinal labels or "
             "soft ordered-bin PMFs."
         ),
-    ),
-    MethodMetadata(
-        name="CensoredGaussianNLLLoss",
-        family="censored",
-        public_path="torchregress.losses.CensoredGaussianNLLLoss",
-        task_tags=("censored", "interval_censored", "survival_regression"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Gaussian censored likelihood for left/right/interval-censored targets.",
     ),
     MethodMetadata(
         name="CensoredQuantileLoss",
@@ -866,16 +842,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         non_gaussian="yes",
         calibration="partial",
         notes="Poisson-Gaussian likelihood-ratio loss for model comparison and hypothesis testing.",
-    ),
-    MethodMetadata(
-        name="BoundedHead",
-        family="constraints",
-        public_path="torchregress.constraints.BoundedHead",
-        task_tags=("constraints", "bounded_outputs"),
-        maturity="Available",
-        non_gaussian="partial",
-        calibration="partial",
-        notes="Enforces bounded output support via sigmoid scaling.",
     ),
     MethodMetadata(
         name="NonCrossingSort",
@@ -1052,31 +1018,26 @@ _METHODS: tuple[MethodMetadata, ...] = (
         name="convolve",
         family="distribution_operator",
         public_path="torchregress.distributions.convolve",
-        task_tags=("noisy_labels", "known_noise", "measurement_error", "multi_target"),
+        task_tags=(
+            "noisy_labels",
+            "known_noise",
+            "measurement_error",
+            "multi_target",
+            "uncertain_ground_truth",
+            "conditional_density",
+            "measurement_model",
+        ),
         maturity="Available",
         multimodal="partial",
         multi_target="yes",
         non_gaussian="yes",
         aleatoric="yes",
         notes=(
-            "Adds known independent label noise to a predictive (extreme deconvolution "
-            "for Gaussians and Gaussian mixtures, exact); other families use "
-            "Gauss-Hermite quadrature (scalar, Gaussian noise) or Monte Carlo."
-        ),
-    ),
-    MethodMetadata(
-        name="NoiseAwareDensityLoss",
-        family="density_loss",
-        public_path="torchregress.losses.NoiseAwareDensityLoss",
-        task_tags=("noisy_labels", "conditional_density", "measurement_model"),
-        maturity="Available",
-        multimodal="partial",
-        non_gaussian="yes",
-        aleatoric="yes",
-        notes=(
-            "Known Gaussian label-error convolution: exact diagonal MDN, scalar-flow "
-            "quadrature, otherwise Monte Carlo. Joint densities require complete target "
-            "vectors or whole-row masks; no latent-truth calibration guarantee."
+            "Adds known independent label noise to any predictive, so the head fits the "
+            "noise-free target: exact for Gaussians and Gaussian mixtures (extreme "
+            "deconvolution, MDN heads included); flows and other families with one "
+            "noisy coordinate use Gauss-Hermite quadrature, the rest Monte Carlo. Mix "
+            "with a wide component for grossly wrong labels."
         ),
     ),
     MethodMetadata(
@@ -2655,9 +2616,13 @@ _TASK_RECOMMENDATIONS: tuple[TaskRecommendation, ...] = (
     ),
     TaskRecommendation(
         task="Output constraints / monotonicity",
-        recommended_start="BoundedHead / NonNegativeHead / NonCrossingSort",
-        strong_alternatives=("SimplexHead", "SpectralNormWrapper"),
-        notes="Apply structural constraints in the head before post-hoc calibration.",
+        recommended_start="torch transform_to on the raw output / NonCrossingSort",
+        strong_alternatives=("project_simplex", "torch spectral_norm"),
+        notes=(
+            "Map raw outputs onto positive, interval or simplex sets with "
+            "torch.distributions.transform_to and sort ordered outputs, before post-hoc "
+            "calibration."
+        ),
     ),
     TaskRecommendation(
         task="Post-hoc calibration transforms",
@@ -2694,21 +2659,22 @@ _TASK_RECOMMENDATIONS: tuple[TaskRecommendation, ...] = (
     ),
     TaskRecommendation(
         task="Uncertain ground-truth / weak labels",
-        recommended_start="NoisyTargetGaussianNLL",
+        recommended_start="convolve the predictive with the known label noise",
         strong_alternatives=(
             "OrdinalCrossEntropyLoss",
             "PseudoLabelConsistencyLoss",
             "PseudoLabelNLL",
         ),
         notes=(
-            "Use NoisyTargetGaussianNLL for Gaussian label uncertainty and soft-bin / "
-            "PMF supervision when target PDFs or intervals are the natural label form."
+            "Score nll(convolve(pred, noise), y) when labels come with error bars, and "
+            "soft-bin / PMF supervision when target PDFs or intervals are the natural "
+            "label form."
         ),
     ),
     TaskRecommendation(
         task="Semi-supervised regression",
         recommended_start="PseudoLabelConsistencyLoss",
-        strong_alternatives=("PseudoLabelNLL", "NoisyTargetGaussianNLL"),
+        strong_alternatives=("PseudoLabelNLL", "convolve"),
         notes=("Use confidence-gated pseudo labels and keep a clean held-out evaluation split."),
     ),
     TaskRecommendation(
@@ -2737,9 +2703,12 @@ _TASK_RECOMMENDATIONS: tuple[TaskRecommendation, ...] = (
     ),
     TaskRecommendation(
         task="Censored / interval-censored regression",
-        recommended_start="CensoredGaussianNLLLoss",
-        strong_alternatives=("AFTLoss", "CensoredQuantileLoss"),
-        notes="Use censoring code 0/1/-1 and explicit interval bounds when available.",
+        recommended_start="censor the predictive at the per-row limits",
+        strong_alternatives=("AFTLoss", "CensoredQuantileLoss", "truncate"),
+        notes=(
+            "nll(censor(pred, low=, high=), y) is the censored likelihood for any family "
+            "with a cdf; -truncate(pred, low, high).log_mass scores interval-censored rows."
+        ),
     ),
     TaskRecommendation(
         task="OOD scoring / selective prediction",
@@ -2818,7 +2787,7 @@ _DECISION_WORKFLOW: tuple[DecisionWorkflowStep, ...] = (
     DecisionWorkflowStep(
         order=7,
         question="Are labels uncertain or weak (noisy targets, pseudo-labels, partial trust)?",
-        primary_recommendation="NoisyTargetGaussianNLL",
+        primary_recommendation="convolve (known label noise)",
         alternatives=("OrdinalCrossEntropyLoss", "PseudoLabelNLL", "ConsistencyRegLoss"),
         caveat=(
             "Retain held-out clean-label evaluation where available to avoid self-confirming loops."
@@ -2897,7 +2866,6 @@ _COMPARATIVE_EVIDENCE_ROWS: tuple[ComparativeEvidenceRow, ...] = (
         fairness_controls=("fixed seed", "shared synthetic split", "shared calibrator fit budget"),
         metrics_coverage=("MAE", "NLL", "PIT chi-square", "crossing/bound violations", "runtime"),
         peer_methods_visible=(
-            "BoundedHead",
             "NonCrossingSort",
             "VarianceTemperatureScaler",
             "IsotonicMeanCalibrator",
@@ -2972,7 +2940,7 @@ _COMPARATIVE_EVIDENCE_ROWS: tuple[ComparativeEvidenceRow, ...] = (
             "DensityConformal",
             "PrevalenceAdjustedCP",
             "MonteCarloConformal",
-            "NoisyTargetGaussianNLL",
+            "convolve",
             "PseudoLabelNLL",
             "ConsistencyRegLoss",
             "PseudoLabelConsistencyLoss",
@@ -3088,7 +3056,7 @@ _COMPARATIVE_EVIDENCE_ROWS: tuple[ComparativeEvidenceRow, ...] = (
             "matched model capacity",
         ),
         metrics_coverage=("true-target MAE", "observed MAE", "concordance index", "runtime"),
-        peer_methods_visible=("CensoredGaussianNLLLoss", "CensoredQuantileLoss", "AFTLoss"),
+        peer_methods_visible=("censor", "CensoredQuantileLoss", "AFTLoss"),
         gaps=(
             "Includes one real-data synthetic-censoring benchmark; needs naturally censored "
             "datasets for stronger external validity."

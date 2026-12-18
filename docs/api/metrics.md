@@ -120,10 +120,6 @@ import torchregress.metrics
     options:
       heading_level: 3
 
-::: torchregress.metrics.ensemble_mixture
-    options:
-      heading_level: 3
-
 ::: torchregress.metrics.hpd_coverage
     options:
       heading_level: 3
@@ -423,10 +419,6 @@ import torchregress.metrics
 ## Metrics for uncertain/weak ground-truth workflows
 
 <small>`torchregress.metrics.uncertain`</small>
-
-::: torchregress.metrics.noisy_target_gaussian_nll
-    options:
-      heading_level: 3
 
 ::: torchregress.metrics.consistency_error
     options:

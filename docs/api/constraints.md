@@ -12,27 +12,11 @@ import torchregress.constraints
 
 <!-- generated below: scripts/gen_api_pages.py -->
 
-## Constraint-aware output heads for regression models
+## Ordered outputs for regression heads
 
 <small>`torchregress.constraints.heads`</small>
 
-::: torchregress.constraints.NonNegativeHead
-    options:
-      heading_level: 3
-
-::: torchregress.constraints.BoundedHead
-    options:
-      heading_level: 3
-
-::: torchregress.constraints.SimplexHead
-    options:
-      heading_level: 3
-
 ::: torchregress.constraints.NonCrossingSort
-    options:
-      heading_level: 3
-
-::: torchregress.constraints.SpectralNormWrapper
     options:
       heading_level: 3
 

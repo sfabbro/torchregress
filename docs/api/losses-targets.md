@@ -20,10 +20,6 @@ import torchregress.losses
     options:
       heading_level: 3
 
-::: torchregress.losses.CensoredGaussianNLLLoss
-    options:
-      heading_level: 3
-
 ::: torchregress.losses.CensoredQuantileLoss
     options:
       heading_level: 3

@@ -566,7 +566,7 @@ grows away from the training data, which is what makes it useful.
 
 Each member here is a diagonal Gaussian, so the aleatoric term is diagonal.
 For members with a full covariance, train $M$ `MultivariateGaussianLoss` heads
-and combine their joint predictives with `MixtureJoint([...])`; its
+and combine their joint predictives with `mixture([...])`; its
 `covariance_matrix` is the total above. For **MDN ensembles**
 (`MDNEnsembleModel`), the ensemble disagreement is computed on the mixture
 weights and per-component means, and the within-mixture spread contributes to

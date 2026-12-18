@@ -10,7 +10,8 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor
-from torch.distributions import Normal
+from torch.distributions import Normal, constraints, transform_to
+from torch.distributions.transforms import SoftplusTransform
 
 from torchregress.calibration import (
     IsotonicMeanCalibrator,
@@ -23,13 +24,7 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
-from torchregress.constraints import (
-    BoundedHead,
-    NonCrossingSort,
-    NonNegativeHead,
-    SimplexHead,
-    SpectralNormWrapper,
-)
+from torchregress.constraints import NonCrossingSort
 
 
 @dataclass(frozen=True)
@@ -122,8 +117,9 @@ def run_comparison(cfg: ConstraintCalibrationConfig) -> tuple[list[dict[str, obj
         q_sorted = NonCrossingSort(dim=-1)(q_raw)
         cross_sorted = _crossing_rate(q_sorted)
 
-        bounded_head = BoundedHead(torch.nn.Linear(cfg.n_features, 1), low=0.0, high=1.0)
-        bounded_out = bounded_head(x[cfg.n_cal :]).squeeze(-1)
+        bounded_head = torch.nn.Linear(cfg.n_features, 1)
+        unit = transform_to(constraints.interval(0.0, 1.0))
+        bounded_out = unit(bounded_head(x[cfg.n_cal :])).squeeze(-1)
         bound_violation_bounded = float(
             ((bounded_out < 0.0) | (bounded_out > 1.0)).float().mean().item()
         )
@@ -138,10 +134,10 @@ def run_comparison(cfg: ConstraintCalibrationConfig) -> tuple[list[dict[str, obj
 
     calibrated_metrics, eval_s = timed_call(_eval_calibrated)
 
-    # Smoke usage for the remaining constraint APIs.
-    _ = NonNegativeHead(torch.nn.Linear(cfg.n_features, 1))(x[:8])
-    simplex_out = SimplexHead(torch.nn.Linear(cfg.n_features, 3))(x[:8])
-    _ = SpectralNormWrapper(torch.nn.Linear(cfg.n_features, 1))(x[:8])
+    # The other constraints come from torch: softplus, the simplex and spectral norm.
+    _ = SoftplusTransform()(torch.nn.Linear(cfg.n_features, 1)(x[:8]))
+    simplex_out = transform_to(constraints.simplex)(torch.nn.Linear(cfg.n_features, 3)(x[:8]))
+    _ = torch.nn.utils.parametrizations.spectral_norm(torch.nn.Linear(cfg.n_features, 1))(x[:8])
     simplex_sum_err = float(torch.mean(torch.abs(simplex_out.sum(dim=-1) - 1.0)).item())
 
     rows = [
@@ -167,7 +163,8 @@ def run_comparison(cfg: ConstraintCalibrationConfig) -> tuple[list[dict[str, obj
 
     notes = [
         f"Simplex head average sum error: {simplex_sum_err:.6f}",
-        "Constraint APIs used: NonNegativeHead, BoundedHead, SimplexHead, NonCrossingSort, SpectralNormWrapper.",
+        "Constraint APIs used: NonCrossingSort, and torch's transform_to, SoftplusTransform and "
+        "spectral_norm.",
         "Calibration APIs used: VarianceTemperatureScaler, IsotonicMeanCalibrator, PITCalibrator.",
     ]
     return rows, notes

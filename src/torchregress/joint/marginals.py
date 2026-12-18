@@ -47,13 +47,14 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Optional, Union
+from typing import Optional, Union, cast
 
 import torch
 from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.types import _size
 
+from ..distributions.operators import _register_mixture
 from ..distributions.student_t_mixture import _mixture_tail_quantile, _work_dtype
 from ..utils.distributions import normal_cdf, normal_icdf, normal_log_cdf
 from ._common import flat_draws, sample_shape_of, target_index
@@ -646,6 +647,10 @@ class SampleMarginals(QuantileMarginals):
 class MixtureMarginals(Marginals):
     r"""Per-target univariate Gaussian mixtures (a mixture density head per target).
 
+    Built by :func:`~torchregress.distributions.mixture` from a list of
+    :class:`GaussianMarginals` (weights ``softmax(logits)``, per row and target with
+    logits ``[n, d, K]``), and returned by :class:`MixtureNetworkEngine`.
+
     .. math::
         F_{ij}(y) = \sum_{k=1}^K w_{ijk}\, \Phi\Big(\frac{y - \mu_{ijk}}{\sigma_{ijk}}\Big),
         \qquad
@@ -693,12 +698,13 @@ class MixtureMarginals(Marginals):
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import MixtureMarginals
-        >>> weights = torch.tensor([[[0.5, 0.5]]])  # [n, d, K]: one row, one target, two components
-        >>> means = torch.tensor([[[-2.0, 2.0]]])
-        >>> m = MixtureMarginals(weights, means=means, stds=torch.ones(1, 1, 2))
-        >>> m.cdf(torch.zeros(1, 1))  # symmetric mixture: half the mass below 0
-        tensor([[0.5000]])
+        >>> from torchregress.distributions import mixture
+        >>> from torchregress.joint import GaussianMarginals
+        >>> left = GaussianMarginals(torch.full((1, 1), -2.0), torch.ones(1, 1))
+        >>> right = GaussianMarginals(torch.full((1, 1), 2.0), torch.ones(1, 1))
+        >>> m = mixture([left, right])  # one row, one target, two components
+        >>> type(m).__name__, m.cdf(torch.zeros(1, 1))  # symmetric: half the mass below 0
+        ('MixtureMarginals', tensor([[0.5000]]))
     """
 
     def __init__(
@@ -835,6 +841,22 @@ class MixtureMarginals(Marginals):
         out.loc, out.scale = self.loc[:, idx], self.scale[:, idx]
         out.tol, out.max_iter = self.tol, self.max_iter
         return out
+
+
+@_register_mixture(GaussianMarginals)
+def _mixture_gaussian_marginals(
+    components: list[Distribution], logits: Optional[Tensor]
+) -> MixtureMarginals:
+    """``torchregress.distributions.mixture`` of per-target Gaussians: one mixture per row and
+    target, logits ``[K]`` or ``[n, d, K]``."""
+    members = cast(list[GaussianMarginals], components)
+    loc = torch.stack([m.loc for m in members], dim=-1)
+    scale = torch.stack([m.scale.to(loc) for m in members], dim=-1)
+    if logits is None:
+        weights = torch.ones_like(loc)
+    else:
+        weights = torch.softmax(logits.to(loc), dim=-1).expand_as(loc)
+    return MixtureMarginals(weights, loc, scale)
 
 
 class BinnedMarginals(_PiecewiseMarginals):

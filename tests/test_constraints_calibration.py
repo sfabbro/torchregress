@@ -8,30 +8,7 @@ from torchregress.calibration import (
     PITCalibrator,
     VarianceTemperatureScaler,
 )
-from torchregress.constraints import (
-    BoundedHead,
-    NonCrossingSort,
-    NonNegativeHead,
-    SimplexHead,
-    SpectralNormWrapper,
-)
-
-
-def test_constrained_heads_basic_behavior() -> None:
-    x = torch.randn(16, 4)
-
-    nonneg = NonNegativeHead(torch.nn.Linear(4, 2))
-    out_nonneg = nonneg(x)
-    assert torch.all(out_nonneg >= 0)
-
-    bounded = BoundedHead(torch.nn.Linear(4, 1), low=-1.0, high=2.0)
-    out_bounded = bounded(x)
-    assert torch.all(out_bounded >= -1.0)
-    assert torch.all(out_bounded <= 2.0)
-
-    simplex = SimplexHead(torch.nn.Linear(4, 3))
-    out_simplex = simplex(x)
-    assert torch.allclose(out_simplex.sum(dim=-1), torch.ones(x.shape[0]), atol=1e-5)
+from torchregress.constraints import NonCrossingSort
 
 
 def test_non_crossing_sort() -> None:
@@ -39,12 +16,6 @@ def test_non_crossing_sort() -> None:
     sorted_q = NonCrossingSort(dim=-1)(q)
     diffs = sorted_q[:, 1:] - sorted_q[:, :-1]
     assert torch.all(diffs >= 0)
-
-
-def test_spectral_norm_wrapper_forward() -> None:
-    layer = SpectralNormWrapper(torch.nn.Linear(4, 1))
-    out = layer(torch.randn(8, 4))
-    assert out.shape == (8, 1)
 
 
 def test_variance_temperature_scaler_fit_call() -> None:

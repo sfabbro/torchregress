@@ -35,9 +35,11 @@ p_\theta(\tilde y \mid x, \sigma)
 \mathcal{L}_{\text{noise}} = -\log p_\theta(\tilde y \mid x, \sigma).
 $$
 
-For a **diagonal Gaussian mixture** the convolution is analytic: add
-$\sigma^2$ to every component variance.  For a **scalar spline flow** the
-integral is evaluated with Gaussian–Hermite quadrature:
+`convolve(pred, noise)` is this marginal for any predictive `pred`, so the
+network still outputs $p_\theta(y \mid x)$ and only the score changes. For a
+Gaussian mixture (an MDN head) the convolution is exact: every component
+covariance gains $\sigma^2$. For a flow or any other density of one target the
+integral uses Gauss–Hermite quadrature,
 
 $$
 p(\tilde y \mid x,\sigma)
@@ -45,10 +47,10 @@ p(\tilde y \mid x,\sigma)
 p_\theta\!\left(\tilde y + \sqrt{2}\sigma t_k \mid x\right),
 $$
 
-where $(t_k, w_k)$ are the Hermite nodes and weights.  For non-scalar flows the
-loss falls back to Monte-Carlo label-noise averaging.  A grossly wrong label
-(not merely a noisy measurement) can be represented by an optional
-contamination component,
+where $(t_k, w_k)$ are the Hermite nodes and weights (`n_points=32` by
+default).  Other cases, such as a flow over several targets, average over
+noise draws (`convolve(pred, noise, n_samples=...)`).  A grossly wrong label
+(not merely a noisy measurement) is a mixture with a wide component,
 
 $$
 p(\tilde y \mid x) = (1-\epsilon)p_{\text{clean}}(\tilde y \mid x)
@@ -61,41 +63,48 @@ the contaminating process is known.
 !!! warning "Identifiability"
     Without reliable $\sigma$ metadata, repeated measurements, or structural
     assumptions, the clean conditional density and the label-noise distribution
-    are not separately identifiable.  `NoiseAwareDensityLoss` uses the supplied
-    $\sigma$; it does not estimate it from the residuals.
+    are not separately identifiable.  `convolve` uses the supplied $\sigma$; it
+    does not estimate it from the residuals.
 
 ```python
 import torch
-from torchregress.losses import (
-    MixtureDensityLoss, NoiseAwareDensityLoss, NormalizingFlowLoss, create_flow_model,
-)
+from torch.distributions import Independent, Normal, StudentT
+
+from torchregress.distributions import convolve, mixture
+from torchregress.losses import NormalizingFlowLoss, create_flow_model
+from torchregress.metrics import nll
 
 flow = create_flow_model(n_features=1, context_dim=64, flow_type="nsf",
-                         n_transforms=3, hidden_features=[64, 64],
-                         bound=8.0)
-clean = NormalizingFlowLoss(flow=flow)
-loss_fn = NoiseAwareDensityLoss(clean, contamination_fraction=0.01,
-                                contamination_scale=2.0)
+                         n_transforms=3, hidden_features=[64, 64], bound=8.0)
+head = NormalizingFlowLoss(flow=flow)
 
-context = model(x)                       # [B, 64]
-sigma = label_sigma(x)                   # [B] or [B, 1]
-loss = loss_fn(context, y_observed, sigma=sigma)
+context = torch.randn(32, 64)            # the network output for a batch
+y_observed = torch.randn(32, 1)          # recorded labels
+sigma = torch.full((32, 1), 0.1)         # their measurement errors
+
+clean = head.distribution(context)       # p(y | x): what the network learns
+noise = Independent(Normal(torch.zeros_like(sigma), sigma), 1)
+loss = nll(convolve(clean, noise), y_observed)
+
+# 1% grossly wrong labels: mix in a wide Student-t
+bad = Independent(StudentT(3.0, torch.zeros_like(y_observed), 2.0), 1)
+contaminated = mixture([convolve(clean, noise), bad], logits=torch.tensor([0.99, 0.01]).log())
+loss = nll(contaminated, y_observed)
 ```
 
-For an MDN the analytic convolution is selected automatically:
+For an MDN the same call is exact and returns another mixture:
 
 ```python
+from torchregress.losses import MixtureDensityLoss
+
 mdn = MixtureDensityLoss(n_components=5, n_features=1)
-loss_fn = NoiseAwareDensityLoss(base_loss=mdn, mode="analytic")
-loss = loss_fn(mdn_output, y_observed, sigma=sigma)
+mdn_output = torch.randn(32, mdn.expected_output_size)
+loss = nll(convolve(mdn.distribution(mdn_output), noise), y_observed)
 ```
 
-Joint density losses accept row masks, not partially observed target vectors:
-partial-coordinate likelihoods require actual marginal densities. Masked rows
-may contain unavailable label/error values and contribute zero. Negative or
-nonfinite observed standard deviations are rejected; zero is the clean limit.
-Explicit integration modes fail for unsupported density/target combinations
-rather than silently switching algorithms.
+Rows without a label go through `nll(..., mask=row_mask)`; give their missing
+errors any positive placeholder.  A zero $\sigma$ is the clean limit: build that
+`Normal` with `validate_args=False`.
 
 ## Binned histogram / ordinal CDF head
 
@@ -127,8 +136,9 @@ on genuinely multi-dimensional or highly structured targets.
 from torchregress.losses import BinnedDensityLoss
 
 head = BinnedDensityLoss(bin_edges=torch.linspace(-3, 3, 33))
+logits = torch.randn(32, head.n_bins)    # the network output: one logit per bin
 loss = head(logits, y_observed, sigma=sigma)
-cdf = head.cdf(logits, values)
+cdf = head.cdf(logits, torch.zeros(32))  # one query per row
 ```
 
 ## Joint multi-target binned CDF
@@ -158,9 +168,11 @@ head = JointBinnedDensityLoss(
     [torch.linspace(-3, 3, 25), torch.linspace(-3, 3, 25)],
     max_joint_bins=4096,
 )
-loss = head(joint_logits, y_observed, sigma=sigma)   # joint_logits: [B, 625]
-logp = head.log_prob(joint_logits, y_observed)       # [B] log density
-cdf = head.cdf(joint_logits, query_points)           # [B] joint CDF
+joint_logits = torch.randn(32, head.joint_bins)      # [B, 24 * 24]
+y_pairs = torch.randn(32, 2)
+loss = head(joint_logits, y_pairs, sigma=0.1)
+logp = head.log_prob(joint_logits, y_pairs)          # [B] log density
+cdf = head.cdf(joint_logits, y_pairs)                # [B] joint CDF
 ```
 
 !!! warning
@@ -174,10 +186,10 @@ cdf = head.cdf(joint_logits, query_points)           # [B] joint CDF
 
 | Problem | Recommended |
 |:--|:--|
-| Noisy labels, known $\sigma$ | `NoiseAwareDensityLoss` over NSF or MDN |
-| Scalar target, very few labels | `BinnedDensityLoss` or `NoiseAwareDensityLoss(base_loss=mdn)` |
-| Multimodal, multi-target | NSF flow / MDN; noise-aware if $\sigma$ is known |
-| Gross label contamination | Add the contamination component, or use a robust task loss |
+| Noisy labels, known $\sigma$ | `nll(convolve(head.distribution(out), noise), y)` on an NSF or MDN head |
+| Scalar target, very few labels | `BinnedDensityLoss`, or `convolve` on a small MDN |
+| Multimodal, multi-target | NSF flow / MDN; `convolve` if $\sigma$ is known |
+| Gross label contamination | `mixture` with a wide Student-t component, or a robust task loss |
 | Population density for inference | Do **not** apply target-density reweighting; use sampling-selection corrections instead |
 | Tail-balanced prediction | Use LDS / tempered weighting and report the changed calibration separately |
 

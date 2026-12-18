@@ -14,7 +14,7 @@ import torch
 from sklearn.datasets import load_diabetes
 from torch.distributions import Normal
 
-from torchregress.distributions import QuantileDistribution
+from torchregress.distributions import QuantileDistribution, mixture
 from torchregress.losses import (
     GaussianNLLLoss,
     MultiQuantileLoss,
@@ -23,7 +23,6 @@ from torchregress.losses import (
 from torchregress.metrics import (
     coverage,
     crps,
-    ensemble_mixture,
     interval_score,
 )
 
@@ -74,7 +73,7 @@ preds = {
         ym + ys * gauss[:, 0], ys * (0.5 * gauss[:, 1]).exp()
     ),
     "19 quantiles": QuantileDistribution(levels, quant),
-    "deep ensemble (5)": ensemble_mixture(mu, var),
+    "deep ensemble (5)": mixture(Normal(mu, var.sqrt()), dim=0),
 }
 scores = {
     name: (
@@ -107,4 +106,4 @@ axes[2].set_xlim(0.5, 1.0)
 - The CRPS and the interval score reward calibration and sharpness together, so a model cannot win by being wide.
 - Coverage alone does not rank: the ensemble over-covers yet scores best, because its intervals are not much wider.
 
-**Used here:** [`crps`][torchregress.metrics.crps], [`interval_score`][torchregress.metrics.interval_score], [`QuantileDistribution`][torchregress.distributions.QuantileDistribution], [`ensemble_mixture`][torchregress.metrics.ensemble_mixture], [proper scores](../math/scores.md).
+**Used here:** [`crps`][torchregress.metrics.crps], [`interval_score`][torchregress.metrics.interval_score], [`QuantileDistribution`][torchregress.distributions.QuantileDistribution], [`mixture`][torchregress.distributions.mixture], [proper scores](../math/scores.md).

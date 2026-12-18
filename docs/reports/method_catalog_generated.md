@@ -2,13 +2,13 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-18`
+_Generated date_: `2026-12-21`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `180`
+- Total methods: `176`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -18,10 +18,10 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `bnn` | 7 |
 | `calibration_transform` | 14 |
 | `causal` | 2 |
-| `censored` | 3 |
+| `censored` | 2 |
 | `conformal` | 19 |
-| `constraints` | 2 |
-| `density_loss` | 3 |
+| `constraints` | 1 |
+| `density_loss` | 2 |
 | `distribution_operator` | 3 |
 | `eiv` | 16 |
 | `ensemble` | 8 |
@@ -55,7 +55,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `test_time` | 8 |
 | `tictac` | 1 |
 | `tweedie` | 4 |
-| `uncertain_gt` | 4 |
+| `uncertain_gt` | 3 |
 
 ### By Maturity
 
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 153 |
+| `Available` | 149 |
 
 ## Method Rows
 
@@ -95,7 +95,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `dr_ate` | `causal` | `Available` | `causal_inference`, `ate`, `selection_bias` | `calibration*`, `ood*` | `torchregress.causal.dr_ate` |
 | `dr_cate` | `causal` | `Available` | `causal_inference`, `cate`, `selection_bias` | `calibration*`, `ood*` | `torchregress.causal.dr_cate` |
 | `AFTLoss` | `censored` | `Available` | `censored`, `interval_censored`, `survival_regression` | `calibration*`, `ood*` | `torchregress.losses.AFTLoss` |
-| `CensoredGaussianNLLLoss` | `censored` | `Available` | `censored`, `interval_censored`, `survival_regression` | `calibration*`, `ood*` | `torchregress.losses.CensoredGaussianNLLLoss` |
 | `CensoredQuantileLoss` | `censored` | `Available` | `censored`, `interval_censored`, `non_gaussian` | `calibration*`, `ood*` | `torchregress.losses.CensoredQuantileLoss` |
 | `CQR` | `conformal` | `Strong` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.CQR` |
 | `CTI` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `distributional` | `calibration`, `ood*` | `torchregress.conformal.CTI` |
@@ -116,13 +115,11 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `WaldoCriticalValueRegressor` | `conformal` | `Available` | `conformal`, `calibration`, `confidence_regions`, `heteroscedastic` | `calibration`, `ood*` | `torchregress.inference.WaldoCriticalValueRegressor` |
 | `WaldoDensityConformal` | `conformal` | `Available` | `conformal`, `calibration`, `conditional_density`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoDensityConformal` |
 | `WaldoPosteriorCalibrator` | `conformal` | `Available` | `conformal`, `calibration`, `posterior`, `confidence_regions` | `calibration`, `ood*` | `torchregress.inference.WaldoPosteriorCalibrator` |
-| `BoundedHead` | `constraints` | `Available` | `constraints`, `bounded_outputs` | `calibration*`, `ood*` | `torchregress.constraints.BoundedHead` |
 | `NonCrossingSort` | `constraints` | `Available` | `constraints`, `ordered_outputs` | `calibration*`, `ood*` | `torchregress.constraints.NonCrossingSort` |
 | `BinnedDensityLoss` | `density_loss` | `Available` | `scalar_targets`, `conditional_density`, `soft_targets` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.BinnedDensityLoss` |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | `multi_target`, `conditional_density`, `soft_targets`, `low_dimensional` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.JointBinnedDensityLoss` |
-| `NoiseAwareDensityLoss` | `density_loss` | `Available` | `noisy_labels`, `conditional_density`, `measurement_model` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.NoiseAwareDensityLoss` |
 | `censor` | `distribution_operator` | `Available` | `censored`, `interval_censored`, `non_gaussian` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.censor` |
-| `convolve` | `distribution_operator` | `Available` | `noisy_labels`, `known_noise`, `measurement_error`, `multi_target` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.convolve` |
+| `convolve` | `distribution_operator` | `Available` | `noisy_labels`, `known_noise`, `measurement_error`, `multi_target`, `uncertain_ground_truth`, `conditional_density`, `measurement_model` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.convolve` |
 | `truncate` | `distribution_operator` | `Available` | `selection_bias`, `non_gaussian` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.truncate` |
 | `CorrectedScoreEIVLoss` | `eiv` | `Available` | `noisy_features`, `measurement_error`, `attenuation_bias`, `corrected_score` | `calibration*`, `ood*` | `torchregress.losses.CorrectedScoreEIVLoss` |
 | `ErrorAwareFeatureEncoder` | `eiv` | `Available` | `noisy_features`, `measurement_error`, `feature_encoding` | `calibration*`, `ood*` | `torchregress.algorithms.ErrorAwareFeatureEncoder` |
@@ -248,7 +245,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `InverseGaussianLoss` | `tweedie` | `Available` | `tweedie`, `non_gaussian`, `positive_targets` | `calibration*`, `ood*` | `torchregress.losses.InverseGaussianLoss` |
 | `TweedieLoss` | `tweedie` | `Available` | `tweedie`, `non_gaussian`, `positive_targets`, `compound_poisson` | `calibration*`, `ood*` | `torchregress.losses.TweedieLoss` |
 | `ConsistencyRegLoss` | `uncertain_gt` | `Available` | `uncertain_ground_truth`, `weak_supervision`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.ConsistencyRegLoss` |
-| `NoisyTargetGaussianNLL` | `uncertain_gt` | `Available` | `uncertain_ground_truth`, `noisy_labels`, `weak_supervision` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.NoisyTargetGaussianNLL` |
 | `PseudoLabelConsistencyLoss` | `uncertain_gt` | `Available` | `uncertain_ground_truth`, `weak_supervision`, `semi_supervised` | `calibration*`, `ood*` | `torchregress.losses.PseudoLabelConsistencyLoss` |
 | `PseudoLabelNLL` | `uncertain_gt` | `Available` | `uncertain_ground_truth`, `weak_supervision`, `noisy_labels` | `calibration*`, `ood*` | `torchregress.losses.PseudoLabelNLL` |
 

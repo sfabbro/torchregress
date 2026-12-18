@@ -165,7 +165,6 @@ def test_reduction_behavior():
         "NoiseAdaptiveLoss",  # Needs n_samples parameter
         "OrdinalCrossEntropyLoss",  # Needs class-index discrete targets
         "CumulativeLinkLoss",  # Needs discrete ordinal targets
-        "CensoredGaussianNLLLoss",  # Needs mean+variance inputs
         "AFTLoss",  # Needs loc+log-scale inputs
         "InputNoiseAugmentationLoss",  # Meta-loss (needs model/base_loss)
         "LatentMarginalizationLoss",  # Meta-loss (needs model/base_loss)
@@ -179,7 +178,6 @@ def test_reduction_behavior():
         "PrimeLoss",  # Needs feature_dim + fit(train_targets)
         "ConR",  # Needs model predictions + fit(train_targets)
         "NeuralRatioLoss",  # Needs a classifier + negative contexts
-        "NoiseAwareDensityLoss",  # Meta-loss (needs base density loss)
         "BinnedDensityLoss",  # Needs bin_edges + scalar logits
         "JointBinnedDensityLoss",  # Needs per-target bin_edges + joint logits
         "UncertaintyAwareConR",  # Needs model predictions + label_sigma

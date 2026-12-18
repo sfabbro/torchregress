@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import torch
+from torch.distributions import Normal
 from torchmetrics import Metric
 
 import torchregress.metrics.decision as decision_mod
@@ -24,6 +25,7 @@ import torchregress.metrics.distribution as distribution_mod
 import torchregress.metrics.ensemble as ensemble_mod
 import torchregress.metrics.point as point_mod
 import torchregress.metrics.tac as tac_mod
+from torchregress.distributions import mixture
 from torchregress.metrics.ensemble import EnsembleIntervalMetrics
 from torchregress.metrics.utils import float_dtype, prepare_functional_metric
 
@@ -130,7 +132,7 @@ def test_tensor_returning_wrappers_keep_input_dtype(dtype: torch.dtype) -> None:
         _g(dtype, N, seed=2),
     )
 
-    nll = distribution_mod.nll(distribution_mod.ensemble_mixture(means, variances), y)
+    nll = distribution_mod.nll(mixture(Normal(means, variances.sqrt()), dim=0), y)
     assert nll.dtype == dtype
 
     interval = ensemble_mod.ensemble_interval_metrics(means, variances, y)
@@ -159,7 +161,7 @@ def test_float64_mixture_nll_matches_direct_computation() -> None:
     log_comp = -0.5 * (torch.log(2 * torch.pi * variances) + (y - means) ** 2 / variances)
     expected = -(torch.logsumexp(log_comp, dim=0) - math.log(5.0)).mean()
     torch.testing.assert_close(
-        distribution_mod.nll(distribution_mod.ensemble_mixture(means, variances), y),
+        distribution_mod.nll(mixture(Normal(means, variances.sqrt()), dim=0), y),
         expected.to(torch.float64),
         rtol=1e-12,
         atol=1e-12,

@@ -19,7 +19,7 @@ from torch.distributions import Normal
 
 import torchregress.metrics as M
 from torchregress.calibration import IsotonicMeanCalibrator, VarianceTemperatureScaler
-from torchregress.distributions import Empirical, QuantileDistribution
+from torchregress.distributions import Empirical, QuantileDistribution, mixture
 
 
 def _crps_normal_np(y: np.ndarray, mu: float, sigma: float) -> np.ndarray:
@@ -205,7 +205,7 @@ def test_M_MET_010_small_scale_variances_not_floored():
     ref = float(-st.norm.logpdf(y.numpy(), 0, s).mean())
     mu = torch.zeros(5, 100, dtype=torch.float64)
     v = torch.full((5, 100), s**2, dtype=torch.float64)
-    assert float(M.nll(M.ensemble_mixture(mu, v), y)) == pytest.approx(ref, rel=1e-5)
+    assert float(M.nll(mixture(Normal(mu, v.sqrt()), dim=0), y)) == pytest.approx(ref, rel=1e-5)
     lo, hi = M.ensemble_interval_bounds(mu, v)
     assert float((hi - lo).mean()) == pytest.approx(2 * st.norm.ppf(0.95) * s, rel=1e-6)
 

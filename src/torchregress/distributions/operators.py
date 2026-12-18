@@ -78,6 +78,21 @@ def _event_axis(d: Distribution) -> int:
 # mixture
 # ---------------------------------------------------------------------------
 
+_Mixer = Callable[[list[Distribution], Optional[Tensor]], Distribution]
+# Mixtures of types defined elsewhere (joint predictives, per-target marginals),
+# registered by their modules.
+_MIXTURES: dict[type, _Mixer] = {}
+
+
+def _register_mixture(cls: type) -> Callable[[_Mixer], _Mixer]:
+    """Mix a list of ``cls`` instances (subclasses included) with the decorated function."""
+
+    def decorator(fn: _Mixer) -> _Mixer:
+        _MIXTURES[cls] = fn
+        return fn
+
+    return decorator
+
 
 def mixture(
     components: Union[Distribution, Sequence[Distribution]],
@@ -97,7 +112,12 @@ def mixture(
 
     Returns:
         A :class:`~torch.distributions.MixtureSameFamily` when every component has
-        the same family and parameter layout, otherwise a :class:`Mixture`.
+        the same family and parameter layout, otherwise a ``Mixture``. A list of
+        :class:`~torchregress.joint.JointPredictive` gives their joint mixture (a
+        stacked ensemble, ``joint.predictive.MixtureJoint``), and a list of
+        :class:`~torchregress.joint.GaussianMarginals` the per-target Gaussian
+        mixtures ``joint.marginals.MixtureMarginals``, with logits ``[K]`` or
+        ``[n, d, K]``.
 
     Example:
         >>> import torch
@@ -110,6 +130,8 @@ def mixture(
         'Mixture'
     """
     if isinstance(components, Distribution):
+        if any(isinstance(components, cls) for cls in _MIXTURES):
+            raise ValueError(f"pass a list of {type(components).__name__} components")
         if dim is None:
             raise ValueError("pass dim= to mix along a batch axis of one distribution")
         nb = len(components.batch_shape)
@@ -124,6 +146,9 @@ def mixture(
     comps = list(components)
     if not comps:
         raise ValueError("mixture needs at least one component")
+    for cls, mix in _MIXTURES.items():
+        if all(isinstance(c, cls) for c in comps):
+            return mix(comps, logits)
     event = comps[0].event_shape
     if any(c.event_shape != event for c in comps):
         raise ValueError("mixture components need the same event shape")
@@ -140,6 +165,20 @@ def mixture(
         else:
             return _same_family(stacked, logits)
     return Mixture(comps, logits)
+
+
+def _mixture_reference(components: Sequence[Distribution], logits: Optional[Tensor]) -> Tensor:
+    """A tensor with the mixture's dtype and device: from a component, else the logits,
+    else one draw (a flow from another library declares neither its dtype nor a mean)."""
+    for c in components:
+        try:
+            return _ref(c)
+        except NotImplementedError:
+            continue
+    if isinstance(logits, Tensor) and logits.is_floating_point():
+        return logits
+    with torch.no_grad():
+        return components[0].sample()
 
 
 def _weights(logits: Optional[Tensor], batch: tuple[int, ...], k: int, ref: Tensor) -> Tensor:
@@ -187,7 +226,7 @@ class Mixture(Distribution):
         if any(c.batch_shape != batch or c.event_shape != event for c in self.components):
             raise ValueError("Mixture components need equal batch and event shapes")
         k = len(self.components)
-        weights = _weights(logits, batch, k, _ref(self.components[0]))
+        weights = _weights(logits, batch, k, _mixture_reference(self.components, logits))
         if weights.shape[:-1] != batch:
             raise ValueError("logits must broadcast to the components' batch shape")
         self.logits = weights - weights.logsumexp(-1, keepdim=True)
@@ -340,6 +379,40 @@ for _noise_type in (Normal, MultivariateNormal, Independent):
     _CONVOLUTIONS[(MixtureSameFamily, _noise_type)] = _conv_mixture
 
 
+def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distribution]:
+    """A Gaussian-component :class:`StudentTMixture` (an MDN head) + Gaussian noise.
+
+    Every component's scale matrix gains the noise covariance; Student-t
+    components have no closed form and return ``None``.
+    """
+    # The family depends on the values of df: under torch.compile take the general path.
+    if torch.compiler.is_compiling() or not bool(torch.isinf(d.df).all()):
+        return None
+    diag = _diag_normal(e)
+    if diag is not None:
+        loc = d.loc + diag.loc.unsqueeze(-2)  # the noise is the same for every component
+        var = diag.scale.square().unsqueeze(-2)
+        if d._form == "diag":
+            scale = torch.sqrt(d._factor.square() + var)
+            return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
+        noise_cov = torch.diag_embed(var)
+    elif type(e) is MultivariateNormal:
+        loc = d.loc + e.loc.unsqueeze(-2)
+        noise_cov = cast(Tensor, e.covariance_matrix).unsqueeze(-3)
+    else:
+        return None
+    tril = d.scale_tril
+    cov = tril @ tril.transpose(-1, -2) + noise_cov
+    return StudentTMixture(
+        d.log_weights, loc, scale_tril=torch.linalg.cholesky(cov), validate_args=False
+    )
+
+
+for _noise_type in (MultivariateNormal, Independent):
+    _CONVOLUTIONS[(StudentTMixture, _noise_type)] = _conv_t_mixture
+    _CONVOLUTIONS[(_noise_type, StudentTMixture)] = lambda d, e: _conv_t_mixture(e, d)
+
+
 _GH_NODES: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
 
@@ -433,7 +506,16 @@ class Convolved(Distribution):
 
     @property
     def _quadrature(self) -> bool:
-        return not self.base.event_shape and type(self.noise) is Normal
+        """Gaussian noise on one coordinate: a scalar event, or an event of one element
+        (a flow over a single target) with ``Independent(Normal)`` noise."""
+        if type(self.noise) is Normal:
+            return not self.base.event_shape
+        return self.base.event_shape.numel() == 1 and _diag_normal(self.noise) is not None
+
+    def _noise_normal(self) -> Normal:
+        noise = self.noise if type(self.noise) is Normal else _diag_normal(self.noise)
+        assert noise is not None
+        return noise
 
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
@@ -450,9 +532,10 @@ class Convolved(Distribution):
     def _shifts(self) -> tuple[Tensor, Tensor]:
         """Noise values ``[J, *batch]`` and their log weights ``[J, 1, ...]``."""
         if self._quadrature:
-            x, logw = _gauss_hermite(self.n_points, self.noise.loc)
-            x = x.reshape((-1,) + (1,) * len(self.batch_shape))
-            e = self.noise.loc + self.noise.scale * x
+            noise = self._noise_normal()
+            x, logw = _gauss_hermite(self.n_points, noise.loc)
+            x = x.reshape((-1,) + (1,) * noise.loc.dim())
+            e = noise.loc + noise.scale * x
             return e, logw.reshape(x.shape)
         assert self.n_samples is not None
         e = self.noise.sample(torch.Size([self.n_samples]))

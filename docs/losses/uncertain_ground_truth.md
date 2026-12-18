@@ -5,11 +5,12 @@
 These losses target settings where labels are noisy, partially trusted, weakly supervised, or augmented with pseudo labels.
 
 !!! tip "API references"
-    [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL] — noise-aware NLL with known target variance. [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL] — probabilistic self-training. [`ConsistencyRegLoss`][torchregress.losses.ConsistencyRegLoss] — student-teacher agreement. [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss] — combined point-regression semi-supervision.
+    [`convolve`][torchregress.distributions.convolve] — labels with known noise, for any family. [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL] — probabilistic self-training. [`ConsistencyRegLoss`][torchregress.losses.ConsistencyRegLoss] — student-teacher agreement. [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss] — combined point-regression semi-supervision.
+
+Labels with known noise need no loss of their own: convolve the predictive with the noise and score the result (below).
 
 Available losses:
 
-- `NoisyTargetGaussianNLL`
 - `ConsistencyRegLoss`
 - `PseudoLabelNLL`
 - `PseudoLabelConsistencyLoss`
@@ -23,16 +24,16 @@ Related utilities:
 
 | Loss | Start here when | Main signal | API |
 |:-----|:----------------|:------------|:----|
-| `NoisyTargetGaussianNLL` | labels come with reported variance/error bars | explicit target-noise variance | [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL] |
+| `nll(convolve(pred, noise), y)` | labels come with reported variance/error bars | explicit target-noise variance | [`convolve`][torchregress.distributions.convolve] |
 | `PseudoLabelNLL` | Gaussian head + pseudo labels + confidence weights | probabilistic self-training | [`PseudoLabelNLL`][torchregress.losses.PseudoLabelNLL] |
 | `ConsistencyRegLoss` | you already have a trusted teacher prediction | student-teacher agreement | [`ConsistencyRegLoss`][torchregress.losses.ConsistencyRegLoss] |
 | `PseudoLabelConsistencyLoss` | you want pseudo labels plus teacher consistency in one point-regression loss | supervised + pseudo-label + teacher consistency | [`PseudoLabelConsistencyLoss`][torchregress.losses.PseudoLabelConsistencyLoss] |
 
 ## Objectives
 
-### Noise-aware Gaussian NLL
+### Noise-aware NLL
 
-If the observed target has known variance $\sigma_y^2$ and the model predicts $(\mu, \sigma_{pred}^2)$:
+The observed label is $y = f + e$, with $f$ the noise-free target and $e$ the known measurement noise, so its distribution is the predictive convolved with the noise. Training on it fits the noise-free predictive (extreme deconvolution; Bovy, Hogg and Roweis 2011). For a Gaussian prediction $(\mu, \sigma_{pred}^2)$ and noise variance $\sigma_y^2$:
 
 $$
 \mathcal{L}_{noise} =
@@ -72,17 +73,21 @@ with `label_mask` controlling which samples contribute to the supervised term an
 
 ```python
 import torch
-from torchregress.losses import NoisyTargetGaussianNLL
+from torch.distributions import Normal
 
-loss_fn = NoisyTargetGaussianNLL()
+from torchregress.distributions import convolve
+from torchregress.metrics import nll
 
-mean = torch.randn(64, 1)
-log_var = torch.randn(64, 1)
-y_obs = torch.randn(64, 1)
-y_obs_var = torch.rand(64, 1) * 0.05
+mean = torch.randn(64)
+log_var = torch.randn(64)
+y_obs = torch.randn(64)
+y_obs_var = torch.rand(64) * 0.05 + 1e-4
 
-loss = loss_fn((mean, log_var), y_obs, target_variance=y_obs_var)
+pred = Normal(mean, (0.5 * log_var).exp())                       # the noise-free target
+loss = nll(convolve(pred, Normal(0.0, y_obs_var.sqrt())), y_obs)  # the observed label
 ```
+
+The same call takes any family: a mixture or a Student-t head is convolved exactly or by quadrature (see [`convolve`][torchregress.distributions.convolve]). Pass `weights=` to `nll` for per-row weights, such as inverse propensities.
 
 ### Pseudo-label Gaussian training
 
@@ -136,7 +141,7 @@ update_ema_teacher_(ema_teacher, student, momentum=0.95)
 
 ## Selection Bias / Propensity Support
 
-`NoisyTargetGaussianNLL`, `PseudoLabelNLL`, and `PseudoLabelConsistencyLoss` support optional `propensity_scores` or `propensity_weights` so weak supervision can be combined with covariate-dependent label-observation correction.
+`PseudoLabelNLL` and `PseudoLabelConsistencyLoss` support optional `propensity_scores` or `propensity_weights` so weak supervision can be combined with covariate-dependent label-observation correction; with `convolve`, pass the inverse propensities as `weights=` to `nll`.
 
 ## Comparison Examples
 
@@ -149,7 +154,7 @@ Evaluation for the same workflow lives in `torchregress.metrics.uncertain` (→ 
 
 | Metric | Formula / meaning | Use for |
 |:-------|:-----------------|:--------|
-| `noisy_target_gaussian_nll(pred_mean, pred_variance, target, target_variance, *, min_variance=1e-8)` | Mean Gaussian NLL with total variance $\sigma_i^2 + s_i^2$ (prediction + known measurement noise): $\quad \tfrac12\!\left(\log(\sigma_i^2+s_i^2) + \frac{(y_i-\mu_i)^2}{\sigma_i^2+s_i^2} + \log 2\pi\right)$ | Comparing NLLs fairly when targets carry different, known noise |
+| `nll(convolve(pred, noise), y)` | Mean NLL of the predictive convolved with the known measurement noise; for Gaussians the total variance is $\sigma_i^2 + s_i^2$ | Comparing NLLs fairly when targets carry different, known noise |
 | `consistency_error(student_pred, teacher_pred, *, p=2)` | Mean $\lvert\mu - \mu_{\text{teacher}}\rvert^p$ (`p=1` MAE, `p=2` MSE — no root is taken) | How much the student disagrees with its EMA teacher during pseudo-labeling |
 | `pseudo_label_acceptance_rate(pseudo_confidence, *, threshold=0.5)` | Fraction of pseudo-labels at or above `threshold` | Threshold tuning for `generate_pseudo_labels` |
 | `uncertain_gt_metrics_report(*, pred_mean, pred_variance, target, target_variance, teacher_pred=None, pseudo_confidence=None)` | One-call report combining the above (keyword-only args) | Standard summary for uncertain-GT experiments |
@@ -171,13 +176,13 @@ report = uncertain_gt_metrics_report(
 
 1. **Confirmation bias in pseudo-labeling**: Pseudo-labeling is prone to confirmation bias — the model repeatedly fits its own incorrect but confident predictions, amplifying errors over epochs. Use an EMA teacher (`update_ema_teacher_`), apply threshold gating on `pseudo_confidence` via `generate_pseudo_labels`, and never include pseudo-labeled samples in held-out validation/test splits.
 2. **Hyperparameter sensitivity**: `confidence_threshold` gates which pseudo-labels are trusted — too low admits noise, too high rejects most unlabeled data. Tune on a small held-out labeled set, not the unlabeled data.
-3. **Target variance quality** (`NoisyTargetGaussianNLL`): If `target_variance` is poorly estimated (e.g., guessed rather than measured), performance can be worse than standard `GaussianNLLLoss`. Only use when variance estimates are trusted more than the model's ability to learn them.
+3. **Noise variance quality** (`convolve`): If the label-noise variance is poorly estimated (e.g., guessed rather than measured), performance can be worse than standard `GaussianNLLLoss`. Only use when variance estimates are trusted more than the model's ability to learn them.
 4. **PseudoLabelConsistencyLoss is intentionally narrow**: It covers one common pattern (labeled subset + pseudo labels + teacher consistency). For richer semi-supervised workflows with multiple views, augmentation, or density-based weighting, use `TeacherStudentTrainer` from [Semi-supervised API](../api/experimental.md).
 
 ## Practical Notes
 
 !!! tip
-    Use `NoisyTargetGaussianNLL` when you trust the reported measurement uncertainty more than any teacher model.
+    Convolve with the label noise when you trust the reported measurement uncertainty more than any teacher model.
 
 !!! tip
     Use `PseudoLabelConsistencyLoss` when you want a point-regression loss that explicitly matches the pseudo-label + teacher-consistency workflow. It is not meant to stand in for every semi-supervised regression method.
@@ -188,7 +193,7 @@ report = uncertain_gt_metrics_report(
 
 !!! warning "Hyperparameter sensitivity"
     - **Confidence threshold tuning**: `PseudoLabelNLL` and `PseudoLabelConsistencyLoss` use `confidence_threshold` to gate which pseudo-labels are trusted. Setting this too low admits noisy pseudo-labels; setting it too high rejects most unlabeled data, negating the semi-supervised benefit. Tune on a small held-out labeled set, not the unlabeled data.
-    - **Target variance quality**: `NoisyTargetGaussianNLL` requires `target_variance` to be reasonably accurate. If the target variance is poorly estimated (e.g., guessed rather than measured), the loss can perform **worse** than standard `GaussianNLLLoss` which learns variance from data. Only use when you trust the variance estimates more than the model's ability to learn them.
+    - **Noise variance quality**: convolving with the label noise requires the noise variance to be reasonably accurate. If the target variance is poorly estimated (e.g., guessed rather than measured), the loss can perform **worse** than standard `GaussianNLLLoss` which learns variance from data. Only use when you trust the variance estimates more than the model's ability to learn them.
 
 ## Next steps
 

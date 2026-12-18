@@ -40,13 +40,13 @@ from ..ensemble.models import (
     MDNEnsembleModel,
 )
 from ..ensemble.swag import SWAG, MultiSWAG
+from ..losses.binned_density import JointBinnedDensityLoss
 from ..losses.eiv import InputNoiseMDNLoss
 from ..losses.evidential import EvidentialRegressionLoss
 from ..losses.gaussian import GaussianNLLLoss, LowRankGaussianLoss, MultivariateGaussianLoss
 from ..losses.known_covariance import KnownCovarianceGaussianNLL
 from ..losses.mdn import MixtureDensityLoss
 from ..losses.nflows import NormalizingFlowLoss
-from ..losses.noise_aware_density import JointBinnedDensityLoss, NoiseAwareDensityLoss
 from ..losses.quantile import MultiQuantileLoss
 from ..losses.sls import MahalanobisFrontier, UnionFrontier
 from ..models.copula_spline import GaussianCopulaSplineHead
@@ -516,7 +516,7 @@ _SUPPORTED = (
     "MultivariateGaussianLoss, LowRankGaussianLoss, KnownCovarianceGaussianNLL, "
     "MixtureDensityLoss (also one feature per target, output [n, d, m]), InputNoiseMDNLoss, "
     "EvidentialRegressionLoss, NormalizingFlowLoss "
-    "(and ContrastiveFlowLoss), NoiseAwareDensityLoss, JointBinnedDensityLoss, "
+    "(and ContrastiveFlowLoss), JointBinnedDensityLoss, "
     "MultiQuantileLoss, Marginals, GaussianCopulaSplineHead, FlowMatchingMLP, DensityEnsemble, "
     "HeteroscedasticEnsembleModel, HeteroscedasticBatchEnsembleModel, MDNEnsembleModel, "
     "HeteroscedasticBNN, SLSConformal, MarginalRatioEstimator, any model with "
@@ -556,8 +556,6 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
     * ``EvidentialRegressionLoss``, network output: independent Student-t
       targets (``DistributionJoint``).
     * ``NormalizingFlowLoss`` (and ``ContrastiveFlowLoss``), context: ``FlowJoint``.
-    * ``NoiseAwareDensityLoss``: ``as_joint(loss.base_loss, inputs)`` (the
-      clean predictive).
     * ``JointBinnedDensityLoss``, joint logits: ``ConditionalModelJoint``.
     * ``MultiQuantileLoss``, ``[n, Q, d]`` (``dependence=``, ``x=``,
       ``tail_knots=``): ``SklarJoint`` of ``QuantileMarginals``.
@@ -658,8 +656,6 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
         return DistributionJoint(Independent(StudentT(2.0 * alpha, gamma, scale), 1))
     if isinstance(obj, NormalizingFlowLoss):
         return FlowJoint(obj, _need(inputs, "the flow context"))
-    if isinstance(obj, NoiseAwareDensityLoss):
-        return as_joint(obj.base_loss, inputs, **kwargs)
     if isinstance(obj, JointBinnedDensityLoss):
         return ConditionalModelJoint(obj, _need(inputs, "the joint logits"), obj.n_targets)
     if isinstance(obj, MultiQuantileLoss):

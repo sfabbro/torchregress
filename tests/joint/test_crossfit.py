@@ -18,8 +18,8 @@ from torchregress.joint import (
     JointPredictive,
     JointRegion,
     JointRegressor,
-    MixtureJoint,
 )
+from torchregress.joint.predictive import MixtureJoint
 from torchregress.viz import plot_corner_plot, plot_joint_diagnostics
 
 TINY = dict(max_epochs=15, patience=5, hidden=(16,), device="cpu")

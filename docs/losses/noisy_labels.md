@@ -14,9 +14,9 @@ When target labels contain measurement noise, annotation errors, or systematic c
 !!! info "Composable building blocks, not one meta-loss"
     torchregress handles label noise through composable objectives: robust
     losses, tail-focused terms, uncertain-target likelihoods,
-    **noise-aware conditional densities**, reweighting, and ensembles.  For a
-    full conditional PDF, start with `NoiseAwareDensityLoss` rather than a
-    point-loss wrapper.
+    **noise-aware conditional densities**, reweighting, and ensembles.  With a
+    known noise level, `convolve` the predictive with it rather than wrapping a
+    point loss.
 
 ### 1. Robust Losses
 
@@ -61,26 +61,29 @@ from torchregress.losses import CVaRLoss
 loss_fn = CVaRLoss(alpha=0.5, base_loss="huber")  # [API](../api/losses-distributional.md)
 ```
 
-### 3. Uncertain Ground Truth Losses
+### 3. Known Label Noise
 
-When label noise has **known or estimable variance**, use losses that explicitly model the noise:
+When label noise has **known or estimable variance**, score the predictive
+convolved with it, so the head fits the noise-free target:
 
 ```python
-from torchregress.losses import NoisyTargetGaussianNLL
+import torch
+from torch.distributions import Normal
 
-# Known label noise variance
-loss_fn = NoisyTargetGaussianNLL()  # [API](../api/losses-distributional.md)
+from torchregress.distributions import convolve
+from torchregress.metrics import nll
+
+mean, sd = torch.zeros(8), torch.ones(8)             # a Gaussian head's output
+y, label_sd = torch.randn(8), torch.full((8,), 0.3)  # labels and their errors
+loss = nll(convolve(Normal(mean, sd), Normal(0.0, label_sd)), y)
 ```
 
-See [Uncertain Ground Truth](uncertain_ground_truth.md) for `NoisyTargetGaussianNLL`, `ConsistencyRegLoss`, `PseudoLabelNLL`, and `PseudoLabelConsistencyLoss`.
-
-For a full conditional density with known label noise, use
-[`NoiseAwareDensityLoss`](noise_aware_density.md).  It convolves
-`NormalizingFlowLoss`, a diagonal `MixtureDensityLoss`, or a custom density
-head with the Gaussian measurement model; scalar flows use Gaussian–Hermite
-quadrature, MDNs use the exact analytic mixture convolution, and non-scalar
-heads fall back to Monte-Carlo averaging.  An optional contamination component
-handles grossly wrong labels (a different problem from measurement noise).
+The same call works on any head's `distribution(output)`: exact for Gaussian
+heads and MDNs, by quadrature for flows; see
+[Noise-aware densities](noise_aware_density.md), which also mixes in a wide
+component for grossly wrong labels (a different problem from measurement
+noise).  [Uncertain Ground Truth](uncertain_ground_truth.md) covers
+`ConsistencyRegLoss`, `PseudoLabelNLL`, and `PseudoLabelConsistencyLoss`.
 
 ### 4. Density / Propensity Weighting
 
@@ -120,7 +123,7 @@ See [Ensemble Methods](../methods/ensemble/methods.md).
 ```mermaid
 graph LR
     A["Noisy labels?"] --> B{"Noise magnitude known?"}
-    B -->|Yes| C["NoisyTargetGaussianNLL"]
+    B -->|Yes| C["convolve the predictive with the noise"]
     B -->|No| D{"How severe?"}
     D -->|Mild| E["WeightedHuberLoss / LogCoshLoss"]
     D -->|Moderate| F["CVaRLoss + Huber"]
@@ -132,8 +135,8 @@ graph LR
 
 ## Limitations
 
-1. **No automatic noise detector**: `NoiseAwareDensityLoss` requires a known
-   or externally estimated `sigma`; without repeated measurements or structural
+1. **No automatic noise detector**: `convolve` needs a known or externally
+   estimated noise level; without repeated measurements or structural
    assumptions, the clean density and the label-noise distribution are not
    separately identifiable.  Robust losses/ensembles remain the right tools when
    the noise process is unknown.
@@ -146,7 +149,7 @@ graph LR
 - **Start with Huber**: `WeightedHuberLoss(delta=1.0)` is the simplest, cheapest defense against mild label noise. Upgrade to `CauchyLoss` or `TukeyBiweightLoss` only if you can confirm severe outliers.
 - **Use CVaR for tail-focused objectives**: When you explicitly care about worst-case performance (fairness, safety-critical applications), `CVaRLoss` is the right tool. See `examples/benchmarks/tail_extremes_benchmark.py` for `CVaRLoss` against other tail-focused losses.
 - **Ensemble for systematic noise**: If label noise is systematic (not just outliers), train a `BaseEnsembleModel` and inspect per-sample epistemic uncertainty to flag consistently mislabelled points.
-- **When noise variance is known**: Use `NoisyTargetGaussianNLL` from [Uncertain ground truth](uncertain_ground_truth.md) — it directly models the target noise in the likelihood.
+- **When noise variance is known**: `nll(convolve(pred, noise), y)` models the target noise in the likelihood, for any head ([Noise-aware densities](noise_aware_density.md)).
 
 ## Next steps
 

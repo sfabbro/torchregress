@@ -25,11 +25,11 @@ and hard to get wrong, then the next thing to try if it falls short.
 | The data has | Start with | Then try | Read |
 |:--|:--|:--|:--|
 | Outliers in \(y\) | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] | [`CauchyLoss`][torchregress.losses.CauchyLoss], [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss], [`AdaptiveRobustLoss`][torchregress.losses.AdaptiveRobustLoss] | [Robust losses](../losses/robust.md) |
-| Censored values (survival, detection limits) | [`CensoredGaussianNLLLoss`][torchregress.losses.CensoredGaussianNLLLoss] | [`AFTLoss`][torchregress.losses.AFTLoss], [`CensoredQuantileLoss`][torchregress.losses.CensoredQuantileLoss] | [Censored](../losses/censored.md) |
+| Censored values (survival, detection limits) | [`censor`][torchregress.distributions.censor] the predictive | [`AFTLoss`][torchregress.losses.AFTLoss], [`CensoredQuantileLoss`][torchregress.losses.CensoredQuantileLoss] | [Censored](../losses/censored.md) |
 | Ordered classes | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] | [`OrdinalCrossEntropyLoss`][torchregress.losses.OrdinalCrossEntropyLoss] | [Ordinal](../losses/ordinal.md) |
 | Counts or positive skewed values | [`TweedieLoss`][torchregress.losses.TweedieLoss] | [`NegativeBinomialNLLLoss`][torchregress.losses.NegativeBinomialNLLLoss], [`GammaLoss`][torchregress.losses.GammaLoss] | [Counts](../losses/poisson_tweedie.md) |
 | Rare target ranges | [`GaussianCRPSLoss`][torchregress.losses.GaussianCRPSLoss], evaluated per range | [`DensityConformal`][torchregress.conformal.DensityConformal], [`RankSimLoss`][torchregress.losses.RankSimLoss] | [Imbalanced](../losses/imbalanced.md) |
-| Noisy or uncertain labels | [`NoisyTargetGaussianNLL`][torchregress.losses.NoisyTargetGaussianNLL] | robust losses, ensembles | [Noisy labels](../losses/noisy_labels.md) |
+| Noisy or uncertain labels | [`convolve`][torchregress.distributions.convolve] the predictive with the label noise | robust losses, ensembles | [Noisy labels](../losses/noisy_labels.md) |
 | Errors in the inputs | [`InputNoiseAugmentationLoss`][torchregress.losses.InputNoiseAugmentationLoss] | [`StructuralEIVLoss`][torchregress.losses.StructuralEIVLoss], regression calibration, SIMEX | [Input errors](../losses/eiv.md) |
 | A shift between training and test inputs | weighted conformal (`weights=` in `calibrate`) | [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] on fixed features | [Test-time adaptation](../methods/test-time/bayesian-linear-regression.md) |
 | Labels missing for some rows | [`PropensityWeightedLoss`][torchregress.losses.PropensityWeightedLoss] | semi-supervised losses | [Semi-supervised](../methods/semi_supervised.md) |

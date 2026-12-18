@@ -54,9 +54,9 @@ See the [NormalizingFlowLoss API](../api/losses-distributional.md) for the train
 | `bpf` | smooth Bernstein-polynomial scalar/joint densities | newer, less battle-tested than NSF |
 | `tarflow` | 8 or more smooth, skewed targets that all depend on each other | loses to NSF/MAF on multimodal targets and for 2–4 targets; samples 30 to 75× slower than MAF; see [TarFlow](#transformer-autoregressive-flows-tarflow) |
 
-For **noisy labels**, wrap the flow with
-[`NoiseAwareDensityLoss`](noise_aware_density.md) instead of fitting the
-observed label directly.  For **imbalanced targets**, remember that
+For **noisy labels**, score
+[`convolve(loss.distribution(context), noise)`](noise_aware_density.md)
+instead of fitting the observed label directly.  For **imbalanced targets**, remember that
 target-density reweighting changes the population density (see
 [imbalanced regression](imbalanced.md)).
 

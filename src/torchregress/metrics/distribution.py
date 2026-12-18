@@ -25,11 +25,9 @@ from typing import Any, Dict, Optional, Sequence, Tuple, Union
 import torch
 from torch import Tensor
 from torch.distributions import (
-    Categorical,
     Distribution,
     Independent,
     LowRankMultivariateNormal,
-    MixtureSameFamily,
     MultivariateNormal,
     Normal,
 )
@@ -53,7 +51,6 @@ __all__ = [
     "dawid_sebastiani",
     "distribution_metrics_report",
     "energy_score",
-    "ensemble_mixture",
     "hpd_coverage",
     "hpd_level",
     "kolmogorov_smirnov_uniform_statistic",
@@ -151,45 +148,6 @@ def nll(
         w = torch.where(mask, w, torch.zeros_like(w))
         row_weights = w.sum(-1) / mask.sum(-1).clamp_min(1).to(w.dtype)
     return reduce_scores(-log_prob, mask=row_mask, weights=row_weights, reduction=reduction)
-
-
-def ensemble_mixture(
-    means: Any,
-    variances: Any,
-    *,
-    dim: int = 0,
-    weights: Any = None,
-) -> MixtureSameFamily:
-    r"""Equal-weight (or ``weights``-weighted) Gaussian mixture of ensemble members.
-
-    ``means`` and ``variances`` hold the members along ``dim``; the mixture has
-    the remaining shape as its batch shape. Score it with :func:`nll`,
-    :func:`crps` (closed form) or :func:`pit`.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.metrics import ensemble_mixture, nll
-        >>> means = torch.tensor([[0.0, 1.0], [0.2, 1.2]])  # [members, N]
-        >>> mix = ensemble_mixture(means, torch.ones(2, 2))
-        >>> mix.batch_shape
-        torch.Size([2])
-    """
-    mu = torch.as_tensor(means)
-    if not mu.is_floating_point():
-        mu = mu.to(torch.get_default_dtype())
-    var = torch.as_tensor(variances, dtype=mu.dtype, device=mu.device)
-    mu, var = torch.broadcast_tensors(mu, var)
-    mu, var = mu.movedim(dim, -1), var.movedim(dim, -1)
-    if weights is None:
-        logits = torch.zeros_like(mu)
-    else:
-        w = torch.as_tensor(weights, dtype=mu.dtype, device=mu.device)
-        logits = torch.log(w).expand_as(mu)
-    return MixtureSameFamily(
-        Categorical(logits=logits, validate_args=False),
-        Normal(mu, var.clamp_min(torch.finfo(mu.dtype).tiny).sqrt(), validate_args=False),
-        validate_args=False,
-    )
 
 
 # ---------------------------------------------------------------------------

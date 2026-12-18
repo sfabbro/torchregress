@@ -1,4 +1,8 @@
-"""Tests for noise-aware and binned conditional density heads."""
+"""Binned conditional density heads, extra flow types and UncertaintyAwareConR.
+
+Known label noise on a flow or MDN head is ``convolve``: see
+``tests/distributions/test_operators.py``.
+"""
 
 from __future__ import annotations
 
@@ -7,24 +11,10 @@ import torch
 
 from torchregress.losses import (
     BinnedDensityLoss,
-    MixtureDensityLoss,
-    NoiseAwareDensityLoss,
     NormalizingFlowLoss,
     UncertaintyAwareConR,
     create_flow_model,
 )
-
-
-def _flow_loss(n_features: int = 1, context_dim: int = 4) -> NormalizingFlowLoss:
-    flow = create_flow_model(
-        n_features=n_features,
-        context_dim=context_dim,
-        flow_type="nsf",
-        n_transforms=2,
-        hidden_features=[16, 16],
-        bound=8.0,
-    )
-    return NormalizingFlowLoss(flow=flow)
 
 
 def test_binned_density_soft_and_hard() -> None:
@@ -45,41 +35,6 @@ def test_binned_density_soft_and_hard() -> None:
     assert probs.shape == (16, 4)
     assert torch.allclose(probs.sum(dim=-1), torch.ones(16), atol=1e-5)
     assert loss_fn.n_bins == 4
-
-
-def test_noise_aware_flow_zero_sigma_matches_base() -> None:
-    torch.manual_seed(1)
-    base = _flow_loss()
-    loss_fn = NoiseAwareDensityLoss(base, mode="quadrature")
-    context = torch.randn(12, 4)
-    target = torch.randn(12, 1)
-    base_loss = base(context, target)
-    no_noise = loss_fn(context, target, sigma=torch.zeros(12))
-    assert torch.allclose(base_loss, no_noise, atol=1e-4, rtol=1e-4)
-
-
-def test_noise_aware_flow_gradient_and_contamination() -> None:
-    torch.manual_seed(2)
-    base = _flow_loss()
-    loss_fn = NoiseAwareDensityLoss(base, contamination_fraction=0.05, contamination_scale=2.0)
-    context = torch.randn(10, 4, requires_grad=True)
-    target = torch.randn(10, 1)
-    loss = loss_fn(context, target, sigma=torch.full((10,), 0.1))
-    assert torch.isfinite(loss)
-    loss.backward()
-    assert context.grad is not None
-    assert torch.isfinite(context.grad).all()
-
-
-def test_noise_aware_mdn_analytic_matches_mc() -> None:
-    torch.manual_seed(3)
-    mdn = MixtureDensityLoss(n_components=2, n_features=1)
-    y_pred = torch.randn(8, mdn.expected_output_size)
-    target = torch.randn(8, 1)
-    sigma = torch.full((8,), 0.2)
-    analytic = NoiseAwareDensityLoss(mdn, mode="analytic")(y_pred, target, sigma=sigma)
-    mc = NoiseAwareDensityLoss(mdn, mode="mc", n_samples=512)(y_pred, target, sigma=sigma)
-    assert torch.allclose(analytic, mc, atol=2.0, rtol=0.5)
 
 
 def test_bpf_and_cinn_flow_types() -> None:

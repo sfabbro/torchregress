@@ -33,14 +33,14 @@ import math
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Any, Optional, Union
+from typing import Any, Optional, Union, cast
 
 import torch
 from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.types import _size
 
-from ..distributions.operators import _register_marginal
+from ..distributions.operators import _register_marginal, _register_mixture
 from ..losses.known_covariance import KnownCovarianceGaussianNLL, _total_covariance
 from ..metrics.distribution import _rank_level
 from ..utils.validation import _values_checked
@@ -1006,14 +1006,18 @@ class SampleJoint(JointPredictive):
 class ProjectedJoint(JointPredictive):
     """Draws-only marginal of another predictive (its targets ``dims``).
 
+    What :func:`~torchregress.distributions.marginal` returns for a predictive
+    without exact marginals.
+
     Example:
         >>> import torch
-        >>> from torchregress.joint import ProjectedJoint, SampleJoint
-        >>> _ = torch.manual_seed(0)
-        >>> dist = SampleJoint(torch.randn(200, 4, 3))
-        >>> pair = ProjectedJoint(dist, dims=[0, 2])  # targets 0 and 2 only
-        >>> pair.event_dim, pair.sample((50,)).shape
-        (2, torch.Size([50, 4, 2]))
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.distributions import marginal
+        >>> from torchregress.joint import DistributionJoint
+        >>> joint = DistributionJoint(MultivariateNormal(torch.zeros(4, 3), torch.eye(3)))
+        >>> pair = marginal(joint, [0, 2])  # targets 0 and 2 only
+        >>> type(pair).__name__, pair.event_dim, pair.sample((50,)).shape
+        ('ProjectedJoint', 2, torch.Size([50, 4, 2]))
     """
 
     def __init__(self, base: JointPredictive, dims: Sequence[int]) -> None:
@@ -1062,17 +1066,19 @@ class MaskedMarginalJoint(JointPredictive):
     """Exact marginal of a predictive that integrates out masked targets.
 
     The density of the kept targets is the base density with every other target
-    masked; draws are the base draws restricted to the kept targets.
+    masked; draws are the base draws restricted to the kept targets. What
+    :func:`~torchregress.distributions.marginal` returns for a predictive with
+    ``exact_marginals`` and no marginal of its own.
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import GaussianJoint, MaskedMarginalJoint, MixtureJoint
-        >>> eye = torch.eye(3).expand(2, 3, 3)
-        >>> mix = MixtureJoint([GaussianJoint.from_covariance(torch.zeros(2, 3), eye),
-        ...                     GaussianJoint.from_covariance(torch.ones(2, 3), eye)])
-        >>> first_two = MaskedMarginalJoint(mix, dims=[0, 1])
-        >>> first_two.event_dim, first_two.has_density
-        (2, True)
+        >>> from torchregress.distributions import StudentTMixture, marginal
+        >>> from torchregress.joint import DistributionJoint
+        >>> heavy = StudentTMixture(torch.zeros(2, 2), torch.randn(2, 2, 3),
+        ...                         scale_diag=torch.ones(2, 2, 3), df=5.0)
+        >>> first_two = marginal(DistributionJoint(heavy), [0, 1])
+        >>> type(first_two).__name__, first_two.event_dim, first_two.has_density
+        ('MaskedMarginalJoint', 2, True)
         >>> first_two.log_prob(torch.zeros(2, 2)).shape
         torch.Size([2])
     """
@@ -1261,6 +1267,9 @@ class AffineJoint(JointPredictive):
 class MixtureJoint(JointPredictive):
     r"""Weighted mixture of predictives, :math:`p = \sum_k w_k\, p_k` (stacked ensembles).
 
+    Built by :func:`~torchregress.distributions.mixture` from a list of joint
+    predictives (weights ``softmax(logits)``).
+
     Args:
         members: Predictives with the same ``n`` and ``d``.
         weights: Non-negative ``[K]`` (or per-row ``[n, K]``) summing to one;
@@ -1274,13 +1283,14 @@ class MixtureJoint(JointPredictive):
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import GaussianJoint, MixtureJoint
+        >>> from torchregress.distributions import mixture
+        >>> from torchregress.joint import GaussianJoint
         >>> eye = torch.eye(2).expand(5, 2, 2)
         >>> left = GaussianJoint.from_covariance(torch.full((5, 2), -2.0), eye)
         >>> right = GaussianJoint.from_covariance(torch.full((5, 2), 2.0), eye)
-        >>> mix = MixtureJoint([left, right], weights=torch.tensor([0.3, 0.7]))
-        >>> mix.batch_shape, mix.event_shape
-        (torch.Size([5]), torch.Size([2]))
+        >>> mix = mixture([left, right], logits=torch.tensor([0.3, 0.7]).log())
+        >>> mix.weights, mix.batch_shape, mix.event_shape
+        (tensor([0.3000, 0.7000]), torch.Size([5]), torch.Size([2]))
         >>> mix.log_prob(torch.zeros(5, 2)).shape
         torch.Size([5])
         >>> mix.marginal([0]).event_dim
@@ -1421,6 +1431,13 @@ class MixtureJoint(JointPredictive):
     def marginal(self, dims: Union[int, Sequence[int]]) -> "MixtureJoint":
         idx = target_index(dims, self.event_dim)
         return MixtureJoint([m.marginal(idx) for m in self.members], self.weights)
+
+
+@_register_mixture(JointPredictive)
+def _mixture_joint(members: list[Distribution], logits: Optional[Tensor]) -> MixtureJoint:
+    """``torchregress.distributions.mixture`` of joint predictives."""
+    weights = None if logits is None else torch.softmax(logits, dim=-1)
+    return MixtureJoint(cast(list[JointPredictive], members), weights)
 
 
 @_register_marginal(JointPredictive, subclasses=True)

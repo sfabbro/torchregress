@@ -333,15 +333,6 @@ def _censor_inputs(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
     return target, censoring
 
 
-def _censored_gaussian(r: _Rng) -> Built:
-    target, censoring = _censor_inputs(r)
-    return (
-        L.CensoredGaussianNLLLoss(),
-        ((r.normal(N, 1), 0.3 * r.normal(N, 1)), target),
-        {"censoring": censoring},
-    )
-
-
 def _aft(r: _Rng) -> Built:
     target, censoring = _censor_inputs(r)
     return (
@@ -354,16 +345,6 @@ def _aft(r: _Rng) -> Built:
 def _censored_quantile(r: _Rng) -> Built:
     target, censoring = _censor_inputs(r)
     return L.CensoredQuantileLoss(quantile=0.7), (r.normal(N, 1), target), {"censoring": censoring}
-
-
-def _interval_censored(r: _Rng) -> Built:
-    target = r.normal(N, 1)
-    censoring = torch.zeros(N, 1, dtype=torch.int64)
-    return (
-        L.CensoredGaussianNLLLoss(),
-        ((r.normal(N, 1), 0.3 * r.normal(N, 1)), target),
-        {"censoring": censoring, "lower_bound": target - 0.5, "upper_bound": target + 0.5},
-    )
 
 
 def _gaussian_packed(r: _Rng) -> Built:
@@ -415,14 +396,6 @@ def _gw_bound(r: _Rng) -> Built:
         L.GaussianWassersteinBoundLoss(),
         (r.normal(N, D), r.normal(N, D)),
         {"pred_covariance": r.spd(N, D), "target_covariance": r.spd(N, D)},
-    )
-
-
-def _noisy_target_nll(r: _Rng) -> Built:
-    return (
-        L.NoisyTargetGaussianNLL(),
-        ((r.normal(N, 1), r.positive(N, 1)), r.normal(N, 1)),
-        {"target_variance": 0.1 * r.positive(N, 1)},
     )
 
 
@@ -710,7 +683,6 @@ LOSS_CASES: dict[str, Builder] = {
     "LowRankGaussianLoss": _lowrank,
     "GaussianWassersteinBoundLoss": _gw_bound,
     "StudentTLoss": _point(L.StudentTLoss, nu=3.0),
-    "NoisyTargetGaussianNLL": _noisy_target_nll,
     "PseudoLabelNLL": _pseudo_label_nll,
     # Mixture density networks
     "MixtureDensityLoss[diagonal]": _mdn(L.MixtureDensityLoss, "diagonal"),
@@ -767,8 +739,6 @@ LOSS_CASES: dict[str, Builder] = {
         L.EnhancedPoissonGaussianContaminationMixtureLoss, gain=1.5, read_noise=0.2, shot_noise=0.1
     ),
     # Censored
-    "CensoredGaussianNLLLoss": _censored_gaussian,
-    "CensoredGaussianNLLLoss[interval]": _interval_censored,
     "CensoredQuantileLoss": _censored_quantile,
     "AFTLoss": _aft,
     # Evidential
@@ -998,13 +968,6 @@ def _wasserstein2(r: _Rng) -> Built:
     return run, (_normal_params(r), _normal_params(r)), {}
 
 
-def _mixture(r: _Rng) -> Built:
-    def run(means: torch.Tensor, variances: torch.Tensor, y: torch.Tensor) -> Any:
-        return M.nll(M.ensemble_mixture(means, variances), y)
-
-    return run, (*_ensemble_mv(r), r.normal(N)), {}
-
-
 def _distribution_report(r: _Rng) -> Built:
     def run(values: torch.Tensor, y: torch.Tensor) -> Any:
         return M.distribution_metrics_report(_quantiles(values), y)
@@ -1119,14 +1082,6 @@ def _mahalanobis_cls(r: _Rng) -> Built:
 
 def _tac(r: _Rng) -> Built:
     return M.task_agnostic_correlations, (r.normal(N, D), r.normal(N, D), r.spd(N, D)), {}
-
-
-def _noisy_nll(r: _Rng) -> Built:
-    return (
-        M.noisy_target_gaussian_nll,
-        (r.normal(N), r.positive(N), r.normal(N), 0.1 * r.positive(N)),
-        {},
-    )
 
 
 def _uncertain_report(r: _Rng) -> Built:
@@ -1272,7 +1227,6 @@ METRIC_CASES: dict[str, Builder] = {
     ),
     "pinball": _dmetric(M.pinball, _quantiles, _quantile_params, _n),
     "wasserstein2": _wasserstein2,
-    "ensemble_mixture": _mixture,
     "NLLScore": _dcls(M.NLLScore, _normal, _normal_params, _n),
     "ContinuousRankedProbabilityScore": _dcls(
         M.ContinuousRankedProbabilityScore, _quantiles, _quantile_params, _n
@@ -1357,7 +1311,6 @@ METRIC_CASES: dict[str, Builder] = {
     "concordance_index": _censored_metric(M.concordance_index),
     "censoring_rate": _metric(M.censoring_rate, lambda r: r.ints(N, high=3) - 1),
     # Uncertain ground truth / semi-supervised
-    "noisy_target_gaussian_nll": _noisy_nll,
     "consistency_error": _metric(M.consistency_error, _n, _n),
     "pseudo_label_acceptance_rate": _metric(M.pseudo_label_acceptance_rate, lambda r: r.uniform(N)),
     "uncertain_gt_metrics_report": _uncertain_report,

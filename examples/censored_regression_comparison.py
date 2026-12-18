@@ -9,12 +9,14 @@ Two datasets share the models, losses, and metrics; each keeps its own fixed see
 """
 
 import argparse
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
 from sklearn.datasets import load_diabetes
 from torch import Tensor
+from torch.distributions import Normal
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.comparison import (
@@ -23,7 +25,8 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
-from torchregress.losses import AFTLoss, CensoredGaussianNLLLoss, CensoredQuantileLoss
+from torchregress.distributions import censor, truncate
+from torchregress.losses import AFTLoss, CensoredQuantileLoss
 from torchregress.metrics import censoring_rate, concordance_index, observed_mae
 
 EXAMPLE_PATH = "examples/censored_regression_comparison.py"
@@ -245,9 +248,37 @@ def _dataset_for_config(cfg: AnyConfig) -> DatasetSpec:
 # ---------------------------------------------------------------------------
 
 
-def _make_loss(loss_name: str) -> torch.nn.Module:
+def censored_gaussian_nll(
+    pred: tuple[Tensor, Tensor],
+    target: Tensor,
+    *,
+    censoring: Tensor,
+    lower_bound: Tensor,
+    upper_bound: Tensor,
+) -> Tensor:
+    """Gaussian NLL with censored rows: ``censor`` for 1 / -1, the interval mass otherwise.
+
+    Code 1 (right-censored) knows only ``y >= target``, so the Normal is censored at
+    ``high=target``; code -1 (left-censored, an upper limit) at ``low=target``. A row
+    with finite ``lower_bound < upper_bound`` is interval-censored: its likelihood is
+    the mass of the interval, ``truncate(dist, low, high).log_mass``.
+    """
+    mean, log_var = pred
+    dist = Normal(mean, (0.5 * log_var).exp())
+    inf = torch.full_like(target, math.inf)
+    interval = (upper_bound > lower_bound) & lower_bound.isfinite() & upper_bound.isfinite()
+    low = torch.where((censoring == -1) & ~interval, target, -inf)
+    high = torch.where((censoring == 1) & ~interval, target, inf)
+    point = -censor(dist, low=low, high=high).log_prob(target)
+    lo = torch.where(interval, lower_bound, target - 1.0)
+    hi = torch.where(interval, upper_bound, target + 1.0)
+    box = -truncate(dist, low=lo, high=hi).log_mass
+    return torch.where(interval, box, point).mean()
+
+
+def _make_loss(loss_name: str) -> Callable[..., Tensor]:
     if loss_name == "gaussian":
-        return CensoredGaussianNLLLoss()
+        return censored_gaussian_nll
     if loss_name == "quantile":
         return CensoredQuantileLoss(quantile=0.5)
     if loss_name == "aft":

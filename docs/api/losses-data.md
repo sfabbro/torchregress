@@ -96,9 +96,9 @@ import torchregress.losses
     options:
       heading_level: 3
 
-## Noise-aware densities and binned CDF
+## Binned densities and CDF
 
-<small>`torchregress.losses.noise_aware_density`</small>
+<small>`torchregress.losses.binned_density`</small>
 
 ::: torchregress.losses.BinnedDensityLoss
     options:
@@ -108,19 +108,11 @@ import torchregress.losses
     options:
       heading_level: 3
 
-::: torchregress.losses.NoiseAwareDensityLoss
-    options:
-      heading_level: 3
-
 ## Losses for uncertain or weak ground-truth supervision
 
 <small>`torchregress.losses.uncertain_gt`</small>
 
 ::: torchregress.losses.ConsistencyRegLoss
-    options:
-      heading_level: 3
-
-::: torchregress.losses.NoisyTargetGaussianNLL
     options:
       heading_level: 3
 

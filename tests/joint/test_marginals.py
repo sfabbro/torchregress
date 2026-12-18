@@ -9,7 +9,7 @@ import torch
 from scipy.stats import kstest
 from torch.distributions import Categorical, MixtureSameFamily, Normal, StudentT
 
-from torchregress.joint import GaussianJoint, MixtureJoint, SklarJoint
+from torchregress.joint import GaussianJoint, SklarJoint
 from torchregress.joint.marginals import (
     BinnedMarginals,
     GaussianMarginals,
@@ -18,6 +18,7 @@ from torchregress.joint.marginals import (
     QuantileMarginals,
     SampleMarginals,
 )
+from torchregress.joint.predictive import MixtureJoint
 
 F64 = torch.float64
 N, D = 4, 3
@@ -413,6 +414,24 @@ class TestSampleMarginalKnots:
 class TestMixtureMarginals:
     def _reference(self, marg: MixtureMarginals) -> MixtureSameFamily:
         return MixtureSameFamily(Categorical(logits=marg.log_weights), Normal(marg.loc, marg.scale))
+
+    def test_mixture_of_gaussian_marginals_builds_it(self) -> None:
+        from torchregress.distributions import mixture
+
+        marg = _mixture()
+        parts = [
+            GaussianMarginals(marg.loc[..., k], marg.scale[..., k])
+            for k in range(marg.n_components)
+        ]
+        built = mixture(parts, logits=marg.log_weights)  # weights per row and target
+        assert isinstance(built, MixtureMarginals)
+        y = marg.icdf(_u_grid(11))
+        torch.testing.assert_close(built.log_prob(y), marg.log_prob(y))
+        torch.testing.assert_close(built.cdf(y), marg.cdf(y))
+        shared = mixture(parts)  # equal weights for every row and target
+        torch.testing.assert_close(
+            shared.log_weights, torch.full_like(marg.log_weights, -math.log(marg.n_components))
+        )
 
     def test_log_prob_and_cdf_match_mixture_same_family(self) -> None:
         marg = _mixture()

@@ -61,7 +61,7 @@ def test_method_catalog_filtering_by_capability_and_task_tag() -> None:
 
     censored = method_catalog.list_methods(task_tag="censored")
     censored_names = {row["name"] for row in censored}
-    assert {"CensoredGaussianNLLLoss", "CensoredQuantileLoss", "AFTLoss"} <= censored_names
+    assert {"censor", "CensoredQuantileLoss", "AFTLoss"} <= censored_names
 
     selection_bias = method_catalog.list_methods(task_tag="selection_bias")
     selection_names = {row["name"] for row in selection_bias}
@@ -78,7 +78,7 @@ def test_method_catalog_filtering_by_capability_and_task_tag() -> None:
     uncertain_gt = method_catalog.list_methods(task_tag="uncertain_ground_truth")
     uncertain_gt_names = {row["name"] for row in uncertain_gt}
     assert {
-        "NoisyTargetGaussianNLL",
+        "convolve",
         "PseudoLabelNLL",
         "ConsistencyRegLoss",
         "PseudoLabelConsistencyLoss",

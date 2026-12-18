@@ -64,8 +64,9 @@ the product; use flow-map matching only after profiling sampling cost.
    (`recommended_tail_bound`).
 2. Use validation-NLL early stopping; a fixed long budget overfits small data.
 3. Combine a density head with a measurement-error model
-   (`NoiseAwareDensityLoss`) and, if labels are contaminated, a small
-   contamination component.
+   (`convolve(head.distribution(out), noise)`, see
+   [noise-aware densities](noise_aware_density.md)) and, if labels are
+   contaminated, a small wide component (`mixture`).
 4. For imbalance, distinguish:
    - **population density estimation** — fit the unweighted likelihood plus a
      sampling-selection model;

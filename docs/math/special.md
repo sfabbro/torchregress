@@ -10,7 +10,9 @@ A row is censored when only a bound on \(y\) is seen: right-censored
 (\(y > c\), a survival time still running), left-censored (\(y < c\), below a
 detection limit) or interval-censored (\(c_l < y < c_u\)). The likelihood uses
 the probability of what was seen
-([`CensoredGaussianNLLLoss`][torchregress.losses.CensoredGaussianNLLLoss]):
+(the log density of [`censor`][torchregress.distributions.censor] for one-sided
+bounds, the log mass of [`truncate`][torchregress.distributions.truncate] for an
+interval):
 
 <a id="eq-censored"></a>
 

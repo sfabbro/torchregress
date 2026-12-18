@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import torch
 from sklearn.datasets import load_diabetes
 from torch import Tensor
+from torch.distributions import Normal
 
 from torchregress.comparison import (
     print_comparison_summary,
@@ -33,7 +34,9 @@ from torchregress.conformal import (
     PrevalenceAdjustedCP,
     SplitConformal,
 )
-from torchregress.losses import ConsistencyRegLoss, NoisyTargetGaussianNLL, PseudoLabelNLL
+from torchregress.distributions import convolve
+from torchregress.losses import ConsistencyRegLoss, PseudoLabelNLL
+from torchregress.metrics import nll
 
 DATASETS = ("synthetic", "diabetes")
 EXAMPLE = "examples/uncertain_gt_density_conformal_comparison.py"
@@ -304,11 +307,13 @@ def _coverage_and_width(lower: Tensor, upper: Tensor, y_true: Tensor) -> tuple[f
 
 def _uncertain_losses(mean: Tensor, inputs: ConformalInputs) -> dict[str, float]:
     y_pred = torch.cat([mean, torch.log(inputs.pred_var_test.clamp_min(1e-8))], dim=-1)
-    noisy_nll = NoisyTargetGaussianNLL()
     consistency = ConsistencyRegLoss(consistency_weight=0.6)
     pseudo_nll = PseudoLabelNLL(pseudo_weight=0.6)
 
-    noisy_val = noisy_nll(y_pred, inputs.y_obs_test, target_variance=inputs.y_obs_var_test)
+    # The predictive convolved with each label's known noise: the noisy-target NLL.
+    predictive = Normal(mean, inputs.pred_var_test.clamp_min(1e-8).sqrt())
+    label_noise = Normal(0.0, inputs.y_obs_var_test.reshape(mean.shape).sqrt(), validate_args=False)
+    noisy_val = nll(convolve(predictive, label_noise), inputs.y_obs_test.reshape(mean.shape))
     consistency_val = consistency(mean, inputs.y_obs_test, inputs.teacher_mean_test)
     pseudo_val = pseudo_nll(
         y_pred,

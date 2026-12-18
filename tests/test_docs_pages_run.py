@@ -20,6 +20,8 @@ PAGES = (
     "guide/multi-target-regression.md",
     "guide/joint-regression.md",
     "metrics/multivariate.md",
+    "methods/constraints.md",
+    "losses/noise_aware_density.md",
 )
 PYTHON_BLOCK = re.compile(r"^```python\n(.*?)^```", re.DOTALL | re.MULTILINE)
 

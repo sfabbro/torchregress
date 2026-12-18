@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 import torch
 from scipy import stats
+from torch.distributions import Normal
 
+from torchregress.distributions import convolve
 from torchregress.losses import (
     GaussianNLLLoss,
     KnownCovarianceGaussianNLL,
@@ -18,7 +20,6 @@ from torchregress.losses import (
     LowRankGaussianLoss,
     MarginalizedMultiSourceGaussianNLLLoss,
     MultivariateGaussianLoss,
-    NoisyTargetGaussianNLL,
     PackedObservations,
     get_regression_loss,
     known_covariance_gaussian_nll,
@@ -185,10 +186,9 @@ class TestSpecialCases:
         res = known_covariance_gaussian_nll(
             target - y_pred, known_variance=known_var, model_scale=scale
         )
-        noisy = NoisyTargetGaussianNLL(reduction="none", min_variance=0.0)(
-            (y_pred, log_s2), target, target_variance=known_var
-        )
-        torch.testing.assert_close(res.nll, noisy.sum(-1), atol=1e-12, rtol=0)
+        # The model's Gaussian convolved with the known label noise.
+        noisy = convolve(Normal(y_pred, scale), Normal(torch.zeros_like(y_pred), known_var.sqrt()))
+        torch.testing.assert_close(res.nll, -noisy.log_prob(target).sum(-1), atol=1e-12, rtol=0)
         gauss = GaussianNLLLoss(reduction="none", min_variance=1e-300, eps=0.0, log_variance=False)
         total_var = known_var + scale.square()
         torch.testing.assert_close(

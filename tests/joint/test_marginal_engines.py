@@ -27,11 +27,11 @@ from torch.distributions import LogNormal, MixtureSameFamily, Normal, StudentT
 
 from torchregress.joint import (
     JointRegressor,
-    MixtureMarginals,
     MixtureNetworkEngine,
     QuantileNetworkEngine,
     as_joint,
 )
+from torchregress.joint.marginals import MixtureMarginals
 from torchregress.losses import MixtureDensityLoss
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "joint_regression_comparison.py"

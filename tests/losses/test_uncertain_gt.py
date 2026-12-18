@@ -4,11 +4,9 @@ import torch
 
 from torchregress.losses.uncertain_gt import (
     ConsistencyRegLoss,
-    NoisyTargetGaussianNLL,
     PseudoLabelConsistencyLoss,
     PseudoLabelNLL,
 )
-from torchregress.utils.propensity import ipw_weights
 
 
 def _gaussian_head_inputs(n: int = 64) -> tuple[torch.Tensor, torch.Tensor]:
@@ -17,32 +15,6 @@ def _gaussian_head_inputs(n: int = 64) -> tuple[torch.Tensor, torch.Tensor]:
     y_pred = torch.cat([mean, log_var], dim=-1)
     target = mean + 0.3 * torch.randn_like(mean)
     return y_pred, target
-
-
-def test_noisy_target_gaussian_nll_forward() -> None:
-    torch.manual_seed(0)
-    y_pred, target = _gaussian_head_inputs()
-    target_var = torch.full_like(target, 0.05)
-    loss_fn = NoisyTargetGaussianNLL()
-    loss = loss_fn(y_pred, target, target_variance=target_var)
-    assert torch.isfinite(loss)
-    assert float(loss.item()) > 0.0
-
-
-def test_noisy_target_gaussian_nll_propensity_scores_match_weights() -> None:
-    torch.manual_seed(0)
-    y_pred, target = _gaussian_head_inputs()
-    score = torch.rand(target.shape[0], 1).clamp(0.1, 0.9)
-    target_var = torch.full_like(target, 0.02)
-    loss_fn = NoisyTargetGaussianNLL(reduction="mean", propensity_clip=10.0)
-    by_scores = loss_fn(y_pred, target, target_variance=target_var, propensity_scores=score)
-    by_weights = loss_fn(
-        y_pred,
-        target,
-        target_variance=target_var,
-        propensity_weights=ipw_weights(score, clip_min=0.1, clip_max=0.9),
-    )
-    assert torch.allclose(by_scores, by_weights, atol=1e-6)
 
 
 def test_consistency_reg_loss_prefers_closer_teacher() -> None:

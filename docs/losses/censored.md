@@ -17,34 +17,51 @@ Censored regression handles data where the true target value is only **partially
 
 ---
 
-## Censoring Convention
+## Censoring any predictive
 
-torchregress uses an integer encoding for the censoring indicator $c_i$:
+[`censor`][torchregress.distributions.censor] turns any univariate predictive with a CDF into the distribution of the recorded value: values below `low` are reported at `low` and values above `high` at `high`, so the bounds carry point masses $F(\text{low})$ and $1 - F(\text{high})$. Its log density is the censored log-likelihood (Tobin 1958):
 
-| $c_i$ | Meaning | Interpretation |
-|:------:|:--------|:---------------|
-| $0$ | **Observed** | Target $y_i$ is exact |
-| $+1$ | **Right-censored** | True value $y_i^* \geq y_i$ |
-| $-1$ | **Left-censored** | True value $y_i^* \leq y_i$ |
+$$\log p(y_i) = \begin{cases}
+\log F(y_i) & y_i = \text{low}_i \;\text{(left-censored: only } y^* \le y_i \text{ is known)} \\[4pt]
+\log f(y_i) & \text{low}_i < y_i < \text{high}_i \;\text{(observed)} \\[4pt]
+\log\big(1 - F(y_i)\big) & y_i = \text{high}_i \;\text{(right-censored: only } y^* \ge y_i \text{ is known)}
+\end{cases}$$
+
+A detection limit (an upper limit on a flux) is a left-censored row: `low = y = limit`. A saturated reading or a subject still alive at the end of a study is right-censored: `high = y`. Rows without a bound get `-inf` or `inf`. The tails use log-CDFs, so the gradient survives far beyond the bound for Normal, Student-t and Laplace predictives.
+
+```python
+import math
+
+import torch
+from torch.distributions import Normal
+
+from torchregress.distributions import censor, truncate
+from torchregress.metrics import nll
+
+mean, std = torch.randn(64), torch.rand(64) + 0.5          # a model's Gaussian head
+y = torch.rand(64) * 5.0
+codes = torch.randint(-1, 2, (64,))                       # 0 observed, 1 right, -1 left
+inf = torch.full_like(y, math.inf)
+pred = censor(
+    Normal(mean, std),
+    low=torch.where(codes == -1, y, -inf),
+    high=torch.where(codes == 1, y, inf),
+)
+loss = nll(pred, y)
+```
+
+An interval-censored row (only $a \le y^* \le b$ is known) scores the mass of the interval, which [`truncate`][torchregress.distributions.truncate] computes from whichever tail keeps the precision:
+
+```python
+a, b = y - 0.5, y + 0.5
+interval_nll = -truncate(Normal(mean, std), low=a, high=b).log_mass   # [64]
+```
+
+The same calls work for any family with a CDF (Student-t, Laplace, mixtures, flows), and `censor` composes with the other operators: `censor(convolve(pred, Normal(0.0, sigma)), low=limit)` is a noisy measurement with an upper limit.
 
 ---
 
 ## Mathematical Background
-
-### Gaussian Censored NLL
-
-For a Gaussian with predicted mean $\mu$ and variance $\sigma^2$, the censored log-likelihood uses the **normal CDF** $\Phi$ to model the probability of the true value lying beyond the observed threshold:
-
-$$\ell(y_i, c_i \mid \mu, \sigma^2) = \begin{cases}
-\displaystyle\log\,\phi\!\!\left(\frac{y_i - \mu}{\sigma}\right) & c_i = 0 \;\text{(observed)} \\[10pt]
-\displaystyle\log\,\Phi\!\!\left(\frac{\mu - y_i}{\sigma}\right) & c_i = +1 \;\text{(right-censored)} \\[10pt]
-\displaystyle\log\,\Phi\!\!\left(\frac{y_i - \mu}{\sigma}\right) & c_i = -1 \;\text{(left-censored)}
-\end{cases}$$
-
-where $\phi(\cdot)$ is the standard normal **PDF** and $\Phi(\cdot)$ is the standard normal **CDF**.
-
-!!! info "Intuition"
-    For observed points, the loss is the usual Gaussian NLL.  For censored points, the loss is the log-probability of the true value being **beyond** the observed threshold — a softer constraint that prevents the model from fitting to boundary artefacts.
 
 ### Accelerated Failure Time (AFT)
 
@@ -57,27 +74,6 @@ The loss is the negative log-likelihood under this log-normal model, with censor
 ---
 
 ## Available Losses
-
-### CensoredGaussianNLLLoss
-
-Full Gaussian NLL with right/left censoring support. See [CensoredGaussianNLLLoss API](../api/losses-distributional.md).
-
-```python
-import torch
-from torchregress.losses import CensoredGaussianNLLLoss
-
-loss_fn = CensoredGaussianNLLLoss()
-
-# Model predicts (mean, log_var d)
-mean = torch.randn(64, 1)
-log_var = torch.randn(64, 1)
-target = torch.rand(64, 1) * 5.0
-
-# Censoring: 0 = observed, +1 = right, -1 = left
-censoring = torch.randint(-1, 2, (64, 1))
-
-loss = loss_fn((mean, log_var), target, censoring=censoring)
-```
 
 ### CensoredQuantileLoss
 
@@ -111,7 +107,10 @@ loss = loss_fn((loc, log_scale), survival_time, censoring=censoring)
 ```python
 import torch
 import torch.nn as nn
-from torchregress.losses import CensoredGaussianNLLLoss
+from torch.distributions import Normal
+
+from torchregress.distributions import censor
+from torchregress.metrics import nll
 
 # Simulate survival data with right censoring
 torch.manual_seed(42)
@@ -122,7 +121,7 @@ true_time = torch.exp(x @ torch.randn(5, 1) + 0.5 * torch.randn(n, 1))
 # 30% of subjects are right-censored (study ended before event)
 censor_time = torch.rand(n, 1) * true_time.median() * 3
 observed_time = torch.min(true_time, censor_time)
-censoring = (censor_time < true_time).long()  # 1 = right-censored, 0 = observed
+right_censored = censor_time < true_time  # the event had not happened yet
 
 # Model predicts (mean, log_variance)
 class SurvivalModel(nn.Module):
@@ -137,12 +136,13 @@ class SurvivalModel(nn.Module):
         return self.mean_head(h), self.logvar_head(h)
 
 model = SurvivalModel()
-loss_fn = CensoredGaussianNLLLoss()
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+high = torch.where(right_censored, observed_time, torch.inf)  # censored at the last visit
 
 for epoch in range(200):
     mean, logvar = model(x)
-    loss = loss_fn((mean, logvar), observed_time, censoring=censoring)
+    pred = censor(Normal(mean, (0.5 * logvar).exp()), high=high)
+    loss = nll(pred, observed_time)
     optimizer.zero_grad(); loss.backward(); optimizer.step()
 ```
 
@@ -150,8 +150,8 @@ for epoch in range(200):
 
 ## Limitations
 
-1. **Censoring indicator convention**: Uses `0` = observed, `+1` = right-censored, `-1` = left-censored. This is the **opposite** of survival analysis conventions where `1` = event observed. Double-check your indicator encoding before training.
-2. **Gaussian assumption**: `CensoredGaussianNLLLoss` assumes the uncensored target follows a Gaussian distribution. For heavy-tailed or multimodal survival times, consider `CensoredQuantileLoss` (distribution-free) or log-normal AFT models (`AFTLoss`).
+1. **Censoring indicator convention**: `CensoredQuantileLoss` and `AFTLoss` use `0` = observed, `+1` = right-censored, `-1` = left-censored. This is the **opposite** of survival analysis conventions where `1` = event observed. Double-check your indicator encoding before training. `censor` takes the bounds themselves.
+2. **Family assumption**: a censored likelihood is only as good as the family it censors. For heavy-tailed or multimodal survival times, censor a Student-t or a mixture, or use `CensoredQuantileLoss` (distribution-free) or log-normal AFT models (`AFTLoss`).
 3. **Boundary sensitivity**: When a large fraction of targets are censored near the same threshold, the CDF term $\Phi((\mu - y)/\sigma)$ dominates the loss and can pull $\mu$ toward the boundary. Monitor prediction distributions for boundary artefacts.
 4. **No built-in non-informative censoring test**: The loss assumes censoring is non-informative (independent of the true target value given $X$). If censoring depends on the unobserved target (informative censoring), estimates will be biased. Validate this assumption on your data before deploying.
 

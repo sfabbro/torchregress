@@ -151,7 +151,7 @@ See also: [ood_metrics_report][torchregress.metrics.ood_metrics_report].
 
 - **Layer multiple OOD scores**: No single OOD metric is universally best. Combine Mahalanobis distance (feature-space), entropy (prediction-space), and KDE score (density-based) for robust detection.
 - **Calibrate uncertainty first**: OOD scores that use predictive uncertainty (entropy, typicality) are only reliable if the model is well-calibrated. Always validate calibration before using uncertainty for OOD. See [Calibration metrics](calibration.md).
-- **OOD-aware training**: The best OOD detection starts at training time. Use [SpectralNormWrapper](../methods/constraints.md) for smoother OOD behaviour, and train with [data augmentations](../losses/transforms.md) to cover plausible shifts.
+- **OOD-aware training**: The best OOD detection starts at training time. Use [spectral normalisation](../methods/constraints.md#spectral-normalisation) for smoother OOD behaviour, and train with [data augmentations](../losses/transforms.md) to cover plausible shifts.
 - **[ood_metrics_report][torchregress.metrics.ood_metrics_report]** consolidates all OOD metrics into one call.
 
 ## Next steps

@@ -34,7 +34,6 @@ from .distribution import (
     dawid_sebastiani,
     distribution_metrics_report,
     energy_score,
-    ensemble_mixture,
     hpd_coverage,
     hpd_level,
     kolmogorov_smirnov_uniform_statistic,
@@ -122,7 +121,6 @@ from .tac import (
 )
 from .uncertain import (
     consistency_error,
-    noisy_target_gaussian_nll,
     pseudo_label_acceptance_rate,
     uncertain_gt_metrics_report,
 )
@@ -151,7 +149,6 @@ __all__ = [
     "dawid_sebastiani",
     "distribution_metrics_report",
     "energy_score",
-    "ensemble_mixture",
     "hpd_coverage",
     "hpd_level",
     "kolmogorov_smirnov_uniform_statistic",
@@ -225,7 +222,6 @@ __all__ = [
     "tail_rmse",
     "regression_metrics_report",
     # Uncertain/weak ground-truth metrics
-    "noisy_target_gaussian_nll",
     "consistency_error",
     "pseudo_label_acceptance_rate",
     "uncertain_gt_metrics_report",

@@ -44,8 +44,8 @@ CFM is a good fit for high-dimensional or multi-target **generation**, and as a
 flexible sampler when exact NLL is not required.  For tabular regression with
 calibrated NLL, an exact NSF/MDN is still the simpler default.  The companion
 harness compares CFM against NSFs, cINN, BPF and MDN on shared encoders and
-multi-target datasets (`density_parity`), and against noise-aware densities on
-known-noise targets (`noise_aware_density`).
+multi-target datasets (`density_parity`), and against densities convolved with
+known label noise (`noise_aware_density`).
 
 ```python
 import torch

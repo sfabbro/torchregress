@@ -40,6 +40,9 @@ from typing import Optional, Protocol, cast
 
 import torch
 from torch import Tensor, nn
+from torch.distributions import Distribution
+
+from ..distributions.operators import mixture
 
 __all__ = ["DensityEnsemble"]
 
@@ -104,8 +107,8 @@ class _DensityHead(Protocol):
 class DensityEnsemble(nn.Module):
     """Mixture of conditional density models (equal or fitted weights).
 
-    Joint API: ``torchregress.joint.as_joint(ensemble, x)`` gives the
-    :class:`~torchregress.joint.MixtureJoint` of its members.
+    Joint API: ``torchregress.joint.as_joint(ensemble, x)`` gives the joint mixture of
+    its members; :meth:`distribution` gives the same mixture as a torch distribution.
 
     Args:
         heads: ``M >= 2`` density heads.  Each must provide
@@ -132,6 +135,8 @@ class DensityEnsemble(nn.Module):
         >>> ensemble = DensityEnsemble(heads)
         >>> x, y = torch.randn(8, 3), torch.randn(8, 2)
         >>> ensemble.log_prob(x, y).shape
+        torch.Size([8])
+        >>> ensemble.distribution(x).log_prob(y).shape  # the same mixture, as a distribution
         torch.Size([8])
     """
 
@@ -191,6 +196,21 @@ class DensityEnsemble(nn.Module):
     def _log_weights(self, like: Tensor) -> Tensor:
         weights = cast(Tensor, self.mixture_weights).to(device=like.device, dtype=like.dtype)
         return torch.log(weights.clamp_min(torch.finfo(like.dtype).tiny))
+
+    def distribution(self, x: Tensor) -> Distribution:
+        """The mixture ``sum_m pi_m p_m(y | x)`` as a torch distribution, batch ``[N]``.
+
+        Needs heads with ``distribution(context)``, as
+        :class:`~torchregress.losses.NormalizingFlowLoss` has; :meth:`log_prob` and
+        :meth:`sample` give the same mixture for any head.
+        """
+        members = []
+        for index, context in enumerate(self.member_contexts(x)):
+            build = getattr(self.heads[index], "distribution", None)
+            if not callable(build):
+                raise TypeError(f"heads[{index}] has no distribution(context)")
+            members.append(cast(Distribution, build(context)))
+        return mixture(members, logits=self._log_weights(x))
 
     def log_prob(self, x: Tensor, target: Tensor) -> Tensor:
         """Mixture log-density ``log sum_m pi_m p_m(y | x)``, shape ``[N]``."""

@@ -90,7 +90,6 @@
         "runtime"
       ],
       "peer_methods_visible": [
-        "BoundedHead",
         "NonCrossingSort",
         "VarianceTemperatureScaler",
         "IsotonicMeanCalibrator",
@@ -178,7 +177,7 @@
         "DensityConformal",
         "PrevalenceAdjustedCP",
         "MonteCarloConformal",
-        "NoisyTargetGaussianNLL",
+        "convolve",
         "PseudoLabelNLL",
         "ConsistencyRegLoss",
         "PseudoLabelConsistencyLoss"
@@ -289,7 +288,7 @@
         "runtime"
       ],
       "peer_methods_visible": [
-        "CensoredGaussianNLLLoss",
+        "censor",
         "CensoredQuantileLoss",
         "AFTLoss"
       ],

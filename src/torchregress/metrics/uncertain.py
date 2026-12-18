@@ -11,7 +11,7 @@ from torch import Tensor
 from torchregress.utils.tensor_ops import float_dtype
 
 
-def noisy_target_gaussian_nll(
+def _noisy_target_nll(
     pred_mean: Tensor,
     pred_variance: Tensor,
     target: Tensor,
@@ -21,14 +21,7 @@ def noisy_target_gaussian_nll(
 ) -> Tensor:
     """Mean Gaussian NLL when both prediction and target are uncertain.
 
-    Examples:
-        >>> import torch
-        >>> from torchregress.metrics import noisy_target_gaussian_nll
-        >>> nll = noisy_target_gaussian_nll(
-        ...     torch.zeros(3), torch.full((3,), 0.5), torch.zeros(3), torch.full((3,), 0.5)
-        ... )
-        >>> round(float(nll), 4)  # total variance 1: 0.5 * log(2 pi)
-        0.9189
+    The same number as ``nll(convolve(Normal(mean, sd), Normal(0, target_sd)), target)``.
     """
     if pred_mean.shape != pred_variance.shape or pred_mean.shape != target.shape:
         raise ValueError("pred_mean, pred_variance, and target must share shape")
@@ -108,7 +101,7 @@ def uncertain_gt_metrics_report(
         ['NoisyTargetNLL']
     """
     report: Dict[str, Tensor] = {
-        "NoisyTargetNLL": noisy_target_gaussian_nll(
+        "NoisyTargetNLL": _noisy_target_nll(
             pred_mean,
             pred_variance,
             target,
@@ -123,7 +116,6 @@ def uncertain_gt_metrics_report(
 
 
 __all__ = [
-    "noisy_target_gaussian_nll",
     "consistency_error",
     "pseudo_label_acceptance_rate",
     "uncertain_gt_metrics_report",

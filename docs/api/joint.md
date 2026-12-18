@@ -40,18 +40,6 @@ import torchregress.joint
     options:
       heading_level: 3
 
-::: torchregress.joint.MaskedMarginalJoint
-    options:
-      heading_level: 3
-
-::: torchregress.joint.MixtureJoint
-    options:
-      heading_level: 3
-
-::: torchregress.joint.ProjectedJoint
-    options:
-      heading_level: 3
-
 ::: torchregress.joint.SampleJoint
     options:
       heading_level: 3
@@ -69,10 +57,6 @@ import torchregress.joint
       heading_level: 3
 
 ::: torchregress.joint.Marginals
-    options:
-      heading_level: 3
-
-::: torchregress.joint.MixtureMarginals
     options:
       heading_level: 3
 

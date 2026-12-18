@@ -271,7 +271,7 @@ class TestEnsembleCopies:
         assert isinstance(model.predict(x[:5]), GaussianJoint)
 
     def test_copies_are_averaged_with_equal_weights(self) -> None:
-        from torchregress.joint import MixtureJoint
+        from torchregress.joint.predictive import MixtureJoint
 
         x, y = self._data()
         model = JointRegressor(
@@ -296,7 +296,7 @@ class TestEnsembleCopies:
         assert model.weights_ is not None and model.weights_.tolist() == [1.0]
 
     def test_auto_ensembles_the_network_heads_and_stacks_across_types(self) -> None:
-        from torchregress.joint import MixtureJoint
+        from torchregress.joint.predictive import MixtureJoint
 
         x, y = self._data()
         model = JointRegressor(max_epochs=3, device="cpu").fit(x, y)

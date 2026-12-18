@@ -989,7 +989,7 @@ class JointRegressor:
       out-of-fold mean per head).  The energy head gets an out-of-fold energy
       score instead and is not stacked.
     * **Prediction**: :meth:`predict` is the equal-weight average of the ``K``
-      stacked fold predictives, one flat :class:`~torchregress.joint.MixtureJoint`
+      stacked fold predictives, one flat mixture (``mixture`` of joint predictives)
       over (fold, head) components with weights ``w_head / K``, each component
       carrying the recalibration of its fold.
     * **Recalibration**: one :class:`~torchregress.joint.ScaleRecalibrator` fitted

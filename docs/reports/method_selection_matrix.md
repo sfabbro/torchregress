@@ -44,7 +44,7 @@ loss = tr.losses.WeightedHuberLoss()
 <!-- BEGIN:TASK_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_task_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-18`
+_Generated date_: `2026-12-21`
 
 | Task / Constraint | Recommended Start | Strong Alternatives | Notes |
 |---|---|---|---|
@@ -64,17 +64,17 @@ _Generated date_: `2026-12-18`
 | Imbalanced / rare-target regression | `GaussianCRPSLoss` / `QuantileLoss + tail-slice evaluation` | `DensityConformal`, `FeatureDistributionSmoother`, `PrimeLoss`, `ConR`, `ContinuousGroupDRO`, `VIRRegressor`, `BalancedMSEBMC`, `RankSimLoss` | VIR adds evidential predictive uncertainty to imbalanced regression; use it when tail accuracy and calibrated uncertainty are both required. Astronomical benchmarks do not justify density weighting as default. Advanced research methods (DensityWeightedLoss, LDSLoss) should only be tried if coverage/calibration allow for tail gains. Representation-level methods (FDS, PRIME, ConR) and group-robust training (Group DRO over target bins) address feature collapse and worst-regime bias that output reweighting cannot fix. |
 | Likelihood-ratio / simulation-based parameter estimation | `NeuralRatioLoss` | `ContrastiveFlowLoss`, `NormalizingFlowLoss`, `MarginalRatioEstimator (posterior of a few parameters among many nuisances)`, `NeymanConfidenceSet (prior-free confidence sets from any statistic)` | Use NRE when a simulator can generate (parameters, observations) and the target is an MLE/MAP estimate, likelihood-ratio test or hypothesis ranking. Draw negative contexts from the simulation/prior distribution, and validate posterior weights and intervals with SBC/TARP before trusting them. ContrastiveFlowLoss is the flow-log-density variant; an NPE-style p(theta|x) conditional flow is the alternative when amortised posterior samples are needed. When only a few parameters matter, MarginalRatioEstimator learns their posterior directly (nuisances integrated out by the simulator) and RatioPosterior samples it from prior draws. For confidence sets with nominal coverage at every theta, whatever the training population, calibrate the statistic with NeymanConfidenceSet on labelled (theta, x) pairs. |
 | Selection bias / covariate-dependent missing labels | `PropensityWeightedLoss` | `DensityWeightedLoss` | Estimate p(observed|x) and apply IPW to reduce selection bias. |
-| Output constraints / monotonicity | `BoundedHead` / `NonNegativeHead` / `NonCrossingSort` | `SimplexHead`, `SpectralNormWrapper` | Apply structural constraints in the head before post-hoc calibration. |
+| Output constraints / monotonicity | `torch transform_to on the raw output` / `NonCrossingSort` | `project_simplex`, `torch spectral_norm` | Map raw outputs onto positive, interval or simplex sets with torch.distributions.transform_to and sort ordered outputs, before post-hoc calibration. |
 | Post-hoc calibration transforms | `VarianceTemperatureScaler` | `IsotonicMeanCalibrator`, `PITCalibrator`, `VarianceRestoringCalibrator` | Fit transforms on a held-out calibration split. VarianceRestoringCalibrator matches the marginal distribution (tails/population variance) and is not a substitute for conditional mean/variance calibration. |
 | Calibrated intervals with coverage guarantees | `ConformalLoss on top of a strong probabilistic backbone` | `QuantileLoss`, `MonteCarloConformal`, `DensityConformal` | Conformal gives coverage, not density estimation; keep CRPS/NLL reporting from the underlying predictive model. |
 | Density-aware conformal under long-tail targets | `DensityConformal` | `PrevalenceAdjustedCP`, `MonteCarloConformal` | Prefer density/prevalence variants when tail-region coverage is a key objective; point-accuracy gains are not guaranteed. |
-| Uncertain ground-truth / weak labels | `NoisyTargetGaussianNLL` | `OrdinalCrossEntropyLoss`, `PseudoLabelConsistencyLoss`, `PseudoLabelNLL` | Use NoisyTargetGaussianNLL for Gaussian label uncertainty and soft-bin / PMF supervision when target PDFs or intervals are the natural label form. |
-| Semi-supervised regression | `PseudoLabelConsistencyLoss` | `PseudoLabelNLL`, `NoisyTargetGaussianNLL` | Use confidence-gated pseudo labels and keep a clean held-out evaluation split. |
+| Uncertain ground-truth / weak labels | `convolve the predictive with the known label noise` | `OrdinalCrossEntropyLoss`, `PseudoLabelConsistencyLoss`, `PseudoLabelNLL` | Score nll(convolve(pred, noise), y) when labels come with error bars, and soft-bin / PMF supervision when target PDFs or intervals are the natural label form. |
+| Semi-supervised regression | `PseudoLabelConsistencyLoss` | `PseudoLabelNLL`, `convolve` | Use confidence-gated pseudo labels and keep a clean held-out evaluation split. |
 | Target transforms for skewed / multiplicative-noise regression | `TransformedTargetLoss` | `GammaLoss`, `TweedieLoss` | Match transform support to target support before tuning model complexity. |
 | Causal inference regression (ATE/CATE) | `dr_ate` / `dr_cate` | `PredictionPoweredInference` | Use cross-fitting and overlap diagnostics before interpreting treatment effects. |
 | Population inference with few labels | `PredictionPoweredInference` | `ConformalLoss`, `QuantileLoss` | Use PPI for means/quantiles/regression coefficients with limited labels. |
 | Ordinal / ordered targets | `CumulativeLinkLoss` | `OrdinalCrossEntropyLoss` | Prefer cumulative objectives when rank-distance errors matter. |
-| Censored / interval-censored regression | `CensoredGaussianNLLLoss` | `AFTLoss`, `CensoredQuantileLoss` | Use censoring code 0/1/-1 and explicit interval bounds when available. |
+| Censored / interval-censored regression | `censor the predictive at the per-row limits` | `AFTLoss`, `CensoredQuantileLoss`, `truncate` | nll(censor(pred, low=, high=), y) is the censored likelihood for any family with a cdf; -truncate(pred, low, high).log_mass scores interval-censored rows. |
 | OOD scoring / selective prediction | `BaseEnsembleModel + OOD metrics` | `HeteroscedasticBatchEnsembleModel + OOD metrics`, `SWAG + OOD metrics`, `BayesianNeuralNetwork + OOD metrics` | Use multiple signals; no single OOD score is sufficient. |
 <!-- END:TASK_MATRIX_GENERATED -->
 
@@ -96,17 +96,17 @@ Legend:
 <!-- BEGIN:FAMILY_CAPABILITY_MATRIX_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_family_capability_matrix_table`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-18`
+_Generated date_: `2026-12-21`
 
 | Method Family | Multi-target | Multimodal | Non-Gaussian | Epistemic | Aleatoric | Decomposition | Calibration | OOD Support | Imbalance | Noisy Features (EIV) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `bnn` (7) | yes | no | partial | yes | yes | yes | partial | partial | no | no |
 | `calibration_transform` (14) | yes | no | yes | no | no | no | yes | partial | no | no |
 | `causal` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
-| `censored` (3) | yes | no | yes | no | no | no | partial | partial | no | no |
+| `censored` (2) | yes | no | yes | no | no | no | partial | partial | no | no |
 | `conformal` (19) | yes | yes | yes | partial | no | no | yes | partial | yes | no |
-| `constraints` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
-| `density_loss` (3) | yes | yes | yes | no | yes | no | partial | partial | no | no |
+| `constraints` (1) | yes | no | partial | no | no | no | partial | partial | no | no |
+| `density_loss` (2) | yes | yes | yes | no | yes | no | partial | partial | no | no |
 | `distribution_operator` (3) | yes | partial | yes | no | yes | no | partial | partial | no | no |
 | `eiv` (16) | yes | yes | partial | no | no | no | yes | partial | no | yes |
 | `ensemble` (8) | yes | yes | yes | yes | yes | yes | partial | yes | no | no |
@@ -140,7 +140,7 @@ _Generated date_: `2026-12-18`
 | `test_time` (8) | yes | no | partial | partial | partial | partial | yes | partial | no | no |
 | `tictac` (1) | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` (4) | yes | no | yes | no | no | no | partial | partial | no | no |
-| `uncertain_gt` (4) | yes | no | partial | no | yes | no | partial | partial | no | no |
+| `uncertain_gt` (3) | yes | no | partial | no | no | no | partial | partial | no | no |
 <!-- END:FAMILY_CAPABILITY_MATRIX_GENERATED -->
 
 ## Code-Driven Catalog (Discovery API)
@@ -160,7 +160,7 @@ Next step for operational tradeoffs: [Choosing Methods by Constraint](../getting
 
 _Generated provenance_: `tools/render_method_catalog.py:render_method_matrix_generated_section`
 _Source artifacts_: `docs/reports/method_catalog_generated.md`, `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-18`
+_Generated date_: `2026-12-21`
 
 | Method | Family | Maturity | Multi-target | Multimodal | Epistemic | Aleatoric | Decomposition | Calibration | OOD |
 |---|---|---|---|---|---|---|---|---|---|
@@ -188,7 +188,6 @@ _Generated date_: `2026-12-18`
 | `dr_ate` | `causal` | `Available` | yes | no | no | no | no | partial | partial |
 | `dr_cate` | `causal` | `Available` | yes | no | no | no | no | partial | partial |
 | `AFTLoss` | `censored` | `Available` | yes | no | no | no | no | partial | partial |
-| `CensoredGaussianNLLLoss` | `censored` | `Available` | yes | no | no | no | no | partial | partial |
 | `CensoredQuantileLoss` | `censored` | `Available` | yes | no | no | no | no | partial | partial |
 | `CQR` | `conformal` | `Strong` | yes | no | no | no | no | yes | partial |
 | `CTI` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
@@ -209,11 +208,9 @@ _Generated date_: `2026-12-18`
 | `WaldoCriticalValueRegressor` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
 | `WaldoDensityConformal` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
 | `WaldoPosteriorCalibrator` | `conformal` | `Available` | yes | no | no | no | no | yes | partial |
-| `BoundedHead` | `constraints` | `Available` | yes | no | no | no | no | partial | partial |
 | `NonCrossingSort` | `constraints` | `Available` | yes | no | no | no | no | partial | partial |
 | `BinnedDensityLoss` | `density_loss` | `Available` | no | yes | no | yes | no | partial | partial |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | yes | yes | no | yes | no | partial | partial |
-| `NoiseAwareDensityLoss` | `density_loss` | `Available` | yes | partial | no | yes | no | partial | partial |
 | `censor` | `distribution_operator` | `Available` | partial | no | no | yes | no | partial | partial |
 | `convolve` | `distribution_operator` | `Available` | yes | partial | no | yes | no | partial | partial |
 | `truncate` | `distribution_operator` | `Available` | partial | no | no | yes | no | partial | partial |
@@ -341,7 +338,6 @@ _Generated date_: `2026-12-18`
 | `InverseGaussianLoss` | `tweedie` | `Available` | yes | no | no | no | no | partial | partial |
 | `TweedieLoss` | `tweedie` | `Available` | yes | no | no | no | no | partial | partial |
 | `ConsistencyRegLoss` | `uncertain_gt` | `Available` | yes | no | no | no | no | partial | partial |
-| `NoisyTargetGaussianNLL` | `uncertain_gt` | `Available` | yes | no | no | yes | no | partial | partial |
 | `PseudoLabelConsistencyLoss` | `uncertain_gt` | `Available` | yes | no | no | no | no | partial | partial |
 | `PseudoLabelNLL` | `uncertain_gt` | `Available` | yes | no | no | no | no | partial | partial |
 
@@ -354,10 +350,10 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `bnn` | 7 | yes | no | partial | yes | yes | yes | partial | partial | no | no |
 | `calibration_transform` | 14 | yes | no | yes | no | no | no | yes | partial | no | no |
 | `causal` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
-| `censored` | 3 | yes | no | yes | no | no | no | partial | partial | no | no |
+| `censored` | 2 | yes | no | yes | no | no | no | partial | partial | no | no |
 | `conformal` | 19 | yes | yes | yes | partial | no | no | yes | partial | yes | no |
-| `constraints` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
-| `density_loss` | 3 | yes | yes | yes | no | yes | no | partial | partial | no | no |
+| `constraints` | 1 | yes | no | partial | no | no | no | partial | partial | no | no |
+| `density_loss` | 2 | yes | yes | yes | no | yes | no | partial | partial | no | no |
 | `distribution_operator` | 3 | yes | partial | yes | no | yes | no | partial | partial | no | no |
 | `eiv` | 16 | yes | yes | partial | no | no | no | yes | partial | no | yes |
 | `ensemble` | 8 | yes | yes | yes | yes | yes | yes | partial | yes | no | no |
@@ -391,7 +387,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `test_time` | 8 | yes | no | partial | partial | partial | partial | yes | partial | no | no |
 | `tictac` | 1 | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` | 4 | yes | no | yes | no | no | no | partial | partial | no | no |
-| `uncertain_gt` | 4 | yes | no | partial | no | yes | no | partial | partial | no | no |
+| `uncertain_gt` | 3 | yes | no | partial | no | no | no | partial | partial | no | no |
 
 ### Generated Hard-Task Shortlists
 
@@ -460,7 +456,7 @@ Key tradeoffs and common failure modes:
 <!-- BEGIN:DECISION_WORKFLOW_GENERATED -->
 _Generated provenance_: `tools/render_method_catalog.py:render_decision_workflow`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-18`
+_Generated date_: `2026-12-21`
 
 1. Need coverage guarantees?
    Use `ConformalLoss (split / CQR / ACI patterns)`.
@@ -492,7 +488,7 @@ _Generated date_: `2026-12-18`
    Caveat: Use multiple signals and benchmark runtime against deployment latency targets.
 
 7. Are labels uncertain or weak (noisy targets, pseudo-labels, partial trust)?
-   Use `NoisyTargetGaussianNLL`.
+   Use `convolve (known label noise)`.
    Alternatives: `OrdinalCrossEntropyLoss`, `PseudoLabelNLL`, `ConsistencyRegLoss`.
    Caveat: Retain held-out clean-label evaluation where available to avoid self-confirming loops.
 

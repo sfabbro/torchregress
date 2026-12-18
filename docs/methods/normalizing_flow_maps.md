@@ -58,7 +58,7 @@ samples = nfm.sample(context, n_samples=128)   # [B, S, 2]
 | Invertible at intermediate times | ✅ | ❌ | ❌ |
 | Few-step transport | ✅ | composition only | ODE |
 | Mature tabular implementation | newer | mature | newer |
-| Noise-aware measurement model | ❌ | via `NoiseAwareDensityLoss` | ❌ |
+| Noise-aware measurement model | ❌ | via `convolve` | ❌ |
 
 NFM is a research direction for combining exact likelihoods with flow-map
 few-step transport.  For routine tabular regression with calibrated NLL, NSF

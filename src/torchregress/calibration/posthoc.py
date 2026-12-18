@@ -138,9 +138,10 @@ class VarianceTemperatureScaler:
 
     * ``target_var``: per-sample variance of a *noisy* target (labels with their
       own uncertainty). The likelihood then uses ``T * pred_var + f + target_var``
-      (as in :func:`torchregress.metrics.uncertain.noisy_target_gaussian_nll`),
-      so label noise is not attributed to the model. The calibrated
-      distribution describes the noise-free target.
+      (the label noise convolved with the prediction, as
+      :func:`~torchregress.distributions.convolve` gives it), so label noise is not
+      attributed to the model. The calibrated distribution describes the noise-free
+      target.
     * ``fit_floor``: also fit ``f >= 0``. A temperature alone cannot represent an
       error budget with a floor (e.g. template or systematics error added to
       a photon-noise error), which shows up as under-coverage for the

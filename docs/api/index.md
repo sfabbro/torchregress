@@ -30,13 +30,13 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Censored, ordinal and count targets. <small>18 names</small>
+    Censored, ordinal and count targets. <small>17 names</small>
 
 -   :lucide-triangle-alert:{ .lg .middle } **[Losses: data problems](losses-data.md)**
 
     ---
 
-    Imbalanced targets, noisy or uncertain labels, input measurement error. <small>37 names</small>
+    Imbalanced targets, noisy or uncertain labels, input measurement error. <small>35 names</small>
 
 -   :lucide-chart-area:{ .lg .middle } **[Distributions](distributions.md)**
 
@@ -48,7 +48,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Point, interval, distributional, calibration, ensemble and OOD scores. <small>93 names</small>
+    Point, interval, distributional, calibration, ensemble and OOD scores. <small>91 names</small>
 
 -   :lucide-brackets:{ .lg .middle } **[Conformal](conformal.md)**
 
@@ -60,7 +60,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Joint predictive distributions over several targets, regions and diagnostics. <small>63 names</small>
+    Joint predictive distributions over several targets, regions and diagnostics. <small>59 names</small>
 
 -   :lucide-layers:{ .lg .middle } **[Ensembles and Bayesian](ensemble.md)**
 
@@ -108,7 +108,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Output heads and projections that respect bounds, sums and monotonicity. <small>9 names</small>
+    Output heads and projections that respect bounds, sums and monotonicity. <small>5 names</small>
 
 -   :lucide-git-fork:{ .lg .middle } **[Causal](causal.md)**
 
