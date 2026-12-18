@@ -15,7 +15,11 @@ from torchregress.calibration.shift import RepresentationShiftInflator
 from torchregress.conformal.predictors import finite_sample_quantile
 from torchregress.inference import PPIConfig, ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
 from torchregress.prediction import PredictiveBatch
-from torchregress.test_time.label_shift import LabelShiftEMConfig, PosteriorLabelShiftAdapter
+from torchregress.test_time.label_shift import (
+    LabelShiftEMConfig,
+    apply_label_shift_correction,
+    estimate_target_prior_em,
+)
 from torchregress.test_time.selection import (
     LocalConsistencyConfig,
     local_consistency_weights,
@@ -709,15 +713,13 @@ class ShiftFactoredPredictiveTransport:
             )
         )
 
-        adapter = PosteriorLabelShiftAdapter(
+        estimate = estimate_target_prior_em(
+            cast(np.ndarray, probabilities[mask]),
             source_prior=self.state_.source_prior,
+            sample_weights=sample_weights[mask] if sample_weights is not None else None,
             sample_size=cfg.prior_estimation_rows,
             random_state=cfg.random_state,
             config=LabelShiftEMConfig(eps=cfg.eps, loglik_tol=_PRIOR_EM_LOGLIK_TOL),
-        )
-        estimate = adapter.estimate(
-            cast(np.ndarray, probabilities[mask]),
-            sample_weights=sample_weights[mask] if sample_weights is not None else None,
         )
         selected_fraction = float(mask.float().mean().item()) if mask.numel() else 0.0
         prior_tv = _discrete_tv(estimate.source_prior, estimate.target_prior)
@@ -773,9 +775,11 @@ class ShiftFactoredPredictiveTransport:
             atol=max(cfg.eps * 10.0, 1.0e-6),
             rtol=0.0,
         )
-        transported = adapter.transform(
+        transported = apply_label_shift_correction(
             cast(np.ndarray, probabilities),
+            source_prior=self.state_.source_prior,
             target_prior=cast(np.ndarray, stabilized_prior),
+            eps=cfg.eps,
         )
 
         if (

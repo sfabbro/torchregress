@@ -7,7 +7,7 @@ import torch
 import torch.utils._pytree as pytree
 from torch.distributions import Normal
 
-from torchregress._rows import check_fresh, provenance, row_keys
+from torchregress._rows import RowLog, check_fresh, provenance, row_keys
 from torchregress.calibration import (
     IsotonicMeanCalibrator,
     PITCalibrator,
@@ -125,3 +125,34 @@ def test_tree_map_keeps_the_dtype_of_integer_call_arguments():
     rows = tree_map(lambda t: t[:50].float(), out)
     carried = provenance(rows).steps[-1].call["groups"]
     assert carried.dtype == torch.long and carried.equal(groups[300:350])
+
+
+def test_row_log_appends_without_changing_earlier_views():
+    log = RowLog()
+    assert log.rows == (None, None)
+    log.add(torch.arange(3), None)
+    keys, ids = log.rows
+    assert ids is None
+    first = keys.clone()
+    for start in range(3, 300, 7):  # past the first buffer: it grows and copies
+        log.add(torch.arange(start, start + 7), torch.arange(start, start + 7))
+    torch.testing.assert_close(keys, first)  # the earlier view is unchanged
+    keys, ids = log.rows
+    torch.testing.assert_close(keys, torch.arange(304))
+    torch.testing.assert_close(ids, torch.arange(3, 304))
+
+
+def test_online_outputs_keep_the_rows_seen_when_they_were_made():
+    from torchregress.test_time import DelayedLabelResidualAdapter
+
+    pred, y = _rows(30, 0)
+    adapter = DelayedLabelResidualAdapter().fit(pred, y)
+    out = adapter(pred)
+    fitted = provenance(out).fitted.clone()
+    later, y_later = _rows(30, 1)
+    adapter.update(later, y=y_later)
+    torch.testing.assert_close(provenance(out).fitted, fitted)  # not the later rows
+    assert provenance(adapter(pred)).fitted.numel() == 60
+    # A new output carries both batches, so the guard refuses the later rows too.
+    with pytest.raises(ValueError, match="30 of 30 calibration rows"):
+        check_fresh(adapter(later), *row_keys(later, y_later), "conformal fit")

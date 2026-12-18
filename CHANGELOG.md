@@ -314,6 +314,46 @@ carried level, set and record.
 - `PoissonGaussianLoss`, the multi-source Gaussian losses and `GaussianCopulaSplineHead`
   do not compile: their algorithms depend on the values of their inputs.
 
+### Changed (breaking): test-time adapters take and return distributions (0.7, ninth part)
+
+The test-time adapters follow the protocol of the other post-hoc objects, with one more
+method for streams: `fit(dist, y)` on labelled rows, `adapter(dist)` on predictions, and
+`update(dist, x=None, y=None)` as a stream goes by, where `dist` is the model's
+prediction for those rows (the adapter's input) and `y`, when given, their labels. An
+adapter no longer wraps a model, so it chains like any post-hoc object,
+`cp(adapter(model(x)))`. The rows it learns labels from are recorded for the
+calibration-row guard; `cv=` downstream cannot refit an adapter that was updated after
+its fit.
+
+- `DelayedLabelResidualAdapter` keeps moving averages of the residual and of the
+  variance inflation, and returns the prediction shifted by the residual average and
+  widened about its mean (location-scale families in their family, point predictions
+  shifted). Until labels arrive it returns its input unchanged; an update without labels
+  changes nothing.
+- `PosteriorLabelShiftAdapter` reweights a `Categorical`, or a `Histogram` whose rows
+  share their edges, by target over source prior. `fit(dist, y)` takes the source prior
+  from label frequencies (or pass `source_prior=`); `update(dist)` estimates the target
+  prior by EM, and `update(dist, y=y)` from the labels; `weights=` weights the rows.
+  Until an update its call changes nothing.
+- `CausalTTAHarness.evaluate(model, stream_x, stream_y, adapter=None, batch_size=1)`
+  scores `adapter(model(x))` batch by batch, then calls `adapter.update(model(x), x=x)`
+  and, `delay` batches later, `adapter.update(model(x), x=x, y=y)`. Any post-hoc object
+  can be scored (one without `update` as it is), and `adapter=None` scores the model.
+  The scores keep their names; `NLL` is the mean negative log density per row of the
+  adapted prediction, and is left out when it has no density.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `DelayedLabelResidualAdapter(model, ema_beta=...)` | `DelayedLabelResidualAdapter(ema_beta=...)`, called on `model(x)` |
+| `adapter.predict_distribution(x)`; `adapter.predict(x)` | `adapter(model(x))` (a distribution); `adapter(model(x)).mean` |
+| `adapter.partial_fit(x, y)` | `adapter.update(model(x), y=y)` |
+| `PosteriorLabelShiftAdapter(source_prior=p)` (required) | the same, or `PosteriorLabelShiftAdapter().fit(Categorical(probs=p_src), y_src)` |
+| `adapter.estimate(probs, sample_weights=w)` | `adapter.update(Categorical(probs=probs), weights=w)`; the estimate is `adapter.last_estimate` |
+| `adapter.transform(probs)` | `adapter(Categorical(probs=probs)).probs` |
+| `adapter.transform(probs, target_prior=q)` | `apply_label_shift_correction(probs, source_prior=p, target_prior=q)` |
+| `CausalTTAHarness(delay=d, predict_fn=..., update_unlabeled_fn=..., update_labeled_fn=...)` | `CausalTTAHarness(delay=d)`; adapters implement `update` |
+| `harness.evaluate(adapter, stream_x, stream_y, batch_size=b)` | `harness.evaluate(model, stream_x, stream_y, adapter=adapter, batch_size=b)` |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

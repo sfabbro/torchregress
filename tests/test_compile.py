@@ -6,8 +6,8 @@ generation, and must give the eager values and gradients. Checks on tensor value
 skipped while ``torch.compile`` traces (``torch.distributions`` skips its argument
 checks there too), so the inputs here are valid ones.
 
-Post-hoc objects are fitted eagerly, since a fit runs once on the calibration rows, and
-called inside the compiled function. Their outputs carry what they carry in eager mode:
+Post-hoc objects are fitted (and test-time adapters updated) eagerly, since a fit runs
+once on the calibration rows, and called inside the compiled function. Their outputs carry what they carry in eager mode:
 the calibrated level and set, and the record of the steps that made them.
 """
 
@@ -67,6 +67,7 @@ from torchregress.joint import (
     MarginalRecalibrator,
     ScaleRecalibrator,
 )
+from torchregress.test_time import DelayedLabelResidualAdapter, PosteriorLabelShiftAdapter
 
 F64 = torch.float64
 ALPHA = 0.2
@@ -305,6 +306,20 @@ def _cv_plus():
     return cp, lambda x: interval(cp(torch.stack([x + 0.05 * k for k in range(4)]), dim=0))
 
 
+def _residual_adapter(labelled: bool = True):
+    adapter = DelayedLabelResidualAdapter(ema_beta=0.5)
+    if labelled:  # fitted on one batch, then updated with another
+        adapter.fit(_model(X_CAL[:100]), Y_CAL[:100])
+        adapter.update(_model(X_CAL[100:]), y=Y_CAL[100:])
+    return adapter, lambda x: adapter(_model(x)).log_prob(Y_TEST)
+
+
+def _label_shift():
+    adapter = PosteriorLabelShiftAdapter().fit(_histograms(X_CAL), Y_CAL)
+    adapter.update(_histograms(X_TEST + 0.5))  # EM on a shifted batch
+    return adapter, lambda x: adapter(_histograms(x)).cdf(Y_TEST)
+
+
 POST_HOC: dict[str, Callable[[], tuple[Any, Callable[[Tensor], Any]]]] = {
     "VarianceTemperatureScaler": lambda: _calibrator(VarianceTemperatureScaler),
     "IsotonicMeanCalibrator": lambda: _calibrator(IsotonicMeanCalibrator),
@@ -341,6 +356,9 @@ POST_HOC: dict[str, Callable[[], tuple[Any, Callable[[Tensor], Any]]]] = {
     ),
     "ScaleRecalibrator": lambda: _joint_call(ScaleRecalibrator),
     "MarginalRecalibrator": lambda: _joint_call(MarginalRecalibrator),
+    "DelayedLabelResidualAdapter": _residual_adapter,
+    "DelayedLabelResidualAdapter[before labels]": lambda: _residual_adapter(labelled=False),
+    "PosteriorLabelShiftAdapter": _label_shift,
 }
 
 

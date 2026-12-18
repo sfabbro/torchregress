@@ -1,243 +1,164 @@
-"""Causal streaming evaluation harness for regression test-time adaptation."""
+"""Causal streaming evaluation of test-time adaptation for regression."""
 
 from __future__ import annotations
 
-import math
-from typing import Any, Callable
+from collections import deque
+from typing import Any, Callable, Optional, Sequence, Union
 
 import torch
+from torch import Tensor
+from torch.distributions import Distribution
 
-from torchregress.prediction import PredictiveBatch
+from torchregress.distributions.intervals import interval
+
+__all__ = ["CausalTTAHarness"]
+
+Stream = Union[Tensor, Sequence[Any], Any]
 
 
 class CausalTTAHarness:
-    """
-    Causal streaming evaluation harness for test-time adaptation.
+    """Causal streaming evaluation of a test-time adapter.
 
-    Simulates a real-time stream where prediction happens first, followed by
-    optional delayed label observations and adapter state updates.
+    The stream arrives in batches. For each batch the harness first predicts,
+    ``adapter(model(x))``, and scores the prediction against the batch's labels; then
+    the adapter learns, from the batch's predictions at once,
+    ``adapter.update(model(x), x=x)``, and from its labels ``delay`` batches later,
+    ``adapter.update(model(x), x=x, y=y)``. ``model(x)`` is the prediction the adapter
+    takes, so the adapter can be any post-hoc object: a fitted calibrator or conformal
+    predictor, which has no ``update``, is scored as it is, and ``adapter=None``
+    scores the model itself.
 
-    Examples:
+    Scores, pooled over the stream (and over target components): ``RMSE`` and ``MAE``
+    of the predictive mean, the ``coverage``, ``mean_width`` and ``winkler_score``
+    (interval score) of the central ``1 - alpha`` interval, and ``NLL``, the mean
+    negative log density per row, when the predictions have one.
+
+    Args:
+        delay: Batches between a batch's prediction and the arrival of its labels:
+            ``0`` delivers them right after the batch is predicted; ``None`` or a
+            negative value never delivers labels (unlabelled adaptation).
+        alpha: Miscoverage rate of the scored interval.
+
+    Example:
         >>> import torch
-        >>> from torchregress.prediction import PredictiveBatch
-        >>> from torchregress.test_time import CausalTTAHarness
-        >>> def predict(model, x):
-        ...     return PredictiveBatch(mean=x.sum(-1, keepdim=True), std=torch.ones(len(x), 1))
-        ...
-        >>> harness = CausalTTAHarness(delay=1, predict_fn=predict)
-        >>> X, y = torch.randn(20, 2), torch.randn(20, 1)
-        >>> report = harness.evaluate(None, X, y, batch_size=5)
-        >>> isinstance(report, dict)
+        >>> from torch.distributions import Normal
+        >>> from torchregress.test_time import CausalTTAHarness, DelayedLabelResidualAdapter
+        >>> model = lambda x: Normal(x.sum(-1), torch.ones(len(x)))
+        >>> x = torch.randn(200, 2)
+        >>> y = x.sum(-1) + 1.0  # the model is off by 1
+        >>> harness = CausalTTAHarness(delay=1, alpha=0.1)
+        >>> static = harness.evaluate(model, x, y, batch_size=20)
+        >>> adapted = harness.evaluate(
+        ...     model, x, y, adapter=DelayedLabelResidualAdapter(ema_beta=0.5), batch_size=20
+        ... )
+        >>> adapted["RMSE"] < static["RMSE"]
         True
     """
 
-    def __init__(
-        self,
-        *,
-        delay: int = 0,
-        alpha: float = 0.1,
-        predict_fn: Callable[[Any, torch.Tensor], PredictiveBatch] | None = None,
-        update_unlabeled_fn: Callable[[Any, torch.Tensor], None] | None = None,
-        update_labeled_fn: (Callable[[Any, torch.Tensor, torch.Tensor], None] | None) = None,
-    ) -> None:
-        """
-        Initialize the harness.
-
-        Parameters
-        ----------
-        delay : int
-            Feedback delay in steps (batches).
-            - 0: Immediate feedback. Labels are observed right after predicting the current batch.
-            - >0: Delayed feedback. Labels from batch `t` are observed at step `t + delay`.
-            - <0 or None: Unlabeled TTA (no labels are ever observed/used for update).
-        alpha : float
-            Significance level for prediction intervals (coverage targets 1 - alpha).
-        predict_fn : Callable, optional
-            Custom prediction function (defaults to calling predict_distribution or predict).
-        update_unlabeled_fn : Callable, optional
-            Custom update function for new unlabeled data.
-        update_labeled_fn : Callable, optional
-            Custom update function when labeled data becomes available.
-        """
-        if not (0.0 < alpha < 1.0):
+    def __init__(self, *, delay: Optional[int] = 0, alpha: float = 0.1) -> None:
+        if not 0.0 < alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
         self.delay = delay
-        self.alpha = alpha
-        self.predict_fn = predict_fn or self._default_predict_fn
-        self.update_unlabeled_fn = update_unlabeled_fn or self._default_update_unlabeled_fn
-        self.update_labeled_fn = update_labeled_fn or self._default_update_labeled_fn
+        self.alpha = float(alpha)
 
     @staticmethod
-    def _default_predict_fn(adapter: Any, X: torch.Tensor) -> PredictiveBatch:
-        if hasattr(adapter, "predict_distribution"):
-            return adapter.predict_distribution(X)
-        elif hasattr(adapter, "predict"):
-            pred = adapter.predict(X)
-            if isinstance(pred, PredictiveBatch):
-                return pred
-            if isinstance(pred, dict):
-                return PredictiveBatch(
-                    point=pred.get("mean") if pred.get("mean") is not None else pred.get("point"),
-                    std=pred.get("std"),
-                    mean=pred.get("mean"),
-                    quantiles=pred.get("quantiles"),
-                    quantile_levels=pred.get("quantile_levels"),
-                )
-            if torch.is_tensor(pred):
-                return PredictiveBatch(point=pred)
-            raise TypeError(f"Unsupported prediction return type: {type(pred)}")
-        elif callable(adapter):
-            pred = adapter(X)
-            if isinstance(pred, PredictiveBatch):
-                return pred
-        raise AttributeError(
-            "Adapter must implement predict_distribution, predict, or be callable."
-        )
-
-    @staticmethod
-    def _default_update_unlabeled_fn(adapter: Any, X: torch.Tensor) -> None:
-        if hasattr(adapter, "adapt_unlabeled_target"):
-            adapter.adapt_unlabeled_target(X)
-
-    @staticmethod
-    def _default_update_labeled_fn(adapter: Any, X: torch.Tensor, y: torch.Tensor) -> None:
-        if hasattr(adapter, "partial_fit"):
-            adapter.partial_fit(X, y)
-        elif hasattr(adapter, "calibrate_target"):
-            pred: Any
-            if hasattr(adapter, "predict"):
-                pred = adapter.predict(target_inputs=X)
-            elif hasattr(adapter, "predict_distribution"):
-                pred = adapter.predict_distribution(X)
-            else:
-                pred = adapter(X)
-            if not isinstance(pred, PredictiveBatch):
-                pred = PredictiveBatch(point=pred)
-            adapter.calibrate_target(pred, y)
-
-    @staticmethod
-    def _to_tensor(x: Any) -> torch.Tensor:
-        if torch.is_tensor(x):
-            return x
-        return torch.as_tensor(x)
+    def _batches(stream_x: Stream, stream_y: Stream, batch_size: int) -> list[tuple[Any, Any]]:
+        if isinstance(stream_x, (list, tuple)):
+            if not isinstance(stream_y, (list, tuple)) or len(stream_y) != len(stream_x):
+                raise TypeError("stream_y must be a list of batches like stream_x")
+            return [(torch.as_tensor(x), torch.as_tensor(y)) for x, y in zip(stream_x, stream_y)]
+        if isinstance(stream_y, (list, tuple)):
+            raise TypeError("stream_y cannot be a list of batches when stream_x is not")
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        xs, ys = torch.as_tensor(stream_x), torch.as_tensor(stream_y)
+        if len(xs) != len(ys):
+            raise ValueError(f"stream_x has {len(xs)} rows and stream_y {len(ys)}")
+        return [
+            (xs[s : s + batch_size], ys[s : s + batch_size]) for s in range(0, len(xs), batch_size)
+        ]
 
     def evaluate(
         self,
-        adapter: Any,
-        stream_X: list[torch.Tensor] | torch.Tensor,
-        stream_y: list[torch.Tensor] | torch.Tensor,
+        model: Callable[[Tensor], Distribution],
+        stream_x: Stream,
+        stream_y: Stream,
+        *,
+        adapter: Any = None,
         batch_size: int = 1,
-    ) -> dict[str, Any]:
+    ) -> dict[str, float]:
+        """Run the stream and return the pooled scores.
+
+        Args:
+            model: Maps a batch of inputs to its prediction, a distribution with one
+                row per input (the input of ``adapter``).
+            stream_x: Inputs, cut into batches of ``batch_size`` rows, or a list of
+                batches.
+            stream_y: Targets, the same way (``batch_shape + event_shape`` of the
+                predictions, batch by batch).
+            adapter: A post-hoc object called on each prediction, with an optional
+                ``update(dist, x=None, y=None)``. ``None`` scores the model itself.
+            batch_size: Rows per batch when the stream is not a list of batches.
         """
-        Execute the causal evaluation loop over the stream.
+        learns = adapter is not None and callable(getattr(adapter, "update", None))
+        delay = self.delay if self.delay is not None and self.delay >= 0 else None
+        waiting: deque[tuple[Distribution, Any, Any]] = deque()
+        errors: list[Tensor] = []
+        lowers: list[Tensor] = []
+        uppers: list[Tensor] = []
+        targets: list[Tensor] = []
+        nll: Optional[list[Tensor]] = []
+        for x, y in self._batches(stream_x, stream_y, batch_size):
+            with torch.no_grad():
+                dist = model(x)
+                out = dist if adapter is None else adapter(dist)
+                try:
+                    mean = out.mean
+                except NotImplementedError as err:
+                    raise TypeError(
+                        f"CausalTTAHarness scores the predictive mean; {type(out).__name__} "
+                        "has none"
+                    ) from err
+                target = y.to(device=mean.device, dtype=mean.dtype)
+                lo, hi = interval(out, self.alpha)
+                errors.append((mean - target).reshape(-1))
+                lowers.append(lo.reshape(-1))
+                uppers.append(hi.reshape(-1))
+                targets.append(target.reshape(-1))
+                if nll is not None:
+                    try:
+                        nll.append(-out.log_prob(target).reshape(-1))
+                    except NotImplementedError:
+                        nll = None
+            if learns:
+                adapter.update(dist, x=x)
+                if delay is not None:
+                    waiting.append((dist, x, y))
+                    if len(waiting) > delay:
+                        old, x_old, y_old = waiting.popleft()
+                        adapter.update(old, x=x_old, y=y_old)
+        return self._scores(errors, lowers, uppers, targets, nll)
 
-        Returns a dictionary of aggregated metrics.
-        """
-        batches_X: list[torch.Tensor] = []
-        batches_y: list[torch.Tensor] = []
-
-        if isinstance(stream_X, list):
-            batches_X.extend(stream_X)
-            if isinstance(stream_y, list):
-                batches_y.extend(stream_y)
-            else:
-                raise TypeError("stream_y must be a list if stream_X is a list")
-        else:
-            if isinstance(stream_y, list):
-                raise TypeError("stream_y cannot be a list if stream_X is a tensor")
-            n_samples = len(stream_X)
-            for start in range(0, n_samples, batch_size):
-                end = min(start + batch_size, n_samples)
-                batches_X.append(self._to_tensor(stream_X[start:end]))
-                batches_y.append(self._to_tensor(stream_y[start:end]))
-
-        n_steps = len(batches_X)
-        all_y_true: list[torch.Tensor] = []
-        all_y_pred: list[torch.Tensor] = []
-        all_lower: list[torch.Tensor] = []
-        all_upper: list[torch.Tensor] = []
-        all_nll: list[torch.Tensor] = []
-
-        pending_labels: list[tuple[torch.Tensor, torch.Tensor]] = []
-
-        for t in range(n_steps):
-            X_t = batches_X[t]
-            y_t = batches_y[t]
-
-            # 1. Predict first (causal)
-            pred_batch = self.predict_fn(adapter, X_t)
-
-            # 2. Record predictions
-            y_pred = self._to_tensor(
-                pred_batch.point
-                if pred_batch.point is not None
-                else (pred_batch.mean if pred_batch.mean is not None else 0.0)
-            )
-            all_y_pred.append(y_pred.reshape(-1))
-            y_t_t = self._to_tensor(y_t)
-            all_y_true.append(y_t_t.reshape(-1))
-
-            # Extract interval bounds
-            # Imported here: experimental.transport imports torchregress.test_time.
-            from ..experimental.transport import _native_interval
-
-            lower, upper = _native_interval(pred_batch, alpha=self.alpha, eps=1e-8)
-            all_lower.append(self._to_tensor(lower.reshape(-1)))
-            all_upper.append(self._to_tensor(upper.reshape(-1)))
-
-            # Extract NLL if mean and std are available
-            if pred_batch.mean is not None and pred_batch.std is not None:
-                mu = self._to_tensor(pred_batch.mean).reshape(-1).float()
-                sigma = self._to_tensor(pred_batch.std).reshape(-1).float().clamp(min=1e-8)
-                diff = (y_t_t.reshape(-1).float() - mu) ** 2
-                nll = 0.5 * (math.log(2.0 * math.pi) + 2.0 * sigma.log() + diff / (sigma**2))
-                all_nll.append(nll)
-
-            # 3. Update unlabeled features
-            if self.update_unlabeled_fn is not None:
-                self.update_unlabeled_fn(adapter, X_t)
-
-            # 4. Feed labeled targets (with delay)
-            if self.delay is not None and self.delay >= 0:
-                pending_labels.append((X_t, y_t))
-                if len(pending_labels) > self.delay:
-                    X_old, y_old = pending_labels.pop(0)
-                    if self.update_labeled_fn is not None:
-                        self.update_labeled_fn(adapter, X_old, y_old)
-
-        # Concatenate all steps
-        y_true = torch.cat(all_y_true)
-        y_pred = torch.cat(all_y_pred)
-        lower_bounds = torch.cat(all_lower)
-        upper_bounds = torch.cat(all_upper)
-
-        # Compute point metrics
-        errors = y_pred - y_true
-        mse = float(torch.mean(errors**2))
-        mae = float(torch.mean(errors.abs()))
-        rmse = float(torch.sqrt(torch.tensor(mse)))
-
-        # Compute interval metrics
-        within = (y_true >= lower_bounds) & (y_true <= upper_bounds)
-        coverage = float(within.float().mean())
-        widths = upper_bounds - lower_bounds
-        mean_width = float(widths.mean())
-
-        # Average winkler/interval score
-        below_lower = (lower_bounds - y_true).clamp(min=0.0)
-        above_upper = (y_true - upper_bounds).clamp(min=0.0)
-        winkler_scores = widths + (2.0 / self.alpha) * (below_lower + above_upper)
-        mean_winkler = float(winkler_scores.mean())
-
-        metrics = {
-            "RMSE": rmse,
-            "MAE": mae,
-            "coverage": coverage,
-            "mean_width": mean_width,
-            "winkler_score": mean_winkler,
+    def _scores(
+        self,
+        errors: list[Tensor],
+        lowers: list[Tensor],
+        uppers: list[Tensor],
+        targets: list[Tensor],
+        nll: Optional[list[Tensor]],
+    ) -> dict[str, float]:
+        if not errors:
+            raise ValueError("the stream is empty")
+        err, lo, hi, y = (torch.cat(v) for v in (errors, lowers, uppers, targets))
+        width = hi - lo
+        miss = (lo - y).clamp(min=0.0) + (y - hi).clamp(min=0.0)
+        scores = {
+            "RMSE": float(err.square().mean().sqrt()),
+            "MAE": float(err.abs().mean()),
+            "coverage": float(((y >= lo) & (y <= hi)).to(err.dtype).mean()),
+            "mean_width": float(width.mean()),
+            "winkler_score": float((width + (2.0 / self.alpha) * miss).mean()),
         }
-
-        if all_nll:
-            metrics["NLL"] = float(torch.cat(all_nll).mean())
-
-        return metrics
+        if nll:
+            scores["NLL"] = float(torch.cat(nll).mean())
+        return scores

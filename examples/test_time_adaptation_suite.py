@@ -12,6 +12,8 @@ Specifically, it showcases:
 """
 
 import numpy as np
+import torch
+from torch.distributions import Categorical
 
 from torchregress.test_time.label_shift import (
     GaussianLabelShiftConfig,
@@ -89,9 +91,11 @@ def main():
     probs_source = np.eye(n_classes)[true_labels] + np.random.uniform(0.0, 0.2, (n_test, n_classes))
     probs_source = probs_source / probs_source.sum(axis=1, keepdims=True)
 
-    # Initialize and fit label shift adapter
-    adapter = PosteriorLabelShiftAdapter(source_prior=source_prior)
-    estimate = adapter.estimate(probs_source)
+    # Estimate the target prior by EM on the target predictions, then reweight them
+    predictions = Categorical(probs=torch.as_tensor(probs_source))
+    adapter = PosteriorLabelShiftAdapter(source_prior=source_prior).update(predictions)
+    estimate = adapter.last_estimate
+    assert estimate is not None
 
     print("True Target Prior              :", target_prior_true)
     print("EM Estimated Target Prior      :", estimate.target_prior)
@@ -100,8 +104,8 @@ def main():
         f"Converged in {estimate.iterations} steps" if estimate.converged else "Did not converge",
     )
 
-    # Apply label shift correction to model posteriors
-    corrected_probs = adapter.transform(probs_source)
+    # The corrected posteriors: a Categorical reweighted by target / source prior
+    corrected_probs = adapter(predictions).probs.numpy()
     print("Average original probabilities :", probs_source.mean(axis=0))
     print("Average corrected probabilities:", corrected_probs.mean(axis=0))
 

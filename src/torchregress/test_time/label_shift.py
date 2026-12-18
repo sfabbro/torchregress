@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import erf
+from typing import Any, Optional, Union, cast
 
 import numpy as np
 import torch
+from torch import Tensor
+from torch.distributions import Categorical, Distribution
+
+from torchregress._rows import _FIT, RowLog, mark, records_fit, row_keys
+from torchregress.distributions import Histogram
+from torchregress.utils.validation import _values_checked
 
 from .selection import LocalConsistencyConfig, local_consistency_weights, select_high_confidence
 
@@ -266,75 +273,244 @@ def estimate_target_prior_em(
 
 
 class PosteriorLabelShiftAdapter:
-    """
-    Reusable label-shift adapter for batch predictions.
+    r"""Label-shift correction of class or bin probabilities.
+
+    Under label shift the law of the inputs given the label is shared and only the
+    label marginal moves, from the source prior :math:`\pi` to a target prior :math:`q`;
+    the target posterior is then :math:`p_t(k \mid x) \propto p_s(k \mid x)\,q_k/\pi_k`
+    (Saerens, Latinne & Decaestecker 2002). The adapter takes predictions over ``K``
+    classes or bins: a :class:`~torch.distributions.Categorical`, or a
+    :class:`~torchregress.distributions.Histogram` whose rows share their edges.
+
+    ``fit(dist, y)`` sets the source prior to the label frequencies of labelled source
+    rows: class indices, or values counted in the histogram's bins (the end bins take
+    values beyond the edges). ``source_prior=`` sets it directly instead.
+    ``update(dist, x=None, y=None)`` estimates the target prior from a target batch: by
+    EM on its predictions (:func:`estimate_target_prior_em`, which needs calibrated
+    source posteriors), or as the frequencies of its labels ``y`` when they are given.
+    Each update replaces the previous estimate; classes without source mass keep a
+    target prior of zero. Calling the adapter returns the predictions reweighted by
+    :math:`q / \pi` and renormalised per row, as a distribution of the same type. Until
+    an update the target prior is the source prior and the call changes nothing.
+
+    The labelled rows of ``fit`` and ``update`` are recorded for the calibration-row
+    guard, so that a conformal step downstream refuses to reuse them; ``cv=`` on that
+    step cannot refit an adapter that has been updated after its fit.
+
+    Args:
+        source_prior: The source prior over the ``K`` classes or bins, instead of
+            ``fit``.
+        sample_size: Run EM on at most this many rows of a batch (a random subsample).
+        random_state: Seed of that subsample.
+        config: EM iteration limits and tolerances.
 
     References
     ----------
-    .. [1] Lipton, Z. C., Wang, Y. X., & Smola, A. J. (2018). Detecting and Correcting
+    .. [1] Saerens, M., Latinne, P., & Decaestecker, C. (2002). Adjusting the outputs
+       of a classifier to new a priori probabilities: a simple procedure. *Neural
+       Computation*, 14(1), 21-41.
+    .. [2] Lipton, Z. C., Wang, Y. X., & Smola, A. J. (2018). Detecting and Correcting
        for Label Shift with Black Box Predictors. In *ICML 2018*.
        https://arxiv.org/abs/1802.03916
 
     Examples
     --------
-    >>> import numpy as np
+    >>> import torch
+    >>> from torch.distributions import Categorical, Dirichlet
     >>> from torchregress.test_time import PosteriorLabelShiftAdapter
-    >>> rng = np.random.default_rng(0)
-    >>> p_tgt = rng.dirichlet([4.0, 1.0], size=400)
-    >>> adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
-    >>> est = adapter.estimate(p_tgt)
-    >>> adapter.transform(p_tgt, target_prior=est.target_prior).shape
-    (400, 2)
+    >>> _ = torch.manual_seed(0)
+    >>> target = Categorical(probs=Dirichlet(torch.tensor([4.0, 1.0])).sample((400,)))
+    >>> adapter = PosteriorLabelShiftAdapter(source_prior=torch.tensor([0.5, 0.5]))
+    >>> out = adapter.update(target)(target)  # a Categorical
+    >>> bool(adapter.target_prior[0] > 0.5), out.probs.shape
+    (True, torch.Size([400, 2]))
     """
 
     def __init__(
         self,
         *,
-        source_prior: np.ndarray,
+        source_prior: Optional[Union[Tensor, np.ndarray]] = None,
         sample_size: int | None = None,
         random_state: int | None = 0,
         config: LabelShiftEMConfig | None = None,
     ) -> None:
-        if source_prior is None:
-            raise ValueError("source_prior must be explicitly provided.")
-        self.source_prior = np.asarray(source_prior, dtype=float)
         self.sample_size = sample_size
         self.random_state = random_state
         self.config = config or LabelShiftEMConfig()
-        self.last_estimate: LabelShiftEstimate | None = None
-
-    def estimate(
-        self, probabilities: np.ndarray, *, sample_weights: np.ndarray | None = None
-    ) -> LabelShiftEstimate:
-        estimate = estimate_target_prior_em(
-            probabilities,
-            source_prior=self.source_prior,
-            sample_weights=sample_weights,
-            sample_size=self.sample_size,
-            random_state=self.random_state,
-            config=self.config,
+        self.source_prior: Optional[Tensor] = (
+            None if source_prior is None else _prior(source_prior, "source_prior")
         )
-        self.last_estimate = estimate
-        return estimate
+        self.target_prior: Optional[Tensor] = None
+        self.last_estimate: LabelShiftEstimate | None = None
+        self._kind: Optional[type] = None
+        self._edges: Optional[Tensor] = None
+        self._log = RowLog()
 
-    def transform(
-        self, probabilities: np.ndarray, *, target_prior: np.ndarray | None = None
-    ) -> np.ndarray:
-        if target_prior is None:
-            if self.last_estimate is None:
-                self.estimate(probabilities)
-            assert self.last_estimate is not None
-            target_prior = self.last_estimate.target_prior
+    @property
+    def _rows(self) -> tuple[Optional[Tensor], Optional[Tensor]]:
+        return self._log.rows
+
+    def _probs(self, dist: Distribution, who: str) -> Tensor:
+        """The class or bin probabilities ``[..., K]`` of ``dist``."""
+        kind = Histogram if isinstance(dist, Histogram) else type(dist)
+        if kind not in (Categorical, Histogram):
+            raise TypeError(
+                f"{who} reweights the classes of a Categorical or the bins of a Histogram, "
+                f"got {type(dist).__name__}"
+            )
+        if self._kind is not None and kind is not self._kind:
+            raise TypeError(f"{who} was fitted on a {self._kind.__name__}, got a {kind.__name__}")
+        probs: Tensor = cast(Any, dist).probs  # a Categorical or a Histogram
+        k = probs.shape[-1]
+        if self.source_prior is not None and k != self.source_prior.numel():
+            raise ValueError(
+                f"{who}: these predictions have {k} classes or bins, the source prior "
+                f"{self.source_prior.numel()}"
+            )
+        if kind is Histogram and _values_checked():
+            edges = cast(Histogram, dist).edges.reshape(-1, k + 1)
+            ref = edges[0] if self._edges is None else self._edges.to(edges)
+            if not torch.allclose(edges, ref.expand_as(edges)):
+                raise ValueError(
+                    f"{who} needs histograms with the same edges for every row, and the "
+                    "edges it was fitted on"
+                )
+        return probs
+
+    def _counts(
+        self, dist: Distribution, probs: Tensor, y: Any, weights: Any, who: str
+    ) -> tuple[Tensor, Tensor]:
+        """Label frequencies over the ``K`` classes or bins of ``dist`` (probabilities
+        ``probs``), and the labels as given."""
+        k = probs.shape[-1]
+        labels = torch.as_tensor(y, device=probs.device)
+        if labels.shape != dist.batch_shape:
+            raise ValueError(
+                f"{who}: y has shape {tuple(labels.shape)}, the predictions' batch "
+                f"{tuple(dist.batch_shape)} (one label per row)"
+            )
+        if isinstance(dist, Histogram):
+            inner = dist.edges.reshape(-1, k + 1)[0, 1:-1].contiguous()
+            index = torch.searchsorted(inner, labels.to(inner.dtype).reshape(-1), right=True)
+        else:
+            if labels.is_floating_point() and not bool((labels == labels.round()).all()):
+                raise ValueError(f"{who}: class labels must be integers")
+            index = labels.reshape(-1).to(torch.long)
+            if index.numel() and (int(index.min()) < 0 or int(index.max()) >= k):
+                raise ValueError(f"{who}: class labels must be in [0, {k})")
+        w = None
+        if weights is not None:
+            w = torch.as_tensor(weights, dtype=torch.float64, device=index.device).reshape(-1)
+            if w.numel() != index.numel():
+                raise ValueError(f"{who}: weights has {w.numel()} entries for {index.numel()} rows")
+        counts = torch.bincount(index, weights=w, minlength=k).to(torch.float64).cpu()
+        if not counts.sum() > 0:
+            raise ValueError(f"{who} needs at least one labelled row with positive weight")
+        return counts, labels
+
+    @records_fit
+    def fit(
+        self, dist: Distribution, y: Any, *, rows: Optional[Tensor] = None
+    ) -> PosteriorLabelShiftAdapter:
+        """The source prior: label frequencies of labelled source rows ``(dist, y)``,
+        with ``y`` one class index (Categorical) or value (Histogram) per row. ``rows``
+        are optional integer row ids."""
+        who = "PosteriorLabelShiftAdapter.fit"
+        self.source_prior = None
+        self._kind = self._edges = None
+        probs = self._probs(dist, who)
+        k = probs.shape[-1]
+        counts, labels = self._counts(dist, probs, y, None, who)
+        self.source_prior = counts / counts.sum()
+        self._kind = Histogram if isinstance(dist, Histogram) else Categorical
+        if isinstance(dist, Histogram):
+            self._edges = dist.edges.reshape(-1, k + 1)[0].detach().clone()
+        self.target_prior, self.last_estimate = None, None
+        self._log = RowLog()
+        self._log.add(*row_keys(dist, labels, rows))
+        return self
+
+    def _fitted(self, who: str) -> Tensor:
         if self.source_prior is None:
             raise RuntimeError(
-                "source_prior is unavailable; call estimate() first or pass source_prior"
+                f"{who} must be fitted before use: call fit(dist, y) on labelled source "
+                "rows, or pass source_prior="
             )
-        return apply_label_shift_correction(
-            probabilities,
-            source_prior=self.source_prior,
-            target_prior=np.asarray(target_prior, dtype=float),
-            eps=self.config.eps,
-        )
+        return self.source_prior
+
+    def update(
+        self,
+        dist: Distribution,
+        x: Optional[Tensor] = None,
+        y: Any = None,
+        *,
+        weights: Any = None,
+        rows: Optional[Tensor] = None,
+    ) -> PosteriorLabelShiftAdapter:
+        """Estimate the target prior from a target batch: by EM on the predictions
+        ``dist`` (``weights``, one per row, weight the EM average), or as the (weighted)
+        frequencies of labels ``y``. ``x`` is not used."""
+        del x
+        who = "PosteriorLabelShiftAdapter.update"
+        source = self._fitted(who)
+        probs = self._probs(dist, who)
+        k = probs.shape[-1]
+        if y is None:
+            p = probs.detach().reshape(-1, k).to(torch.float64).cpu().numpy()
+            w = None
+            if weights is not None:
+                w = np.asarray(torch.as_tensor(weights).detach().cpu(), dtype=float).reshape(-1)
+            estimate = estimate_target_prior_em(
+                p,
+                source_prior=source.numpy(),
+                sample_weights=w,
+                sample_size=self.sample_size,
+                random_state=self.random_state,
+                config=self.config,
+            )
+            self.last_estimate = estimate
+            target = torch.as_tensor(estimate.target_prior, dtype=torch.float64)
+        else:
+            counts, labels = self._counts(dist, probs, y, weights, who)
+            counts = torch.where(source > self.config.eps, counts, torch.zeros_like(counts))
+            if not counts.sum() > 0:
+                raise ValueError(f"{who}: every label falls in a class without source mass")
+            target = counts / counts.sum()
+            self._log.add(*row_keys(dist, labels, rows))
+        self.target_prior = target
+        try:  # its state no longer follows from its fit alone
+            setattr(self, _FIT, None)
+        except AttributeError:
+            pass
+        return self
+
+    def __call__(self, dist: Distribution) -> Distribution:
+        """``dist`` reweighted by ``target_prior / source_prior``, renormalised per row:
+        a Categorical, or a Histogram on the same edges."""
+        who = "PosteriorLabelShiftAdapter"
+        source = self._fitted(who)
+        probs = self._probs(dist, who)
+        if self.target_prior is not None:
+            eps = self.config.eps
+            ratio = self.target_prior.to(probs).clamp_min(eps) / source.to(probs).clamp_min(eps)
+            probs = probs.clamp_min(eps)
+            probs = probs / probs.sum(-1, keepdim=True).clamp_min(eps) * ratio
+            probs = probs / probs.sum(-1, keepdim=True).clamp_min(eps)
+        if isinstance(dist, Histogram):
+            out: Distribution = Histogram(dist.edges, probs, validate_args=False)
+        else:
+            out = Categorical(probs=probs, validate_args=False)
+        return mark(out, dist, self)
+
+
+def _prior(value: Any, name: str) -> Tensor:
+    prior = torch.as_tensor(np.asarray(value, dtype=float) if not torch.is_tensor(value) else value)
+    prior = prior.detach().to(torch.float64).cpu().reshape(-1)
+    if prior.numel() == 0 or not bool(torch.isfinite(prior).all()) or bool((prior < 0).any()):
+        raise ValueError(f"{name} must be a non-empty vector of non-negative finite values")
+    if not prior.sum() > 0:
+        raise ValueError(f"{name} needs positive mass")
+    return prior / prior.sum()
 
 
 def gaussian_bin_edges_from_targets(targets: np.ndarray, n_bins: int) -> np.ndarray:
@@ -571,17 +747,17 @@ def correct_gaussian_predictions_for_label_shift(
         if cfg.top_fraction is not None
         else np.ones(probs.shape[0], dtype=bool)
     )
-    adapter = PosteriorLabelShiftAdapter(
+    estimate = estimate_target_prior_em(
+        probs[mask],
         source_prior=source_prior,
+        sample_weights=weights[mask] if weights is not None else None,
         sample_size=cfg.estimation_rows,
         random_state=cfg.seed,
         config=LabelShiftEMConfig(eps=cfg.eps),
     )
-    estimate = adapter.estimate(
-        probs[mask],
-        sample_weights=weights[mask] if weights is not None else None,
+    corrected = apply_label_shift_correction(
+        probs, source_prior=source_prior, target_prior=estimate.target_prior, eps=cfg.eps
     )
-    corrected = adapter.transform(probs, target_prior=estimate.target_prior)
     corrected_mean, corrected_std = gaussian_moments_from_binned_probabilities(
         corrected, bin_edges, eps=cfg.eps
     )

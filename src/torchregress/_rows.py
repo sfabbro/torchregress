@@ -1,8 +1,9 @@
 """Calibration-row fingerprints for post-hoc objects (private).
 
 Every post-hoc object (calibrator, conformal predictor, test-time adapter) keeps the
-keys of the rows it was fitted on, and the predictions it returns carry the keys of
-every object upstream of them. A conformal fit refuses rows that an upstream object was
+keys of the rows it was fitted on (a test-time adapter adds the labelled rows of each
+update, in a :class:`RowLog`), and the predictions it returns carry the keys of every
+object upstream of them. A conformal fit refuses rows that an upstream object was
 fitted on, because reusing them voids its finite-sample guarantee.
 
 A row's key mixes a hash of the row's base prediction (the prediction that entered the
@@ -41,6 +42,7 @@ from torch.distributions import Distribution
 __all__ = [
     "FitRecord",
     "Provenance",
+    "RowLog",
     "Step",
     "carry_provenance",
     "check_fresh",
@@ -245,6 +247,41 @@ def check_fresh(
         )
 
 
+class RowLog:
+    """The rows an online post-hoc object has learned from, batch after batch.
+
+    :attr:`rows` is what the object keeps as ``_rows``: the keys and explicit ids of
+    every batch so far, as views of buffers that double when full. Learning from a
+    stream then takes time linear in its rows, and a prediction that holds an earlier
+    view keeps it unchanged (later batches are written past its end).
+    """
+
+    def __init__(self) -> None:
+        self._buffers: list[Optional[Tensor]] = [None, None]  # keys, ids
+        self._sizes = [0, 0]
+
+    def add(self, keys: Optional[Tensor], ids: Optional[Tensor]) -> None:
+        """Append the keys and ids of one batch (either may be ``None``)."""
+        for i, new in enumerate((keys, ids)):
+            if new is None:
+                continue
+            new = new.reshape(-1).to(torch.long)
+            buf, n, m = self._buffers[i], self._sizes[i], new.numel()
+            if buf is None or n + m > buf.numel() or buf.device != new.device:
+                grown = torch.empty(max(2 * (n + m), 64), dtype=torch.long, device=new.device)
+                if buf is not None:
+                    grown[:n] = buf[:n].to(new.device)
+                buf = self._buffers[i] = grown
+            buf[n : n + m] = new
+            self._sizes[i] = n + m
+
+    @property
+    def rows(self) -> tuple[Optional[Tensor], Optional[Tensor]]:
+        """``(keys, ids)`` of every row so far; ``None`` where no batch had any."""
+        keys, ids = (None if buf is None else buf[:n] for buf, n in zip(self._buffers, self._sizes))
+        return keys, ids
+
+
 def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     """Attach to ``out`` the provenance of ``source`` plus the step ``obj``: its fitted
     rows (``obj._rows``), its fit (:func:`records_fit`) and the arguments ``call`` of
@@ -255,10 +292,12 @@ def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     upstream = provenance(source)
     keys, ids = getattr(obj, "_rows", (None, None))
     fitted, fitted_ids = upstream.fitted, upstream.fitted_ids
+    # Keys are never written in place, so a step with nothing upstream shares its own
+    # (an online adapter called on every batch of a stream then copies nothing).
     if keys is not None:
-        fitted = torch.cat([fitted.to(keys.device), keys])
+        fitted = keys if not fitted.numel() else torch.cat([fitted.to(keys.device), keys])
     if ids is not None:
-        fitted_ids = torch.cat([fitted_ids.to(ids.device), ids])
+        fitted_ids = ids if not fitted_ids.numel() else torch.cat([fitted_ids.to(ids.device), ids])
     step = Step(obj, getattr(obj, _FIT, None), {k: v for k, v in call.items() if v is not None})
     try:
         setattr(out, _ATTR, Provenance(upstream.base, fitted, fitted_ids, upstream.steps + (step,)))
