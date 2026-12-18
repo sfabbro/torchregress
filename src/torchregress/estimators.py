@@ -7,15 +7,11 @@
    the loss and metric APIs.
 
 ``ConformalRegressor`` puts split, normalized, CQR, CV+ or Jackknife+ conformal
-intervals on top of *any* point (or quantile) predictor: scikit-learn, LightGBM, a
-torch module with a training callable, or a fitted
-:class:`~torchregress.models.TabularFit`. ``CalibratedRegressor`` recalibrates the
+intervals on top of *any* point (or quantile) predictor: scikit-learn, LightGBM, or a
+torch module with a training callable. ``CalibratedRegressor`` recalibrates the
 mean and variance of any Gaussian-output model with
 :class:`~torchregress.calibration.VarianceTemperatureScaler` (and optionally
 :class:`~torchregress.calibration.IsotonicMeanCalibrator`).
-``calibrated_deep_ensemble`` is the one-call recipe: a Gaussian
-:class:`~torchregress.models.TabularMLP` ensemble with mixture moments, a variance
-temperature fitted on a held-out carve and optional conformal intervals on top.
 
 The maths is not re-implemented here. Intervals come from
 :class:`~torchregress.conformal.predictors.SplitConformal`,
@@ -35,19 +31,10 @@ from torch import nn
 
 from .calibration.posthoc import IsotonicMeanCalibrator, VarianceTemperatureScaler
 from .conformal.predictors import CQR, ConformalPredictor, CVPlus, SplitConformal
-from .losses.beta_nll import BetaNLLLoss
-from .losses.gaussian import GaussianNLLLoss
-from .models.tabular_mlp import TabularMLP
-from .models.training import (
-    TabularEnsembleFit,
-    TabularFit,
-    fit_tabular_ensemble,
-)
 
 __all__ = [
     "ConformalRegressor",
     "CalibratedRegressor",
-    "calibrated_deep_ensemble",
 ]
 
 ArrayLike = Union[np.ndarray, torch.Tensor]
@@ -170,19 +157,6 @@ def _centre(arr: np.ndarray) -> np.ndarray:
     return 0.5 * (arr[:, 0] + arr[:, -1])
 
 
-def _mixture_moments(members: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Moments of an equal-weight mixture of Gaussians.
-
-    ``members`` has shape ``(M, n, 2)`` with columns ``[mean, log_variance]``. The
-    mixture mean is the mean of the member means and the total variance is the mean
-    of the member variances (aleatoric) plus the variance of the member means
-    (epistemic, population variance across members).
-    """
-    means = members[..., 0]
-    variances = np.exp(members[..., 1])
-    return means.mean(axis=0), variances.mean(axis=0) + means.var(axis=0)
-
-
 # ---------------------------------------------------------------------------
 # Base-model adapter
 # ---------------------------------------------------------------------------
@@ -191,8 +165,7 @@ def _mixture_moments(members: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 class _Adapter:
     """Uniform view of the supported base models.
 
-    Supported ``base`` objects: a fitted :class:`TabularFit` or
-    :class:`TabularEnsembleFit`, an ``nn.Module`` (with ``fit_fn`` when it must be
+    Supported ``base`` objects: an ``nn.Module`` (with ``fit_fn`` when it must be
     trained), a pair or triple of quantile models ``(lo, hi)`` / ``(lo, mid, hi)``,
     an object with ``predict_quantiles``, and anything with ``fit``/``predict``.
     """
@@ -200,11 +173,7 @@ class _Adapter:
     def __init__(self, base: Any, *, fit_fn: Optional[FitFn] = None) -> None:
         self.base = base
         self.fit_fn = fit_fn
-        if isinstance(base, TabularFit):
-            self.kind = "tabular_fit"
-        elif isinstance(base, TabularEnsembleFit):
-            self.kind = "tabular_ensemble"
-        elif isinstance(base, nn.Module):
+        if isinstance(base, nn.Module):
             self.kind = "module"
         elif isinstance(base, (list, tuple)):
             if len(base) not in (2, 3):
@@ -215,21 +184,12 @@ class _Adapter:
         else:
             self.kind = "estimator"
 
-    @property
-    def always_fitted(self) -> bool:
-        """Torchregress fit objects carry trained weights and cannot be refitted here."""
-        return self.kind in ("tabular_fit", "tabular_ensemble")
-
     def fresh_copy(self) -> "_Adapter":
         return _Adapter(copy.deepcopy(self.base), fit_fn=self.fit_fn)
 
     # -- fitting -------------------------------------------------------------
 
     def fit(self, X: ArrayLike, y: ArrayLike) -> None:
-        if self.always_fitted:
-            raise ValueError(
-                "a fitted TabularFit / TabularEnsembleFit cannot be refitted; use prefit=True"
-            )
         y1 = _np1(y)
         if self.kind == "module":
             if self.fit_fn is None:
@@ -253,25 +213,14 @@ class _Adapter:
     # -- predictions ---------------------------------------------------------
 
     def _raw(self, X: ArrayLike) -> np.ndarray:
-        """``(n, k)`` raw head outputs of a TabularFit or nn.Module."""
-        if isinstance(self.base, TabularFit):
-            return _np2(self.base.predict(X))
+        """``(n, k)`` raw head outputs of an nn.Module."""
         return _module_outputs(self.base, X)
 
     def point(self, X: ArrayLike, *, want_quantiles: bool = False) -> np.ndarray:
         """Point prediction ``(n,)``."""
-        if self.kind == "tabular_fit":
-            raw = self._raw(X)
-            if self.base.output_layout == "gaussian":
-                return raw[:, 0]
-            return _centre(raw)
         if self.kind == "module":
             raw = self._raw(X)
             return _centre(raw) if want_quantiles else raw[:, 0]
-        if self.kind == "tabular_ensemble":
-            if self._ensemble_is_gaussian():
-                return self.gauss(X)[0]
-            return _centre(_np2(self.base.predict(X)))
         Xn = _features_np(X)
         if self.kind == "quantile_models":
             models = self.base
@@ -291,7 +240,7 @@ class _Adapter:
 
     def quantiles(self, X: ArrayLike) -> np.ndarray:
         """Lower and upper quantile predictions, shape ``(n, 2)``."""
-        if self.kind in ("tabular_fit", "module"):
+        if self.kind == "module":
             raw = self._raw(X)
             if raw.shape[1] < 2:
                 raise ValueError(
@@ -311,26 +260,11 @@ class _Adapter:
             return q[:, [0, -1]]
         raise ValueError(
             "method='cqr' needs a quantile base: a pair/triple of models, an object with "
-            "predict_quantiles, or a TabularFit / nn.Module with quantile outputs"
+            "predict_quantiles, or an nn.Module with quantile outputs"
         )
-
-    def _ensemble_is_gaussian(self) -> bool:
-        return all(m.output_layout == "gaussian" for m in self.base.members)
 
     def gauss(self, X: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Mean and variance of a Gaussian-output base."""
-        if self.kind == "tabular_fit":
-            if self.base.output_layout != "gaussian":
-                raise ValueError(
-                    "this TabularFit has no Gaussian head (output_layout != 'gaussian')"
-                )
-            raw = self._raw(X)
-            return raw[:, 0], np.exp(raw[:, 1])
-        if self.kind == "tabular_ensemble":
-            if not self._ensemble_is_gaussian():
-                raise ValueError("the ensemble members have no Gaussian head")
-            members = self.base.predict_members(X).detach().cpu().numpy().astype(np.float64)
-            return _mixture_moments(members)
         if self.kind == "module":
             raw = self._raw(X)
             if raw.shape[1] != 2:
@@ -349,7 +283,7 @@ class _Adapter:
                 return _np1(out[0]), _np1(out[1])
         raise ValueError(
             "a Gaussian base must return (mean, variance) from predict(), expose "
-            "predict_dist() -> (mean, std), or be a Gaussian TabularFit / ensemble / nn.Module"
+            "predict_dist() -> (mean, std), or be a Gaussian nn.Module"
         )
 
     def spread(self, X: ArrayLike) -> np.ndarray:
@@ -421,10 +355,7 @@ class ConformalRegressor:
           highest in the last);
         * a torch ``nn.Module`` (with ``fit_fn`` unless ``prefit=True``): one output
           column is a point prediction, two or more are read as quantiles (lowest
-          first, highest last) for ``"cqr"``; outputs must be in target units;
-        * a fitted :class:`~torchregress.models.TabularFit` (implies ``prefit=True``):
-          a point or quantile head, or a Gaussian head whose mean is the point
-          prediction.
+          first, highest last) for ``"cqr"``; outputs must be in target units.
     method : {"split", "normalized", "cqr", "cv+", "jackknife+"}
         ``"split"``: absolute-residual split conformal. ``"normalized"``: residuals
         divided by a per-row spread (base ``predict_std``, a Gaussian head's std, the
@@ -496,7 +427,7 @@ class ConformalRegressor:
         self.fit_fn = fit_fn
         self.spread_model = spread_model
         adapter = _Adapter(base, fit_fn=fit_fn)
-        self.prefit = bool(prefit) or adapter.always_fitted
+        self.prefit = bool(prefit)
         if self.prefit and method in ("cv+", "jackknife+"):
             raise ValueError(
                 f"method={method!r} refits the base and needs a refittable, not a prefit, base"
@@ -748,11 +679,9 @@ class CalibratedRegressor:
     ----------
     base : object
         A model with a Gaussian output: ``predict(X)`` returning ``(mean, variance)``,
-        an object with ``predict_dist(X) -> (mean, std)``, a Gaussian
-        :class:`~torchregress.models.TabularFit` or
-        :class:`~torchregress.models.TabularEnsembleFit` (equal-weight mixture
-        moments: mean of the member variances plus the variance of the member means),
-        or an ``nn.Module`` with ``[mean, log_variance]`` outputs in target units.
+        an object with ``predict_dist(X) -> (mean, std)`` (for example a deep ensemble
+        reporting its mixture moments), or an ``nn.Module`` with ``[mean, log_variance]``
+        outputs in target units.
     method : {"vts", "isotonic+vts"}
         ``"isotonic+vts"`` fits the isotonic mean map on a random half of the
         calibration set and the variance temperature on the other half.
@@ -814,10 +743,6 @@ class CalibratedRegressor:
         self.prefit = prefit
         self.fit_fn = fit_fn
         self._adapter = _Adapter(base, fit_fn=fit_fn)
-        if not prefit and self._adapter.always_fitted:
-            raise ValueError(
-                "a TabularFit / TabularEnsembleFit is already trained; use prefit=True"
-            )
         self._active = self._adapter
         self.temperature_ = float("nan")
         self.isotonic_: Optional[IsotonicMeanCalibrator] = None
@@ -957,117 +882,3 @@ class CalibratedRegressor:
 # ---------------------------------------------------------------------------
 # Calibrated deep ensemble recipe
 # ---------------------------------------------------------------------------
-
-
-def calibrated_deep_ensemble(
-    X: ArrayLike,
-    y: ArrayLike,
-    *,
-    n_members: int = 5,
-    val_fraction: float = 0.2,
-    loss: Literal["gaussian", "beta_nll"] = "gaussian",
-    alpha: float = 0.1,
-    conformal: bool = True,
-    seed: int = 0,
-    member_val_fraction: float = 0.15,
-    model_kwargs: Optional[dict[str, Any]] = None,
-    **fit_kwargs: Any,
-) -> CalibratedRegressor:
-    """Train a calibrated Gaussian deep ensemble in one call (experimental).
-
-    .. warning::
-       Experimental API, may change in 0.4.
-
-    Recipe: carve ``val_fraction`` of the rows (seeded) as the calibration set;
-    train ``n_members`` Gaussian :class:`~torchregress.models.TabularMLP` members
-    (seeds ``seed, seed + 1, ...``, each early-stopping on its own
-    ``member_val_fraction`` split of the remaining rows) with
-    :func:`~torchregress.models.fit_tabular_ensemble`; combine them as an
-    equal-weight Gaussian mixture, whose total variance is the mean of the member
-    variances plus the variance of the member means; fit a
-    :class:`~torchregress.calibration.VarianceTemperatureScaler` on the carve; and,
-    with ``conformal=True``, set the interval width by normalized split conformal on
-    the same carve (a guarantee that is approximate because the temperature is
-    fitted on those rows too).
-
-    Parameters
-    ----------
-    X, y : array-like
-        Training data (single target).
-    n_members : int, default 5
-        Ensemble size.
-    val_fraction : float, default 0.2
-        Share of rows held out for calibration (in ``(0, 1)``).
-    loss : {"gaussian", "beta_nll"}
-        Member loss: :class:`~torchregress.losses.GaussianNLLLoss`, or
-        :class:`~torchregress.losses.BetaNLLLoss` with ``beta=0.5``.
-    alpha : float, default 0.1
-        Default interval miscoverage.
-    conformal : bool, default True
-        Conformal instead of Gaussian-quantile intervals.
-    seed : int, default 0
-        Seed of the carve and of the first member.
-    member_val_fraction : float, default 0.15
-        Early-stopping share of each member (taken from the non-calibration rows).
-    model_kwargs : dict, optional
-        Extra arguments of :class:`~torchregress.models.TabularMLP` (for example
-        ``hidden=(64, 64)``).
-    **fit_kwargs
-        Forwarded to :func:`~torchregress.models.fit_tabular` (``epochs``, ``lr``, ...).
-
-    Returns
-    -------
-    CalibratedRegressor
-        With ``predict_dist(X) -> (mean, std)``, ``predict_interval(X, alpha=None)``
-        and ``predict(X)``; the trained ensemble is ``result.base_`` and the fitted
-        temperature ``result.temperature_``.
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from torchregress.estimators import calibrated_deep_ensemble
-    >>> rng = np.random.default_rng(0)
-    >>> X = rng.normal(size=(300, 3)); y = X[:, 0] + 0.3 * rng.normal(size=300)
-    >>> model = calibrated_deep_ensemble(
-    ...     X, y, n_members=2, epochs=12, batch_size=64, model_kwargs={"hidden": (16,)}
-    ... )
-    >>> mean, std = model.predict_dist(X[:4])
-    >>> mean.shape
-    (4,)
-    """
-    if not 0.0 < val_fraction < 1.0:
-        raise ValueError("val_fraction must be in (0, 1)")
-    loss_fn: Callable[..., torch.Tensor]
-    if loss == "gaussian":
-        loss_fn = GaussianNLLLoss()
-    elif loss == "beta_nll":
-        loss_fn = BetaNLLLoss(beta=0.5)
-    else:
-        raise ValueError(f"loss must be 'gaussian' or 'beta_nll', got {loss!r}")
-    for reserved in ("output_layout", "X_val", "y_val"):
-        if reserved in fit_kwargs:
-            raise ValueError(f"{reserved!r} is set by the recipe and cannot be passed")
-    X = _as_data(X)
-    y1 = _finite_y(y)
-    if len(y1) != len(X):
-        raise ValueError("X and y have different lengths")
-    tr, ca = _split_idx(len(X), val_fraction, seed)
-    kwargs = dict(model_kwargs or {})
-
-    def make_model(in_features: int) -> nn.Module:
-        return TabularMLP(in_features, 2, **kwargs)
-
-    ensemble = fit_tabular_ensemble(
-        make_model,
-        loss_fn,
-        _take(X, tr),
-        y1[tr],
-        n_members=n_members,
-        seed=seed,
-        val_fraction=member_val_fraction,
-        output_layout="gaussian",
-        **fit_kwargs,
-    )
-    return CalibratedRegressor(ensemble, "vts", alpha=alpha, conformal=conformal).fit(
-        _take(X, ca), y1[ca]
-    )

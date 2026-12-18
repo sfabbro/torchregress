@@ -5,7 +5,7 @@ workflows start with::
 
     import torchregress as tr
 
-    fit = tr.fit_tabular(tr.TabularMLP(10, 2), tr.GaussianNLLLoss(), X, y)
+    loss = tr.GaussianNLLLoss()  # use in your own training loop
     cp = tr.SplitConformal(alpha=0.1)
 
 Everything else lives in its subpackage (``tr.losses``, ``tr.metrics``,
@@ -55,7 +55,6 @@ if TYPE_CHECKING:
     from .estimators import CalibratedRegressor, ConformalRegressor
     from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
     from .metrics import coverage, crps, interval_score, rmse
-    from .models import TabularMLP, fit_tabular, fit_tabular_ensemble
 
 # The curated top level: name -> subpackage that defines it.
 _TOP_LEVEL = {
@@ -70,9 +69,6 @@ _TOP_LEVEL = {
     "CQR": "conformal",
     "ConformalRegressor": "estimators",
     "CalibratedRegressor": "estimators",
-    "TabularMLP": "models",
-    "fit_tabular": "models",
-    "fit_tabular_ensemble": "models",
 }
 
 
@@ -125,8 +121,5 @@ __all__ = [
     "CQR",
     "ConformalRegressor",
     "CalibratedRegressor",
-    "TabularMLP",
-    "fit_tabular",
-    "fit_tabular_ensemble",
     "__version__",
 ]

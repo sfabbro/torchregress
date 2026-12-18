@@ -42,11 +42,25 @@ yt = torch.from_numpy(y_test).unsqueeze(-1)  # [n, 1] tensor for the metrics
 
     ```python
     from torchregress.losses import WeightedMSELoss
-    from torchregress.models import TabularMLP, fit_tabular
 
-    torch.manual_seed(0)
-    point = fit_tabular(TabularMLP(5, 1), WeightedMSELoss(), X_train, y_train, epochs=60)
-    y_hat = point.predict(X_test)                 # [n, 1], original units
+    def fit(loss_fn, out_dim, y=y_train, seed=0):
+        """Small MLP, full-batch Adam; returns a NumPy-in, tensor-out predictor."""
+        torch.manual_seed(seed)
+        net = torch.nn.Sequential(
+            torch.nn.Linear(5, 64), torch.nn.SiLU(),
+            torch.nn.Linear(64, 64), torch.nn.SiLU(),
+            torch.nn.Linear(64, out_dim),
+        )
+        opt = torch.optim.Adam(net.parameters(), lr=3e-3)
+        x, t = torch.from_numpy(X_train), torch.from_numpy(y).unsqueeze(-1)
+        for _ in range(500):
+            opt.zero_grad()
+            loss_fn(net(x), t).backward()
+            opt.step()
+        return lambda X_new: net(torch.from_numpy(X_new)).detach()
+
+    point = fit(WeightedMSELoss(), 1)
+    y_hat = point(X_test)                         # [n, 1]
     ```
 
 === "scikit-learn"
@@ -59,9 +73,11 @@ yt = torch.from_numpy(y_test).unsqueeze(-1)  # [n, 1] tensor for the metrics
     sk_y_hat = sk_point.predict(X_test)
     ```
 
-`fit_tabular` scales the inputs and the target, holds out a validation split,
-stops early and restores the best weights. Any torchregress loss works: the
-model's output width must match what the loss expects.
+`fit` is an ordinary PyTorch loop: the inputs and the target here are already
+on a unit scale, so it needs no scaling. Any torchregress loss works: the
+model's output width must match what the loss expects. For a tuned recipe
+(scaling, early stopping, schedules), use your own trainer; torchregress ships
+the losses, not the loop.
 
 ## Predict a mean and a spread
 
@@ -70,9 +86,8 @@ model's output width must match what the loss expects.
     ```python
     from torchregress.losses import GaussianNLLLoss
 
-    torch.manual_seed(0)
-    gauss = fit_tabular(TabularMLP(5, 2), GaussianNLLLoss(), X_train, y_train, epochs=60)
-    out = gauss.predict(X_test)                   # [n, 2] = [mean, log_var]
+    gauss = fit(GaussianNLLLoss(), 2)
+    out = gauss(X_test)                           # [n, 2] = [mean, log_var]
     mean, std = out[:, :1], out[:, 1:].exp().sqrt()
     ```
 
@@ -99,9 +114,8 @@ assumes it is constant.
     from torchregress.losses import MultiQuantileLoss
 
     levels = [0.05, 0.5, 0.95]
-    torch.manual_seed(0)
-    quant = fit_tabular(TabularMLP(5, 3), MultiQuantileLoss(levels), X_train, y_train, epochs=60)
-    q = quant.predict(X_test).sort(dim=-1).values  # [n, 3]; sorting removes crossings
+    quant = fit(MultiQuantileLoss(levels), 3)
+    q = quant(X_test).sort(dim=-1).values         # [n, 3]; sorting removes crossings
     q_lo, q_med, q_hi = q[:, :1], q[:, 1:2], q[:, 2:]
     ```
 
@@ -128,7 +142,7 @@ scikit-learn fits one model per level.
     from torchregress.conformal import SplitConformal
 
     cp = SplitConformal(alpha=0.1)
-    cp.calibrate(point.predict(X_cal), torch.from_numpy(y_cal).unsqueeze(-1))
+    cp.calibrate(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1))
     lo, hi = cp.predict_interval(y_hat)
     ```
 
@@ -153,7 +167,7 @@ a scikit-learn estimator. Both use the finite-sample quantile
     ```python
     from torchregress.conformal import CQR
 
-    q_cal = quant.predict(X_cal).sort(dim=-1).values
+    q_cal = quant(X_cal).sort(dim=-1).values
     cqr = CQR(alpha=0.1)
     cqr.calibrate(q_cal[:, [0, 2]], torch.from_numpy(y_cal).unsqueeze(-1))
     cqr_lo, cqr_hi = cqr.predict_interval(torch.cat([q_lo, q_hi], dim=-1))
@@ -183,7 +197,7 @@ it by one calibrated amount ([C3](math/conformal.md#eq-cqr)).
     groups_test = torch.from_numpy((X_test[:, 0] > 0).astype("int64"))
 
     mondrian = SplitConformal(alpha=0.1)
-    mondrian.calibrate(point.predict(X_cal), torch.from_numpy(y_cal).unsqueeze(-1), groups=groups_cal)
+    mondrian.calibrate(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1), groups=groups_cal)
     m_lo, m_hi = mondrian.predict_interval(y_hat, groups=groups_test)
     ```
 
@@ -199,8 +213,7 @@ only on average ([Mondrian](math/conformal.md#group-wise-coverage)).
 
     y_dirty = y_train.copy()
     y_dirty[:100] += 15.0                         # 5% gross outliers
-    torch.manual_seed(0)
-    robust = fit_tabular(TabularMLP(5, 1), WeightedHuberLoss(delta=1.0), X_train, y_dirty, epochs=60)
+    robust = fit(WeightedHuberLoss(delta=1.0), 1, y=y_dirty)
     ```
 
 === "scikit-learn"
@@ -219,12 +232,7 @@ Same loss, but on a network instead of a linear model
 === "torchregress"
 
     ```python
-    from torchregress.models import fit_tabular_ensemble
-
-    ens = fit_tabular_ensemble(
-        lambda seed: TabularMLP(5, 2), GaussianNLLLoss(), X_train, y_train, n_members=3, epochs=40
-    )
-    members = ens.predict_members(X_test)         # [M, n, 2]
+    members = torch.stack([fit(GaussianNLLLoss(), 2, seed=s)(X_test) for s in range(3)])  # [M, n, 2]
     mu_m, var_m = members[..., :1], members[..., 1:].exp()
     aleatoric, epistemic = var_m.mean(0), mu_m.var(0, unbiased=False)
     ```

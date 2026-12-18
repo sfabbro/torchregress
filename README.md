@@ -40,7 +40,7 @@ Every loss and metric drops into a normal PyTorch training loop. For method name
 | `torchregress.metrics` | Point, interval, distributional (CRPS, log score), calibration and OOD metrics |
 | `torchregress.conformal` | Conformal predictors: split, CQR, CV+, local, level-set, multivariate |
 | `torchregress.calibration` | Post-hoc recalibration (variance temperature, isotonic, PIT) and shift-aware scaling |
-| `torchregress.ensemble`, `torchregress.models` | Deep ensembles, MC-dropout, SWAG; a strong-default tabular MLP and trainer |
+| `torchregress.ensemble`, `torchregress.models` | Deep ensembles, MC-dropout, SWAG; FT-Transformer, flows and density heads |
 | `torchregress.joint` | Joint multi-target predictives, regions and diagnostics |
 | `torchregress.inference` | Prediction-powered inference, orthogonal and likelihood-ratio inference |
 | `torchregress.test_time` | Test-time adaptation: label shift, Bayesian heads, OT conformal reweighting |
