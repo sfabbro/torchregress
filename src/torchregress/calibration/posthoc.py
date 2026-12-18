@@ -256,7 +256,7 @@ class VarianceTemperatureScaler:
         exact = target_var is None and not fit_floor and floor_u == 0.0
         exact = exact and not fit_power and not student
         self.power, self.power_unit, self.df = 0.0, 1.0, math.inf
-        if exact and prior is not None:
+        if exact and prior is not None and log_q is not None:
             # EM: inlier responsibilities, then the weighted closed-form T.
             t_em = float((prior * excess).sum() / prior.sum().clamp_min(1e-300))
             t_em = t_em if t_em > 0.0 else self.temperature
