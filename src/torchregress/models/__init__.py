@@ -1,9 +1,10 @@
-"""Strong-default neural networks for tabular regression.
+"""Regression networks and density heads.
 
-``TabularMLP`` (periodic numeric embeddings, SiLU blocks, dropout),
-``TabularPreprocessor`` (robust scaling, smooth clipping, NaN handling) and
-``fit_tabular`` (AdamW, one-cycle schedule, early stopping, target standardisation)
-work with any torchregress loss.
+Plain ``nn.Module`` building blocks that plug into any training loop: the
+FT-Transformer backbone, conditional normalizing-flow and flow-matching heads, the
+Gaussian-copula spline head and the marginal contrastive density. torchregress
+ships no training loop; the strong-default tabular MLP and its ``fit_tabular``
+loop moved to torchregress-harness (``trtabular``) in 0.6.
 """
 
 from .copula_spline import GaussianCopulaSplineHead
@@ -11,9 +12,6 @@ from .flow_matching import FlowMatchingMLP, cfm_loss, sample_cfm
 from .ft_transformer import FeatureTokenizer, FTTransformer
 from .mcd import MarginalContrastiveDensity
 from .normalizing_flow_map import NormalizingFlowMap
-from .preprocessing import TabularPreprocessor
-from .tabular_mlp import PeriodicEmbedding, TabularMLP
-from .training import TabularEnsembleFit, TabularFit, fit_tabular, fit_tabular_ensemble
 
 __all__ = [
     "FTTransformer",
@@ -24,11 +22,4 @@ __all__ = [
     "NormalizingFlowMap",
     "cfm_loss",
     "sample_cfm",
-    "TabularMLP",
-    "PeriodicEmbedding",
-    "TabularPreprocessor",
-    "TabularFit",
-    "TabularEnsembleFit",
-    "fit_tabular",
-    "fit_tabular_ensemble",
 ]

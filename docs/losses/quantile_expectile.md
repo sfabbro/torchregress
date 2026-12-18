@@ -140,19 +140,23 @@ prediction is the mean of the quantiles. On 28 tabular benchmarks [4] it improve
 median RMSE over MSE by 0.25–0.97% across four backbones, more than plain quantile loss.
 
 ```python
-import numpy as np
 import torch
 from torchregress.losses import AdaptiveQuantileLoss
-from torchregress.models import TabularMLP, fit_tabular
 
-rng = np.random.default_rng(0)
-X = rng.normal(size=(1000, 4))
-y = np.sin(X[:, 0]) + (0.1 + 0.5 * np.abs(X[:, 1])) * rng.normal(size=1000)
+g = torch.Generator().manual_seed(0)
+X = torch.randn(1000, 4, generator=g)
+noise = 0.1 + 0.5 * X[:, 1:2].abs()
+y = torch.sin(X[:, :1]) + noise * torch.randn(1000, 1, generator=g)
 
 loss_fn = AdaptiveQuantileLoss(quantiles=31, scale_penalty=0.4)  # 31 quantiles + 1 scale
-fit = fit_tabular(TabularMLP(4, 32), loss_fn, X, y, epochs=30, optimizer="muon")
-out = fit.predict(X)                  # quantiles and scale in the original units
-point = loss_fn.point_prediction(out) # [n, 1]: mean of the 31 quantiles
+torch.manual_seed(0)
+net = torch.nn.Sequential(torch.nn.Linear(4, 64), torch.nn.SiLU(), torch.nn.Linear(64, 32))
+opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
+for _ in range(300):
+    opt.zero_grad()
+    loss_fn(net(X), y).backward()
+    opt.step()
+point = loss_fn.point_prediction(net(X).detach())  # [n, 1]: mean of the 31 quantiles
 print(point.shape)
 ```
 

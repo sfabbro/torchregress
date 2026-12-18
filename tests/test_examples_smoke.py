@@ -775,14 +775,6 @@ def test_heteroscedastic_laplace_demo_main_smoke(monkeypatch) -> None:
     mod.main()
 
 
-def test_tabular_mlp_tutorial_main_smoke() -> None:
-    mod = _load_example_module("tabular_mlp_tutorial")
-    results = mod.main(epochs=2, seed=0)
-    assert set(results) >= {"mse_rmse", "gauss_rmse", "gauss_coverage90", "nan_rmse"}
-    assert all(np.isfinite(v) for v in results.values())
-    assert 0.0 <= results["gauss_coverage90"] <= 1.0
-
-
 def test_calibrated_regressor_comparison_main_smoke() -> None:
     import json
     import tempfile

@@ -1,10 +1,11 @@
 """
-Comparison: post-hoc calibration and conformal wrappers on a Gaussian TabularMLP.
+Comparison: post-hoc calibration and conformal wrappers on a Gaussian MLP.
 
 Canonical task: a heteroscedastic synthetic regression problem with a fixed seed
 and one shared train / calibration / test split. Every method starts from the
-same Gaussian ``TabularMLP`` recipe (``fit_tabular`` with ``GaussianNLLLoss``)
-and reaches a 90% prediction interval in a different way:
+same Gaussian MLP (a plain PyTorch loop with ``GaussianNLLLoss`` on standardised
+data, wrapped so that it outputs ``[mean, log_variance]`` in target units) and
+reaches a 90% prediction interval in a different way:
 
 * **Gaussian MLP (uncalibrated)** - ``mean +- z_0.95 * std`` straight from the head.
 * **CalibratedRegressor(vts)** - ``torchregress.estimators.CalibratedRegressor``
@@ -15,9 +16,10 @@ and reaches a 90% prediction interval in a different way:
 * **ConformalRegressor(split)** - ``torchregress.estimators.ConformalRegressor``
   with absolute-residual split conformal on the Gaussian head's mean (no
   predictive density, so no NLL).
-* **calibrated_deep_ensemble** - ``torchregress.estimators.calibrated_deep_ensemble``:
-  ``n_members`` Gaussian TabularMLPs, mixture moments, a variance temperature and
-  normalized split-conformal widths (the recipe's default ``conformal=True``).
+* **Deep ensemble + CalibratedRegressor** - ``n_members`` Gaussian MLPs (seeds
+  ``seed, seed + 1, ...``) combined as an equal-weight mixture, a variance
+  temperature and normalized split-conformal widths
+  (``CalibratedRegressor(..., conformal=True)``) on the shared calibration rows.
 
 Run::
 
@@ -26,14 +28,12 @@ Run::
 
 Notes / caveats
 ---------------
-* The single-model rows share one trained ``TabularFit``; their ``train_s`` is the
+* The single-model rows share one trained MLP; their ``train_s`` is the
   calibration cost only and the base training time is printed separately.
-* ``calibrated_deep_ensemble`` does its own seeded calibration carve: it gets the
-  union of the train and calibration rows and ``val_fraction = n_cal / (n_train +
-  n_cal)``, so it sees the same number of training and calibration rows but not
-  the same rows. It trains ``n_members`` models, so its training cost is about
-  ``n_members`` times the single model's.
-* The temperature and the conformal threshold of the ensemble recipe are fitted
+* The ensemble row trains ``n_members`` models on the same training rows, so its
+  training cost is about ``n_members`` times the single model's, and calibrates
+  on the same calibration rows as the other rows.
+* The temperature and the conformal threshold of the ensemble row are fitted
   on the same rows, so its coverage guarantee is approximate. Split conformal on
   a fixed calibration set guarantees marginal coverage only; Gaussian rows have
   no finite-sample guarantee at all.
@@ -51,6 +51,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from torch import nn
 
 from torchregress.comparison import (
     print_comparison_summary,
@@ -59,14 +60,9 @@ from torchregress.comparison import (
     timed_call,
     write_comparison_summary_json,
 )
-from torchregress.estimators import (
-    CalibratedRegressor,
-    ConformalRegressor,
-    calibrated_deep_ensemble,
-)
+from torchregress.estimators import CalibratedRegressor, ConformalRegressor
 from torchregress.losses import GaussianNLLLoss
 from torchregress.metrics import interval_score
-from torchregress.models import TabularMLP, fit_tabular
 
 
 @dataclass(frozen=True)
@@ -80,7 +76,6 @@ class CalibratedComparisonConfig:
     epochs: int = 60
     batch_size: int = 128
     lr: float = 2e-3
-    patience: int = 15
     n_members: int = 3
     alpha: float = 0.1
 
@@ -101,6 +96,78 @@ def _simulate(cfg: CalibratedComparisonConfig) -> dict[str, np.ndarray]:
         "X_test": X[c:],
         "y_test": y[c:],
     }
+
+
+class GaussianMLP(nn.Module):
+    """``[mean, log_variance]`` in target units from a net trained on standardised data."""
+
+    def __init__(
+        self,
+        net: nn.Module,
+        x_mean: torch.Tensor,
+        x_std: torch.Tensor,
+        y_mean: float,
+        y_std: float,
+    ) -> None:
+        super().__init__()
+        self.net = net
+        self.register_buffer("x_mean", x_mean)
+        self.register_buffer("x_std", x_std)
+        self.y_mean, self.y_std = y_mean, y_std
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.net((x - self.x_mean) / self.x_std)
+        mean = out[:, :1] * self.y_std + self.y_mean
+        log_var = out[:, 1:2] + 2.0 * math.log(self.y_std)
+        return torch.cat([mean, log_var], dim=1)
+
+
+def train_gaussian_mlp(
+    X: np.ndarray, y: np.ndarray, cfg: CalibratedComparisonConfig, seed: int
+) -> GaussianMLP:
+    """Mini-batch AdamW on standardised features and target, ``GaussianNLLLoss`` head."""
+    torch.manual_seed(seed)
+    Xt = torch.as_tensor(X, dtype=torch.float32)
+    yt = torch.as_tensor(y, dtype=torch.float32).reshape(-1, 1)
+    x_mean, x_std = Xt.mean(0), Xt.std(0).clamp_min(1e-8)
+    y_mean, y_std = float(yt.mean()), float(yt.std())
+    Xs, ys = (Xt - x_mean) / x_std, (yt - y_mean) / y_std
+    layers: list[nn.Module] = []
+    width = Xt.shape[1]
+    for h in cfg.hidden:
+        layers += [nn.Linear(width, h), nn.SiLU()]
+        width = h
+    net = nn.Sequential(*layers, nn.Linear(width, 2))
+    opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr)
+    loss_fn = GaussianNLLLoss()
+    gen = torch.Generator().manual_seed(seed)
+    for _ in range(cfg.epochs):
+        for idx in torch.randperm(len(Xs), generator=gen).split(cfg.batch_size):
+            opt.zero_grad()
+            loss_fn(net(Xs[idx]), ys[idx]).backward()
+            opt.step()
+    return GaussianMLP(net, x_mean, x_std, y_mean, y_std).eval()
+
+
+class GaussianMixture:
+    """Equal-weight mixture of Gaussian members: ``predict_dist(X) -> (mean, std)``.
+
+    The total variance is the mean of the member variances (aleatoric) plus the
+    variance of the member means (epistemic).
+    """
+
+    def __init__(self, members: list[GaussianMLP]) -> None:
+        self.members = members
+
+    def predict_dist(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        Xt = torch.as_tensor(np.asarray(X), dtype=torch.float32)
+        with torch.no_grad():
+            out = torch.stack([m(Xt) for m in self.members]).double().numpy()
+        means, variances = out[..., 0], np.exp(out[..., 1])
+        return means.mean(0), np.sqrt(variances.mean(0) + means.var(0))
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.predict_dist(X)[0]
 
 
 def _z(alpha: float) -> float:
@@ -158,31 +225,16 @@ def main(
     d = _simulate(cfg)
     y_test = d["y_test"].astype(np.float64)
     alpha = cfg.alpha
-    fit_kwargs = {
-        "epochs": cfg.epochs,
-        "batch_size": cfg.batch_size,
-        "lr": cfg.lr,
-        "patience": cfg.patience,
-    }
     rows: list[dict[str, object]] = []
 
-    # Shared base model: Gaussian TabularMLP on the training rows only.
-    torch.manual_seed(cfg.seed)
-    model = TabularMLP(cfg.n_features, 2, hidden=cfg.hidden)
-    base, base_train_s = timed_call(
-        fit_tabular,
-        model,
-        GaussianNLLLoss(),
-        d["X_train"],
-        d["y_train"],
-        seed=cfg.seed,
-        **fit_kwargs,
-    )
-    print(f"Base Gaussian TabularMLP: {base_train_s:.1f} s, best epoch {base.best_epoch}")
+    # Shared base model: Gaussian MLP on the training rows only.
+    base, base_train_s = timed_call(train_gaussian_mlp, d["X_train"], d["y_train"], cfg, cfg.seed)
+    print(f"Base Gaussian MLP: {base_train_s:.1f} s")
 
     # 1. Uncalibrated Gaussian head.
     def _raw_predict() -> tuple[np.ndarray, np.ndarray]:
-        out = base.predict(d["X_test"]).numpy().astype(np.float64)
+        with torch.no_grad():
+            out = base(torch.as_tensor(d["X_test"])).numpy().astype(np.float64)
         return out[:, 0], np.exp(0.5 * out[:, 1])
 
     (mean, std), eval_s = timed_call(_raw_predict)
@@ -193,7 +245,7 @@ def main(
             _metrics(y_test, mean, mean - z * std, mean + z * std, std, alpha=alpha),
             0.0,
             eval_s,
-            "fit_tabular + GaussianNLLLoss; mean +- z * std",
+            "GaussianNLLLoss MLP; mean +- z * std",
             alpha=alpha,
         )
     )
@@ -224,9 +276,11 @@ def main(
             )
         )
 
-    # 4. Split conformal on the Gaussian head's mean (TabularFit implies prefit).
+    # 4. Split conformal on the Gaussian head's mean.
     conf, conf_s = timed_call(
-        ConformalRegressor(base, method="split", alpha=alpha).fit, d["X_cal"], d["y_cal"]
+        ConformalRegressor(base, method="split", alpha=alpha, prefit=True).fit,
+        d["X_cal"],
+        d["y_cal"],
     )
 
     def _conf_predict() -> tuple[np.ndarray, ...]:
@@ -245,21 +299,23 @@ def main(
         )
     )
 
-    # 5. Calibrated deep ensemble on the union of the train and calibration rows.
-    X_pool = np.concatenate([d["X_train"], d["X_cal"]])
-    y_pool = np.concatenate([d["y_train"], d["y_cal"]])
-    torch.manual_seed(cfg.seed)
-    ens, ens_s = timed_call(
-        calibrated_deep_ensemble,
-        X_pool,
-        y_pool,
-        n_members=cfg.n_members,
-        val_fraction=cfg.n_cal / len(y_pool),
-        alpha=alpha,
-        seed=cfg.seed,
-        model_kwargs={"hidden": cfg.hidden},
-        **fit_kwargs,
+    # 5. Deep ensemble: mixture moments, then VTS and conformal widths on the same
+    # calibration rows as the other rows.
+    def _train_ensemble() -> GaussianMixture:
+        return GaussianMixture(
+            [
+                train_gaussian_mlp(d["X_train"], d["y_train"], cfg, cfg.seed + m)
+                for m in range(cfg.n_members)
+            ]
+        )
+
+    mixture, ens_train_s = timed_call(_train_ensemble)
+    ens, ens_cal_s = timed_call(
+        CalibratedRegressor(mixture, "vts", alpha=alpha, conformal=True).fit,
+        d["X_cal"],
+        d["y_cal"],
     )
+    ens_s = ens_train_s + ens_cal_s
 
     def _ens_predict() -> tuple[np.ndarray, ...]:
         m, s = ens.predict_dist(d["X_test"])
@@ -269,7 +325,7 @@ def main(
     (m, s, lo, hi), eval_s = timed_call(_ens_predict)
     rows.append(
         _row(
-            f"calibrated_deep_ensemble(M={cfg.n_members})",
+            f"Deep ensemble + CalibratedRegressor(M={cfg.n_members})",
             _metrics(y_test, m, lo, hi, s, alpha=alpha),
             ens_s,
             eval_s,
@@ -282,8 +338,8 @@ def main(
         title="Calibrated regressor comparison",
         seed_policy=f"fixed seed {cfg.seed}; shared train/calibration/test split",
         train_budget=(
-            f"TabularMLP hidden={cfg.hidden}, up to {cfg.epochs} epochs, batch {cfg.batch_size}, "
-            f"lr {cfg.lr}, patience {cfg.patience}; single-model rows share one fit "
+            f"MLP hidden={cfg.hidden}, {cfg.epochs} epochs, batch {cfg.batch_size}, "
+            f"lr {cfg.lr}; single-model rows share one fit "
             f"({base_train_s:.1f} s); the ensemble trains {cfg.n_members} members"
         ),
         metric_policy=(
@@ -292,7 +348,7 @@ def main(
         ),
     )
     print_comparison_summary(
-        "Calibration / conformal wrappers on a Gaussian TabularMLP",
+        "Calibration / conformal wrappers on a Gaussian MLP",
         rows,
         metric_order=[
             "TargetCoverage",
@@ -310,15 +366,15 @@ def main(
         out = write_comparison_summary_json(
             summary_json_path,
             example="examples/calibrated_regressor_comparison.py",
-            task="Post-hoc calibration and conformal wrappers on a Gaussian TabularMLP",
+            task="Post-hoc calibration and conformal wrappers on a Gaussian MLP",
             config=cfg,
             rows=rows,
             notes=[
                 f"alpha = {alpha}",
-                f"Base TabularMLP training time (shared by the single-model rows): "
+                f"Base MLP training time (shared by the single-model rows): "
                 f"{base_train_s:.2f} s; their train_s is the calibration cost only.",
-                "calibrated_deep_ensemble gets the union of the train and calibration rows "
-                "and carves its own calibration set of the same size (different rows).",
+                "The ensemble row's train_s includes training its members; it calibrates "
+                "on the same rows as the other rows.",
                 "ConformalRegressor(split) has no predictive density, so NLL is null.",
                 "torchregress.estimators is experimental and may change in 0.4.",
             ],
@@ -329,7 +385,7 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="CalibratedRegressor / ConformalRegressor / calibrated_deep_ensemble comparison"
+        description="CalibratedRegressor / ConformalRegressor / deep ensemble comparison"
     )
     parser.add_argument("--epochs", type=int, default=CalibratedComparisonConfig.epochs)
     parser.add_argument("--seed", type=int, default=CalibratedComparisonConfig.seed)

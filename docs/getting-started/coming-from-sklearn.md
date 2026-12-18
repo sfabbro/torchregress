@@ -12,10 +12,10 @@ What changes besides the calls. Side-by-side code for each task is in the
 | | scikit-learn | torchregress |
 |:--|:--|:--|
 | Metric argument order | `metric(y_true, y_pred)` | `metric(y_pred, y_true)`, like torch losses and torchmetrics |
-| Data | NumPy arrays | torch tensors; NumPy arrays are accepted by metrics and `fit_tabular` |
+| Data | NumPy arrays | torch tensors; NumPy arrays are accepted by metrics and the sklearn-style wrappers |
 | Target shape | `(n,)` | `(n,)` or `(n, d)`; heads usually return `(n, 1)` for one target |
-| A model | an estimator with `fit` / `predict` | an `nn.Module` you train, or `fit_tabular` for arrays in, predictions out |
-| A loss | fixed by the estimator (`loss="quantile"`) | any `nn.Module` from `torchregress.losses`, passed to your loop or to `fit_tabular` |
+| A model | an estimator with `fit` / `predict` | an `nn.Module` you train in your own loop; [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] wraps any fitted model for arrays in, intervals out |
+| A loss | fixed by the estimator (`loss="quantile"`) | any `nn.Module` from `torchregress.losses`, called in your training loop |
 | Several quantiles | one model per level | one head, `MultiQuantileLoss([0.05, 0.5, 0.95])` |
 | Sample weights | `sample_weight=` | `weights=` on losses; `sample_weight=` on point metrics for now |
 | Missing targets | drop the rows | `mask=` on every loss: masked entries contribute zero |
@@ -40,7 +40,7 @@ What changes besides the calls. Side-by-side code for each task is in the
 | `GradientBoostingRegressor(loss="quantile")` | a network trained with [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss] |
 | `TransformedTargetRegressor` | [`TransformedTargetLoss`][torchregress.losses.TransformedTargetLoss] |
 | `IsotonicRegression` for recalibration | [`IsotonicMeanCalibrator`][torchregress.calibration.IsotonicMeanCalibrator] |
-| `MLPRegressor` | [`TabularMLP`][torchregress.models.TabularMLP] with [`fit_tabular`][torchregress.models.fit_tabular] |
+| `MLPRegressor` | an `nn.Sequential` MLP and a short training loop, as in the [Cookbook](../cookbook.md#fit-a-point-model) |
 
 ## What scikit-learn has no equivalent for
 

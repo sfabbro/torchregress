@@ -2,13 +2,13 @@
 
 _Generated provenance_: `tools/render_method_catalog.py:render_markdown`
 _Source artifacts_: `reports/method_catalog_latest.json`
-_Generated date_: `2026-12-16`
+_Generated date_: `2026-12-18`
 
 It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `179`
+- Total methods: `177`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -23,7 +23,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `constraints` | 2 |
 | `density_loss` | 3 |
 | `eiv` | 16 |
-| `ensemble` | 9 |
+| `ensemble` | 8 |
 | `evidential` | 1 |
 | `expectile` | 2 |
 | `flow` | 5 |
@@ -50,7 +50,6 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `robust_loss` | 9 |
 | `semi_supervised` | 2 |
 | `swag` | 2 |
-| `tabular_network` | 1 |
 | `target_transform` | 1 |
 | `test_time` | 8 |
 | `tictac` | 1 |
@@ -63,7 +62,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 152 |
+| `Available` | 150 |
 
 ## Method Rows
 
@@ -145,7 +144,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `HeteroscedasticBatchEnsembleModel` | `ensemble` | `Strong` | `uq_decomposition`, `epistemic_uq`, `aleatoric_uq`, `ood`, `low_compute` | `epistemic`, `aleatoric`, `decomposition`, `calibration*`, `ood*` | `torchregress.ensemble.HeteroscedasticBatchEnsembleModel` |
 | `HeteroscedasticEnsembleModel` | `ensemble` | `Strong` | `uq_decomposition`, `ood`, `calibration` | `epistemic`, `aleatoric`, `decomposition`, `calibration*`, `ood` | `torchregress.ensemble.HeteroscedasticEnsembleModel` |
 | `MDNEnsembleModel` | `ensemble` | `Available` | `multimodal_targets`, `non_gaussian`, `calibration`, `uq_decomposition` | `epistemic`, `aleatoric`, `decomposition`, `calibration*`, `ood*` | `torchregress.ensemble.MDNEnsembleModel` |
-| `calibrated_deep_ensemble` | `ensemble` | `Available` | `uq_decomposition`, `epistemic_uq`, `aleatoric_uq`, `calibration`, `tabular` | `epistemic`, `aleatoric`, `decomposition*`, `calibration`, `ood*` | `torchregress.estimators.calibrated_deep_ensemble` |
 | `EvidentialRegressionLoss` | `evidential` | `Available` | `uq_decomposition`, `single_pass`, `evidential` | `epistemic`, `aleatoric`, `decomposition`, `calibration*`, `ood*` | `torchregress.losses.EvidentialRegressionLoss` |
 | `ExpectileLoss` | `expectile` | `Available` | `prediction_intervals`, `non_gaussian`, `expectile` | `calibration*`, `ood*` | `torchregress.losses.ExpectileLoss` |
 | `MultiExpectileLoss` | `expectile` | `Available` | `prediction_intervals`, `non_gaussian`, `multi_expectile` | `calibration*`, `ood*` | `torchregress.losses.MultiExpectileLoss` |
@@ -231,7 +229,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `doubly_robust_pseudo_loss` | `semi_supervised` | `Available` | `semi_supervised`, `pseudo_labeling`, `weak_supervision` | `calibration*`, `ood*` | `torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss` |
 | `MultiSWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.MultiSWAG` |
 | `SWAG` | `swag` | `Available` | `epistemic_uq`, `ood` | `epistemic`, `aleatoric*`, `decomposition*`, `calibration*`, `ood*` | `torchregress.ensemble.SWAG` |
-| `TabularMLP` | `tabular_network` | `Available` | `baseline`, `tabular`, `heteroscedastic` | `aleatoric*`, `calibration*`, `ood*` | `torchregress.models.TabularMLP` |
 | `TransformedTargetLoss` | `target_transform` | `Available` | `target_transform`, `skewed_targets` | `calibration*`, `ood*` | `torchregress.losses.TransformedTargetLoss` |
 | `BayesianLinearHead` | `test_time` | `Available` | `low_shot`, `test_time_adaptation`, `last_layer`, `linear_head` | `epistemic*`, `aleatoric*`, `decomposition*`, `calibration*` | `torchregress.test_time.BayesianLinearHead` |
 | `DelayedLabelResidualAdapter` | `test_time` | `Available` | `streaming`, `point_correction`, `variance_inflation`, `cosa` | `calibration*`, `ood*` | `torchregress.test_time.DelayedLabelResidualAdapter` |

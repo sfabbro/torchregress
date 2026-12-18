@@ -40,9 +40,6 @@ EXPECTED_EXPORTS = {
         "CQR",
         "ConformalRegressor",
         "CalibratedRegressor",
-        "TabularMLP",
-        "fit_tabular",
-        "fit_tabular_ensemble",
         "__version__",
     ],
     "metrics": [
@@ -165,18 +162,10 @@ EXPECTED_EXPORTS = {
         "NormalizingFlowMap",
         "cfm_loss",
         "sample_cfm",
-        "TabularMLP",
-        "PeriodicEmbedding",
-        "TabularPreprocessor",
-        "TabularFit",
-        "TabularEnsembleFit",
-        "fit_tabular",
-        "fit_tabular_ensemble",
     ],
     "estimators": [
         "ConformalRegressor",
         "CalibratedRegressor",
-        "calibrated_deep_ensemble",
     ],
     "experimental.latent": [
         "LatentLabelNLL",
