@@ -48,12 +48,12 @@ Extensions:
   :meth:`JointRegressor.region <torchregress.joint.JointRegressor.region>`
   with ``cv``).  Its guarantee is weaker than the split one.
 
-Scores (``score(predictive, y)`` with ``y [n, d] -> [n]``, ``[n, S, d] -> [n, S]``):
+Scores (``score(predictive, y)`` with ``y [n, d] -> [n]``, ``[*S, n, d] -> [*S, n]``):
 
 * :class:`DensityScore`: density level set (DR-CP); needs ``has_density``.
 * :class:`HPDScore`: HPD level set (HPD-split, C-HDR); density and draws.
 * :class:`LatentScore`: pre-image of a latent ball (L-CP); needs ``has_latent``.
-* :class:`MahalanobisScore`: ellipsoid from ``mean()`` and ``covariance()``.
+* :class:`MahalanobisScore`: ellipsoid from ``mean`` and ``covariance_matrix``.
 * :class:`MaxResidualScore`: box with a joint guarantee, same moments.
 * :class:`SampleBallScore`: union of balls around draws (PCP); draws only.
 
@@ -100,9 +100,16 @@ import torch
 from scipy.special import gammaln
 from scipy.stats import chi2
 from torch import Tensor
+from torch.types import _size
 
 from ..conformal.predictors import _weighted_conformal_thresholds, finite_sample_quantile
-from ._common import masked_gaussian_quadratic, safe_cholesky, to_tensor
+from ._common import (
+    flat_draws,
+    masked_gaussian_quadratic,
+    safe_cholesky,
+    sample_shape_of,
+    to_tensor,
+)
 from .predictive import JointPredictive
 
 __all__ = [
@@ -134,9 +141,10 @@ def _check_y(predictive: JointPredictive, y: Any) -> Tensor:
     """``y`` (tensor or array) in the predictive's dtype and on its device, shape-checked."""
     y = predictive.as_input(y)
     n, d = predictive.batch_size, predictive.event_dim
-    if y.dim() not in (2, 3) or y.shape[0] != n or y.shape[-1] != d:
+    if y.dim() < 2 or tuple(y.shape[-2:]) != (n, d):
         raise ValueError(
-            f"y must be [n, d] or [n, S, d] with n = {n} and d = {d}, got {tuple(y.shape)}"
+            f"y must be [n, d] or [*S, n, d] with n = {n} and d = {d}, got {tuple(y.shape)} "
+            "(candidate axes come first since 0.7)"
         )
     return y
 
@@ -154,10 +162,6 @@ def _check_mask(predictive: JointPredictive, mask: Any, like: Tensor) -> Tensor:
 def _nan_as_inf(scores: Tensor) -> Tensor:
     """``NaN`` scores become ``+inf`` (other values, ``+inf`` included, are kept)."""
     return torch.where(torch.isnan(scores), torch.full_like(scores, math.inf), scores)
-
-
-def _as_3d(y: Tensor) -> Tensor:
-    return y if y.dim() == 3 else y.unsqueeze(1)
 
 
 #: Below this survival probability the masked Mahalanobis score switches from
@@ -219,8 +223,8 @@ def _chi2_isf_from_neg_log(t: np.ndarray, dof: int) -> np.ndarray:
 
 
 def _like_input(out: Tensor, y: Tensor) -> Tensor:
-    """Drop the sample axis of ``out [n, S]`` when ``y`` was ``[n, d]``."""
-    return out if y.dim() == 3 else out[:, 0]
+    """Scores ``[n, S]`` of the flattened candidates of ``y`` back to ``y.shape[:-1]``."""
+    return out.T.reshape(y.shape[:-1])
 
 
 def _order_stat_thresholds(scores: Tensor, alphas: Sequence[float]) -> Tensor:
@@ -273,10 +277,7 @@ class ConformalScore(ABC):
         >>> class L1Score(ConformalScore):  # custom score: L1 distance to the centre
         ...     name = "l1"
         ...     def _evaluate(self, predictive, y, mask, state):
-        ...         center = predictive.center()
-        ...         if y.dim() == 3:
-        ...             center = center[:, None, :]
-        ...         return (y - center).abs().sum(-1)
+        ...         return (y - predictive.center).abs().sum(-1)  # y: [n, d] or [*S, n, d]
         ...
         >>> dist = GaussianJoint.from_covariance(torch.zeros(2, 2), torch.eye(2).expand(2, 2, 2))
         >>> L1Score().score(dist, torch.tensor([[1.0, -2.0], [0.5, 0.5]]))
@@ -301,7 +302,7 @@ class ConformalScore(ABC):
     def score(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor] = None
     ) -> Tensor:
-        """Scores: ``y [n, d] -> [n]``, ``y [n, S, d] -> [n, S]``.
+        """Scores: ``y [n, d] -> [n]``, ``y [*S, n, d] -> [*S, n]``.
 
         Monte Carlo scores draw a fresh reference set on every call.
         """
@@ -436,16 +437,16 @@ class HPDScore(ConformalScore):
             raise ValueError(f"HPDScore needs a predictive with a density; {predictive!r} has none")
 
     def _prepare(self, predictive: JointPredictive) -> _State:
-        draws = predictive.sample(self.n_samples)
-        ref = predictive.log_prob(draws)
-        return {"ref": ref.sort(dim=1).values.contiguous()}
+        draws = predictive.sample((self.n_samples,))
+        ref = predictive.log_prob(draws)  # [M, n]
+        return {"ref": ref.T.sort(dim=1).values.contiguous()}  # [n, M]
 
     def _evaluate(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
         ref = state["ref"]
         lp = predictive.log_prob(y)
-        lp2 = (lp if y.dim() == 3 else lp.unsqueeze(1)).to(ref).contiguous()
+        lp2 = lp.reshape(-1, predictive.batch_size).T.to(ref).contiguous()  # [n, S]
         right = torch.searchsorted(ref, lp2, right=True)
         left = torch.searchsorted(ref, lp2)
         m = ref.shape[1]
@@ -530,8 +531,8 @@ class MahalanobisScore(ConformalScore):
     mask_comparable = True  # every pattern is on the chi-square log-survival scale
 
     def _prepare(self, predictive: JointPredictive) -> _State:
-        cov = predictive.covariance()  # first: Monte Carlo moments then draw once for both
-        mean = predictive.mean()
+        cov = predictive.covariance_matrix  # first: Monte Carlo moments then draw once for both
+        mean = predictive.mean
         chol, info = torch.linalg.cholesky_ex(cov)
         singular = info != 0
         if bool(singular.any()):
@@ -545,14 +546,15 @@ class MahalanobisScore(ConformalScore):
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
         mean, cov = state["mean"].to(y), state["cov"].to(y)
-        resid = _as_3d(y) - mean.unsqueeze(1)
+        resid = flat_draws(y) - mean  # [S, n, d]
         if mask is None:
-            z = torch.linalg.solve_triangular(state["chol"].to(y), resid.mT, upper=False).mT
-            return _like_input(z.square().sum(-1).sqrt(), y)
+            chol = state["chol"].to(y)
+            z = torch.linalg.solve_triangular(chol, resid.permute(1, 2, 0), upper=False)
+            return _like_input(z.square().sum(1).sqrt(), y)
         # Exact marginalisation of the missing targets (known_covariance_gaussian_nll).
         quad, _, k = masked_gaussian_quadratic(resid, cov, mask)
         level = _chi2_neg_log_sf(quad, k)
-        return _like_input(torch.where(k > 0, level, torch.zeros_like(level)), y)
+        return torch.where(k > 0, level, torch.zeros_like(level)).reshape(y.shape[:-1])
 
     @staticmethod
     def _radius(threshold: Tensor, masked: bool, d: int) -> Tensor:
@@ -625,21 +627,21 @@ class MaxResidualScore(ConformalScore):
     supports_mask = True
 
     def _prepare(self, predictive: JointPredictive) -> _State:
-        std = predictive.covariance().diagonal(dim1=-2, dim2=-1).sqrt()
-        mean = predictive.mean()
+        std = predictive.variance.sqrt()  # first: Monte Carlo moments then draw once for both
+        mean = predictive.mean
         return {"mean": mean, "std": std}
 
     def _evaluate(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
         mean, std = state["mean"].to(y), state["std"].to(y)
-        resid = (_as_3d(y) - mean.unsqueeze(1)).abs()
+        resid = (y - mean).abs()
         # A target with zero predicted spread: no residual is no excess (0, not 0 / 0),
         # any residual is infinitely far.
-        r = torch.where(resid == 0, torch.zeros_like(resid), resid / std.unsqueeze(1))
+        r = torch.where(resid == 0, torch.zeros_like(resid), resid / std)
         if mask is not None:
-            r = torch.where(mask.unsqueeze(1), r, torch.zeros_like(r))
-        return _like_input(r.amax(dim=-1), y)
+            r = torch.where(mask, r, torch.zeros_like(r))
+        return r.amax(dim=-1)
 
     def _closed_log_volume(
         self, state: _State, threshold: Tensor, masked: bool
@@ -677,7 +679,7 @@ class SampleBallScore(ConformalScore):
         >>> import torch
         >>> from torchregress.joint import SampleBallScore, SampleJoint
         >>> _ = torch.manual_seed(0)
-        >>> dist = SampleJoint(torch.randn(2, 200, 2))  # draws only: no density needed
+        >>> dist = SampleJoint(torch.randn(200, 2, 2))  # 200 draws of 2 rows: no density needed
         >>> y = torch.tensor([[0.0, 0.0], [5.0, 5.0]])
         >>> s = SampleBallScore(n_samples=64).score(dist, y)
         >>> bool(s[0] < s[1])  # far from every draw scores high
@@ -692,13 +694,14 @@ class SampleBallScore(ConformalScore):
         self.n_samples = int(n_samples)
 
     def _prepare(self, predictive: JointPredictive) -> _State:
-        return {"draws": predictive.sample(self.n_samples).clone()}
+        # Kept row-major, [n, K, d], for the batched distances below.
+        return {"draws": predictive.sample((self.n_samples,)).movedim(0, 1).contiguous()}
 
     def _evaluate(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
         draws = state["draws"].to(y)
-        y3 = _as_3d(y)
+        y3 = flat_draws(y).movedim(0, 1)  # [n, S, d]
         n, s, _ = y3.shape
         chunk = max(1, _CHUNK_ELEMS // max(1, n * draws.shape[1]))
         parts = [torch.cdist(y3[:, i : i + chunk], draws).amin(dim=-1) for i in range(0, s, chunk)]
@@ -750,11 +753,11 @@ class JointConformal:
         >>> def predictive(n):
         ...     return GaussianJoint.from_covariance(torch.zeros(n, 2), cov.expand(n, 2, 2))
         ...
-        >>> y_cal = predictive(500).sample(1)[:, 0]  # held-out targets [500, 2]
+        >>> y_cal = predictive(500).sample()  # held-out targets [500, 2]
         >>> cp = JointConformal(MahalanobisScore(), alpha=0.1)
         >>> cp = cp.calibrate(predictive(500), y_cal)
         >>> region = cp.region(predictive(2000))
-        >>> y_new = predictive(2000).sample(1)[:, 0]
+        >>> y_new = predictive(2000).sample()
         >>> round(region.contains(y_new).float().mean().item(), 2)  # joint coverage, about 0.90
         0.91
     """
@@ -983,7 +986,7 @@ class JointRegion:
         >>> _ = torch.manual_seed(0)
         >>> eye = torch.eye(2).expand(300, 2, 2)
         >>> dist = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
-        >>> y_cal = dist.sample(1)[:, 0]
+        >>> y_cal = dist.sample()  # [n, d]
         >>> cp = JointConformal(LatentScore(), alpha=[0.5, 0.1]).calibrate(dist, y_cal)
         >>> region = cp.region(dist.select(torch.arange(3)))  # nested 50% and 90% regions, 3 rows
         >>> region.n_levels
@@ -998,8 +1001,8 @@ class JointRegion:
         >>> lower, upper = region.bounding_box()
         >>> lower.shape  # [n, levels, d]
         torch.Size([3, 2, 2])
-        >>> region.sample(5, level=1).shape  # draws from inside the 90% region
-        torch.Size([3, 5, 2])
+        >>> region.sample((5,), level=1).shape  # draws from inside the 90% region, [S, n, d]
+        torch.Size([5, 3, 2])
     """
 
     def __init__(
@@ -1071,13 +1074,13 @@ class JointRegion:
             )
 
     def _inside(self, y: Tensor) -> Tensor:
-        """Membership of fully observed ``y [n, S, d]``: ``[n, S, L]``."""
+        """Membership of fully observed ``y [*S, n, d]``: ``[*S, n, L]``."""
         self._require_complete_rows("membership of complete rows")
         s = self._scores(y)
-        return s.unsqueeze(-1) <= self.threshold.to(s).unsqueeze(1)
+        return s.unsqueeze(-1) <= self.threshold.to(s)
 
     def contains(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        """Membership: ``y [n, d] -> [n, L]``, ``[n, S, d] -> [n, S, L]``.
+        """Membership: ``y [n, d] -> [n, L]``, ``[*S, n, d] -> [*S, n, L]``.
 
         The level axis ``L`` is dropped for a scalar ``alpha``.
 
@@ -1096,12 +1099,9 @@ class JointRegion:
         else:
             self._require_complete_rows("contains() without a mask")
         s = self._scores(y, mask)
-        t = self.threshold.to(s)
-        inside = s.unsqueeze(-1) <= (t if y.dim() == 2 else t.unsqueeze(1))
+        inside = s.unsqueeze(-1) <= self.threshold.to(s)
         if mask is not None:
-            empty = ~mask.any(-1)
-            empty = empty.unsqueeze(-1) if y.dim() == 2 else empty[:, None, None]
-            inside = inside | empty
+            inside = inside | (~mask.any(-1)).unsqueeze(-1)
         return self._squeeze(inside, -1)
 
     def log_volume(self, n_samples: int = 1024) -> tuple[Tensor, Tensor]:
@@ -1158,14 +1158,14 @@ class JointRegion:
             if self.predictive.has_latent:
                 draws, log_q = self._latent_mixture_draws(n_samples)
             else:
-                draws = self.predictive.sample(n_samples)
-                log_q = self.predictive.log_prob(draws)  # [n, K]
-            inside = self._inside(draws) & torch.isfinite(log_q).unsqueeze(-1)  # [n, K, L]
+                draws = self.predictive.sample((n_samples,))
+                log_q = self.predictive.log_prob(draws)  # [K, n]
+            inside = self._inside(draws) & torch.isfinite(log_q).unsqueeze(-1)  # [K, n, L]
         neg = (-log_q).unsqueeze(-1).expand_as(inside)
         terms = torch.where(inside, neg, torch.full_like(neg, -math.inf))
-        est = torch.logsumexp(terms, dim=1) - math.log(n_samples)  # [n, L]
-        ratio = (terms - est.unsqueeze(1)).exp()  # w_k / mean(w)
-        se = ratio.std(dim=1) / math.sqrt(n_samples)
+        est = torch.logsumexp(terms, dim=0) - math.log(n_samples)  # [n, L]
+        ratio = (terms - est).exp()  # w_k / mean(w)
+        se = ratio.std(dim=0) / math.sqrt(n_samples)
         return est, se
 
     def _latent_mixture_draws(self, n_samples: int) -> tuple[Tensor, Tensor]:
@@ -1176,48 +1176,52 @@ class JointRegion:
         pushed through ``from_latent``.  With :math:`r^2 = \lVert z \rVert^2`,
         :math:`q(y) / \hat p(y) = \sum_c \pi_c\, c^{-d} \exp\big(r^2 (1 - c^{-2}) / 2\big)`.
         """
-        probe = self.predictive.sample(1)
+        probe = self.predictive.sample()
         n, d = self.predictive.batch_size, self.predictive.event_dim
         scales = torch.tensor(_IS_LATENT_SCALES, dtype=probe.dtype, device=probe.device)
         component = torch.arange(n_samples, device=probe.device) % scales.numel()
         # Actual allocation fractions keep the estimator unbiased for any K.
         log_frac = (torch.bincount(component, minlength=scales.numel()).to(probe) / n_samples).log()
-        z = torch.randn(n, n_samples, d, dtype=probe.dtype, device=probe.device)
-        z = z * scales[component].view(1, -1, 1)
+        z = torch.randn(n_samples, n, d, dtype=probe.dtype, device=probe.device)
+        z = z * scales[component].view(-1, 1, 1)
         draws = self.predictive.from_latent(z)
         lp = self.predictive.log_prob(draws)
-        r2 = z.square().sum(-1, keepdim=True)  # [n, K, 1]
+        r2 = z.square().sum(-1, keepdim=True)  # [K, n, 1]
         log_ratio = torch.logsumexp(
             log_frac - d * scales.log() + 0.5 * r2 * (1.0 - scales.pow(-2)), dim=-1
         )
         return draws, lp + log_ratio
 
     def _box_mc_log_volume(self, n_samples: int) -> tuple[Tensor, Tensor]:
-        draws = self._state["draws"]
+        draws = self._state["draws"]  # [n, K, d]
         n, _, d = draws.shape
         ests, ses = [], []
         for level in range(self.n_levels):
-            t = self.threshold[:, level].to(draws).unsqueeze(-1)  # [n, 1]
-            lo = draws.amin(dim=1) - t
-            hi = draws.amax(dim=1) + t
-            u = torch.rand(n, n_samples, d, device=draws.device, dtype=draws.dtype)
-            pts = lo.unsqueeze(1) + (hi - lo).unsqueeze(1) * u
+            t = self.threshold[:, level].to(draws)  # [n]
+            lo = draws.amin(dim=1) - t.unsqueeze(-1)
+            hi = draws.amax(dim=1) + t.unsqueeze(-1)
+            u = torch.rand(n_samples, n, d, device=draws.device, dtype=draws.dtype)
+            pts = lo + (hi - lo) * u  # [M, n, d]
             inside = self._scores(pts) <= t
-            frac = inside.to(draws.dtype).mean(dim=1)
+            frac = inside.to(draws.dtype).mean(dim=0)
             ests.append((hi - lo).log().sum(-1) + frac.log())
             ses.append(((1.0 - frac) / (n_samples * frac)).sqrt())
         return torch.stack(ests, dim=-1), torch.stack(ses, dim=-1)
 
     def _propose(self, n_draws: int, level: int) -> tuple[Tensor, Tensor]:
-        """One rejection round: candidate draws ``[n, B, d]`` and which are kept ``[n, B]``."""
+        """One rejection round: candidate draws ``[B, n, d]`` and which are kept ``[B, n]``."""
         with torch.no_grad():
-            draws = self.predictive.sample(n_draws)
+            draws = self.predictive.sample((n_draws,))
         return draws, self._inside(draws)[..., level]
 
     def sample(
-        self, n_samples: int, *, level: Optional[int] = None, max_rounds: int = 50
+        self,
+        sample_shape: _size = torch.Size(),
+        *,
+        level: Optional[int] = None,
+        max_rounds: int = 50,
     ) -> Tensor:
-        """Draws ``[n, S, d]`` from the predictive restricted to the region.
+        """Draws ``[*sample_shape, n, d]`` from the predictive restricted to the region.
 
         Rejection sampling: batches of ``2 S`` predictive draws per round are
         kept when inside the region, for at most ``max_rounds`` rounds.
@@ -1227,26 +1231,29 @@ class JointRegion:
         both cases emit a ``RuntimeWarning``.
 
         Args:
-            n_samples: Draws per row ``S``.
+            sample_shape: Draws per row, such as ``(S,)`` (draws first, as for a
+                predictive).
             level: Index into ``alpha`` (required with several levels).
             max_rounds: Rejection rounds.
         """
+        shape = sample_shape_of(sample_shape)
+        n_samples = shape.numel()
         lvl = self._level(level)
         n, d = self.predictive.batch_size, self.predictive.event_dim
         out: Optional[Tensor] = None
         count: Optional[Tensor] = None
         for _ in range(max_rounds):
-            draws, inside = self._propose(2 * n_samples, lvl)  # [n, B, d], [n, B]
+            draws, inside = self._propose(2 * n_samples, lvl)  # [B, n, d], [B, n]
             if out is None or count is None:
                 out = torch.full(
-                    (n, n_samples, d), math.nan, dtype=draws.dtype, device=draws.device
+                    (n_samples, n, d), math.nan, dtype=draws.dtype, device=draws.device
                 )
                 count = torch.zeros(n, dtype=torch.long, device=draws.device)
-            rank = inside.long().cumsum(dim=1) - 1 + count.unsqueeze(1)
+            rank = inside.long().cumsum(dim=0) - 1 + count
             keep = inside & (rank < n_samples)
-            rows, cols = keep.nonzero(as_tuple=True)
-            out[rows, rank[rows, cols]] = draws[rows, cols]
-            count = count + keep.sum(dim=1)
+            cols, rows = keep.nonzero(as_tuple=True)
+            out[rank[cols, rows], rows] = draws[cols, rows]
+            count = count + keep.sum(dim=0)
             if bool((count >= n_samples).all()):
                 break
         assert out is not None and count is not None
@@ -1258,13 +1265,13 @@ class JointRegion:
                 RuntimeWarning,
                 stacklevel=2,
             )
-            pos = torch.arange(n_samples, device=out.device).unsqueeze(0)
-            src = torch.rand(n, n_samples, device=out.device) * count.clamp(min=1).unsqueeze(1)
+            pos = torch.arange(n_samples, device=out.device).unsqueeze(1)
+            src = torch.rand(n_samples, n, device=out.device) * count.clamp(min=1)
             src = src.long().clamp(max=n_samples - 1)
-            filled = torch.gather(out, 1, src.unsqueeze(-1).expand(n, n_samples, d))
-            need = (pos >= count.unsqueeze(1)) & (count > 0).unsqueeze(1)
+            filled = torch.gather(out, 0, src.unsqueeze(-1).expand(n_samples, n, d))
+            need = (pos >= count) & (count > 0)
             out = torch.where(need.unsqueeze(-1), filled, out)
-        return out
+        return out.reshape(shape + (n, d))
 
     def bounding_box(self, n_samples: int = 2048) -> tuple[Tensor, Tensor]:
         """Lower and upper corners ``[n, d]`` (``[n, L, d]`` with several levels).
@@ -1280,9 +1287,9 @@ class JointRegion:
         else:
             lows, ups = [], []
             for level in range(self.n_levels):
-                draws = self.sample(n_samples, level=level)
-                lows.append(draws.amin(dim=1))
-                ups.append(draws.amax(dim=1))
+                draws = self.sample((n_samples,), level=level)
+                lows.append(draws.amin(dim=0))
+                ups.append(draws.amax(dim=0))
             lower, upper = torch.stack(lows, dim=1), torch.stack(ups, dim=1)
             infinite = (torch.isinf(self.threshold) & (self.threshold > 0)).unsqueeze(-1)
             infinite = infinite.to(lower.device)
@@ -1502,10 +1509,10 @@ class CrossConformalRegion(JointRegion):
             return nan, nan
         lo = torch.stack(lows).amin(0)
         hi = torch.stack(highs).amax(0)
-        u = torch.rand(n, n_samples, d, device=lo.device, dtype=lo.dtype)
-        pts = lo.unsqueeze(1) + (hi - lo).unsqueeze(1) * u
-        inside = self._inside(pts).to(lo.dtype)  # [n, S, L]
-        frac = inside.mean(dim=1)
+        u = torch.rand(n_samples, n, d, device=lo.device, dtype=lo.dtype)
+        pts = lo + (hi - lo) * u  # [S, n, d]
+        inside = self._inside(pts).to(lo.dtype)  # [S, n, L]
+        frac = inside.mean(dim=0)
         est = (hi - lo).log().sum(-1, keepdim=True) + frac.log()
         se = ((1.0 - frac) / (n_samples * frac)).sqrt()
         return est, se

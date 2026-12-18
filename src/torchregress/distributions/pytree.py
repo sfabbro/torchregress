@@ -506,11 +506,18 @@ def _register_torchregress() -> None:
 
 
 def _reference_tensor(d: Distribution) -> Tensor:
-    """A floating tensor of ``d``, for its dtype and device (``d.mean`` for an
-    unregistered class)."""
+    """A floating tensor of ``d``, for its dtype and device: a leaf, else an empty
+    tensor of the ``dtype`` and ``device`` it declares (a ``JointPredictive``,
+    whose mean may cost draws), else ``d.mean``."""
     for leaf in _pytree.tree_leaves(d):
         if isinstance(leaf, Tensor) and leaf.is_floating_point():
             return leaf
+    try:
+        dtype, device = getattr(d, "dtype"), getattr(d, "device")
+    except (AttributeError, NotImplementedError):
+        return d.mean
+    if isinstance(dtype, torch.dtype) and isinstance(device, torch.device):
+        return torch.empty((), dtype=dtype, device=device)
     return d.mean
 
 

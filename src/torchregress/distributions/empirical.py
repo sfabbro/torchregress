@@ -30,9 +30,9 @@ class Empirical(Distribution):
     Args:
         samples: Draws, with the draw axis at ``sample_dim``.
         sample_dim: Axis of ``samples`` that indexes the draws. Default 0, so
-            ``[S, N]`` or ``[S, N, D]``. Draws of a
-            :class:`~torchregress.joint.JointPredictive` (``sample(S)`` is
-            ``[N, S, D]``) use ``sample_dim=1``.
+            ``[S, N]`` or ``[S, N, D]``, the layout of ``sample((S,))`` of any
+            torch distribution, :class:`~torchregress.joint.JointPredictive`
+            included.
         event_dims: Number of trailing axes that form one joint outcome
             (``1`` for ``[S, N, D]`` draws scored jointly, e.g. by the energy
             score). Default 0: every trailing axis is a batch axis.

@@ -45,7 +45,7 @@ def test_low_rank_gaussian_head_learns_correlation() -> None:
     model = JointRegressor(
         "gaussian", max_epochs=30, patience=5, recalibrate=False, device="cpu"
     ).fit(x, y)
-    cov = model.predict(x[:3]).covariance()[0]
+    cov = model.predict(x[:3]).covariance_matrix[0]
     assert _mean_abs_offdiag_corr(cov) > 0.8
 
 
@@ -99,7 +99,7 @@ def test_single_target(method: str) -> None:
     y = x[:, :1] + 0.3 * torch.randn(200, 1, generator=gen)
     model = JointRegressor(method, **SMALL).fit(x, y)
     dist = model.predict(x[:10])
-    assert dist.event_dim == 1 and dist.sample(4).shape == (10, 4, 1)
+    assert dist.event_dim == 1 and dist.sample((4,)).shape == (4, 10, 1)
     assert bool(torch.isfinite(dist.log_prob(y[:10])).all())
     region = model.region(x[:10], 0.1)
     assert region.contains(y[:10]).shape == (10,)
@@ -123,7 +123,7 @@ def test_constant_target_column(method: str) -> None:
     y = torch.cat([torch.randn(150, 1, generator=gen), torch.full((150, 1), 3.0)], 1)
     model = JointRegressor(method, **SMALL).fit(x, y)
     assert model.scale_ is not None and bool(torch.isfinite(model.scale_).all())
-    assert bool(torch.isfinite(model.predict(x[:5]).sample(3)).all())
+    assert bool(torch.isfinite(model.predict(x[:5]).sample((3,))).all())
 
 
 @pytest.mark.parametrize("objective", ["variance", "nll"])
@@ -175,7 +175,7 @@ def test_select_dependence_never_picks_a_nan_score() -> None:
 
 # 7 ──────────────────────────────────────────────────────────────────────────────
 def test_prerank_defaults_with_one_target() -> None:
-    res = prerank_histograms(torch.randn(20, 9, 1), torch.randn(20, 1))
+    res = prerank_histograms(torch.randn(9, 20, 1), torch.randn(20, 1))  # draws [S, n, d]
     assert "dependence" not in res.names and len(res.names) == 5
 
 
@@ -185,8 +185,8 @@ def test_prerank_defaults_with_one_target() -> None:
 # 10 ─────────────────────────────────────────────────────────────────────────────
 def test_scale_recalibration_of_a_sampled_mean_is_reproducible() -> None:
     gen = torch.Generator().manual_seed(6)
-    draws = torch.randn(30, 40, 2, generator=gen)
-    pred = SampleJoint(draws)  # mean() resamples: Monte Carlo
+    draws = torch.randn(40, 30, 2, generator=gen)  # [S, n, d]
+    pred = SampleJoint(draws)  # its mean resamples: Monte Carlo
     y = 2.0 * torch.randn(30, 2, generator=gen)
     recal = ScaleRecalibrator(n_samples=64).fit(pred, y)
     state = torch.get_rng_state()
@@ -264,11 +264,11 @@ def test_masked_gaussian_paths_accept_covariances_symmetric_only_to_float32_roun
     pred = AffineJoint(
         GaussianJoint(torch.zeros(500, 3), tril), torch.zeros(3), torch.tensor([0.3, 1.7, 2.9])
     )
-    cov = pred.covariance()
+    cov = pred.covariance_matrix
     assert float((cov - cov.mT).abs().max()) > 0  # the premise: not bitwise symmetric
-    y = pred.sample(1)[:, 0]
-    result = nees_consistency(pred.mean(), cov, y)
+    y = pred.sample()
+    result = nees_consistency(pred.mean, cov, y)
     assert result.verdict == "consistent"
     mask = torch.rand(500, 3) > 0.3
-    masked = nees_consistency(pred.mean(), cov, y, mask=mask)
+    masked = nees_consistency(pred.mean, cov, y, mask=mask)
     assert bool(torch.isfinite(masked.statistic))

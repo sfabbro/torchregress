@@ -14,6 +14,7 @@ from scipy import stats
 
 from torchregress.distributions import Empirical
 from torchregress.joint import ConditionalModelJoint, JointRegressor, as_joint
+from torchregress.joint._common import moment_draws
 from torchregress.joint.estimator import _EnergyHead, _masked_energy_score
 from torchregress.metrics import energy_score
 
@@ -45,8 +46,9 @@ def _data(n: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _mean_correlation(draws: torch.Tensor) -> torch.Tensor:
-    centred = draws - draws.mean(1, keepdim=True)
-    cov = centred.mT @ centred / (draws.shape[1] - 1)
+    """Mean over rows of the correlation matrix of draws ``[S, n, d]``."""
+    centred = draws - draws.mean(0, keepdim=True)
+    cov = torch.einsum("sni,snj->nij", centred, centred) / (draws.shape[0] - 1)
     sd = cov.diagonal(dim1=-2, dim2=-1).sqrt()
     return (cov / (sd.unsqueeze(-1) * sd.unsqueeze(-2))).mean(0)
 
@@ -119,15 +121,15 @@ def test_energy_head_against_the_oracle(fitted: JointRegressor) -> None:
     assert fitted.members_ == ["energy"] and fitted.validation_log_score_ == {}
     assert set(fitted.validation_energy_score_) == {"energy"}
     torch.manual_seed(1)
-    model_draws = pred.sample(200)
+    model_draws = pred.sample((200,))  # [S, n, d]
     gen = torch.Generator().manual_seed(2)
-    oracle_draws = torch.stack([_draw(x_te, gen) for _ in range(200)], 1)
-    es_model = float(energy_score(Empirical(model_draws, sample_dim=1, event_dims=1), y_te))
-    es_oracle = float(energy_score(Empirical(oracle_draws, sample_dim=1, event_dims=1), y_te))
+    oracle_draws = torch.stack([_draw(x_te, gen) for _ in range(200)])
+    es_model = float(energy_score(Empirical(model_draws, event_dims=1), y_te))
+    es_oracle = float(energy_score(Empirical(oracle_draws, event_dims=1), y_te))
     print(f"energy score: model {es_model:.4f}, oracle {es_oracle:.4f}")
     assert es_model < 1.03 * es_oracle
     # Marginal PITs (randomised over the 200 draws: fraction below the target).
-    pit = (model_draws < y_te.unsqueeze(1)).double().mean(1)
+    pit = (model_draws < y_te).double().mean(0)
     pvalues = [stats.kstest(pit[:, j].numpy(), "uniform").pvalue for j in range(3)]
     print(f"marginal PIT KS p-values: {[f'{p:.3g}' for p in pvalues]}")
     assert min(pvalues) > 1e-3
@@ -183,7 +185,7 @@ def test_missing_targets_train_on_every_row() -> None:
         model = JointRegressor("energy", seed=0, max_epochs=5, device="cpu").fit(x, y_obs)
     assert model.n_train_ is not None
     assert math.isfinite(model.validation_energy_score_["energy"])
-    assert model.predict(x[:4]).sample(3).shape == (4, 3, 3)
+    assert model.predict(x[:4]).sample((3,)).shape == (3, 4, 3)
 
 
 # ------------------------------------------------------------------------- scale
@@ -199,13 +201,14 @@ def test_many_targets_train_and_sample_in_bounded_time() -> None:
     fit_time = time.perf_counter() - start
     pred = model.predict(torch.randn(1000, 3, generator=gen))
     start = time.perf_counter()
-    draws = pred.sample(200)
+    draws = pred.sample((200,))
     sample_time = time.perf_counter() - start
     print(f"d = 64: fit {fit_time:.1f} s, 1,000 x 200 draws {sample_time:.2f} s")
-    assert draws.shape == (1000, 200, 64) and bool(torch.isfinite(draws).all())
+    assert draws.shape == (200, 1000, 64) and bool(torch.isfinite(draws).all())
     assert fit_time < 120.0 and sample_time < 10.0
     # The low-rank structure is learned: most of the predictive variance is in r directions.
-    eig = torch.linalg.eigvalsh(pred.covariance(256)[:50])
+    with moment_draws(256):
+        eig = torch.linalg.eigvalsh(pred.covariance_matrix[:50])
     top = eig[:, -r:].sum(-1) / eig.sum(-1)
     assert float(top.mean()) > 0.8
 
@@ -220,14 +223,14 @@ def test_determinism_numpy_inputs_and_cpu_predict() -> None:
     pa, pb = a.predict(x[:5].numpy()), b.predict(x[:5])
     assert pa.device == torch.device("cpu")
     torch.manual_seed(0)
-    da = pa.sample(6)
+    da = pa.sample((6,))
     torch.manual_seed(0)
-    db = pb.sample(6)
+    db = pb.sample((6,))
     torch.testing.assert_close(da, db)
     with pytest.raises(NotImplementedError, match="no density"):
         pa.log_prob(y[:5])
-    assert pa.marginal([1]).sample(4).shape == (5, 4, 1)
-    assert pa.mean().shape == (5, 3) and pa.covariance().shape == (5, 3, 3)
+    assert pa.marginal([1]).sample((4,)).shape == (4, 5, 1)
+    assert pa.mean.shape == (5, 3) and pa.covariance_matrix.shape == (5, 3, 3)
     with pytest.raises(ValueError, match="energy_draws"):
         JointRegressor("energy", energy_draws=1)
     with pytest.raises(ValueError, match="noise_dim"):
@@ -248,6 +251,6 @@ def test_as_joint_accepts_a_user_generator() -> None:
     context = torch.randn(7, 2)
     pred = as_joint(Generator(), context)
     assert isinstance(pred, ConditionalModelJoint) and not pred.has_density
-    assert pred.sample(5).shape == (7, 5, 2)
+    assert pred.sample((5,)).shape == (5, 7, 2)
     with pytest.raises(NotImplementedError, match="no density"):
         pred.log_prob(torch.zeros(7, 2))

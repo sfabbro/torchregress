@@ -69,7 +69,7 @@ observed.
 | targets | `[n]` or `[n, d]` |
 | packed Gaussian head | `[n, 2d]`: means then log-variances along the last dimension |
 | quantile head | `[n, Q, d]` for \(Q\) levels |
-| samples (joint predictives) | `[n, S, d]`, batch first |
+| draws (`sample((S,))` of any distribution, joint predictives included) | `[S, n, d]`, draws first |
 | interval bounds | two tensors shaped like the target |
 
 ## Conventions

@@ -27,6 +27,7 @@ from typing import Any, Optional, Union, cast
 import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, StudentT
+from torch.types import _size
 
 from ..conformal.predictors import SLSConformal
 from ..ensemble._variance import member_variance_from_logvar
@@ -52,6 +53,7 @@ from ..models.copula_spline import GaussianCopulaSplineHead
 from ..models.flow_matching import FlowMatchingMLP, sample_cfm
 from ..utils.gaussian_output import parse_heteroscedastic_output, split_low_rank_gaussian_output
 from ..utils.pytorch_compat import _collect_transform_cycles
+from ._common import flat_draws, sample_shape_of
 from .dependence import Dependence, SklarJoint
 from .marginals import Marginals, MixtureMarginals, QuantileMarginals
 from .predictive import (
@@ -79,8 +81,8 @@ class CopulaSplineJoint(JointPredictive):
     The head is :math:`y = T(u)`, :math:`u \sim \mathcal N(\mu(x), L(x) L(x)^\top)`
     with coordinatewise monotone splines :math:`T`.  Densities (and masked
     densities, which integrate missing targets out exactly) are the head's
-    ``intrinsic_log_prob``; draws are the head's, batch first; the latent map
-    is :math:`z = L^{-1}(T^{-1}(y) - \mu)`, standard normal under the head.
+    ``intrinsic_log_prob``; draws are the head's; the latent map is
+    :math:`z = L^{-1}(T^{-1}(y) - \mu)`, standard normal under the head.
 
     Args:
         head: The trained head.
@@ -93,8 +95,8 @@ class CopulaSplineJoint(JointPredictive):
         >>> _ = torch.manual_seed(0)
         >>> head = GaussianCopulaSplineHead(context_dim=8, target_dim=3, width=32)
         >>> dist = as_joint(head, torch.randn(5, 8))  # a CopulaSplineJoint
-        >>> dist.sample(10).shape, dist.has_latent
-        (torch.Size([5, 10, 3]), True)
+        >>> dist.sample((10,)).shape, dist.has_latent
+        (torch.Size([10, 5, 3]), True)
         >>> dist.marginal([0, 2]).log_prob(torch.zeros(5, 2)).shape  # exact marginal
         torch.Size([5])
     """
@@ -127,12 +129,15 @@ class CopulaSplineJoint(JointPredictive):
     def device(self) -> torch.device:
         return self.context.device
 
-    def sample(self, n_samples: int) -> Tensor:
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = sample_shape_of(sample_shape)
+        m = shape.numel()
         with torch.no_grad():
-            return self.head.sample(self.context, int(n_samples)).movedim(0, 1)
+            draws = self.head.sample(self.context, max(m, 1))  # [S, n, d]
+        return draws[:m].reshape(self._extended_shape(shape))
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        y = self._check(y)
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        y = self._check(value)
         full = (
             torch.ones(self.batch_size, self.event_dim, dtype=torch.bool, device=y.device)
             if mask is None
@@ -140,26 +145,24 @@ class CopulaSplineJoint(JointPredictive):
         )
         if y.dim() == 2:
             return self.head.intrinsic_log_prob(self.context, y, full)
-        return self.head.intrinsic_log_prob(self.context, y.movedim(1, 0), full).movedim(0, 1)
+        out = self.head.intrinsic_log_prob(self.context, flat_draws(y), full)  # [S, n]
+        return out.reshape(y.shape[:-1])
 
     def to_latent(self, y: Tensor) -> Tensor:
         y = self._check(y)
         with _collect_transform_cycles(), torch.no_grad():
             mean, lower, transform = self.head._distribution_parameters(self.context)
-            u = transform.inv(y if y.dim() == 2 else y.movedim(1, 0))  # [n, d] or [S, n, d]
-            resid = u - mean
-            rhs = resid.unsqueeze(-1) if resid.dim() == 2 else resid.permute(1, 2, 0)
-            z = torch.linalg.solve_triangular(lower, rhs, upper=False)  # [n, d, 1 or S]
-        return z.squeeze(-1) if y.dim() == 2 else z.mT
+            resid = transform.inv(flat_draws(y)) - mean  # [S, n, d]
+            z = torch.linalg.solve_triangular(lower, resid.permute(1, 2, 0), upper=False)
+        return z.permute(2, 0, 1).reshape(y.shape)
 
     def from_latent(self, z: Tensor) -> Tensor:
         z = self._check(z)
         with torch.no_grad():
             mean, lower, transform = self.head._distribution_parameters(self.context)
-            z3 = z if z.dim() == 3 else z.unsqueeze(1)  # [n, S, d]
-            u = mean.unsqueeze(1) + z3 @ lower.mT
-            y = transform(u.movedim(1, 0)).movedim(0, 1)
-        return y if z.dim() == 3 else y[:, 0]
+            u = mean + torch.einsum("nij,snj->sni", lower, flat_draws(z))  # [S, n, d]
+            y = transform(u)
+        return y.reshape(z.shape)
 
     def select(self, index: Tensor) -> "CopulaSplineJoint":
         """Rows ``index`` (a long or boolean index)."""
@@ -194,7 +197,7 @@ class _RegionRows(JointPredictive):
     def device(self) -> torch.device:
         return self.context.device
 
-    def sample(self, n_samples: int) -> Tensor:
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         raise NotImplementedError(
             "an SLS region has no predictive distribution; SLSRegion.sample draws "
             "uniformly from the region"
@@ -263,8 +266,8 @@ class SLSRegion(JointRegion):
         >>> region = as_joint(cp, torch.randn(3, 8))  # an SLSRegion: the calibrated sets of 3 rows
         >>> region.contains(torch.zeros(3, 2)).shape
         torch.Size([3])
-        >>> region.sample(4).shape  # uniform draws from inside each set
-        torch.Size([3, 4, 2])
+        >>> region.sample((4,)).shape  # uniform draws from inside each set
+        torch.Size([4, 3, 2])
     """
 
     def __init__(
@@ -393,16 +396,21 @@ class SLSRegion(JointRegion):
     def _propose(self, n_draws: int, level: int) -> tuple[Tensor, Tensor]:
         comps = self._components()
         draws, count, _ = self._union_proposals(comps, n_draws)
+        draws, count = draws.movedim(1, 0), count.T  # [B, n, d], [B, n]
         accept = torch.rand_like(count) < 1.0 / count
         inside = self._inside(draws)[..., level]
-        finite = torch.isfinite(self.threshold[:, level]).to(inside.device).unsqueeze(1)
+        finite = torch.isfinite(self.threshold[:, level]).to(inside.device)
         return draws, inside & accept & finite
 
     # ------------------------------------------------------------ interface
     def sample(
-        self, n_samples: int, *, level: Optional[int] = None, max_rounds: int = 50
+        self,
+        sample_shape: _size = torch.Size(),
+        *,
+        level: Optional[int] = None,
+        max_rounds: int = 50,
     ) -> Tensor:
-        """Uniform draws ``[n, S, d]`` from each region (there is no predictive to restrict).
+        """Uniform draws ``[*sample_shape, n, d]`` from each region (there is no predictive).
 
         Exact uniform draws for ``K = 1``; for a union frontier, rejection from
         the union of the component sets (see the class docstring).  Rows with an
@@ -411,7 +419,7 @@ class SLSRegion(JointRegion):
         after ``max_rounds`` rounds (see :meth:`JointRegion.sample
         <torchregress.joint.JointRegion.sample>`).
         """
-        return super().sample(n_samples, level=level, max_rounds=max_rounds)
+        return super().sample(sample_shape, level=level, max_rounds=max_rounds)
 
     def log_volume(self, n_samples: int = 1024) -> tuple[Tensor, Tensor]:
         r"""Log Lebesgue volume of each region and its standard error, ``[n]``.
@@ -430,7 +438,7 @@ class SLSRegion(JointRegion):
             se = torch.zeros_like(est)
         else:
             draws, count, log_vol = self._union_proposals(comps, int(n_samples))
-            inside = self._inside(draws)[..., 0]
+            inside = self._inside(draws.movedim(1, 0))[..., 0].T  # [n, B]
             w = inside.to(count) / count  # [n, B]
             mean = w.mean(dim=1)
             est = torch.logsumexp(log_vol, dim=-1) + mean.log()
@@ -595,8 +603,8 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
         >>> mdn = MixtureDensityLoss(n_components=3, n_features=2)
         >>> output = torch.randn(4, mdn.expected_output_size)  # raw output of a mixture head
         >>> dist = as_joint(mdn, output)
-        >>> type(dist).__name__, dist.sample(16).shape
-        ('DistributionJoint', torch.Size([4, 16, 2]))
+        >>> type(dist).__name__, dist.sample((16,)).shape
+        ('DistributionJoint', torch.Size([16, 4, 2]))
     """
     # inference.marginal_ratio builds on joint.predictive, so it is imported here
     # rather than at module level (a module-level import would be circular).
@@ -608,10 +616,10 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
         return obj.posterior(_need(inputs, "the observations x"), **kwargs)
     if isinstance(obj, SLSConformal):
         return SLSRegion(obj, _need(inputs, "the test features x"), **kwargs)
+    if isinstance(obj, Marginals):  # a Distribution too, so it is matched first
+        return _sklar(obj, kwargs.get("dependence"), kwargs.get("x"))
     if isinstance(obj, Distribution):
         return DistributionJoint(obj)
-    if isinstance(obj, Marginals):
-        return _sklar(obj, kwargs.get("dependence"), kwargs.get("x"))
 
     # ---------------------------------------------------------- Gaussian losses
     if isinstance(obj, KnownCovarianceGaussianNLL):
@@ -672,7 +680,7 @@ def as_joint(obj: Any, inputs: Any = None, /, **kwargs: Any) -> Union[JointPredi
                 n_samples=int(kwargs.get("n_samples", 256)),
                 steps=int(kwargs.get("steps", 32)),
             )
-        return SampleJoint(draws)
+        return SampleJoint(draws.movedim(1, 0).contiguous())  # [n, S, d] -> [S, n, d]
 
     # --------------------------------------------------------------- ensembles
     if isinstance(obj, DensityEnsemble):

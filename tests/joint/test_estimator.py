@@ -38,12 +38,12 @@ def test_each_head_fits_and_predicts(method: str) -> None:
     dist = model.predict(x[:7])
     assert isinstance(dist, JointPredictive)
     assert (dist.batch_size, dist.event_dim) == (7, 3)
-    draws = dist.sample(11)
-    assert draws.shape == (7, 11, 3) and bool(torch.isfinite(draws).all())
+    draws = dist.sample((11,))
+    assert draws.shape == (11, 7, 3) and bool(torch.isfinite(draws).all())
     assert dist.has_density
     lp = dist.log_prob(y[:7])
     assert lp.shape == (7,) and bool(torch.isfinite(lp).all())
-    assert dist.log_prob(draws).shape == (7, 11)
+    assert dist.log_prob(draws).shape == (11, 7)
     assert model.members_ == [method]
     assert model.scale_ is not None and model.scale_.shape == (3,)
     if method == "sklar":
@@ -114,7 +114,7 @@ def test_units_do_not_matter() -> None:
     lp_a = a.predict(x[:50]).log_prob(y[:50]).cpu()
     lp_b = b.predict(x[:50]).log_prob(shift + scale * y[:50]).cpu()
     torch.testing.assert_close(lp_b + scale.log().sum(), lp_a, atol=5e-2, rtol=0)
-    mean_a, mean_b = a.predict(x[:50]).mean().cpu(), b.predict(x[:50]).mean().cpu()
+    mean_a, mean_b = a.predict(x[:50]).mean.cpu(), b.predict(x[:50]).mean.cpu()
     torch.testing.assert_close(mean_b, shift + scale * mean_a, atol=1e-2, rtol=1e-3)
 
 
@@ -140,7 +140,7 @@ def test_custom_marginal_engine_and_validation() -> None:
     x, y = _data(700, seed=10)
     engine = QuantileNetworkEngine(n_quantiles=15, hidden=(32,), max_epochs=40, patience=8)
     model = JointRegressor("sklar", marginals=engine, seed=0, **BUDGET).fit(x, y)
-    assert model.predict(x[:3]).sample(4).shape == (3, 4, 3)
+    assert model.predict(x[:3]).sample((4,)).shape == (4, 3, 3)
     with pytest.raises(ValueError, match="unknown method"):
         JointRegressor("forest")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="fractions"):
@@ -315,7 +315,7 @@ class TestEnsembleCopies:
         assert not any(isinstance(m, MixtureJoint) for m in inner.members)  # one flat mixture
         torch.testing.assert_close(inner.weights.sum(), torch.tensor(1.0))
         assert torch.isfinite(pred.log_prob(y[:20])).all()
-        assert pred.sample(7).shape == (20, 7, 2)
+        assert pred.sample((7,)).shape == (7, 20, 2)
         one = JointRegressor(max_epochs=3, n_members=1, device="cpu").fit(x, y)
         assert all(len(v) == 1 for v in one._heads.values())
 
@@ -417,7 +417,7 @@ class TestAutoHeads:
     def test_no_flow_head_beyond_32_targets(self) -> None:
         model = self._fit(33)
         assert model.members_ == ["gaussian", "mixture", "sklar"]
-        assert model.predict(torch.zeros(2, 3)).sample(4).shape == (2, 4, 33)
+        assert model.predict(torch.zeros(2, 3)).sample((4,)).shape == (4, 2, 33)
 
     def test_missing_targets_leave_the_complete_row_heads_out(self) -> None:
         assert self._fit(4, missing=True).members_ == ["gaussian", "mixture"]
@@ -447,7 +447,7 @@ class TestComponentSpreadBound:
         ).fit(x, y)
         far = 1e4 * torch.ones(8, 4)  # the network extrapolates linearly to absurd outputs
         torch.manual_seed(0)
-        draws = model.predict(far).sample(2000).cpu()  # on the estimator's device
+        draws = model.predict(far).sample((2000,)).cpu()  # on the estimator's device
         reach = ((draws - y.mean(0)) / y.std(0)).abs().amax()
         head = model._heads["mixture"][0]
         assert 5.0 <= head.bound <= 25.0

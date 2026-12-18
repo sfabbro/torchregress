@@ -12,10 +12,12 @@ in :mod:`torchregress.joint.dependence` works on the normal scores
 and :class:`~torchregress.joint.dependence.SklarJoint` turns a density on the
 score space back into a joint density on the targets.
 
-Every adapter returns the CDF, its inverse and the log density with the same
-layouts: ``y [n, d]`` or ``[n, S, d]`` in, the same shape out.  The CDFs are
-continuous and strictly increasing and the densities strictly positive, so the
-scores are finite and the change of variables is exact:
+Each is a :class:`torch.distributions.Distribution` with ``batch_shape [n, d]``
+and ``event_shape []``: the CDF, its inverse and the log density act elementwise,
+``y [n, d]`` or ``[*S, n, d]`` in, the same shape out, and ``sample`` draws by
+inverting the CDF.  The CDFs are continuous and strictly increasing and the
+densities strictly positive, so the scores are finite and the change of
+variables is exact:
 
 * :class:`GaussianMarginals` -- :math:`\mathcal N(\mu_{ij}, \sigma_{ij}^2)`;
 * :class:`MixtureMarginals` -- a univariate Gaussian mixture per row and target
@@ -49,10 +51,12 @@ from typing import Optional, Union
 
 import torch
 from torch import Tensor
+from torch.distributions import Distribution, constraints
+from torch.types import _size
 
 from ..distributions.student_t_mixture import _mixture_tail_quantile, _work_dtype
 from ..utils.distributions import normal_cdf, normal_icdf, normal_log_cdf
-from ._common import target_index
+from ._common import flat_draws, sample_shape_of, target_index
 
 __all__ = [
     "BinnedMarginals",
@@ -70,11 +74,16 @@ _TIE_GAP = 1e-6
 _QUANTILE_CHUNK = 1 << 20
 
 
-class Marginals(ABC):
+class Marginals(Distribution, ABC):
     r"""``n`` rows times ``d`` targets of continuous univariate predictives.
 
+    A :class:`torch.distributions.Distribution` with ``batch_shape [n, d]`` and
+    ``event_shape []``: each target of each row is one univariate predictive, so
+    the univariate losses and metrics take it, and
+    ``Independent(marginals, 1)`` is the joint with independent targets.
     Subclasses implement :meth:`cdf`, :meth:`icdf`, :meth:`log_prob` and
-    :meth:`select_targets`; the normal-score maps are derived from them.
+    :meth:`select_targets`; draws and the normal-score maps are derived from
+    them.
 
     Examples:
         >>> import torch
@@ -84,7 +93,13 @@ class Marginals(ABC):
         ... )  # a Marginals subclass
         >>> isinstance(m, Marginals), m.normal_scores(torch.tensor([[0.0, 1.0]]))
         (True, tensor([[0., 1.]]))
+        >>> m.batch_shape, m.sample((5,)).shape  # draws first: [S, n, d]
+        (torch.Size([1, 2]), torch.Size([5, 1, 2]))
     """
+
+    arg_constraints: dict[str, constraints.Constraint] = {}
+    support = constraints.real
+    _validate_args = False
 
     # ------------------------------------------------------------- required
     @property
@@ -98,22 +113,43 @@ class Marginals(ABC):
         """Number of targets ``d``."""
 
     @abstractmethod
-    def cdf(self, y: Tensor) -> Tensor:
-        """:math:`F_j(y_j \\mid x_i)` for ``y [n, d]`` or ``[n, S, d]``; same shape."""
+    def cdf(self, value: Tensor) -> Tensor:
+        """:math:`F_j(y_j \\mid x_i)` for ``value [n, d]`` or ``[*S, n, d]``; same shape."""
 
     @abstractmethod
-    def icdf(self, u: Tensor) -> Tensor:
-        """Inverse of :meth:`cdf`, for ``u`` in ``(0, 1)`` of shape ``[n, d]`` or ``[n, S, d]``."""
+    def icdf(self, value: Tensor) -> Tensor:
+        """Inverse of :meth:`cdf` for levels in ``(0, 1)``, ``[n, d]`` or ``[*S, n, d]``."""
 
     @abstractmethod
-    def log_prob(self, y: Tensor) -> Tensor:
-        """Per-target log density :math:`\\log f_j(y_j \\mid x_i)`, same shape as ``y``."""
+    def log_prob(self, value: Tensor) -> Tensor:
+        """Per-target log density :math:`\\log f_j(y_j \\mid x_i)`, same shape as ``value``."""
 
     @abstractmethod
     def select_targets(self, dims: Union[int, Sequence[int]]) -> "Marginals":
         """The marginals of the targets ``dims`` (in that order)."""
 
+    @property
+    def batch_shape(self) -> torch.Size:
+        """``[n, d]``."""
+        return torch.Size((self.batch_size, self.event_dim))
+
+    @property
+    def event_shape(self) -> torch.Size:
+        """``[]``: every target is a univariate predictive."""
+        return torch.Size()
+
+    def _extended_shape(self, sample_shape: _size = torch.Size()) -> torch.Size:
+        return sample_shape_of(sample_shape) + self.batch_shape
+
     # -------------------------------------------------------------- derived
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        """Draws ``[*sample_shape, n, d]`` (draws first, as in torch), by inverting the CDF."""
+        dtype = self._dtype()
+        finfo = torch.finfo(dtype)
+        with torch.no_grad():
+            u = torch.rand(self._extended_shape(sample_shape), dtype=dtype, device=self._device())
+            return self.icdf(u.clamp(finfo.tiny, 1.0 - finfo.eps))
+
     def normal_scores(self, y: Tensor, eps: float = 1e-6) -> Tensor:
         r"""Normal scores :math:`z = \Phi^{-1}(\mathrm{clip}(F(y), \varepsilon, 1 - \varepsilon))`.
 
@@ -147,10 +183,11 @@ class Marginals(ABC):
     def _device(self) -> torch.device: ...
 
     def _check(self, y: Tensor) -> Tensor:
-        if y.dim() not in (2, 3) or y.shape[0] != self.batch_size or y.shape[-1] != self.event_dim:
+        n, d = self.batch_size, self.event_dim
+        if y.dim() < 2 or tuple(y.shape[-2:]) != (n, d):
             raise ValueError(
-                f"expected [n, d] or [n, S, d] with n = {self.batch_size} and "
-                f"d = {self.event_dim}, got {tuple(y.shape)}"
+                f"expected [n, d] or [*S, n, d] with n = {n} and d = {d}, got "
+                f"{tuple(y.shape)} (candidate axes come first since 0.7)"
             )
         return y
 
@@ -212,22 +249,19 @@ class GaussianMarginals(Marginals):
         return self.loc.device
 
     def _params(self, like: Tensor) -> tuple[Tensor, Tensor]:
-        loc, scale = self.loc.to(like.dtype), self.scale.to(like.dtype)
-        if like.dim() == 3:
-            return loc.unsqueeze(1), scale.unsqueeze(1)
-        return loc, scale
+        return self.loc.to(like.dtype), self.scale.to(like.dtype)
 
-    def cdf(self, y: Tensor) -> Tensor:
-        loc, scale = self._params(self._check(y))
-        return normal_cdf((y - loc) / scale)
+    def cdf(self, value: Tensor) -> Tensor:
+        loc, scale = self._params(self._check(value))
+        return normal_cdf((value - loc) / scale)
 
-    def icdf(self, u: Tensor) -> Tensor:
-        loc, scale = self._params(self._check(u))
-        return loc + scale * normal_icdf(u)
+    def icdf(self, value: Tensor) -> Tensor:
+        loc, scale = self._params(self._check(value))
+        return loc + scale * normal_icdf(value)
 
-    def log_prob(self, y: Tensor) -> Tensor:
-        loc, scale = self._params(self._check(y))
-        r = (y - loc) / scale
+    def log_prob(self, value: Tensor) -> Tensor:
+        loc, scale = self._params(self._check(value))
+        r = (value - loc) / scale
         return -0.5 * r.square() - scale.log() - _HALF_LOG_2PI
 
     def normal_scores(self, y: Tensor, eps: float = 1e-6) -> Tensor:
@@ -240,6 +274,14 @@ class GaussianMarginals(Marginals):
 
     def median(self) -> Tensor:
         return self.loc
+
+    @property
+    def mean(self) -> Tensor:
+        return self.loc
+
+    @property
+    def variance(self) -> Tensor:
+        return self.scale.square()
 
     def select_targets(self, dims: Union[int, Sequence[int]]) -> "GaussianMarginals":
         idx = target_index(dims, self.event_dim)
@@ -338,14 +380,14 @@ class _PiecewiseMarginals(Marginals):
     def _device(self) -> torch.device:
         return self.knots.device
 
-    # layout: [n, d] -> [n, d, 1], [n, S, d] -> [n, d, S]
+    # layout: [n, d] -> [n, d, 1], [*S, n, d] -> [n, d, S]
     @staticmethod
     def _inner(y: Tensor) -> Tensor:
-        return (y.unsqueeze(-1) if y.dim() == 2 else y.movedim(1, 2)).contiguous()
+        return flat_draws(y).permute(1, 2, 0).contiguous()
 
     @staticmethod
     def _outer(v: Tensor, like: Tensor) -> Tensor:
-        return v.squeeze(-1) if like.dim() == 2 else v.movedim(2, 1)
+        return v.permute(2, 0, 1).reshape(like.shape)
 
     def _grid(self, like: Tensor) -> tuple[Tensor, Tensor]:
         q = self.knots.to(like.dtype)
@@ -358,8 +400,8 @@ class _PiecewiseMarginals(Marginals):
         hi = lo + 1
         return q.gather(-1, lo), q.gather(-1, hi), t.gather(-1, lo), t.gather(-1, hi)
 
-    def cdf(self, y: Tensor) -> Tensor:
-        yi = self._inner(self._check(y))
+    def cdf(self, value: Tensor) -> Tensor:
+        yi = self._inner(self._check(value))
         q, t = self._grid(yi)
         n_knots = q.shape[-1]
         k = torch.searchsorted(q, yi, right=True)
@@ -372,10 +414,10 @@ class _PiecewiseMarginals(Marginals):
         left = t1 * torch.exp(((yi - q1) / bl).clamp(max=0.0))
         right = 1.0 - (1.0 - tk) * torch.exp(-((yi - qk) / br).clamp(min=0.0))
         out = torch.where(k == 0, left, torch.where(k >= n_knots, right, inside))
-        return self._outer(out, y)
+        return self._outer(out, value)
 
-    def icdf(self, u: Tensor) -> Tensor:
-        ui = self._inner(self._check(u))
+    def icdf(self, value: Tensor) -> Tensor:
+        ui = self._inner(self._check(value))
         q, t = self._grid(ui)
         n_knots = q.shape[-1]
         k = torch.searchsorted(t, ui, right=True)
@@ -388,10 +430,10 @@ class _PiecewiseMarginals(Marginals):
         left = q1 + bl * torch.log((ui / t1).clamp(max=1.0))
         right = qk - br * torch.log(((1.0 - ui) / (1.0 - tk)).clamp(max=1.0))
         out = torch.where(k == 0, left, torch.where(k >= n_knots, right, inside))
-        return self._outer(out, u)
+        return self._outer(out, value)
 
-    def log_prob(self, y: Tensor) -> Tensor:
-        yi = self._inner(self._check(y))
+    def log_prob(self, value: Tensor) -> Tensor:
+        yi = self._inner(self._check(value))
         q, t = self._grid(yi)
         n_knots = q.shape[-1]
         k = torch.searchsorted(q, yi, right=True)
@@ -404,7 +446,7 @@ class _PiecewiseMarginals(Marginals):
         left = torch.log(t1 / bl) + ((yi - q1) / bl).clamp(max=0.0)
         right = torch.log((1.0 - tk) / br) - ((yi - qk) / br).clamp(min=0.0)
         out = torch.where(k == 0, left, torch.where(k >= n_knots, right, inside))
-        return self._outer(out, y)
+        return self._outer(out, value)
 
     def select_targets(self, dims: Union[int, Sequence[int]]) -> "_PiecewiseMarginals":
         idx = target_index(dims, self.event_dim)
@@ -531,7 +573,7 @@ class QuantileMarginals(_PiecewiseMarginals):
 
 
 class SampleMarginals(QuantileMarginals):
-    r"""Marginals from draws ``[n, S, d]`` (ensembles, generators, forests).
+    r"""Marginals from draws ``[S, n, d]`` (ensembles, generators, forests).
 
     Order statistics :math:`x_{(r)}` of each row and target are read as
     quantiles at the plotting positions :math:`\tau = r / (S + 1)`: the CDF
@@ -551,7 +593,7 @@ class SampleMarginals(QuantileMarginals):
     unaffected by the bias, so it is fine when no density is needed).
 
     Args:
-        samples: ``[n, S, d]`` with ``S >= 2``.
+        samples: ``[S, n, d]`` with ``S >= 2`` (draws first, as ``sample`` returns them).
         tail_knots: As in :class:`QuantileMarginals` (counted in knots).
         tail_floor: As in :class:`QuantileMarginals`.
         n_knots: Number of order statistics kept as knots, ``"auto"``
@@ -561,7 +603,7 @@ class SampleMarginals(QuantileMarginals):
         >>> import torch
         >>> from torchregress.joint import SampleMarginals
         >>> _ = torch.manual_seed(0)
-        >>> m = SampleMarginals(torch.randn(2, 1000, 3))  # draws [n, S, d]
+        >>> m = SampleMarginals(torch.randn(1000, 2, 3))  # draws [S, n, d]
         >>> m.batch_size, m.event_dim
         (2, 3)
         >>> bool(m.median().abs().max() < 0.2)
@@ -575,9 +617,9 @@ class SampleMarginals(QuantileMarginals):
         tail_floor: float = 0.5,
         n_knots: Union[int, str] = "auto",
     ) -> None:
-        if samples.dim() != 3 or samples.shape[1] < 2:
-            raise ValueError(f"samples must be [n, S, d] with S >= 2, got {tuple(samples.shape)}")
-        n_draws = int(samples.shape[1])
+        if samples.dim() != 3 or samples.shape[0] < 2:
+            raise ValueError(f"samples must be [S, n, d] with S >= 2, got {tuple(samples.shape)}")
+        n_draws = int(samples.shape[0])
         if isinstance(n_knots, str):
             if n_knots not in ("auto", "all"):
                 raise ValueError(f"n_knots must be an integer, 'auto' or 'all', got {n_knots!r}")
@@ -587,10 +629,10 @@ class SampleMarginals(QuantileMarginals):
             if keep < 2:
                 raise ValueError(f"n_knots must be at least 2, got {n_knots}")
         keep = max(2, min(n_draws, keep))
-        ordered = samples.sort(dim=1).values
+        ordered = samples.sort(dim=0).values
         ranks = torch.unique(torch.linspace(1, n_draws, keep, device=samples.device).round().long())
         levels = ranks.to(samples.dtype) / (n_draws + 1)
-        knots = ordered[:, ranks - 1].movedim(1, 2)
+        knots = ordered[ranks - 1].movedim(0, 2)
         if tail_knots is not None:
             tail_knots = min(int(tail_knots), int(ranks.numel()))
         super().__init__(levels, knots, tail_knots=tail_knots, tail_floor=tail_floor)
@@ -708,31 +750,38 @@ class MixtureMarginals(Marginals):
     def _device(self) -> torch.device:
         return self.loc.device
 
-    def _params(self, like: Tensor, dtype: torch.dtype) -> tuple[Tensor, Tensor, Tensor]:
-        """``log w, mu, sigma`` as ``[n, d, K]`` or ``[n, 1, d, K]`` (for ``[n, S, d]`` input)."""
-        out = tuple(p.to(dtype) for p in (self.log_weights, self.loc, self.scale))
-        if like.dim() == 3:
-            return out[0].unsqueeze(1), out[1].unsqueeze(1), out[2].unsqueeze(1)
-        return out[0], out[1], out[2]
+    def _params(self, dtype: torch.dtype) -> tuple[Tensor, Tensor, Tensor]:
+        """``log w, mu, sigma`` as ``[n, d, K]`` (they broadcast against ``[*S, n, d, 1]``)."""
+        return self.log_weights.to(dtype), self.loc.to(dtype), self.scale.to(dtype)
 
     def _log_cdf_and_sf(self, y: Tensor) -> tuple[Tensor, Tensor]:
         r""":math:`\log F` and :math:`\log(1 - F)` in the work dtype, shape of ``y``."""
         work = _work_dtype(y.device)
-        logw, loc, scale = self._params(y, work)
+        logw, loc, scale = self._params(work)
         r = (y.to(work).unsqueeze(-1) - loc) / scale
         log_cdf = torch.logsumexp(logw + normal_log_cdf(r), dim=-1)
         log_sf = torch.logsumexp(logw + normal_log_cdf(-r), dim=-1)
         return log_cdf, log_sf
 
-    def cdf(self, y: Tensor) -> Tensor:
-        log_cdf, log_sf = self._log_cdf_and_sf(self._check(y))
+    def cdf(self, value: Tensor) -> Tensor:
+        log_cdf, log_sf = self._log_cdf_and_sf(self._check(value))
         out = torch.where(log_cdf < -math.log(2.0), log_cdf.exp(), -torch.expm1(log_sf))
-        return out.to(y.dtype)
+        return out.to(value.dtype)
 
-    def log_prob(self, y: Tensor) -> Tensor:
-        logw, loc, scale = self._params(self._check(y), y.dtype)
-        r = (y.unsqueeze(-1) - loc) / scale
+    def log_prob(self, value: Tensor) -> Tensor:
+        logw, loc, scale = self._params(self._check(value).dtype)
+        r = (value.unsqueeze(-1) - loc) / scale
         return torch.logsumexp(logw - 0.5 * r.square() - scale.log() - _HALF_LOG_2PI, dim=-1)
+
+    @property
+    def mean(self) -> Tensor:
+        return (self.log_weights.exp() * self.loc).sum(-1)
+
+    @property
+    def variance(self) -> Tensor:
+        w = self.log_weights.exp()
+        second = (w * (self.scale.square() + self.loc.square())).sum(-1)
+        return second - self.mean.square()
 
     def normal_scores(self, y: Tensor, eps: float = 1e-6) -> Tensor:
         log_cdf, log_sf = self._log_cdf_and_sf(self._check(y))
@@ -741,10 +790,10 @@ class MixtureMarginals(Marginals):
         z = normal_icdf(tail)
         return torch.where(upper, -z, z).to(y.dtype)
 
-    def icdf(self, u: Tensor) -> Tensor:
-        uw = self._check(u).to(_work_dtype(u.device))
+    def icdf(self, value: Tensor) -> Tensor:
+        uw = self._check(value).to(_work_dtype(value.device))
         upper = uw > 0.5
-        return self._solve(torch.where(upper, 1.0 - uw, uw), upper).to(u.dtype)
+        return self._solve(torch.where(upper, 1.0 - uw, uw), upper).to(value.dtype)
 
     def from_normal_scores(self, z: Tensor, eps: float = 1e-6) -> Tensor:
         zw = self._check(z).to(_work_dtype(z.device))
@@ -753,8 +802,7 @@ class MixtureMarginals(Marginals):
 
     def _solve(self, tail: Tensor, upper: Tensor) -> Tensor:
         """Root of ``F = tail`` (``1 - F = tail`` where ``upper``), shape of ``tail``."""
-        work = tail.dtype
-        logw, loc, scale = self._params(tail, work)
+        logw, loc, scale = self._params(tail.dtype)
         shape = tail.shape
         n_comp = self.n_components
         full = (*shape, n_comp)

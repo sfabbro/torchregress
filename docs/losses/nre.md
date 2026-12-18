@@ -424,16 +424,16 @@ def prior_log_prob(t: torch.Tensor) -> torch.Tensor:
 
 with torch.no_grad():
     posterior = estimator.posterior(x_obs, prior_draws, (0, 1), prior_log_prob=prior_log_prob)
-    draws = posterior.sample(4000)  # [3, 4000, 2]
+    draws = posterior.sample((4000,))  # [4000, 3, 2]: draws first
     print("normalisation E_p[r]:", posterior.normalisation())
     print("effective sample size:", posterior.effective_sample_size())
 
 # 3. The exact posterior of the pair (linear-Gaussian, nuisances integrated out).
 cov = torch.linalg.inv(torch.eye(P) + A.T @ A / sigma**2)
 mean = x_obs @ (cov @ A.T / sigma**2).T
-print("posterior mean, learned:", draws.mean(1))
+print("posterior mean, learned:", draws.mean(0))
 print("posterior mean, exact:  ", mean[:, :2])
-print("posterior sd, learned:", draws.std(1).mean(0))
+print("posterior sd, learned:", draws.std(0).mean(0))
 print("posterior sd, exact:  ", cov.diagonal()[:2].sqrt())
 ```
 

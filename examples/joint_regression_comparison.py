@@ -104,17 +104,20 @@ def make_data(n: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
 
 def independent_targets(predictive: JointPredictive) -> GaussianJoint:
     """The same means and per-target variances with every correlation set to zero."""
-    variances = predictive.covariance().diagonal(dim1=-2, dim2=-1)
+    variances = predictive.covariance_matrix.diagonal(dim1=-2, dim2=-1)
     return GaussianJoint.from_covariance(
-        predictive.mean(),
+        predictive.mean,
         torch.diag_embed(variances).to(device=variances.device, dtype=variances.dtype),
     )
 
 
 def box_coverage(draws: torch.Tensor, y: torch.Tensor, alpha: float) -> float:
-    """Share of rows with every target inside its own central ``1 - alpha`` interval."""
-    lo = torch.quantile(draws, alpha / 2, dim=1)
-    hi = torch.quantile(draws, 1 - alpha / 2, dim=1)
+    """Share of rows with every target inside its own central ``1 - alpha`` interval.
+
+    ``draws [S, n, d]`` (draws first, as ``sample`` returns them).
+    """
+    lo = torch.quantile(draws, alpha / 2, dim=0)
+    hi = torch.quantile(draws, 1 - alpha / 2, dim=0)
     return float(((y >= lo) & (y <= hi)).all(dim=1).float().mean())
 
 
@@ -124,10 +127,10 @@ def score_predictive(
     """Proper scores of a joint predictive on test targets ``y [n, 3]``."""
     with torch.random.fork_rng():
         torch.manual_seed(cfg.seed)
-        draws = predictive.sample(cfg.eval_samples).cpu()
+        draws = predictive.sample((cfg.eval_samples,)).cpu()  # [S, n, d]
     row: dict[str, Any] = {
-        "Energy": float(energy_score(Empirical(draws, sample_dim=1, event_dims=1), y)),
-        "Variogram": float(variogram_score(Empirical(draws, sample_dim=1, event_dims=1), y)),
+        "Energy": float(energy_score(Empirical(draws, event_dims=1), y)),
+        "Variogram": float(variogram_score(Empirical(draws, event_dims=1), y)),
         "BoxCov90": box_coverage(draws, y, cfg.alpha),
     }
     if predictive.has_density:
@@ -211,7 +214,7 @@ def main(
             "NLLGap": 0.0,
             "Energy": float(energy_score(Empirical(oracle_draws, event_dims=1), y_test)),
             "Variogram": float(variogram_score(Empirical(oracle_draws, event_dims=1), y_test)),
-            "BoxCov90": box_coverage(oracle_draws.movedim(0, 1), y_test, cfg.alpha),
+            "BoxCov90": box_coverage(oracle_draws, y_test, cfg.alpha),
             "Notes": "the true conditional density",
         }
     ]

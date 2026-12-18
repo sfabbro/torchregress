@@ -1422,7 +1422,7 @@ def plot_corner_plot(
 
     Args:
         samples: Draws ``[n_samples, d]`` (array or tensor on any device and
-            dtype), draws ``[n, S, d]`` (row ``row`` is plotted), or a
+            dtype), draws ``[S, n, d]`` (draws first; row ``row`` is plotted), or a
             :class:`~torchregress.joint.JointPredictive` (row ``row`` is
             sampled ``n_samples`` times).
         member_samples: Draws of ensemble members (same forms); adds dashed
@@ -1447,7 +1447,7 @@ def plot_corner_plot(
         figsize: Figure size; by default it grows with the number of panels.
         save_path: Save the figure there (300 dpi).
         return_figure: Return the figure (otherwise it is shown and closed).
-        row: Row of a predictive or ``[n, S, d]`` draws to plot.
+        row: Row of a predictive or of ``[S, n, d]`` draws to plot.
         n_samples: Draws per predictive.
         dims: Targets to show (indices); default all, or for ``d > max_dims``
             the targets of the most dependent pairs by absolute Spearman

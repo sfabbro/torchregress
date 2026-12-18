@@ -88,14 +88,16 @@ def _tensor(value: Any) -> Tensor:
     return t.to(f64_device(t.device))
 
 
-def _check_samples(samples: Tensor, y: Tensor) -> None:
-    if samples.dim() != 3 or y.dim() != 2 or samples.shape[0] != y.shape[0]:
+def _rows_first(samples: Tensor, y: Tensor) -> Tensor:
+    """Check draws ``[S, n, d]`` (draws first) against ``y [n, d]``; return them ``[n, S, d]``."""
+    if samples.dim() != 3 or y.dim() != 2 or samples.shape[1] != y.shape[0]:
         raise ValueError(
-            f"samples must be [n, S, d] and y [n, d], got {tuple(samples.shape)} and "
-            f"{tuple(y.shape)}"
+            f"samples must be [S, n, d] (draws first, as JointPredictive.sample returns them) "
+            f"and y [n, d], got {tuple(samples.shape)} and {tuple(y.shape)}"
         )
     if samples.shape[2] != y.shape[1]:
         raise ValueError("samples and y must have the same number of targets")
+    return samples.movedim(0, 1)
 
 
 def holm_adjust(p_values: Tensor) -> Tensor:
@@ -134,7 +136,7 @@ class PreRankHistograms:
         >>> import torch
         >>> from torchregress.joint import prerank_histograms
         >>> _ = torch.manual_seed(0)
-        >>> res = prerank_histograms(torch.randn(200, 49, 2), torch.randn(200, 2))
+        >>> res = prerank_histograms(torch.randn(49, 200, 2), torch.randn(200, 2))
         >>> type(res).__name__, res.counts.shape[0] == len(res.names)
         ('PreRankHistograms', True)
     """
@@ -231,7 +233,7 @@ def prerank_histograms(
     which is chunked over rows (``O(S^2)`` per row).
 
     Args:
-        samples: Draws ``[n, S, d]``.
+        samples: Draws ``[S, n, d]``, draws first (``predictive.sample((S,))``).
         y: Observations ``[n, d]``.
         preranks: Names, a subset of ``PRERANKS``.  Default: all of them,
             except ``dependence`` when ``d < 2`` (it needs two targets; naming
@@ -245,7 +247,7 @@ def prerank_histograms(
         >>> import torch
         >>> from torchregress.joint import prerank_histograms
         >>> _ = torch.manual_seed(0)
-        >>> draws = torch.randn(300, 99, 3)  # predictive draws [n, S, d]
+        >>> draws = torch.randn(99, 300, 3)  # predictive draws [S, n, d]
         >>> y = torch.randn(300, 3)  # targets from the same distribution
         >>> result = prerank_histograms(draws, y)
         >>> result.names
@@ -254,7 +256,7 @@ def prerank_histograms(
         True
     """
     samples, y = _tensor(samples), _tensor(y)
-    _check_samples(samples, y)
+    samples = _rows_first(samples, y)
     if preranks is None:
         names = tuple(p for p in PRERANKS if samples.shape[2] >= 2 or p != "dependence")
     else:
@@ -861,7 +863,7 @@ class DependenceError:
         >>> import torch
         >>> from torchregress.joint import dependence_error
         >>> _ = torch.manual_seed(0)
-        >>> res = dependence_error(torch.randn(200, 100, 2), torch.randn(200, 2))
+        >>> res = dependence_error(torch.randn(100, 200, 2), torch.randn(200, 2))  # [S, n, d]
         >>> type(res).__name__, res.predicted.shape
         ('DependenceError', torch.Size([2, 2]))
     """
@@ -886,7 +888,7 @@ def dependence_error(samples: Tensor, y: Tensor) -> DependenceError:
     it next to marginal diagnostics.
 
     Args:
-        samples: Draws ``[n, S, d]``.
+        samples: Draws ``[S, n, d]``, draws first (``predictive.sample((S,))``).
         y: Observations ``[n, d]``.
 
     Example:
@@ -895,14 +897,13 @@ def dependence_error(samples: Tensor, y: Tensor) -> DependenceError:
         >>> _ = torch.manual_seed(0)
         >>> z = torch.randn(400, 2)
         >>> y = torch.stack([z[:, 0], 0.9 * z[:, 0] + 0.44 * z[:, 1]], dim=-1)  # correlation 0.9
-        >>> independent_draws = torch.randn(400, 200, 2)  # a predictive that ignores it
+        >>> independent_draws = torch.randn(200, 400, 2)  # a predictive that ignores it
         >>> result = dependence_error(independent_draws, y)
         >>> result.frobenius.round(decimals=1)  # the missed correlation, about 0.9 * sqrt(2)
         tensor(1.2000, dtype=torch.float64)
     """
     samples, y = _tensor(samples), _tensor(y)
-    _check_samples(samples, y)
-    draws = samples.to(_F64)
+    draws = _rows_first(samples, y).to(_F64)
     centred = draws - draws.mean(1, keepdim=True)
     sd = centred.square().mean(1).sqrt().clamp_min(1e-300)  # [n, d]
     std_draws = centred / sd.unsqueeze(1)

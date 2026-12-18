@@ -51,8 +51,9 @@ from typing import Optional, Union, cast
 
 import torch
 from torch import Tensor, nn
+from torch.types import _size
 
-from ..joint._common import TrainResult, mlp, seeded, train
+from ..joint._common import TrainResult, flat_draws, mlp, sample_shape_of, seeded, train
 from ..joint.predictive import JointPredictive
 from ..losses.nre import (
     NeuralRatioLoss,
@@ -147,7 +148,7 @@ class MarginalRatioEstimator(nn.Module):
         ... )
         >>> est.fit(theta, x, max_epochs=50)  # doctest: +SKIP
         >>> post = est.posterior(x_obs, prior_theta, marginal=(0, 1))  # doctest: +SKIP
-        >>> post.sample(1000).shape  # [n_obs, 1000, 2]  # doctest: +SKIP
+        >>> post.sample((1000,)).shape  # [1000, n_obs, 2]  # doctest: +SKIP
     """
 
     theta_loc: Tensor
@@ -522,8 +523,8 @@ class RatioPosterior(JointPredictive):
     * ``log_prob(theta)`` (when ``prior_log_prob`` is given):
       :math:`\log r(\vartheta, x_i) + \log p(\vartheta) - \log \hat Z_i`, the
       density whose SIR draws ``sample`` returns.
-    * ``mean()`` and ``covariance()``: the importance-weighted moments of the
-      bank (no resampling noise).
+    * ``mean`` and ``covariance_matrix``: the importance-weighted moments of
+      the bank (no resampling noise).
 
     The log ratio and the weights of the bank are computed once (without
     gradients) and cached.  ``marginal(dims)`` is draws-only.
@@ -553,7 +554,7 @@ class RatioPosterior(JointPredictive):
         ...     return (Normal(theta, 1.0).log_prob(x) - Normal(0.0, 2**0.5).log_prob(x)).sum(-1)
         ...
         >>> post = RatioPosterior(log_ratio, torch.tensor([[1.0]]), torch.randn(4096, 1))
-        >>> round(float(post.mean(n_samples=2000).squeeze()), 1)  # exact posterior mean 0.5
+        >>> round(float(post.mean.squeeze()), 1)  # exact posterior mean 0.5
         0.5
     """
 
@@ -670,11 +671,12 @@ class RatioPosterior(JointPredictive):
         return self.log_normalisation().exp()
 
     # ------------------------------------------------------------- predictive
-    def sample(self, n_samples: int) -> Tensor:
-        """``[n, S, d]`` draws by sampling-importance-resampling of the prior bank."""
-        n_samples = int(n_samples)
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        """``[*sample_shape, n, d]`` draws by sampling-importance-resampling of the prior bank."""
+        shape = sample_shape_of(sample_shape)
+        n_samples = shape.numel()
         if n_samples < 1:
-            raise ValueError(f"n_samples must be positive, got {n_samples}")
+            raise ValueError(f"sample_shape must hold at least one draw, got {tuple(shape)}")
         ess = self.effective_sample_size()
         low = ess < self.min_ess
         if bool(low.any()):
@@ -687,31 +689,34 @@ class RatioPosterior(JointPredictive):
                 stacklevel=2,
             )
         probs = self.log_weights().cpu().double().exp()  # on the CPU: MPS has no float64
-        index = torch.multinomial(probs, n_samples, replacement=True)
-        return self.prior_samples[index.to(self.prior_samples.device)]
+        index = torch.multinomial(probs, n_samples, replacement=True)  # [n, S]
+        draws = self.prior_samples[index.to(self.prior_samples.device)]  # [n, S, d]
+        return draws.movedim(1, 0).reshape(self._extended_shape(shape))
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         if self.prior_log_prob is None:
             raise NotImplementedError(
                 "RatioPosterior has a density only when prior_log_prob is given"
             )
         if mask is not None:
             raise NotImplementedError("RatioPosterior cannot integrate out masked parameters")
-        y = self._check(y)
-        theta = y.unsqueeze(1) if y.dim() == 2 else y
+        y = self._check(value)
+        theta = flat_draws(y).movedim(0, 1)  # [n, S, d]: the layout of log_ratio
         with torch.no_grad():
             prior = self.prior_log_prob(theta)
         if not isinstance(prior, Tensor) or tuple(prior.shape) != tuple(theta.shape[:2]):
             raise ValueError("prior_log_prob must map [..., d] to [...]")
         out = self._scores(theta) + prior.to(self.dtype) - self.log_normalisation().unsqueeze(1)
-        return out[:, 0] if y.dim() == 2 else out
+        return out.T.reshape(y.shape[:-1])
 
-    def mean(self, n_samples: int = 512) -> Tensor:
-        """Importance-weighted mean of the bank, ``[n, d]`` (``n_samples`` is ignored)."""
+    @property
+    def mean(self) -> Tensor:
+        """Importance-weighted mean of the bank, ``[n, d]``."""
         return self.log_weights().exp() @ self.prior_samples
 
-    def covariance(self, n_samples: int = 512) -> Tensor:
-        """Importance-weighted covariance of the bank, ``[n, d, d]`` (``n_samples`` is ignored)."""
+    @property
+    def covariance_matrix(self) -> Tensor:
+        """Importance-weighted covariance of the bank, ``[n, d, d]``."""
         w = self.log_weights().exp()  # [n, M]
-        centred = self.prior_samples.unsqueeze(0) - self.mean().unsqueeze(1)  # [n, M, d]
+        centred = self.prior_samples.unsqueeze(0) - self.mean.unsqueeze(1)  # [n, M, d]
         return (centred * w.unsqueeze(-1)).mT @ centred

@@ -882,11 +882,14 @@ def _crps_truncated(d: Distribution, y: Tensor) -> Optional[Tensor]:
 
 _Marg = Callable[[Any, list[int], bool], Distribution]
 _MARGINALS: dict[type, _Marg] = {}
+# Rules matched with isinstance when the exact type has none: a base class whose
+# subclasses share one rule (JointPredictive, registered by torchregress.joint).
+_MARGINAL_BASES: dict[type, _Marg] = {}
 
 
-def _register_marginal(cls: type) -> Callable[[_Marg], _Marg]:
+def _register_marginal(cls: type, *, subclasses: bool = False) -> Callable[[_Marg], _Marg]:
     def decorator(fn: _Marg) -> _Marg:
-        _MARGINALS[cls] = fn
+        (_MARGINAL_BASES if subclasses else _MARGINALS)[cls] = fn
         return fn
 
     return decorator
@@ -899,6 +902,8 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     Exact for multivariate Normals (full and low-rank), ``Independent``
     distributions, mixtures of these, :class:`StudentTMixture`, draws
     (:class:`Empirical`) and the results of :func:`convolve` and :func:`mixture`.
+    A :class:`~torchregress.joint.JointPredictive` takes a sequence and returns
+    its own ``marginal(dims)`` (exact where it has ``exact_marginals``).
 
     Example:
         >>> import torch
@@ -919,6 +924,8 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
         raise ValueError(f"dims {dims} out of range for event size {size}")
     idx = [i % size for i in idx]
     fn = _MARGINALS.get(type(dist))
+    if fn is None:
+        fn = next((f for base, f in _MARGINAL_BASES.items() if isinstance(dist, base)), None)
     if fn is None:
         raise NotImplementedError(f"no marginal for {type(dist).__name__}")
     return fn(dist, idx, squeeze)

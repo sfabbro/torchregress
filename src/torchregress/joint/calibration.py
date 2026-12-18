@@ -44,9 +44,18 @@ from typing import Any, Literal, Optional, Union
 import torch
 from scipy.stats import chi2
 from torch import Tensor
+from torch.types import _size
 
 from ..utils.distributions import normal_cdf
-from ._common import f64_device, fixed_moment_seed, seeded, target_index, to_f64, to_tensor
+from ._common import (
+    f64_device,
+    fixed_moment_seed,
+    moment_draws,
+    seeded,
+    target_index,
+    to_f64,
+    to_tensor,
+)
 from .predictive import AffineJoint, GaussianJoint, JointPredictive, SampleJoint
 
 __all__ = [
@@ -152,7 +161,7 @@ class ScaleRecalibrator:
         >>> recal = ScaleRecalibrator().fit(too_narrow, y)
         >>> recal.scale_.round(decimals=1)  # about 2 per target
         tensor([1.9000, 2.2000])
-        >>> recal.transform(too_narrow).center().shape
+        >>> recal.transform(too_narrow).center.shape
         torch.Size([400, 2])
     """
 
@@ -183,9 +192,14 @@ class ScaleRecalibrator:
         # objective="variance" and the start of "nll" about the mean; "nll" about the
         # center starts at s = 1 and needs no draws.
         moments = self.objective == "variance" or self.about == "mean"
-        with torch.no_grad(), seeded(_MEAN_SEED), fixed_moment_seed(_MEAN_SEED):
+        with (
+            torch.no_grad(),
+            seeded(_MEAN_SEED),
+            fixed_moment_seed(_MEAN_SEED),
+            moment_draws(self.n_samples),
+        ):
             # Covariance before the location: Monte Carlo moments then draw once for both.
-            cov = predictive.covariance(self.n_samples).detach() if moments else None
+            cov = predictive.covariance_matrix.detach() if moments else None
             mean = self._location(predictive)
             var = torch.ones_like(mean) if cov is None else cov.diagonal(dim1=-2, dim2=-1)
         y = y.to(mean)
@@ -205,9 +219,9 @@ class ScaleRecalibrator:
 
     def _location(self, predictive: JointPredictive) -> Tensor:
         """The point ``m(x) [n, d]`` the scaling is taken about."""
-        if self.about == "center":
-            return predictive.center(self.n_samples).detach()
-        return predictive.mean(self.n_samples).detach()
+        with moment_draws(self.n_samples):
+            point = predictive.center if self.about == "center" else predictive.mean
+        return point.detach()
 
     def _fit_nll(
         self,
@@ -531,9 +545,8 @@ class LatentRecalibratedJoint(JointPredictive):
         out = z64 * (log_out - log_in).exp().unsqueeze(-1)
         return out.to(z), log_in, log_out
 
-    def sample(self, n_samples: int) -> Tensor:
-        n, d = self.batch_size, self.event_dim
-        z = torch.randn(n, n_samples, d, device=self._device, dtype=self._dtype)
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        z = torch.randn(self._extended_shape(sample_shape), device=self._device, dtype=self._dtype)
         with torch.no_grad():
             return self.from_latent(z)
 
@@ -543,14 +556,14 @@ class LatentRecalibratedJoint(JointPredictive):
     def from_latent(self, z: Tensor) -> Tensor:
         return self.base.from_latent(self._radial(self._check(z), inverse=False)[0])
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         if mask is not None:
             raise NotImplementedError(
                 "a latent-recalibrated predictive cannot integrate out missing targets"
             )
         if not self.has_density:
             raise NotImplementedError(f"{type(self.base).__name__} has no density")
-        y = self._check(y)
+        y = self._check(value)
         base_lp = self.base.log_prob(y)
         z_prime = self.base.to_latent(y)
         log_lp = to_f64(z_prime).norm(dim=-1).log().clamp_min(_LOG_TINY)  # log l'
@@ -740,7 +753,7 @@ class MarginalRecalibratedJoint(JointPredictive):
         self.base = base
         self.calibrators = [c.to(f64_device(base.loc.device)) for c in calibrators]
         self._mu = to_f64(base.loc)
-        self._sd = to_f64(base.covariance().diagonal(dim1=-2, dim2=-1)).sqrt()
+        self._sd = to_f64(base.variance).sqrt()
 
     @property
     def batch_size(self) -> int:
@@ -758,11 +771,6 @@ class MarginalRecalibratedJoint(JointPredictive):
     def device(self) -> torch.device:
         return self.base.device
 
-    def _loc_scale(self, like: Tensor) -> tuple[Tensor, Tensor]:
-        if like.dim() == 3:
-            return self._mu.unsqueeze(1), self._sd.unsqueeze(1)
-        return self._mu, self._sd
-
     def _map(self, w: Tensor, inverse: bool) -> tuple[Tensor, Tensor]:
         """Apply ``G~_j`` (or its inverse) to normal scores ``w [..., d]``; value and log slope."""
         vals, log_slopes = [], []
@@ -773,32 +781,29 @@ class MarginalRecalibratedJoint(JointPredictive):
         return torch.stack(vals, -1), torch.stack(log_slopes, -1)
 
     def marginal_cdf(self, y: Tensor) -> Tensor:
-        r"""Recalibrated marginal CDFs :math:`G_j(F_j(y_j))`, ``[n, d]`` or ``[n, S, d]``."""
+        r"""Recalibrated marginal CDFs :math:`G_j(F_j(y_j))`, ``[n, d]`` or ``[*S, n, d]``."""
         y = self._check(y)
-        mu, sd = self._loc_scale(y)
-        return normal_cdf(self._map((to_f64(y) - mu) / sd, inverse=False)[0]).to(y)
+        w = (to_f64(y) - self._mu) / self._sd
+        return normal_cdf(self._map(w, inverse=False)[0]).to(y)
 
     def _to_base(self, y: Tensor) -> tuple[Tensor, Tensor]:
-        mu, sd = self._loc_scale(y)
-        w_tilde, log_jac = self._map((to_f64(y) - mu) / sd, inverse=False)
-        return (mu + sd * w_tilde).to(y), log_jac
+        w_tilde, log_jac = self._map((to_f64(y) - self._mu) / self._sd, inverse=False)
+        return (self._mu + self._sd * w_tilde).to(y), log_jac
 
     def _from_base(self, v: Tensor) -> Tensor:
-        mu, sd = self._loc_scale(v)
-        w, _ = self._map((to_f64(v) - mu) / sd, inverse=True)
-        return (mu + sd * w).to(v)
+        w, _ = self._map((to_f64(v) - self._mu) / self._sd, inverse=True)
+        return (self._mu + self._sd * w).to(v)
 
-    def sample(self, n_samples: int) -> Tensor:
-        return self._from_base(self.base.sample(n_samples))
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        return self._from_base(self.base.sample(sample_shape))
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        y = self._check(y)
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        y = self._check(value)
         v, log_jac = self._to_base(y)
         if mask is not None:
             mask = self._check_mask(y, mask)
-            m = mask if y.dim() == 2 else mask.unsqueeze(1)
-            log_jac = torch.where(m.to(log_jac.device), log_jac, torch.zeros_like(log_jac))
-            v = torch.where(m, v, torch.zeros_like(v))
+            log_jac = torch.where(mask.to(log_jac.device), log_jac, torch.zeros_like(log_jac))
+            v = torch.where(mask, v, torch.zeros_like(v))
         return self.base.log_prob(v, mask) + log_jac.sum(-1).to(y.dtype).to(y.device)
 
     def to_latent(self, y: Tensor) -> Tensor:
@@ -906,7 +911,7 @@ class MarginalRecalibrator:
         >>> pred = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
         >>> recal = MarginalRecalibrator().fit(pred, y)
         >>> fixed = recal.transform(pred)
-        >>> fixed.sample(2000).mean(dim=(0, 1)).round(decimals=1)  # the bias is learned
+        >>> fixed.sample((2000,)).mean(dim=(0, 1)).round(decimals=1)  # the bias is learned
         tensor([1.1000, 0.1000])
     """
 
@@ -940,10 +945,11 @@ class MarginalRecalibrator:
         """
         y = _check_pair(predictive, y)
         if isinstance(predictive, GaussianJoint):
-            sd = to_f64(predictive.covariance().diagonal(dim1=-2, dim2=-1)).sqrt()
+            sd = to_f64(predictive.variance).sqrt()
             return (to_f64(y) - to_f64(predictive.loc)) / sd
         with torch.no_grad():
-            sorted_draws = to_f64(predictive.sample(self.n_samples)).sort(dim=1).values
+            draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
+            sorted_draws = to_f64(draws).sort(dim=1).values
         spread = sorted_draws.std(dim=1).clamp_min(torch.finfo(_F64).tiny)
         y64 = y.to(sorted_draws)
         cols = [
@@ -990,7 +996,7 @@ class MarginalRecalibrator:
         if isinstance(predictive, GaussianJoint):
             return MarginalRecalibratedJoint(predictive, self.calibrators_)
         with torch.no_grad():
-            draws = predictive.sample(self.n_samples)
+            draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
         n, s, d = draws.shape
         sorted_draws, order = to_f64(draws).sort(dim=1)
         spread = sorted_draws.std(dim=1).clamp_min(torch.finfo(_F64).tiny)  # [n, d]
@@ -1002,4 +1008,4 @@ class MarginalRecalibrator:
             col = sorted_draws[:, :, j].contiguous()
             value = _draws_quantile(col, spread[:, j], w_new)
             out[:, :, j] = torch.empty_like(col).scatter_(1, order[:, :, j], value).to(draws)
-        return SampleJoint(out)
+        return SampleJoint(out.movedim(1, 0).contiguous())

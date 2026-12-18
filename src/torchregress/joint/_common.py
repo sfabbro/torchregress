@@ -46,6 +46,21 @@ def target_index(dims: Union[int, Sequence[int]], event_dim: int) -> list[int]:
     return out
 
 
+def sample_shape_of(sample_shape: Any) -> torch.Size:
+    """``sample_shape`` as a ``torch.Size``; an int is refused with the new layout."""
+    if isinstance(sample_shape, int):
+        raise TypeError(
+            f"sample_shape must be a tuple such as ({sample_shape},): draws come first, "
+            "[*sample_shape, n, d] (sample(S) returned [n, S, d] before 0.7)"
+        )
+    return torch.Size(sample_shape)
+
+
+def flat_draws(y: Tensor) -> Tensor:
+    """``[*S, n, d] -> [S, n, d]`` with ``S`` the product of the leading axes (1 for ``[n, d]``)."""
+    return y.reshape(-1, *y.shape[-2:])
+
+
 def mlp(
     in_dim: int, hidden: Sequence[int], out_dim: int, *, zero_last: bool = False
 ) -> nn.Sequential:
@@ -284,7 +299,7 @@ def masked_gaussian_quadratic(
     and :math:`|O|`, from
     :func:`~torchregress.losses.known_covariance_gaussian_nll` (exact
     marginalisation of the masked targets).  ``resid`` is ``[n, d]`` or
-    ``[n, S, d]`` (the ``S`` candidates of a row share its covariance and mask);
+    ``[*S, n, d]`` (the candidates of a row share its covariance and mask);
     ``covariance`` is ``[n, d, d]``; ``mask`` ``[n, d]`` (``True`` = observed).
     Outputs have the shape of ``resid`` without its last axis.
 
@@ -296,11 +311,14 @@ def masked_gaussian_quadratic(
     if resid.dim() == 2:
         out = known_covariance_gaussian_nll(resid, covariance, mask=mask)
         return out.chi2, out.log_det, out.dof
-    n, s, d = resid.shape
-    cov = covariance.unsqueeze(1).expand(n, s, d, d).reshape(n * s, d, d)
-    rows = mask.unsqueeze(1).expand(n, s, d).reshape(n * s, d)
-    out = known_covariance_gaussian_nll(resid.reshape(n * s, d), cov, mask=rows)
-    return out.chi2.reshape(n, s), out.log_det.reshape(n, s), out.dof.reshape(n, s)
+    n, d = resid.shape[-2:]
+    lead = torch.Size(resid.shape[:-2])
+    s = lead.numel()
+    cov = covariance.expand(s, n, d, d).reshape(s * n, d, d)
+    rows = mask.expand(s, n, d).reshape(s * n, d)
+    out = known_covariance_gaussian_nll(resid.reshape(s * n, d), cov, mask=rows)
+    shape = lead + (n,)
+    return out.chi2.reshape(shape), out.log_det.reshape(shape), out.dof.reshape(shape)
 
 
 def safe_cholesky(cov: Tensor, max_rel_jitter: float = 1e-2) -> Tensor:
@@ -355,7 +373,7 @@ MOMENT_SEED: ContextVar[Optional[int]] = ContextVar("torchregress_joint_moment_s
 
 @contextmanager
 def fixed_moment_seed(seed: int) -> Generator[None]:
-    """Within the block, Monte Carlo ``mean`` / ``covariance`` of predictives use ``seed``.
+    """Within the block, Monte Carlo moments of predictives use ``seed``.
 
     They are then a function of the predictive alone (kept apart from the moments drawn
     from the caller's generators), which is what a fitted transform needs to give the
@@ -366,6 +384,23 @@ def fixed_moment_seed(seed: int) -> Generator[None]:
         yield
     finally:
         MOMENT_SEED.reset(token)
+
+
+#: Draws behind the Monte Carlo ``mean``, ``variance``, ``covariance_matrix`` and
+#: ``center`` of a predictive without closed forms.
+MOMENT_DRAWS: ContextVar[int] = ContextVar("torchregress_joint_moment_draws", default=512)
+
+
+@contextmanager
+def moment_draws(n_samples: int) -> Generator[None]:
+    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws."""
+    if n_samples < 1:
+        raise ValueError(f"Monte Carlo moments need at least one draw, got {n_samples}")
+    token = MOMENT_DRAWS.set(int(n_samples))
+    try:
+        yield
+    finally:
+        MOMENT_DRAWS.reset(token)
 
 
 def to_tensor(data: Any) -> Tensor:

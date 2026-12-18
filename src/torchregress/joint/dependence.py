@@ -70,11 +70,12 @@ from typing import Any, Optional, Union
 
 import torch
 from torch import Tensor, nn
+from torch.types import _size
 
 from ..losses.mdn import MixtureDensityLoss
 from ..losses.nflows import NormalizingFlowLoss, create_flow_model
 from ..utils.distributions import normal_icdf
-from ._common import mlp, safe_cholesky, target_index, train
+from ._common import mlp, safe_cholesky, sample_shape_of, target_index, train
 from .marginals import Marginals
 from .predictive import DistributionJoint, FlowJoint, GaussianJoint, JointPredictive
 
@@ -139,10 +140,10 @@ class SklarJoint(JointPredictive):
         >>> corr = torch.tensor([[1.0, 0.8], [0.8, 1.0]])
         >>> z = torch.distributions.MultivariateNormal(torch.zeros(2), corr).sample((2000,))
         >>> dist = SklarJoint(marginals, GaussianCopula().fit(z).predictive(3))
-        >>> draws = dist.sample(4000)
-        >>> draws[0].std(dim=0).round(decimals=0)  # the marginals' scales
+        >>> draws = dist.sample((4000,))  # [S, n, d]
+        >>> draws[:, 0].std(dim=0).round(decimals=0)  # the marginals' scales
         tensor([1., 5.])
-        >>> round(torch.corrcoef(draws[0].T)[0, 1].item(), 1)  # the copula's dependence
+        >>> round(torch.corrcoef(draws[:, 0].T)[0, 1].item(), 1)  # the copula's dependence
         0.8
     """
 
@@ -177,28 +178,25 @@ class SklarJoint(JointPredictive):
     def device(self) -> torch.device:
         return self.marginals._device()
 
-    def sample(self, n_samples: int) -> Tensor:
-        return self.marginals.from_normal_scores(self.scores.sample(n_samples), self.eps)
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        return self.marginals.from_normal_scores(self.scores.sample(sample_shape), self.eps)
 
     def normal_scores(self, y: Tensor) -> Tensor:
         """Normal scores of ``y`` under the marginals (same shape)."""
         return self.marginals.normal_scores(self._check(y), self.eps)
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         if not self.has_density:
             raise NotImplementedError(f"{type(self.scores).__name__} has no density")
-        y = self._check(y)
+        y = self._check(value)
         observed: Optional[Tensor] = None
         if mask is not None:
             if not self.exact_marginals:
                 raise NotImplementedError(
                     f"{type(self.scores).__name__} cannot integrate out missing targets"
                 )
-            mask = self._check_mask(y, mask)
-            observed = mask if y.dim() == 2 else mask.unsqueeze(1)
-            fill = self.marginals.median().to(y)
-            fill = fill if y.dim() == 2 else fill.unsqueeze(1)
-            y = torch.where(observed, y, fill)
+            observed = self._check_mask(y, mask)  # [n, d], shared by the candidate axes
+            y = torch.where(observed, y, self.marginals.median().to(y))
         z = self.marginals.normal_scores(y, self.eps)
         log_phi = -0.5 * z.square() - _HALF_LOG_2PI
         jac = self.marginals.log_prob(y) - log_phi
@@ -234,8 +232,8 @@ class Dependence(ABC):
         >>> from torchregress.joint import Dependence, GaussianCopula
         >>> _ = torch.manual_seed(0)
         >>> copula = GaussianCopula().fit(torch.randn(500, 2))  # a Dependence subclass
-        >>> isinstance(copula, Dependence), copula.predictive(4).sample(10).shape
-        (True, torch.Size([4, 10, 2]))
+        >>> isinstance(copula, Dependence), copula.predictive(4).sample((10,)).shape
+        (True, torch.Size([10, 4, 2]))
     """
 
     #: Short name used in the selection table.
@@ -303,11 +301,10 @@ class Dependence(ABC):
         with torch.no_grad():
             pred = self.predictive(int(z.shape[0]), x)
             if isinstance(pred, (GaussianJoint, TemplateJoint)):
-                mean = pred.mean()
-                var = pred.covariance().diagonal(dim1=-2, dim2=-1)
+                mean, var = pred.mean, pred.variance
             else:
-                draws = pred.sample(n_samples)
-                mean, var = draws.mean(1), draws.var(1)
+                draws = pred.sample((n_samples,))
+                mean, var = draws.mean(0), draws.var(0)
         return {
             "mean": mean.mean(0),
             "std": var.mean(0).sqrt(),
@@ -364,7 +361,7 @@ class IndependenceDependence(Dependence):
         >>> import torch
         >>> from torchregress.joint import IndependenceDependence
         >>> dep = IndependenceDependence().fit(torch.randn(100, 3))
-        >>> dep.predictive(4).covariance(n_samples=100)[0].shape
+        >>> dep.predictive(4).covariance_matrix[0].shape
         torch.Size([3, 3])
     """
 
@@ -452,7 +449,7 @@ class GaussianCopula(Dependence):
         >>> corr = torch.tensor([[1.0, 0.8], [0.8, 1.0]])
         >>> z = torch.distributions.MultivariateNormal(torch.zeros(2), corr).sample((2000,))
         >>> copula = GaussianCopula().fit(z)  # z: normal scores of the training targets
-        >>> copula.predictive(3).covariance(n_samples=20000)[0].round(decimals=1)
+        >>> copula.predictive(3).covariance_matrix[0].round(decimals=1)
         tensor([[1.0000, 0.8000],
                 [0.8000, 1.0000]])
     """
@@ -644,7 +641,7 @@ class ConditionalGaussianCopula(Dependence):
         >>> e = torch.randn(400, 2)
         >>> z = torch.stack([e[:, 0], x[:, 0] * e[:, 0] + (1 - x[:, 0] ** 2).sqrt() * e[:, 1]], -1)
         >>> dep = ConditionalGaussianCopula(hidden=(16,), max_epochs=50).fit(z, x)  # corr = x
-        >>> cov = dep.predictive(2, x=torch.tensor([[-0.9], [0.9]])).covariance(n_samples=4000)
+        >>> cov = dep.predictive(2, x=torch.tensor([[-0.9], [0.9]])).covariance_matrix
         >>> bool(cov[0, 0, 1] < 0 < cov[1, 0, 1])  # the dependence changes sign with x
         True
     """
@@ -763,8 +760,8 @@ class MixtureDependence(Dependence):
         >>> x = torch.randn(300, 1)
         >>> z = torch.randn(300, 2)
         >>> dep = MixtureDependence(n_components=2, hidden=(16,), max_epochs=5).fit(z, x)
-        >>> dep.predictive(4, x=torch.randn(4, 1)).sample(10).shape
-        torch.Size([4, 10, 2])
+        >>> dep.predictive(4, x=torch.randn(4, 1)).sample((10,)).shape
+        torch.Size([10, 4, 2])
     """
 
     name = "conditional_mixture"
@@ -1048,8 +1045,8 @@ class TemplateJoint(JointPredictive):
 
     Row :math:`i` draws uniformly from the template rows ``index[i]``
     (``[n, k]``), or from all ``N`` rows when ``index`` is ``None``; the
-    predictive is the empirical distribution of those rows, so :meth:`mean`
-    and :meth:`covariance` are exact.
+    predictive is the empirical distribution of those rows, so :attr:`mean`
+    and :attr:`covariance_matrix` are exact.
 
     Args:
         template: ``[N, d]``.
@@ -1061,8 +1058,8 @@ class TemplateJoint(JointPredictive):
         >>> from torchregress.joint import TemplateJoint
         >>> template = torch.tensor([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])  # [N, d] rows to resample
         >>> dist = TemplateJoint(template, n=2)
-        >>> dist.sample(4).shape
-        torch.Size([2, 4, 2])
+        >>> dist.sample((4,)).shape  # [S, n, d]
+        torch.Size([4, 2, 2])
     """
 
     def __init__(self, template: Tensor, n: int, index: Optional[Tensor] = None) -> None:
@@ -1096,26 +1093,30 @@ class TemplateJoint(JointPredictive):
             return self.template.unsqueeze(0).expand(self._n, -1, -1)
         return self.template[self.index]
 
-    def sample(self, n_samples: int) -> Tensor:
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = sample_shape_of(sample_shape)
+        m = shape.numel()
         device = self.template.device
         if self.index is None:
-            rows = torch.randint(int(self.template.shape[0]), (self._n, n_samples), device=device)
+            rows = torch.randint(int(self.template.shape[0]), (m, self._n), device=device)
         else:
-            pos = torch.randint(int(self.index.shape[1]), (self._n, n_samples), device=device)
-            rows = self.index.gather(1, pos)
-        return self.template[rows]
+            pos = torch.randint(int(self.index.shape[1]), (self._n, m), device=device)
+            rows = self.index.gather(1, pos).T
+        return self.template[rows].reshape(self._extended_shape(shape))
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> "TemplateJoint":
         return TemplateJoint(
             self.template[:, target_index(dims, self.event_dim)], self._n, self.index
         )
 
-    def mean(self, n_samples: int = 512) -> Tensor:
+    @property
+    def mean(self) -> Tensor:
         if self.index is None:
             return self.template.mean(0).expand(self._n, -1)
         return self._rows().mean(1)
 
-    def covariance(self, n_samples: int = 512) -> Tensor:
+    @property
+    def covariance_matrix(self) -> Tensor:
         if self.index is None:
             centred = self.template - self.template.mean(0)
             cov = centred.mT @ centred / self.template.shape[0]
@@ -1160,8 +1161,8 @@ class SchaakeShuffle(Dependence):
         >>> z = torch.randn(500, 2)
         >>> z[:, 1] = 0.9 * z[:, 0] + 0.44 * z[:, 1]
         >>> shuffle = SchaakeShuffle().fit(z)  # resamples whole training score vectors
-        >>> draws = shuffle.predictive(2).sample(1000)
-        >>> round(torch.corrcoef(draws[0].T)[0, 1].item(), 1)
+        >>> draws = shuffle.predictive(2).sample((1000,))  # [S, n, d]
+        >>> round(torch.corrcoef(draws[:, 0].T)[0, 1].item(), 1)
         0.9
     """
 

@@ -58,43 +58,41 @@ class TestSklarJointGaussian:
         assert joint.has_density and joint.has_latent and joint.exact_marginals
         mvn = MultivariateNormal(ref.loc, scale_tril=ref.scale_tril)
         torch.manual_seed(1)
-        y = ref.sample(7) * 1.5  # include points well into the tails
-        torch.testing.assert_close(joint.log_prob(y[:, 0]), mvn.log_prob(y[:, 0]))
-        torch.testing.assert_close(joint.log_prob(y), mvn.log_prob(y.movedim(1, 0)).movedim(0, 1))
+        y = ref.sample((7,)) * 1.5  # include points well into the tails
+        torch.testing.assert_close(joint.log_prob(y[0]), mvn.log_prob(y[0]))
+        torch.testing.assert_close(joint.log_prob(y), mvn.log_prob(y))
 
     def test_masked_log_prob(self) -> None:
         joint, ref = self._build()
         torch.manual_seed(2)
-        y = ref.sample(6)
+        y = ref.sample((6,))
         mask = torch.rand(5, 4) > 0.4
         mask[0] = False  # nothing observed
-        y_nan = torch.where(mask.unsqueeze(1), y, torch.full_like(y, float("nan")))
+        y_nan = torch.where(mask, y, torch.full_like(y, float("nan")))
         torch.testing.assert_close(joint.log_prob(y_nan, mask), ref.log_prob(y, mask))
-        torch.testing.assert_close(joint.log_prob(y_nan[:, 2], mask), ref.log_prob(y[:, 2], mask))
-        torch.testing.assert_close(
-            joint.log_prob(y[:, 2], mask)[0].abs(), torch.zeros((), dtype=F64)
-        )
+        torch.testing.assert_close(joint.log_prob(y_nan[2], mask), ref.log_prob(y[2], mask))
+        torch.testing.assert_close(joint.log_prob(y[2], mask)[0].abs(), torch.zeros((), dtype=F64))
 
     def test_marginal(self) -> None:
         joint, ref = self._build()
         sub, sub_ref = joint.marginal([3, 1]), ref.marginal([3, 1])
         assert isinstance(sub, SklarJoint) and sub.event_dim == 2
         torch.manual_seed(3)
-        y = sub_ref.sample(4)
+        y = sub_ref.sample((4,))
         torch.testing.assert_close(sub.log_prob(y), sub_ref.log_prob(y))
 
     def test_latent_round_trip_and_sampling(self) -> None:
         joint, ref = self._build()
         torch.manual_seed(4)
-        y = ref.sample(5)
+        y = ref.sample((5,))
         torch.testing.assert_close(joint.to_latent(y), ref.to_latent(y))
         torch.testing.assert_close(joint.from_latent(joint.to_latent(y)), y)
-        torch.testing.assert_close(joint.from_latent(joint.to_latent(y[:, 1])), y[:, 1])
+        torch.testing.assert_close(joint.from_latent(joint.to_latent(y[1])), y[1])
         # same random stream: the Sklar draw is the MVN draw
         torch.manual_seed(5)
-        a = joint.sample(9)
+        a = joint.sample((9,))
         torch.manual_seed(5)
-        torch.testing.assert_close(a, ref.sample(9))
+        torch.testing.assert_close(a, ref.sample((9,)))
 
     def test_rejects_mismatched_shapes(self) -> None:
         with pytest.raises(ValueError):
@@ -137,12 +135,12 @@ class TestChangeOfVariables:
         )
         proposal = StudentT(3.0, centre, width)  # heavier tails than the exponential ones
         torch.manual_seed(6)
-        y = proposal.sample((m,)).movedim(0, 1)  # [n, m, d]
-        log_g = proposal.log_prob(y.movedim(1, 0)).sum(-1).movedim(0, 1)
+        y = proposal.sample((m,))  # [m, n, d]
+        log_g = proposal.log_prob(y).sum(-1)
         log_w = joint.log_prob(y) - log_g
         w = log_w.exp()
-        est = w.mean(1)
-        se = w.std(1) / math.sqrt(m)
+        est = w.mean(0)
+        se = w.std(0) / math.sqrt(m)
         assert ((est - 1).abs() < 4 * se).all(), (est, se)
         assert (se < 0.02).all()  # the check has power
 
@@ -151,10 +149,10 @@ class TestChangeOfVariables:
         marg = _skewed_quantile_marginals(n, d)
         joint = SklarJoint(marg, _x_mixture_scores(n, d, rho=0.8))
         torch.manual_seed(7)
-        pit = marg.cdf(joint.sample(s))
+        pit = marg.cdf(joint.sample((s,)))  # [S, n, d]
         # 6 KS tests of S = 4000 PITs against U(0, 1); Bonferroni level 1e-3 overall
         p_values = [
-            kstest(pit[i, :, j].numpy(), "uniform").pvalue for i in range(n) for j in range(d)
+            kstest(pit[:, i, j].numpy(), "uniform").pvalue for i in range(n) for j in range(d)
         ]
         assert min(p_values) > 1e-3 / len(p_values), p_values
 
@@ -166,7 +164,7 @@ class TestChangeOfVariables:
         joint = SklarJoint(marg, _x_mixture_scores(n, d, rho=0.6))
         assert joint.exact_marginals
         torch.manual_seed(8)
-        y = joint.sample(5)
+        y = joint.sample((5,))
         mask = torch.tensor([[True, False]] * n)
         torch.testing.assert_close(joint.log_prob(y, mask), marg.log_prob(y)[..., 0])
 
@@ -354,7 +352,7 @@ class TestLadder:
         x0 = torch.tensor([[-0.8, 0.0], [-0.3, 0.0], [0.3, 0.0], [0.8, 0.0]], dtype=F64)
         a = _loadings("c", x0, torch.ones(4, dtype=F64))
         truth = a.unsqueeze(-1) * a.unsqueeze(-2)
-        cov = fitted.predictive(4, x0).covariance()
+        cov = fitted.predictive(4, x0).covariance_matrix
         sd = cov.diagonal(dim1=-2, dim2=-1).sqrt()
         corr = cov / sd.unsqueeze(-1) / sd.unsqueeze(-2)
         off = ~torch.eye(D, dtype=torch.bool)
@@ -417,7 +415,7 @@ class TestLargeD:
         torch.manual_seed(13)
         for rung in rungs:
             pred = rung.predictive(4, x[:4])
-            assert pred.sample(6).shape == (4, 6, d)
+            assert pred.sample((6,)).shape == (6, 4, d)
             if rung.has_density:
                 lp = pred.log_prob(z[:4])
                 assert lp.shape == (4,) and torch.isfinite(lp).all()
@@ -458,7 +456,7 @@ class TestSchaakeShuffle:
         pred = rung.predictive(1)
         assert isinstance(pred, TemplateJoint) and not rung.has_density
         torch.manual_seed(15)
-        draws = pred.sample(20_000)[0]
+        draws = pred.sample((20_000,))[:, 0]
         rho_train = torch.as_tensor(spearmanr(z.numpy()).statistic)
         rho_draws = torch.as_tensor(spearmanr(draws.numpy()).statistic)
         # resampling S = 20000 rows: SE of a rank correlation <= 1 / sqrt(S) = 0.007; 4 SE
@@ -470,13 +468,13 @@ class TestSchaakeShuffle:
         x0 = torch.tensor([[-0.9, 0.0], [0.9, 0.0]], dtype=F64)
         pred = rung.predictive(2, x0)
         torch.manual_seed(16)
-        draws = pred.sample(5000)
-        rho = [float(spearmanr(draws[i, :, :2].numpy()).statistic) for i in range(2)]
+        draws = pred.sample((5000,))
+        rho = [float(spearmanr(draws[:, i, :2].numpy()).statistic) for i in range(2)]
         # true local Pearson correlation of (z1, z2) is 0.81 x: about -0.7 and +0.7 here
         assert rho[0] < -0.5 and rho[1] > 0.5, rho
         # exact moments of the template rows
         rows = rung.template_[pred.index[0]]  # type: ignore[index]
-        torch.testing.assert_close(pred.mean()[0], rows.mean(0))
+        torch.testing.assert_close(pred.mean[0], rows.mean(0))
 
     def test_sklar_joint_with_schaake_is_draws_only(self) -> None:
         z, _ = _make_case("b", 500, seed=33)
@@ -484,7 +482,7 @@ class TestSchaakeShuffle:
         joint = SklarJoint(marg, SchaakeShuffle().fit(z).predictive(2))
         assert not joint.has_density
         torch.manual_seed(17)
-        assert joint.sample(10).shape == (2, 10, D)
+        assert joint.sample((10,)).shape == (10, 2, D)
         with pytest.raises(NotImplementedError):
             joint.log_prob(torch.zeros(2, D, dtype=F64))
 

@@ -18,10 +18,12 @@ The library has three layers.
    RealNVP and the other `create_flow_model` types), the copula spline head
    (`GaussianCopulaSplineHead`), quantile heads, and ensembles of these. They
    are described in [Multi-Target Regression](multi-target-regression.md).
-2. **A joint predictive** is what a trained head predicts for $n$ rows, behind
-   one interface: `sample` (draws `[n, S, d]`), `log_prob` (density), `marginal`
-   (a subset of targets), `mean`, `covariance`. `as_joint(head, output)` turns
-   any head into one.
+2. **A joint predictive** is what a trained head predicts for $n$ rows: a
+   `torch.distributions.Distribution` with batch shape `[n]` and event shape
+   `[d]`. `sample((S,))` gives draws `[S, n, d]` (draws first, as in torch),
+   `log_prob` the density, `marginal` a subset of targets, and `mean` and
+   `covariance_matrix` the moments. `as_joint(head, output)` turns any head
+   into one, and every loss or metric that takes a torch distribution takes it.
 3. **Tools** work on any joint predictive: *regions*, recalibration,
    diagnostics and corner plots. A *region* is a set of target vectors for one
    row, calibrated so that a stated share of new rows have their true vector
@@ -64,7 +66,7 @@ from torchregress.joint import JointRegressor
 
 model = JointRegressor().fit(X, Y)        # X [N, p], Y [N, d]; NaN marks a missing target
 dist = model.predict(X_new)               # joint predictive: one distribution per row
-draws = dist.sample(1000)                 # [n, 1000, d] plausible target vectors
+draws = dist.sample((1000,))              # [1000, n, d] plausible target vectors
 region = model.region(X_new, alpha=0.1)   # a 90% region per row
 inside = region.contains(Y_new)           # [n] booleans: is the whole vector inside?
 ```
@@ -95,7 +97,7 @@ and a calibrated region covers fresh draws at the nominal level.
 | A model with `log_prob(context, y)` and `sample(context, n)` (`MarginalContrastiveDensity`, `NormalizingFlowMap`) | `as_joint(model, context)` | `ConditionalModelJoint`: D |
 | A generator with `sample(context, n)` and no `log_prob` (your own engression network) | `as_joint(model, context)` | `ConditionalModelJoint`, draws only (drawn on demand) |
 | `FlowMatchingMLP` | `as_joint(model, context, n_samples=256, steps=32)` | draws only |
-| Stored draws `[n, S, d]` (a sampler, a forest, a posterior on a candidate bank) | `SampleJoint(draws)` | draws only |
+| Stored draws `[S, n, d]` (a sampler, a forest, a posterior on a candidate bank) | `SampleJoint(draws)` | draws only |
 | An ensemble of density heads: `DensityEnsemble`, `MDNEnsembleModel`, `HeteroscedasticEnsembleModel`, `HeteroscedasticBatchEnsembleModel`, `HeteroscedasticBNN` | `as_joint(ensemble, x)` | `MixtureJoint` of the members |
 | A `torch.distributions` object with batch `[n]`, event `[d]` | `as_joint(dist)` | `DistributionJoint` |
 | `MarginalRatioEstimator` (`torchregress.inference`) | `as_joint(estimator, x, prior_samples=prior_draws, marginal=(0, 1), prior_log_prob=log_p)` | `RatioPosterior`: importance-resampled prior draws, a Monte-Carlo-normalised density, `effective_sample_size()` and `normalisation()` |
@@ -145,12 +147,12 @@ x_new, y_new = simulate(2000, seed=1)  # new rows, never seen by fit
 
 model = JointRegressor("gaussian", device="cpu").fit(x, y)
 dist = model.predict(x_new)  # joint predictive of the new rows
-draws = dist.sample(1000)  # [2000, 1000, 3]
+draws = dist.sample((1000,))  # [1000, 2000, 3]: draws first
 region = model.region(x_new, alpha=0.1)  # a 90% region per row
 inside = region.contains(y_new)  # [2000] booleans
 
 print(f"rows: {model.n_train_} train, {model.n_val_ + model.n_recal_ + model.n_conformal_} held out")
-print(f"corr(y1, y2) in row 0: {torch.corrcoef(draws[0].T)[0, 1]:.2f}")
+print(f"corr(y1, y2) in row 0: {torch.corrcoef(draws[:, 0].T)[0, 1]:.2f}")
 print(f"joint region covers:   {inside.float().mean():.3f} of the new rows")
 ```
 
@@ -287,14 +289,14 @@ the dependence, as separate per-target models would.
 ```python
 from torchregress.joint import GaussianJoint, JointConformal, LatentScore
 
-variances = dist.covariance().diagonal(dim1=-2, dim2=-1)
-independent = GaussianJoint.from_covariance(dist.mean(), torch.diag_embed(variances))
+variances = dist.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+independent = GaussianJoint.from_covariance(dist.mean, torch.diag_embed(variances))
 fig = plot_joint_diagnostics(independent, y_new, return_figure=True)
 
 x_cal, y_cal = simulate(2000, seed=3)  # fresh rows to calibrate both regions on
 cal = model.predict(x_cal)
 cal_independent = GaussianJoint.from_covariance(
-    cal.mean(), torch.diag_embed(cal.covariance().diagonal(dim1=-2, dim2=-1))
+    cal.mean, torch.diag_embed(cal.covariance_matrix.diagonal(dim1=-2, dim2=-1))
 )
 for name, p_cal, p_new in (("full", cal, dist), ("independent", cal_independent, independent)):
     r = JointConformal(LatentScore(), alpha=0.1).calibrate(p_cal, y_cal).region(p_new)
@@ -457,16 +459,16 @@ for name, d, r in (("gaussian (JointRegressor)", dist, region), ("MDN (as_joint)
 ```
 
 ```text
-gaussian (JointRegressor)  log score -0.851, coverage 0.900, median log volume 0.77
+gaussian (JointRegressor)  log score -0.851, coverage 0.900, median log volume 0.78
 MDN (as_joint)             log score -1.185, coverage 0.895, median log volume 1.05
 ```
 
 Compare joint predictives by held-out log score and regions by size at equal
 coverage: both cover 90%, and the Gaussian head, which matches how the data
-were simulated, has the higher log score and $e^{1.05 - 0.77} \approx 1.3$ times
+were simulated, has the higher log score and $e^{1.05 - 0.78} \approx 1.3$ times
 smaller regions. `plot_corner_plot(dist, others={"MDN": mdn})` overlays them.
-Sample-based scores (`energy_score`, `variogram_score`) take draws sample first:
-pass `dist.sample(S).movedim(1, 0)`.
+Sample-based scores (`energy_score`, `variogram_score`) take the joint predictive
+itself, or its draws `dist.sample((S,))` as they come.
 
 ## 4. How it works
 
@@ -841,13 +843,13 @@ the targets.
 
 | You know | Here | Note |
 |:--|:--|:--|
-| Posterior draws `[chain, draw, param]` | `dist.sample(S)`: `[n, S, d]` for $n$ data sets | independent draws: no warm-up, thinning or autocorrelation |
+| Posterior draws `[chain, draw, param]` | `dist.sample((S,))`: `[S, n, d]` for $n$ data sets | independent draws: no warm-up, thinning or autocorrelation |
 | Unnormalised log posterior | `dist.log_prob(theta)` | normalised, comparable across data sets and models |
 | Credible and HPD regions | `dist.hpd_level(theta)`, corner-plot contours | the learned distribution's own probability |
 | Dropping a nuisance column | `dist.marginal(dims)` | keeps a density when the head allows it |
 | `corner`, `getdist`, `chainconsumer` | `plot_corner_plot` | 68% and 95% mass by default, as `getdist`; `level_convention="sigma"` reproduces `corner` (39.3%, 86.5%); `chainconsumer` uses 68.3% and 95.4% |
 | Posterior predictive checks | PIT and pre-rank histograms on held-out pairs | they test the learned distribution against held-out true values |
-| SBC, TARP, expected coverage | [`metrics.sbi`](../metrics/calibration.md#simulation-based-calibration-sbc-and-tarp), `hpd_calibration` | draws `[N, S, D]`, the layout `sample` returns |
+| SBC, TARP, expected coverage | [`metrics.sbi`](../metrics/calibration.md#simulation-based-calibration-sbc-and-tarp), `hpd_calibration` | draws `[N, S, D]`: pass `dist.sample((S,)).movedim(0, 1)` |
 | $\hat R$, ESS, divergences | seed-to-seed spread of refits, `validation_log_score_`, the diagnostics of section 3.4 | no mixing to check: $\hat R$ is 1 and ESS equals $S$ whatever the fit |
 | LOO, ELPD, stacking | mean held-out `log_prob`; `JointRegressor()` stacking | same stacking objective as Yao et al. (2018) |
 | NPE | `JointRegressor(method).fit(x_sim, theta_sim)`, or your posterior head with `as_joint` | `"flow"`: spline flow; `"mixture"`: as in the first NPE papers (Papamakarios and Murray 2016) |
@@ -897,6 +899,7 @@ exact posterior $p$ to the learned $q$. About 25 s.
 
 ```python
 import numpy as np
+import torch
 from scipy.special import gammaln
 
 from torchregress.joint import hpd_calibration
@@ -945,14 +948,16 @@ data, theta = simulate_line(20_000, seed=0)  # simulated (data, parameters) pair
 data_obs, theta_obs = simulate_line(2_000, seed=1)  # fresh simulations to check against
 heads = {m: JointRegressor(m, device="cpu").fit(data, theta) for m in ("gaussian", "mixture")}
 exact = exact_log_prob(theta_obs, data_obs)
+torch.manual_seed(0)  # for the Monte Carlo draws below
 for name, npe in heads.items():
     post = npe.predict(data_obs)  # 2,000 amortised posteriors in one call
     gap = exact - post.log_prob(theta_obs).double().numpy()
     hpd = hpd_calibration(post.hpd_level(theta_obs))
-    sbc = sbc_uniformity_pvalue(simulation_based_calibration_ranks(post.sample(255), theta_obs))
+    ranks = simulation_based_calibration_ranks(post.sample((255,)).movedim(0, 1), theta_obs)
+    sbc = sbc_uniformity_pvalue(ranks, n_bins=16)  # 16 rank bins: one per rank has little power
     print(
         f"{name:<9} KL {gap.mean():.3f} +- {gap.std() / np.sqrt(gap.size):.3f} nats, "
-        f"HPD KS p = {float(hpd.p_value):.2g}, SBC min p = {sbc['min_p_value']:.2g}"
+        f"HPD KS p = {float(hpd.p_value):.2g}, SBC p = {sbc['bonferroni_min_p_value']:.2g}"
     )
 fig = plot_corner_plot(
     heads["mixture"].predict(data_obs), row=17, n_samples=20_000, label="Learned (mixture head)",
@@ -962,21 +967,24 @@ fig = plot_corner_plot(
 ```
 
 ```text
-gaussian  KL 0.119 +- 0.013 nats, HPD KS p = 0.00013, SBC min p = 0.00096
-mixture   KL 0.067 +- 0.008 nats, HPD KS p = 0.74, SBC min p = 0.53
+gaussian  KL 0.119 +- 0.013 nats, HPD KS p = 0.00013, SBC p = 0.00016
+mixture   KL 0.067 +- 0.008 nats, HPD KS p = 0.76, SBC p = 0.00097
 ```
 
 ![Learned posterior against the exact posterior for one data set](../assets/images/joint/guide/npe_corner_exact.png)
 
 The mixture head is closer (0.07 against 0.12 nats) and its HPD regions hold
-their stated mass over 2,000 data sets; the Gaussian head's do not, and SBC,
-one parameter at a time, also rejects it (smallest p = 0.00096). For
-data set 17 the learned posterior sits slightly low in $a$ and is otherwise
-close to the exact one.
+their stated mass over 2,000 data sets; the Gaussian head's do not. SBC tests one
+parameter at a time (the smallest of three p-values, Bonferroni-corrected) and
+rejects both: with 2,000 data sets it also finds the mixture's remaining error,
+which the HPD check misses. Bin the ranks coarsely: with one bin per rank (the
+default) the same heads gave p-values anywhere from 0.0003 to 1 over eight draw
+seeds. For data set 17 the learned posterior sits slightly low in $a$ and is
+otherwise close to the exact one.
 **Cross-check against your sampler:** overlay its draws with `others=`, and test
-that their HPD levels under the learned posterior, `post.hpd_level(draws[None])`,
+that their HPD levels under the learned posterior, `post.hpd_level(draws[:, None])`,
 are uniform (`hpd_calibration`; thin the chain first). **Hand draws on:**
-`dist.sample(S)[row]` is `[S, d]`, the layout of `corner.corner` and getdist's
+`dist.sample((S,))[:, row]` is `[S, d]`, the layout of `corner.corner` and getdist's
 `MCSamples`; ArviZ wants leading `(chain, draw)`, so pass `draws[None]`.
 
 ## 6. Recipes
@@ -1022,7 +1030,7 @@ $\sqrt 2 = 1.41$.
 ```python
 from torchregress.joint import ScaleRecalibrator
 
-too_narrow = lambda d: GaussianJoint.from_covariance(d.mean(), 0.5 * d.covariance())  # noqa: E731
+too_narrow = lambda d: GaussianJoint.from_covariance(d.mean, 0.5 * d.covariance_matrix)  # noqa: E731
 recal = ScaleRecalibrator().fit(too_narrow(model.predict(x_cal)), y_cal)
 print(f"scale factors {recal.scale_.numpy().round(2)}")
 for name, d in (("too narrow", too_narrow(dist)), ("recalibrated", recal.transform(too_narrow(dist)))):
@@ -1033,7 +1041,7 @@ for name, d in (("too narrow", too_narrow(dist)), ("recalibrated", recal.transfo
 ```text
 scale factors [1.38 1.36 1.44]
 too narrow   HPD KS 0.332, log score -1.352
-recalibrated HPD KS 0.038, log score -0.853
+recalibrated HPD KS 0.037, log score -0.853
 ```
 
 **SLS regions.** A super-level-set model learns a region directly, without a
@@ -1063,7 +1071,7 @@ print(
 ```
 
 ```text
-SLSRegion: coverage 0.900, median log volume 0.89
+SLSRegion: coverage 0.895, median log volume 0.88
 ```
 
 **Inputs outside the training range.** `JointRegressor` clamps every feature to
@@ -1157,7 +1165,7 @@ times faster than sweeping the whole layer $d$ times at 16 targets and 7 times
 at 32. `"auto"` therefore trains its flow head up to 32 targets: on a synthetic
 design with 32 targets and 4,000 rows the default is 3.3 nats from the true
 density with it and 10.6 without it (one seed). Three habits keep the rest cheap: ask for moments from the predictive you
-already have (`mean()` and `covariance()` are computed once per predictive and
+already have (`mean` and `covariance_matrix` are computed once per predictive and
 reused by every score that needs them); calibrate a region for the targets you
 report with `interest=` instead of projecting a $d$-dimensional one
 ([§3.6](#36-targets-of-interest-and-nuisance-targets)); and remember which

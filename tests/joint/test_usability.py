@@ -61,14 +61,14 @@ def _all_predictives() -> dict:
     z = torch.randn(200, 2)
     sklar = SklarJoint(GaussianMarginals(torch.zeros(20, 2), torch.ones(20, 2)), g)
     template = SchaakeShuffle().fit(z).predictive(20)
-    y = g.sample(1)[:, 0]
+    y = g.sample()
     return {
         "gaussian": g,
         "mdn": _mdn(),
         "flow": FlowJoint(flow, context),
         "model": ConditionalModelJoint(flow, context),
-        "sample": SampleJoint(g.sample(30)),
-        "projected": SampleJoint(g.sample(30)).marginal([1]),
+        "sample": SampleJoint(g.sample((30,))),
+        "projected": SampleJoint(g.sample((30,))).marginal([1]),
         "masked_marginal": _mdn().marginal([0]),
         "affine": AffineJoint(g, torch.zeros(2), torch.full((2,), 2.0)),
         "mixture": MixtureJoint([g, g]),
@@ -196,14 +196,14 @@ def test_region_reports_the_score_it_used(method: str, name: str) -> None:
 
 def test_hpd_level_of_candidates_shares_reference_draws_per_row() -> None:
     g = _gaussian(30, 3, F64)
-    y3 = g.sample(7)
+    y3 = g.sample((7,))  # candidates first, [S, n, d]
     torch.manual_seed(11)
     levels = g.hpd_level(y3, n_samples=64)
-    assert levels.shape == (30, 7)
+    assert levels.shape == (7, 30)
     torch.manual_seed(11)
-    draws = g.log_prob(g.sample(64))
+    draws = g.log_prob(g.sample((64,)))  # [64, n]
     for s in range(7):
-        torch.testing.assert_close(levels[:, s], _rank_level(g.log_prob(y3[:, s]), draws.T))
+        torch.testing.assert_close(levels[s], _rank_level(g.log_prob(y3[s]), draws))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -269,7 +269,7 @@ def test_recalibrators_accept_numpy_targets() -> None:
     y = torch.randn(400, 2).double().numpy()  # float64 NumPy, as a user would have it
     for recal in (ScaleRecalibrator(), LatentRecalibrator(), MarginalRecalibrator()):
         out = recal.fit(narrow, y).transform(narrow)
-        assert out.sample(3).shape == (400, 3, 2)
+        assert out.sample((3,)).shape == (3, 400, 2)
     before = float(latent_calibration_error(narrow, y))
     after = float(
         latent_calibration_error(LatentRecalibrator().fit(narrow, y).transform(narrow), y)
@@ -299,7 +299,7 @@ def test_diagnostics_accept_numpy_arrays() -> None:
     eye = torch.eye(d).to(device=mean.device, dtype=mean.dtype)
     cov = eye.expand(n, d, d).clone()
     y = mean + torch.randn(n, d, generator=gen, dtype=torch.float64)
-    draws = mean.unsqueeze(1) + torch.randn(n, s, d, generator=gen, dtype=torch.float64)
+    draws = mean + torch.randn(s, n, d, generator=gen, dtype=torch.float64)  # [S, n, d]
     covered = torch.rand(n, generator=gen) < 0.9
     mask = torch.rand(n, d, generator=gen) < 0.8
     levels = torch.rand(n, generator=gen, dtype=torch.float64)
@@ -359,7 +359,7 @@ def test_estimator_and_predictives_accept_data_frames(frames: str) -> None:
     model = JointRegressor("gaussian", seed=1, **SMALL).fit(x_frame, y_frame)
     pred, want = model.predict(x_head), from_arrays.predict(x[:7])
     # the same fit as from the arrays, and frames go wherever arrays go
-    torch.testing.assert_close(pred.mean(), want.mean(), rtol=0, atol=0)
+    torch.testing.assert_close(pred.mean, want.mean, rtol=0, atol=0)
     torch.testing.assert_close(pred.log_prob(y_head), want.log_prob(y[:7]), rtol=0, atol=0)
     region = model.region(x_head, alpha=0.2)
     assert region.contains(y_head).tolist() == region.contains(y[:7]).tolist()
@@ -543,12 +543,12 @@ def test_the_stack_fits_and_samples_on_the_accelerator() -> None:
     model = JointRegressor("auto", seed=0, **tiny).fit(x, y)
     assert len(model.members_) > 1
     pred = model.predict(x[:4])
-    assert pred.sample(6).shape == (4, 6, 2)
+    assert pred.sample((6,)).shape == (6, 4, 2)
     cross = JointRegressor("auto", cv=2, seed=0, **tiny).fit(x, y)
-    assert cross.predict(x[:4]).sample(3).shape == (4, 3, 2)
+    assert cross.predict(x[:4]).sample((3,)).shape == (3, 4, 2)
     members = [
         GaussianJoint(torch.zeros(3, 2, device=device), torch.eye(2, device=device)),
         GaussianJoint(torch.ones(3, 2, device=device), torch.eye(2, device=device)),
     ]
     mix = MixtureJoint(members, torch.tensor([0.3, 0.7], device=device))
-    assert mix.sample(5).shape == (3, 5, 2)
+    assert mix.sample((5,)).shape == (5, 3, 2)

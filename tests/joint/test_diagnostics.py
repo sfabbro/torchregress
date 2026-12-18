@@ -41,8 +41,8 @@ def _cases(seed: int = 0) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     chol = _truth_chol()
     mu = torch.randn(N, D, generator=gen, dtype=F64)
     y = mu + torch.randn(N, D, generator=gen, dtype=F64) @ chol.T
-    eps = torch.randn(N, S, D, generator=gen, dtype=F64)
-    m = mu.unsqueeze(1)
+    eps = torch.randn(S, N, D, generator=gen, dtype=F64)  # draws first
+    m = mu
     return y, {
         "calibrated": m + eps @ chol.T,
         "location": m + 0.3 + eps @ chol.T,
@@ -83,7 +83,7 @@ class TestPreRanks:
 
     def test_dependence_prerank_needs_two_targets(self) -> None:
         with pytest.raises(ValueError, match="two targets"):
-            prerank_histograms(torch.randn(5, 10, 1), torch.randn(5, 1), preranks=["dependence"])
+            prerank_histograms(torch.randn(10, 5, 1), torch.randn(5, 1), preranks=["dependence"])
 
     def test_holm_adjustment(self) -> None:
         p = torch.tensor([0.01, 0.04, 0.03, 0.5], dtype=F64)
@@ -236,7 +236,7 @@ def test_diagnostics_take_mps_inputs_and_give_the_cpu_numbers() -> None:
     cov = torch.eye(d, dtype=torch.float32).expand(
         n, d, d
     )  # a strided view: the case a fused MPS copy got wrong
-    samples = mean.unsqueeze(1) + torch.randn(n, 40, d, generator=gen)
+    samples = mean + torch.randn(40, n, d, generator=gen)
     covered = torch.rand(n, generator=gen) < 0.9
     for args, fn in (
         ((samples, y), prerank_histograms),

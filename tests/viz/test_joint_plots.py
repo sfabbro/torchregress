@@ -146,8 +146,8 @@ class TestShapes:
         assert "4,000 draws" in _legend_text(fig)
 
     def test_batched_draws_row(self):
-        draws = torch.randn(3, 500, 2)
-        draws[2] += 50.0
+        draws = torch.randn(500, 3, 2)  # [S, n, d]
+        draws[:, 2] += 50.0
         _, axes = plot_corner_plot(draws, row=2, return_axes=True)
         lo, hi = axes[1, 0].get_xlim()
         assert lo < 50.0 < hi
@@ -291,7 +291,7 @@ class TestOverlays:
     def test_others_overlay(self):
         a = _gaussian_draws(3000)
         b = _gaussian_draws(3000, seed=2) * 2.0
-        pred = SampleJoint(torch.as_tensor(b).unsqueeze(0))
+        pred = SampleJoint(torch.as_tensor(b).unsqueeze(1))  # [S, 1, d]
         fig, axes = plot_corner_plot(
             a, label="Posterior", others={"Prior": b, "Prior (joint)": pred}, return_axes=True
         )
@@ -361,7 +361,7 @@ class TestJointDiagnostics:
         assert plt.get_fignums() == before
 
     def test_draws_only_single_target(self):
-        draws = torch.randn(80, 40, 1, dtype=F64)
+        draws = torch.randn(40, 80, 1, dtype=F64)
         y = torch.randn(80, 1, dtype=F64)
         fig, axes = plot_joint_diagnostics(SampleJoint(draws), y, n_samples=40, return_axes=True)
         # no density: no HPD curve, but the TARP curve needs only draws
@@ -372,7 +372,7 @@ class TestJointDiagnostics:
 
     def test_target_cap(self):
         gen = torch.Generator().manual_seed(0)
-        draws = torch.randn(60, 30, 9, generator=gen, dtype=F64)
+        draws = torch.randn(30, 60, 9, generator=gen, dtype=F64)
         y = torch.randn(60, 9, generator=gen, dtype=F64)
         _, axes = plot_joint_diagnostics(SampleJoint(draws), y, n_samples=30, return_axes=True)
         assert sum(k.startswith("pit_") for k in axes) == 6

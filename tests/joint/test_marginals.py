@@ -63,8 +63,8 @@ def _binned(shared_edges: bool = False) -> BinnedMarginals:
 
 def _samples() -> SampleMarginals:
     gen = torch.Generator().manual_seed(3)
-    draws = torch.distributions.StudentT(torch.tensor(4.0, dtype=F64)).sample((N, 300, D))
-    draws = draws * (torch.rand(N, 1, D, generator=gen, dtype=F64) + 0.5)
+    draws = torch.distributions.StudentT(torch.tensor(4.0, dtype=F64)).sample((300, N, D))
+    draws = draws * (torch.rand(1, N, D, generator=gen, dtype=F64) + 0.5)
     return SampleMarginals(torch.round(draws * 4) / 4)  # rounding creates many ties
 
 
@@ -116,11 +116,11 @@ def marg(request: pytest.FixtureRequest) -> Marginals:
 
 
 def _u_grid(m: int = 201) -> torch.Tensor:
-    """[N, m, D] probabilities from 1e-30 (far left tail) to 1 - 1e-9 (far right tail)."""
+    """[m, N, D] probabilities (draws first) from 1e-30 (far left tail) to 1 - 1e-9."""
     inner = torch.linspace(1e-4, 1 - 1e-4, m - 6, dtype=F64)
     tails = torch.tensor([1e-30, 1e-15, 1e-8, 1 - 1e-6, 1 - 1e-8, 1 - 1e-9], dtype=F64)
     u = torch.sort(torch.cat([inner, tails])).values
-    return u.view(1, -1, 1).expand(N, -1, D).contiguous()
+    return u.view(-1, 1, 1).expand(-1, N, D).contiguous()
 
 
 class TestMarginalProperties:
@@ -133,22 +133,22 @@ class TestMarginalProperties:
     def test_round_trip_y_to_u_to_y_including_far_tails(self, marg: Marginals) -> None:
         lo = marg.icdf(torch.full((N, D), 1e-12, dtype=F64))
         hi = marg.icdf(torch.full((N, D), 1 - 1e-7, dtype=F64))
-        t = torch.linspace(0.0, 1.0, 401, dtype=F64).view(1, -1, 1)
-        y = lo.unsqueeze(1) + t * (hi - lo).unsqueeze(1)
+        t = torch.linspace(0.0, 1.0, 401, dtype=F64).view(-1, 1, 1)
+        y = lo + t * (hi - lo)
         torch.testing.assert_close(marg.icdf(marg.cdf(y)), y, rtol=1e-7, atol=1e-7)
 
     def test_cdf_strictly_increasing_and_density_positive(self, marg: Marginals) -> None:
         y = marg.icdf(_u_grid(2001))
-        assert (y.diff(dim=1) > 0).all()
-        assert (marg.cdf(y).diff(dim=1) > 0).all()
-        far = torch.cat([y[:, :1] - 50.0, y[:, -1:] + 50.0], dim=1)
+        assert (y.diff(dim=0) > 0).all()
+        assert (marg.cdf(y).diff(dim=0) > 0).all()
+        far = torch.cat([y[:1] - 50.0, y[-1:] + 50.0], dim=0)
         assert torch.isfinite(marg.log_prob(far)).all()
 
     def test_log_prob_is_log_derivative_of_cdf(self, marg: Marginals) -> None:
         knots = _knots(marg)
         if knots is None:
             # smooth CDF: central differences on the bulk, step 1e-5
-            y = marg.icdf(_u_grid(401)[:, 3:-3])
+            y = marg.icdf(_u_grid(401)[3:-3])
             h = torch.full_like(y, 1e-5)
             rtol = 1e-8
         else:
@@ -158,11 +158,11 @@ class TestMarginalProperties:
             widths = knots.diff(dim=-1)
             left = knots[..., :1] - torch.tensor([0.5, 3.0, 20.0], dtype=F64) * widths[..., :1]
             right = knots[..., -1:] + torch.tensor([0.5, 3.0, 20.0], dtype=F64) * widths[..., -1:]
-            y = torch.cat([left, mids, right], dim=-1).movedim(-1, 1)
+            y = torch.cat([left, mids, right], dim=-1).movedim(-1, 0)
             tail_h = torch.cat(
                 [widths[..., :1].expand(-1, -1, 3), widths[..., -1:].expand(-1, -1, 3)], -1
             )
-            h = 1e-3 * torch.cat([tail_h[..., :3], widths, tail_h[..., 3:]], dim=-1).movedim(-1, 1)
+            h = 1e-3 * torch.cat([tail_h[..., :3], widths, tail_h[..., 3:]], dim=-1).movedim(-1, 0)
             rtol = 1e-5
         num = (marg.cdf(y + h) - marg.cdf(y - h)) / (2 * h)
         dens = marg.log_prob(y).exp()
@@ -178,14 +178,14 @@ class TestMarginalProperties:
         # quantile points resolve tails whatever their scale; break points make the
         # midpoint rule exact on the piecewise-constant part
         tail_u = torch.logspace(-13, -1, 4000, dtype=F64)
-        u = torch.cat([tail_u, 1 - tail_u]).view(1, -1, 1).expand(N, -1, D)
-        extra = [marg.icdf(u).movedim(1, -1)]
+        u = torch.cat([tail_u, 1 - tail_u]).view(-1, 1, 1).expand(-1, N, D)
+        extra = [marg.icdf(u).movedim(0, -1)]
         knots = _knots(marg)
         if knots is not None:
             extra.append(knots)
         grid = torch.sort(torch.cat([grid, *extra], dim=-1), dim=-1).values
-        mid = (0.5 * (grid[..., 1:] + grid[..., :-1])).movedim(-1, 1)
-        mass = (marg.log_prob(mid).exp() * grid.diff(dim=-1).movedim(-1, 1)).sum(1)
+        mid = (0.5 * (grid[..., 1:] + grid[..., :-1])).movedim(-1, 0)
+        mass = (marg.log_prob(mid).exp() * grid.diff(dim=-1).movedim(-1, 0)).sum(0)
         torch.testing.assert_close(mass, torch.ones(N, D, dtype=F64), rtol=0, atol=1e-6)
 
     def test_layouts_agree(self, marg: Marginals) -> None:
@@ -193,7 +193,7 @@ class TestMarginalProperties:
         for fn in (marg.cdf, marg.log_prob, marg.normal_scores):
             full = fn(y)
             assert full.shape == y.shape
-            torch.testing.assert_close(fn(y[:, 3]), full[:, 3])
+            torch.testing.assert_close(fn(y[3]), full[3])
 
     def test_normal_scores_are_clipped_and_invertible(self, marg: Marginals) -> None:
         y = marg.icdf(_u_grid(101))
@@ -225,23 +225,21 @@ class TestQuantileMarginals:
         marg = QuantileMarginals(levels, ref.icdf(levels))
         # exact at the knots
         torch.testing.assert_close(
-            marg.cdf(ref.icdf(levels)[0].mT.unsqueeze(0)), levels.view(1, -1, 1).expand(1, -1, 2)
+            marg.cdf(ref.icdf(levels)[0].mT.unsqueeze(1)), levels.view(-1, 1, 1).expand(-1, 1, 2)
         )
         # between the knots: linear interpolation error <= max|F''| h^2 / 8
-        y = loc.unsqueeze(1) + scale.unsqueeze(1) * torch.linspace(-2.0, 2.0, 999, dtype=F64).view(
-            1, -1, 1
-        )
-        exact = Normal(loc.unsqueeze(1), scale.unsqueeze(1)).cdf(y)
+        y = loc + scale * torch.linspace(-2.0, 2.0, 999, dtype=F64).view(-1, 1, 1)
+        exact = Normal(loc, scale).cdf(y)
         h = (ref.icdf(levels).diff(dim=-1)).amax(-1)  # [1, 2] largest knot gap
         bound = math.exp(-0.5) / math.sqrt(2 * math.pi) / scale**2 * h**2 / 8
-        err = (marg.cdf(y) - exact).abs().amax(1)
+        err = (marg.cdf(y) - exact).abs().amax(0)
         assert (err <= bound + 1e-12).all(), (err, bound)
 
     def test_crossing_quantiles_are_sorted(self) -> None:
         levels = torch.tensor([0.1, 0.5, 0.9], dtype=F64)
         sorted_q = torch.tensor([[[-1.0, 0.0, 1.0]]], dtype=F64)
         crossed = torch.tensor([[[0.0, 1.0, -1.0]]], dtype=F64)
-        y = torch.linspace(-3, 3, 13, dtype=F64).view(1, -1, 1)
+        y = torch.linspace(-3, 3, 13, dtype=F64).view(-1, 1, 1)
         a = QuantileMarginals(levels, sorted_q, tail_knots=2)
         b = QuantileMarginals(levels, crossed, tail_knots=2)
         torch.testing.assert_close(a.cdf(y), b.cdf(y))
@@ -251,9 +249,9 @@ class TestQuantileMarginals:
         q = torch.tensor([[[1.0, 1.0, 1.0, 1.0, 1.0]]], dtype=F64)  # a point mass
         marg = QuantileMarginals(levels, q)
         assert (marg.knots.diff(dim=-1) > 0).all()
-        u = torch.linspace(0.01, 0.99, 99, dtype=F64).view(1, -1, 1)
+        u = torch.linspace(0.01, 0.99, 99, dtype=F64).view(-1, 1, 1)
         y = marg.icdf(u)
-        assert (y.diff(dim=1) > 0).all() and torch.isfinite(marg.log_prob(y)).all()
+        assert (y.diff(dim=0) > 0).all() and torch.isfinite(marg.log_prob(y)).all()
         torch.testing.assert_close(marg.cdf(y), u)
 
     def test_tail_matches_exponential_through_outer_knots(self) -> None:
@@ -262,7 +260,7 @@ class TestQuantileMarginals:
         marg = QuantileMarginals(levels, q, tail_knots=2)
         b_left = 1.0 / math.log(2.0)
         b_right = 2.0 / math.log(2.0)
-        y = torch.tensor([[[-5.0]], [[6.0]]], dtype=F64).view(1, 2, 1)
+        y = torch.tensor([-5.0, 6.0], dtype=F64).view(2, 1, 1)
         expect = torch.tensor([0.1 * math.exp(-3.0 / b_left), 1 - 0.1 * math.exp(-3.0 / b_right)])
         torch.testing.assert_close(marg.cdf(y).flatten(), expect.to(F64))
 
@@ -316,9 +314,9 @@ class TestQuantileTailFloor:
 
     def test_sample_marginals_use_the_floor(self) -> None:
         gen = torch.Generator().manual_seed(4)
-        draws = torch.randn(6, 200, 2, generator=gen, dtype=F64)
-        ordered = draws.sort(dim=1).values
-        ordered[:, 1] = ordered[:, 0] + 1e-9  # two tied extreme draws
+        draws = torch.randn(200, 6, 2, generator=gen, dtype=F64)
+        ordered = draws.sort(dim=0).values
+        ordered[1] = ordered[0] + 1e-9  # two tied extreme draws
         free = SampleMarginals(ordered, tail_knots=2, tail_floor=0.0, n_knots="all")
         floored = SampleMarginals(ordered, tail_knots=2, n_knots="all")
         # ties are separated by 1e-6 of the knot spread, so the free scale is about 1e-5
@@ -336,7 +334,7 @@ class TestBinnedMarginals:
         edges = torch.tensor([0.0, 1.0, 3.0, 4.0], dtype=F64)
         probs = torch.tensor([[[0.2, 0.5, 0.3]]], dtype=F64)
         marg = BinnedMarginals(edges, probs, tail_mass=0.01, min_prob=0.0)
-        at_edges = marg.cdf(edges.view(1, -1, 1))[0, :, 0]
+        at_edges = marg.cdf(edges.view(-1, 1, 1))[:, 0, 0]
         expect = 0.005 + 0.99 * torch.tensor([0.0, 0.2, 0.7, 1.0], dtype=F64)
         torch.testing.assert_close(at_edges, expect)
         mid = torch.tensor([[[2.0]]], dtype=F64)
@@ -352,18 +350,18 @@ class TestBinnedMarginals:
 class TestSampleMarginals:
     def test_matches_distribution_of_draws(self) -> None:
         torch.manual_seed(5)
-        draws = torch.randn(2, 4000, 2, dtype=F64)
+        draws = torch.randn(4000, 2, 2, dtype=F64)
         marg = SampleMarginals(draws)
-        y = torch.linspace(-2.5, 2.5, 51, dtype=F64).view(1, -1, 1).expand(2, -1, 2)
+        y = torch.linspace(-2.5, 2.5, 51, dtype=F64).view(-1, 1, 1).expand(-1, 2, 2)
         exact = Normal(0.0, 1.0).cdf(y)
         # Dvoretzky-Kiefer-Wolfowitz: sup |F_S - F| <= 0.03 with probability > 0.999 at S = 4000
         assert (marg.cdf(y) - exact).abs().max() < 0.03
 
     def test_layout_and_levels(self) -> None:
-        draws = torch.arange(10, dtype=F64).view(1, 10, 1)
+        draws = torch.arange(10, dtype=F64).view(10, 1, 1)  # [S, n, d]
         marg = SampleMarginals(draws, tail_knots=2)
         torch.testing.assert_close(
-            marg.cdf(draws), (torch.arange(1, 11, dtype=F64) / 11).view(1, 10, 1)
+            marg.cdf(draws), (torch.arange(1, 11, dtype=F64) / 11).view(10, 1, 1)
         )
 
 
@@ -372,26 +370,26 @@ class TestSampleMarginalKnots:
 
     def test_default_keeps_two_root_s_order_statistics(self) -> None:
         gen = torch.Generator().manual_seed(6)
-        draws = torch.randn(3, 200, 2, generator=gen, dtype=F64)
+        draws = torch.randn(200, 3, 2, generator=gen, dtype=F64)
         marg = SampleMarginals(draws)
         assert marg.knots.shape == (3, 2, 28)  # round(2 * sqrt(200))
-        ordered = draws.sort(dim=1).values
+        ordered = draws.sort(dim=0).values
         # the first and the last draw are knots, at levels 1 / 201 and 200 / 201
-        torch.testing.assert_close(marg.knots[..., 0], ordered[:, 0])
-        torch.testing.assert_close(marg.knots[..., -1], ordered[:, -1])
+        torch.testing.assert_close(marg.knots[..., 0], ordered[0])
+        torch.testing.assert_close(marg.knots[..., -1], ordered[-1])
         levels = marg.levels.reshape(-1)
         torch.testing.assert_close(levels[[0, -1]], torch.tensor([1 / 201, 200 / 201], dtype=F64))
         # every knot is an order statistic at its plotting position
         ranks = (levels * 201).round().long()
-        torch.testing.assert_close(marg.knots, ordered[:, ranks - 1].movedim(1, 2))
+        torch.testing.assert_close(marg.knots, ordered[ranks - 1].movedim(0, 2))
         assert SampleMarginals(draws, n_knots="all").knots.shape[-1] == 200
         assert SampleMarginals(draws, n_knots=11).knots.shape[-1] == 11
-        assert SampleMarginals(draws[:, :3], n_knots=50).knots.shape[-1] == 3  # capped at S
+        assert SampleMarginals(draws[:3], n_knots=50).knots.shape[-1] == 3  # capped at S
 
     def test_log_density_bias(self) -> None:
         gen = torch.Generator().manual_seed(7)
         n = 4000
-        draws = torch.randn(n, 200, 1, generator=gen, dtype=F64)
+        draws = torch.randn(200, n, 1, generator=gen, dtype=F64)
         y = torch.randn(n, 1, generator=gen, dtype=F64)
         truth = Normal(torch.zeros((), dtype=F64), torch.ones((), dtype=F64)).log_prob(y)
         every = (SampleMarginals(draws, n_knots="all").log_prob(y) - truth).mean()
@@ -405,7 +403,7 @@ class TestSampleMarginalKnots:
         assert abs(float(pit.mean()) - 0.5) < 0.02 and abs(float(pit.var()) - 1 / 12) < 0.005
 
     def test_rejects_bad_n_knots(self) -> None:
-        draws = torch.randn(2, 20, 1, dtype=F64)
+        draws = torch.randn(20, 2, 1, dtype=F64)
         with pytest.raises(ValueError, match="n_knots"):
             SampleMarginals(draws, n_knots="some")
         with pytest.raises(ValueError, match="n_knots"):
@@ -419,18 +417,15 @@ class TestMixtureMarginals:
     def test_log_prob_and_cdf_match_mixture_same_family(self) -> None:
         marg = _mixture()
         ref = self._reference(marg)
-        y = marg.icdf(_u_grid(51))  # [N, S, D]
-        sample_first = y.movedim(1, 0)  # torch.distributions layout [S, N, D]
-        torch.testing.assert_close(marg.log_prob(y), ref.log_prob(sample_first).movedim(0, 1))
-        torch.testing.assert_close(marg.log_prob(y[:, 7]), ref.log_prob(y[:, 7]))
-        torch.testing.assert_close(
-            marg.cdf(y), ref.cdf(sample_first).movedim(0, 1), rtol=0, atol=1e-12
-        )
+        y = marg.icdf(_u_grid(51))  # [S, N, D], the torch.distributions layout
+        torch.testing.assert_close(marg.log_prob(y), ref.log_prob(y))
+        torch.testing.assert_close(marg.log_prob(y[7]), ref.log_prob(y[7]))
+        torch.testing.assert_close(marg.cdf(y), ref.cdf(y), rtol=0, atol=1e-12)
 
     def test_upper_tail_cdf_is_accurate_relative_to_the_survival(self) -> None:
         marg = _mixture()
-        u = torch.tensor([1 - 1e-6, 1 - 1e-9, 1 - 1e-12], dtype=F64).view(1, -1, 1)
-        y = marg.icdf(u.expand(N, -1, D).contiguous())
+        u = torch.tensor([1 - 1e-6, 1 - 1e-9, 1 - 1e-12], dtype=F64).view(-1, 1, 1)
+        y = marg.icdf(u.expand(-1, N, D).contiguous())
         _, log_sf = marg._log_cdf_and_sf(y)
         torch.testing.assert_close(log_sf.exp(), (1 - u).expand_as(y), rtol=1e-6, atol=0)
 
@@ -440,16 +435,16 @@ class TestMixtureMarginals:
         # SklarJoint clips the PIT values at 1e-6 and 1 - 1e-6.
         marg = _mixture(dtype=dtype, separated=separated)
         levels = torch.tensor([1e-6, 1e-5, 1e-3, 0.3, 0.5, 0.7, 1 - 1e-3, 1 - 1e-5, 1 - 1e-6])
-        u = levels.to(dtype).view(1, -1, 1).expand(N, -1, D).contiguous()
+        u = levels.to(dtype).view(-1, 1, 1).expand(-1, N, D).contiguous()
         y = marg.icdf(u)
         assert y.dtype == dtype and bool(torch.isfinite(y).all())
-        assert (y.diff(dim=1) > 0).all()
+        assert (y.diff(dim=0) > 0).all()
         back = marg.cdf(y)
         # float32: the rounding of y (relative 6e-8) times the density, relative to the tail
         tol = 1e-9 if dtype == F64 else 1e-4
         tail = torch.minimum(u, 1 - u)
         assert ((back - u).abs() <= tol * tail).all(), (back - u).abs().max()
-        z = torch.special.ndtri(levels.double()).to(dtype).view(1, -1, 1).expand_as(u)
+        z = torch.special.ndtri(levels.double()).to(dtype).view(-1, 1, 1).expand_as(u)
         torch.testing.assert_close(marg.from_normal_scores(z), y)
         torch.testing.assert_close(
             marg.normal_scores(y), z, rtol=0, atol=1e-6 if dtype == F64 else 1e-4
@@ -461,7 +456,7 @@ class TestMixtureMarginals:
         # to float64 rounding: there any root is a quantile, so the check is in u; where
         # the density is resolved, the root is the point itself.
         marg = _mixture(separated=True)
-        y = torch.linspace(-9.0, 8.0, 341, dtype=F64).view(1, -1, 1).expand(N, -1, D)
+        y = torch.linspace(-9.0, 8.0, 341, dtype=F64).view(-1, 1, 1).expand(-1, N, D)
         u = marg.cdf(y).clamp(1e-12, 1 - 1e-12)
         back = marg.icdf(u)
         torch.testing.assert_close(marg.cdf(back), u, rtol=1e-9, atol=1e-12)
@@ -473,10 +468,10 @@ class TestMixtureMarginals:
         marg = _mixture(n=2, d=2)
         ref = self._reference(marg)
         torch.manual_seed(3)
-        y = ref.sample((5000,)).movedim(0, 1)  # [n, S, d]
+        y = ref.sample((5000,))  # [S, n, d]
         z = marg.normal_scores(y)
         assert bool(torch.isfinite(z).all())
-        p_values = [kstest(z[i, :, j].numpy(), "norm").pvalue for i in range(2) for j in range(2)]
+        p_values = [kstest(z[:, i, j].numpy(), "norm").pvalue for i in range(2) for j in range(2)]
         assert min(p_values) > 1e-3 / len(p_values), p_values
 
     def test_float32_upper_tail_scores_need_the_survival_function(self) -> None:
@@ -484,7 +479,7 @@ class TestMixtureMarginals:
         # where 1 - F near 1e-6 is a multiple of 6e-8, and moves the score by ~1e-3.
         marg64 = _mixture()
         marg32 = _mixture(dtype=torch.float32)
-        u = 1 - torch.logspace(-6, -3, 31, dtype=F64).view(1, -1, 1).expand(N, -1, D)
+        u = 1 - torch.logspace(-6, -3, 31, dtype=F64).view(-1, 1, 1).expand(-1, N, D)
         y = marg64.icdf(u.contiguous()).float()
         exact = marg64.normal_scores(y.double())
         own = (marg32.normal_scores(y).double() - exact).abs().max()
@@ -500,11 +495,11 @@ class TestMixtureMarginals:
         hi = marg.icdf(torch.full((n, d), 1 - 1e-4, dtype=F64))
         proposal = StudentT(3.0, 0.5 * (lo + hi), 0.25 * (hi - lo))
         torch.manual_seed(6)
-        y = proposal.sample((m,)).movedim(0, 1)  # [n, m, d]
-        log_g = proposal.log_prob(y.movedim(1, 0)).sum(-1).movedim(0, 1)
+        y = proposal.sample((m,))  # [m, n, d]
+        log_g = proposal.log_prob(y).sum(-1)
         w = (joint.log_prob(y) - log_g).exp()
-        est = w.mean(1)
-        se = w.std(1) / math.sqrt(m)
+        est = w.mean(0)
+        se = w.std(0) / math.sqrt(m)
         assert ((est - 1).abs() < 4 * se).all(), (est, se)
         assert (se < 0.02).all()  # the check has power
 
@@ -513,12 +508,12 @@ class TestMixtureMarginals:
         marg = _mixture(n=n, d=d)
         joint = SklarJoint(marg, _x_mixture_scores(n, d, rho=0.6))
         torch.manual_seed(8)
-        y = joint.sample(5)
+        y = joint.sample((5,))
         mask = torch.tensor([[False, True]] * n)
         torch.testing.assert_close(joint.log_prob(y, mask), marg.log_prob(y)[..., 1])
-        pit = marg.cdf(joint.sample(4000))
+        pit = marg.cdf(joint.sample((4000,)))
         p_values = [
-            kstest(pit[i, :, j].numpy(), "uniform").pvalue for i in range(n) for j in range(d)
+            kstest(pit[:, i, j].numpy(), "uniform").pvalue for i in range(n) for j in range(d)
         ]
         assert min(p_values) > 1e-3 / len(p_values), p_values
 

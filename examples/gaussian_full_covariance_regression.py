@@ -109,7 +109,7 @@ def train(epochs=25):
     log_score = test.log_prob(y_test).mean().item()
     oracle_log_score = oracle.log_prob(y_test).mean().item()
     print("predicted covariance, first test row:")
-    print(test.covariance()[0])
+    print(test.covariance_matrix[0])
     print("true noise covariance:")
     print(TRUE_COV)
     print(f"held-out log score {log_score:.3f} (true model {oracle_log_score:.3f})")

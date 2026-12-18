@@ -63,7 +63,7 @@ predictive samples (e.g. a flow):
 from torchregress.inference import WaldoPosteriorCalibrator
 
 cp = WaldoPosteriorCalibrator(alpha=0.1, covariance_type="full")
-cp.calibrate(samples_cal, y_cal)          # samples_cal: [N, S, D]
+cp.calibrate(samples_cal, y_cal)          # samples_cal: [N, S, D] (joint.sample((S,)).movedim(0, 1))
 inside = cp.contains(samples_test, y_test)
 region = cp.predict_region(samples_test, candidate_grid)
 ```
