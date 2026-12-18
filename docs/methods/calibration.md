@@ -68,8 +68,8 @@ Six optional extensions, all off by default:
   right, a crowd label's agreement). The rest follow a broad density $q$
   (`outlier_density`, default uniform over the span of the residuals), and
   the fit maximises the mixture likelihood
-  $\prod_i \big[\pi_i\,\mathcal N(y_i;\mu_i,T\sigma^2_{\text{pred},i}+f)
-  + (1-\pi_i)\,q_i\big]$, so wrong labels inflate neither $T$ nor $f$.
+  $\prod_i \big[\pi_i\,\mathcal N(y_i;\mu_i,T\sigma^2_{\text{pred},i}+f) + (1-\pi_i)\,q_i\big]$,
+  so wrong labels inflate neither $T$ nor $f$.
   Unlike `clip`, nothing is dropped: each sample counts by its posterior
   probability of being right. With $T$ alone the fit is EM with closed-form
   updates; with a floor or noisy targets, Adam minimises the mixture NLL.
