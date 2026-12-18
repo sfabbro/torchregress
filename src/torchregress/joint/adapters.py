@@ -261,8 +261,7 @@ class SLSRegion(JointRegion):
         >>> from torchregress.losses import SLSLoss
         >>> _ = torch.manual_seed(0)
         >>> sls = SLSLoss(d=2, context_dim=8, hidden_dim=16)
-        >>> cp = SLSConformal(sls, alpha=0.1)
-        >>> cp.calibrate(torch.randn(200, 8), torch.randn(200, 2))
+        >>> cp = SLSConformal(sls, alpha=0.1).fit(torch.randn(200, 8), torch.randn(200, 2))
         >>> region = as_joint(cp, torch.randn(3, 8))  # an SLSRegion: the calibrated sets of 3 rows
         >>> region.contains(torch.zeros(3, 2)).shape
         torch.Size([3])

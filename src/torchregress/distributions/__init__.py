@@ -18,7 +18,8 @@ what :mod:`torch.distributions` lacks:
   :func:`convolve`, :func:`censor`, :func:`truncate` and :func:`marginal`;
 - :func:`to_table` and :func:`from_table`, which store predictions as tensor
   columns plus string metadata (a FITS or Parquet table as it is);
-- :func:`interval`, the central prediction interval of any of them.
+- :func:`interval`, the central prediction interval of any of them, and
+  :func:`contains`, membership in it (or in a calibrated conformal set).
 """
 
 # _affine and _recalibrated register the classes calibrators return as pytree nodes, so
@@ -35,7 +36,7 @@ from .families import (
     SkewT,
     ZeroInflatedPoisson,
 )
-from .intervals import interval
+from .intervals import contains, interval
 from .operators import censor, convolve, marginal, mixture, truncate
 from .pytree import tree_map
 from .student_t_mixture import StudentTMixture
@@ -54,6 +55,7 @@ __all__ = [
     "StudentTMixture",
     "ZeroInflatedPoisson",
     "censor",
+    "contains",
     "convolve",
     "crps_closed_form",
     "crps_from_draws",

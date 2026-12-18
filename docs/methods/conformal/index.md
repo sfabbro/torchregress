@@ -33,12 +33,15 @@ Traditional uncertainty estimates (e.g., from Gaussian NLL) are often **miscalib
 
 ```python
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import interval
+from torchregress.distributions import contains, interval
 
 cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)  # 90% coverage
 dist = cp(pred_test)                                  # a torch Distribution
 lower, upper = interval(dist)                         # the conformal set
+coverage = contains(dist, y_test).float().mean()      # about 0.9 on held-out rows
 ```
+
+Level-set predictors (`CTI`, `R2CConformal`, `MultivariateScoreConformal`, [`JointConformal`][torchregress.joint.JointConformal]) return the input distribution carrying its set, which can be a union of intervals, a set of bins or an ellipsoid: `contains` tests membership in the set, and `interval` gives the smallest interval or box that holds it.
 
 Predictions are torch distributions with one row per batch element, or tensors of point predictions. A fit raises when its calibration rows already fitted an object upstream (a recalibrator, say), because reusing them voids the guarantee.
 
@@ -96,8 +99,10 @@ $$F(y) = R\bigl(\Phi((y - \hat{y})/s)\bigr),$$
 
 where $s$ is the root-mean-square residual and $R$ the empirical CDF of the $2n$ values $\Phi(\pm |r_i|/s)$ (at most 512 knots, one table per target component). It has a density and finite moments, and for `SplitConformal` its central interval is already close to $\hat{y} \pm \hat{q}$. CQR quantile pairs stand for a two-knot `QuantileDistribution`, and Monte Carlo draws for their `Empirical` distribution.
 
+A level-set predictor returns $G = F$ itself, carrying its set $\hat{C}(x) = \{y : s(x, y) \le \hat{q}\}$, which no increasing map of $F$ can express. `contains(G, y)` is $\mathbb{1}[s(x, y) \le \hat{q}]$ and `interval(G)` the smallest interval, or box for vector targets, that holds $\hat{C}(x)$: a search on a grid then bisection for `CTI` (scalar targets), the first and last bins of the set for `R2CConformal`, and $\mu_j \pm \sqrt{r\,\Sigma_{jj}}$, with $r$ the squared Mahalanobis radius, for the ellipsoids of `MultivariateScoreConformal` and of `JointConformal` with `MahalanobisScore`.
+
 !!! info "Too few calibration points"
-    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; per group with Mondrian groups, so a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and the set is the whole real line. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. `fit` raises instead and names the number of rows needed, and a call raises when its test weights leave too little calibration mass. `CVPlus`, `SemiConformalCalibrator` and the level-set methods (`CTI`, `R2CConformal`, `SLSConformal`) still return $\hat{q} = +\infty$, so their intervals are infinite.
+    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; per group with Mondrian groups, so a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and the set is the whole real line. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. `fit` raises instead and names the number of rows needed, and a call raises when a group was unseen in calibration or its test weights leave too little calibration mass. `CVPlus` and `SemiConformalCalibrator` still return $\hat{q} = +\infty$, so their intervals are infinite.
 
 ### Marginal vs. Conditional Coverage
 

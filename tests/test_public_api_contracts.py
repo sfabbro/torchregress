@@ -153,6 +153,7 @@ EXPECTED_EXPORTS = {
         "StudentTMixture",
         "ZeroInflatedPoisson",
         "censor",
+        "contains",
         "convolve",
         "crps_closed_form",
         "crps_from_draws",
@@ -655,7 +656,7 @@ EXPECTED_SIGNATURES = {
         "-> Dict[str, torch.Tensor | float | numpy.ndarray]"
     ),
     "metrics.coverage": (
-        "(pred: 'Any', y_true: 'Any', *, alpha: 'float' = 0.1, mask: 'Any' = None, "
+        "(pred: 'Any', y_true: 'Any', *, alpha: 'Optional[float]' = None, mask: 'Any' = None, "
         "weights: 'Any' = None, reduction: 'str' = 'mean') -> 'Tensor'"
     ),
     "metrics.ensemble_variance_decomposition": (
@@ -920,6 +921,13 @@ EXPECTED_PARAM_ORDERS = {
     "conformal.DensityConformal.__call__": ["self", "pred", "groups", "density", "test_weights"],
     "conformal.MonteCarloConformal.fit": ["self", "pred", "y", "rows", "groups", "weights"],
     "conformal.MonteCarloConformal.__call__": ["self", "pred", "groups", "test_weights"],
+    "conformal.MultivariateScoreConformal.fit": ["self", "pred", "y", "rows", "weights"],
+    "conformal.MultivariateScoreConformal.__call__": ["self", "pred", "test_weights"],
+    "conformal.SLSConformal.fit": ["self", "x", "y", "rows", "groups", "weights"],
+    "conformal.SLSConformal.__call__": ["self", "x", "groups", "test_weights"],
+    "joint.JointConformal.fit": ["self", "predictive", "y", "rows", "mask", "weights", "groups"],
+    "joint.JointConformal.__call__": ["self", "predictive", "groups", "test_weights"],
+    "distributions.contains": ["dist", "y", "alpha"],
     "constraints.NonNegativeHead.forward": ["self", "x", "args", "kwargs"],
     "constraints.BoundedHead.forward": ["self", "x", "args", "kwargs"],
     "constraints.SimplexHead.forward": ["self", "x", "args", "kwargs"],

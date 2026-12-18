@@ -168,11 +168,8 @@ covers `SplitConformal`, `CQR`, `UACQR`, `LocalConformal`, `LocalConformalMAD`,
   continuous distributions with scalar targets.
 - `distributions.interval(dist, alpha=None)`: `alpha` defaults to the calibrated level of
   a conformal output, and to `0.1` otherwise.
-- Not yet on the protocol: `CTI`, `R2CConformal`, `SLSConformal` and `CVPlus` (their
-  `fit` raises `NotImplementedError`), and `ConformalizedDensity`,
-  `ContrastiveFlowConformal`, `MultivariateScoreConformal` and `joint.JointConformal`.
-  They keep their 0.6 calls, and every predictor keeps `calibrate` and
-  `predict_interval` until those are removed later in 0.7.
+- The level-set predictors follow in the sixth part. Every predictor keeps `calibrate`
+  and `predict_interval` until those are removed later in 0.7.
 
 | Old (0.6) | New (0.7) |
 |-----------|-----------|
@@ -186,6 +183,53 @@ covers `SplitConformal`, `CQR`, `UACQR`, `LocalConformal`, `LocalConformalMAD`,
 | `MonteCarloConformal`: `calibrate(draws, y)`; `predict_interval(draws)` | `fit(draws, y)`; `cp(draws)` (an `Empirical`), or the same with a distribution |
 | `DistributionalConformal`: `calibrate(...)`; `predict_interval(...)` | `fit(dist, y)`; `interval(cp(dist))` |
 | infinite intervals when the calibration rows are too few | `ValueError` from `fit`, naming the rows needed |
+
+### Changed (breaking): level-set conformal predictors take and return distributions (0.7, sixth part)
+
+The level-set predictors take the same protocol, `cp.fit(pred, y)` then `cp(pred)`.
+Their sets are not intervals (a union of intervals, a set of bins, an ellipsoid, a joint
+region), so a call returns the input distribution, with the same parameters, carrying
+its calibrated set. The new `distributions.contains(dist, y, alpha=None)` tests
+membership in that set, one answer per row, and `distributions.interval` returns the
+smallest interval, or box, that holds it.
+
+- `CTI` takes any distribution with `log_prob` and a batch of rows `[n]`; values outside
+  the support are outside every set. For a scalar target, `interval` finds the ends of
+  each set on a `grid_size` grid over the input's quantile range and bisects them, so it
+  needs no `y_min` and `y_max`. For a vector target (`Independent`, multivariate) the set
+  is the joint level set: `contains` works and `interval` raises.
+- `R2CConformal` takes a `Histogram` with bins shared by every row, or bin probabilities
+  `[n, K]` with `bin_edges`, and returns the histogram.
+- `MultivariateScoreConformal` takes a `MultivariateNormal` (any distribution with a
+  `covariance_matrix`) or an `Independent` distribution over `d` targets; `interval`
+  gives the bounding boxes of its ellipsoids, `mu_j +- sqrt(r Sigma_jj)`.
+- `joint.JointConformal` gains `fit(predictive, y)` and a call that returns the
+  predictive carrying its regions: `contains` tests joint membership, and `interval`
+  gives the bounding boxes of `MahalanobisScore` and `MaxResidualScore` regions.
+  `cp.region(predictive)` still returns the `JointRegion`, for volumes and draws.
+- `SLSConformal` takes features: `fit(x, y)`, then `cp(x)` returns an `SLSRegion`.
+- On any other distribution, `contains` is membership in the closed central
+  `1 - alpha` interval, per component: for an interval conformal output at its
+  calibrated level, the conformal set.
+- `metrics.coverage`, `interval_score` and `interval_width`, their classes and
+  `interval_metrics_report` default to `alpha=None`: the calibrated level of a conformal
+  output, else `0.1` as before. `coverage` of a distribution is `contains`, so it scores
+  a level-set output by its set; `interval_score` and `interval_width` use the smallest
+  interval that holds it.
+- As for the interval predictors, a fit refuses calibration rows already used upstream
+  and rows too few for `alpha`, and a call raises on unbounded sets. The message for too
+  few rows now says the sets would be unbounded rather than the whole line.
+- Not yet on the protocol: `CVPlus` (its `fit` raises `NotImplementedError`),
+  `ConformalizedDensity` and `ContrastiveFlowConformal`. Every predictor keeps its 0.6
+  calls until those are removed later in 0.7.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cti.calibrate(log_p_cal, y_cal)`; `cti.predict_intervals_from_density(density_fn, x, y_min=a, y_max=b)` | `cti = CTI(alpha=0.1).fit(dist_cal, y_cal)`; `contains(cti(dist), y)`, `interval(cti(dist))` |
+| `r2c.calibrate(probs_cal, y_cal)`; `r2c.predict_interval(probs)` | `r2c.fit(probs_cal, y_cal)`, or `fit(Histogram(edges, probs_cal), y_cal)`; `interval(r2c(probs))` |
+| `msc.calibrate(mu, cov, y)`; `msc.covers(mu, cov, y_new)` | `msc.fit(MultivariateNormal(mu, cov), y)`; `contains(msc(MultivariateNormal(mu_new, cov_new)), y_new)` |
+| `JointConformal(score).calibrate(pred, y).region(pred_new).contains(y_new)` | `contains(JointConformal(score).fit(pred, y)(pred_new), y_new)` |
+| `sls_cp.calibrate(x_cal, y_cal)`; `sls_cp.contains(x, y)` | `sls_cp.fit(x_cal, y_cal)`; `sls_cp(x).contains(y)` |
 
 ### Fixed: conformal coverage (0.7, fifth part)
 

@@ -299,7 +299,7 @@ cal_independent = GaussianJoint.from_covariance(
     cal.mean, torch.diag_embed(cal.covariance_matrix.diagonal(dim1=-2, dim2=-1))
 )
 for name, p_cal, p_new in (("full", cal, dist), ("independent", cal_independent, independent)):
-    r = JointConformal(LatentScore(), alpha=0.1).calibrate(p_cal, y_cal).region(p_new)
+    r = JointConformal(LatentScore(), alpha=0.1).fit(p_cal, y_cal).region(p_new)
     print(
         f"{name:<12} coverage {r.contains(y_new).float().mean():.3f}, "
         f"median log volume {r.log_volume()[0].median():.2f}"
@@ -449,7 +449,7 @@ for step in range(1500):
 
 with torch.no_grad():
     mdn, mdn_cal = as_joint(loss, net(x_new)), as_joint(loss, net(x_cal))
-region_mdn = JointConformal(HPDScore(), alpha=0.1).calibrate(mdn_cal, y_cal).region(mdn)
+region_mdn = JointConformal(HPDScore(), alpha=0.1).fit(mdn_cal, y_cal).region(mdn)
 for name, d, r in (("gaussian (JointRegressor)", dist, region), ("MDN (as_joint)", mdn, region_mdn)):
     print(
         f"{name:<26} log score {d.log_prob(y_new).mean():.3f}, "
@@ -1014,7 +1014,7 @@ approximately with an estimate.
 
 ```python
 g_cal, g_new = (x_cal[:, 0].abs() > 1).long(), (x_new[:, 0].abs() > 1).long()
-cp = JointConformal(LatentScore(), alpha=0.1).calibrate(model.predict(x_cal), y_cal, groups=g_cal)
+cp = JointConformal(LatentScore(), alpha=0.1).fit(model.predict(x_cal), y_cal, groups=g_cal)
 inside_g = cp.region(dist, groups=g_new).contains(y_new)
 print([f"group {g}: {inside_g[g_new == g].float().mean():.3f}" for g in (0, 1)])
 ```

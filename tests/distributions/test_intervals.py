@@ -13,7 +13,7 @@ import torch.distributions as D
 from scipy import stats
 
 import torchregress.metrics as M
-from torchregress.distributions import censor, interval, mixture, truncate
+from torchregress.distributions import censor, contains, interval, mixture, truncate
 from torchregress.distributions import intervals as intervals_module
 
 F64 = torch.float64
@@ -135,23 +135,44 @@ def test_censored_bound_gets_no_gradient() -> None:
     assert float(df.grad.abs().max()) == 0.0
 
 
-def test_registered_rule_takes_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Calibrated(D.Normal):
-        pass
+class _Band:
+    """A stand-in for the set of a level-set conformal output: ``|y| <= alpha``."""
 
-    def rule(dist: D.Distribution, alpha: float) -> tuple[torch.Tensor, torch.Tensor]:
-        return dist.mean - alpha, dist.mean + alpha
+    alphas = (0.1, 0.25)
 
-    class Subclass(Calibrated):
-        pass
+    def interval(self, alpha: float) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.full((2,), -alpha), torch.full((2,), alpha)
 
-    monkeypatch.setitem(intervals_module._INTERVALS, Calibrated, rule)
-    lo, hi = interval(Subclass(torch.zeros(2), torch.ones(2)), alpha=0.25)
+    def contains(self, y: torch.Tensor, alpha: float) -> torch.Tensor:
+        return y.abs() <= alpha
+
+
+def test_a_carried_set_takes_precedence() -> None:
+    dist = D.Normal(torch.zeros(2), torch.ones(2))
+    setattr(dist, intervals_module._SET_ATTR, _Band())
+    lo, hi = interval(dist, alpha=0.25)
     torch.testing.assert_close(hi, torch.full((2,), 0.25))
     torch.testing.assert_close(lo, torch.full((2,), -0.25))
+    assert contains(dist, torch.tensor([0.2, 0.3]), alpha=0.25).tolist() == [True, False]
+    with pytest.raises(ValueError, match="several levels"):
+        interval(dist)
+    # Another level is an interval of the distribution itself.
+    _, hi = interval(dist, alpha=0.5)
+    torch.testing.assert_close(hi, torch.full((2,), 0.6745), atol=1e-4, rtol=0)
     # Plain Normals are untouched.
     _, hi = interval(D.Normal(torch.zeros(2), torch.ones(2)), alpha=0.25)
     assert float(hi[0]) > 1.0
+
+
+def test_contains_is_membership_in_the_closed_central_interval() -> None:
+    dist = D.Normal(torch.zeros(3), torch.ones(3))
+    lo, hi = interval(dist, alpha=0.1)
+    assert contains(dist, lo).all() and contains(dist, hi).all()
+    y = torch.tensor([[0.0, 1.0, 2.0], [-2.0, 0.0, 1.7]])  # [S, n]
+    assert contains(dist, y).tolist() == [[True, True, False], [False, True, False]]
+    assert contains(dist, y[0].unsqueeze(-1)).tolist() == [True, True, False]  # [n, 1]
+    with pytest.raises(ValueError, match="y has shape"):
+        contains(dist, torch.zeros(4))
 
 
 def test_interval_metrics_use_it() -> None:

@@ -18,7 +18,6 @@ from torch.distributions import Bernoulli, Independent, Normal
 from torchregress.calibration import VarianceTemperatureScaler
 from torchregress.conformal import (
     CQR,
-    CTI,
     UACQR,
     CVPlus,
     DensityConformal,
@@ -29,7 +28,6 @@ from torchregress.conformal import (
     MonteCarloConformal,
     MultiTargetConformal,
     PrevalenceAdjustedCP,
-    R2CConformal,
     SplitConformal,
 )
 from torchregress.distributions import Empirical, QuantileDistribution, interval
@@ -303,10 +301,9 @@ def test_errors_name_the_predictor():
         DistributionalConformal(alpha=ALPHA).fit(coin, (y > 0).double())
     with pytest.raises(ValueError, match="y has shape"):
         SplitConformal(alpha=ALPHA).fit(dist, y[:100])
-    # the level-set predictors and CV+ take the protocol in the next part of 0.7
-    for cp in (CTI(alpha=ALPHA), R2CConformal(alpha=ALPHA), CVPlus(alpha=ALPHA)):
-        with pytest.raises(NotImplementedError):
-            cp.fit(dist, y)
+    # CV+ takes the protocol in the next part of 0.7
+    with pytest.raises(NotImplementedError):
+        CVPlus(alpha=ALPHA).fit(dist, y)
 
 
 def test_gradients_flow_to_the_test_predictions():

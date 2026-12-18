@@ -113,6 +113,10 @@ convolution) and [Scoring rules](../math/scores.md#eq-crps-censored).
 
 <small>`torchregress.distributions.intervals`</small>
 
+::: torchregress.distributions.contains
+    options:
+      heading_level: 3
+
 ::: torchregress.distributions.interval
     options:
       heading_level: 3

@@ -98,8 +98,8 @@ inside = waldo.contains(samples_test, y_test)
     from the generator in a different order, so a WALDO threshold changes by
     Monte Carlo error.
 
-`MultivariateScoreConformal` (Mahalanobis or Gaussian-NLL score on raw
-`(mu, Sigma, y)` tensors) and `ConformalizedDensity` share their threshold rule
+`MultivariateScoreConformal` (Mahalanobis or Gaussian-NLL score of a
+multivariate Gaussian predictive) and `ConformalizedDensity` share their threshold rule
 with `torchregress.joint.JointConformal` (`MahalanobisScore`, `DensityScore`);
 the [joint regression guide](../guide/joint-regression.md#2-i-have-x-call-y) says when to
 use which.

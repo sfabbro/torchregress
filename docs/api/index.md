@@ -42,7 +42,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, their prediction intervals, and tables that store them. <small>23 names</small>
+    Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, their prediction intervals, and tables that store them. <small>24 names</small>
 
 -   :lucide-ruler:{ .lg .middle } **[Metrics](metrics.md)**
 
