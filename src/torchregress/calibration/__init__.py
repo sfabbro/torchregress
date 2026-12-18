@@ -32,7 +32,6 @@ from .posthoc import (
     VarianceRestoringCalibrator,
     VarianceTemperatureScaler,
 )
-from .semicp import SemiConformalCalibrator
 from .shift import BinnedLabelShiftEstimator, RepresentationShiftInflator
 
 __all__ = [
@@ -46,8 +45,6 @@ __all__ = [
     "PITCalibrator",
     "BinnedPITCalibrator",
     "VarianceRestoringCalibrator",
-    # conformal calibration under shift
-    "SemiConformalCalibrator",
     # calibration metrics
     "ExpectedCalibrationError",
     "MarginalCalibrationError",

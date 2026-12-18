@@ -56,14 +56,6 @@ import torchregress.calibration
     options:
       heading_level: 3
 
-## Semicp
-
-<small>`torchregress.calibration.semicp`</small>
-
-::: torchregress.calibration.SemiConformalCalibrator
-    options:
-      heading_level: 3
-
 ## Metrics
 
 <small>`torchregress.calibration.metrics`</small>

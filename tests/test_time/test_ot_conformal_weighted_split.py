@@ -14,15 +14,15 @@ def test_weighted_split_uniform_weights_near_nominal_coverage_diag() -> None:
     scores = torch.abs(torch.randn(n)) + 0.1
     w = torch.ones(n)
     alpha = 0.1
-    ad = tr.test_time.WeightedSplitConformalAdapter(alpha=alpha).calibrate(scores, w)
+    ad = tr.test_time.WeightedSplitConformalAdapter(alpha=alpha).fit(scores, w)
     diag = ad.coverage_diagnostics(scores, w)
     assert diag["n_calibration"] == n
     assert abs(diag["weighted_empirical_coverage"] - diag["nominal_coverage"]) < 0.08
 
 
-def test_coverage_diagnostics_requires_calibrate() -> None:
+def test_coverage_diagnostics_requires_fit() -> None:
     ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1)
-    with pytest.raises(RuntimeError, match="calibrate"):
+    with pytest.raises(RuntimeError, match="fit"):
         ad.coverage_diagnostics(torch.randn(5), torch.ones(5))
 
 
@@ -30,7 +30,7 @@ def test_weighted_split_predictive_batch_extra_keys() -> None:
     n = 40
     scores = torch.linspace(0.1, 2.0, n)
     w = torch.ones(n)
-    ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1).calibrate(scores, w)
+    ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1).fit(scores, w)
     cand = torch.tensor([[0.5, 1.5], [0.2, 0.3]])
     pb = tr.test_time.weighted_split_classification_predictive_batch(
         ad,

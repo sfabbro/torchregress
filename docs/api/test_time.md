@@ -144,10 +144,6 @@ import torchregress.test_time
     options:
       heading_level: 3
 
-::: torchregress.test_time.WeightedConformalRegressionAdapter
-    options:
-      heading_level: 3
-
 ::: torchregress.test_time.WeightedSplitConformalAdapter
     options:
       heading_level: 3

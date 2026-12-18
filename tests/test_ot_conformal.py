@@ -31,7 +31,7 @@ def test_weighted_split_matches_weighted_quantile() -> None:
     alpha = 0.1
     expected = _weighted_quantile(scores, 1.0 - alpha, w)
     ad = WeightedSplitConformalAdapter(alpha=alpha)
-    ad.calibrate(scores, w)
+    ad.fit(scores, w)
     assert ad.threshold_ is not None
     torch.testing.assert_close(ad.threshold_, expected)
 
@@ -45,7 +45,7 @@ def test_uniform_weights_match_unweighted_quantile() -> None:
     k = math.ceil((scores.numel() + 1) * (1.0 - alpha))
     expected = torch.sort(scores).values[k - 1] if k <= scores.numel() else math.inf
     ad = WeightedSplitConformalAdapter(alpha=alpha)
-    ad.calibrate(scores, w)
+    ad.fit(scores, w)
     assert float(ad.threshold_) == float(expected)
 
 
@@ -87,7 +87,7 @@ def test_coverage_gap_smaller_when_same_pool() -> None:
 def test_predict_from_test_scores_shape() -> None:
     scores = torch.linspace(0, 1, 10)
     ad = WeightedSplitConformalAdapter(alpha=0.2)
-    ad.calibrate(scores, torch.ones_like(scores))
+    ad.fit(scores, torch.ones_like(scores))
     cand = torch.randn(5, 4)
     m = ad.predict_from_test_scores(cand)
     assert m.shape == cand.shape

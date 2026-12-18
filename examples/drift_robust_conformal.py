@@ -163,9 +163,7 @@ def run_synthetic(cfg: DriftExampleConfig) -> List[dict]:
             w_cal = torch.exp(x_cal[:, 0] - 0.5) if covariate else None
             w_test = torch.exp(x_test[:, 0] - 0.5) if covariate else None
             for method, budget in methods.items():
-                cp = DriftRobustConformal(alpha, budget).calibrate(
-                    scores, w_cal, weights_known=True
-                )
+                cp = DriftRobustConformal(alpha, budget).fit(scores, w_cal, weights_known=True)
                 lo, hi = cp.interval(pred, test_weights=w_test)
                 inside = (y_test >= lo) & (y_test <= hi)
                 width = hi - lo
@@ -216,7 +214,7 @@ def run_diabetes(cfg: DiabetesDriftConfig) -> List[dict]:
             ("Split CP", DriftBudget.none()),
             (f"Backtested {cfg.budget_family} budget", sub.budget),
         ):
-            cp = DriftRobustConformal(cfg.alpha, budget).calibrate(scores)
+            cp = DriftRobustConformal(cfg.alpha, budget).fit(scores)
             lo, hi = cp.interval(pred)
             inside = (y_all[tgt] >= lo) & (y_all[tgt] <= hi)
             lo_c, hi_c = cp.interval(_predict(coef, features[check_rows]))

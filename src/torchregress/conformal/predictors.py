@@ -589,8 +589,9 @@ class ConformalPredictor:
     With too few calibration points for the requested ``alpha`` (``k =
     ceil((n+1)(1-alpha)) > n``, per Mondrian group when ``groups`` are used)
     or, for weighted calibration, when the weighted calibration mass cannot
-    reach ``1 - alpha``, the calibrated threshold is ``+inf``: :meth:`fit` and
-    the call raise.
+    reach ``1 - alpha``, the calibrated threshold is ``+inf`` and :meth:`fit`
+    raises. A call whose test weights (or local kernels) leave some rows short of
+    that mass warns, and those rows get infinite intervals.
 
     Args:
         alpha: Desired miscoverage rate (e.g. 0.1 for 90% coverage).

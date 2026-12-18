@@ -8,7 +8,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `174`
+- Total methods: `172`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -16,7 +16,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | Family | Count |
 |---|---:|
 | `bnn` | 7 |
-| `calibration_transform` | 14 |
+| `calibration_transform` | 13 |
 | `causal` | 2 |
 | `censored` | 2 |
 | `conformal` | 17 |
@@ -52,7 +52,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `semi_supervised` | 2 |
 | `swag` | 2 |
 | `target_transform` | 1 |
-| `test_time` | 8 |
+| `test_time` | 7 |
 | `tictac` | 1 |
 | `tweedie` | 4 |
 | `uncertain_gt` | 3 |
@@ -62,8 +62,8 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | Maturity | Count |
 |---|---:|
 | `Core` | 7 |
-| `Strong` | 20 |
-| `Available` | 147 |
+| `Strong` | 19 |
+| `Available` | 146 |
 
 ## Method Rows
 
@@ -87,7 +87,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `MarginalRecalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `multi_target`, `coverage_guarantees` | `calibration`, `ood*` | `torchregress.joint.MarginalRecalibrator` |
 | `PITCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `distribution_calibration` | `calibration`, `ood*` | `torchregress.calibration.PITCalibrator` |
 | `ScaleRecalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `multi_target` | `calibration`, `ood*` | `torchregress.joint.ScaleRecalibrator` |
-| `SemiConformalCalibrator` | `calibration_transform` | `Strong` | `calibration`, `conformal`, `semi_supervised`, `shift_adaptation` | `calibration`, `ood*` | `torchregress.calibration.SemiConformalCalibrator` |
 | `VarianceRestoringCalibrator` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration`, `distribution_matching`, `attenuation_bias` | `calibration`, `ood*` | `torchregress.calibration.VarianceRestoringCalibrator` |
 | `VarianceTemperatureScaler` | `calibration_transform` | `Available` | `calibration`, `posthoc_calibration` | `calibration`, `ood*` | `torchregress.calibration.VarianceTemperatureScaler` |
 | `environment_threshold` | `calibration_transform` | `Available` | `calibration`, `conformal`, `shift_adaptation`, `ood` | `calibration`, `ood*` | `torchregress.experimental.drift.environment_threshold` |
@@ -234,7 +233,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `OptimalTransportCoverageGap` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.OptimalTransportCoverageGap` |
 | `RecursiveBayesianHead` | `test_time` | `Available` | `low_shot`, `test_time_adaptation`, `last_layer`, `streaming` | `epistemic*`, `aleatoric*`, `decomposition*`, `calibration*` | `torchregress.test_time.RecursiveBayesianHead` |
 | `ScoreCDFReweighter` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.ScoreCDFReweighter` |
-| `WeightedConformalRegressionAdapter` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration`, `covariate_shift` | `calibration`, `ood*` | `torchregress.test_time.WeightedConformalRegressionAdapter` |
 | `WeightedSplitConformalAdapter` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.WeightedSplitConformalAdapter` |
 | `weighted_split_classification_predictive_batch` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.weighted_split_classification_predictive_batch` |
 | `TaylorInducedCovarianceHead` | `tictac` | `Available` | `heteroscedastic_noise`, `multivariate_targets`, `gradient_curvature_parameterization` | `aleatoric`, `calibration*`, `ood*` | `torchregress.algorithms.TaylorInducedCovarianceHead` |

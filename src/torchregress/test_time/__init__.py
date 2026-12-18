@@ -25,7 +25,6 @@ from .label_shift import (
 from .ot_conformal import (
     OptimalTransportCoverageGap,
     ScoreCDFReweighter,
-    WeightedConformalRegressionAdapter,
     WeightedSplitConformalAdapter,
 )
 from .ot_conformal_predictive import weighted_split_classification_predictive_batch
@@ -68,7 +67,6 @@ __all__ = [
     "WeightedSubspaceMomentAligner",
     "SubspaceAlignmentState",
     "SupportsPredictiveBatch",
-    "WeightedConformalRegressionAdapter",
     "WeightedSplitConformalAdapter",
     "weighted_split_classification_predictive_batch",
     "apply_label_shift_correction",

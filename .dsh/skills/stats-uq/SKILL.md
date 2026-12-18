@@ -83,8 +83,10 @@ from torchregress.metrics.distribution import (
 
 ## 5. Semi-supervised and shift-aware calibration
 
-- `SemiConformalCalibrator` (calibration/semicp.py) uses unlabeled data to
-  tighten intervals — use when unlabeled data is plentiful and cheap.
+- Covariate shift with unlabelled target inputs: estimate density ratios
+  (`DomainClassifierRatioEstimator`, test_time/) and pass them to the conformal
+  fit and call: `SplitConformal(alpha).fit(pred_cal, y_cal, weights=w_cal)`,
+  then `cp(pred_test, test_weights=w_test)`.
 - `RepresentationShiftInflator` / `BinnedLabelShiftEstimator`
   (calibration/shift.py) handle distribution shift at test time — report both
   in-distribution and shifted coverage.

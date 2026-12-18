@@ -26,7 +26,7 @@ torchregress.
 |:-------|:-----|
 | `OptimalTransportCoverageGap` | Scalar diagnostics (`l2_cdf_gap`, `ks_max_abs`) between calibration and target score ECDFs |
 | `ScoreCDFReweighter` | Fit simplex weights ``weights_`` by CDF matching + entropy regularisation |
-| `WeightedSplitConformalAdapter` | Calibrate a scalar threshold with nonnegative weights; build label sets from per-class scores |
+| `WeightedSplitConformalAdapter` | `fit` a scalar threshold on weighted calibration scores; build label sets from per-class scores |
 | `WeightedSplitConformalAdapter.coverage_diagnostics` | Weighted empirical calibration coverage vs ``1 - alpha``, ESS proxy |
 | `weighted_split_classification_predictive_batch` | Wrap scores + adapter into ``PredictiveBatch`` with ``extra`` (mask, threshold, optional gap / ESS) |
 
@@ -41,7 +41,7 @@ gap = tr.test_time.OptimalTransportCoverageGap().estimate(
 )
 rw = tr.test_time.ScoreCDFReweighter(entropy_penalty=1e-2).fit(cal_scores, tgt_scores)
 ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1)
-ad.calibrate(cal_scores, rw.weights_)
+ad.fit(cal_scores, rw.weights_)
 diag = ad.coverage_diagnostics(cal_scores, rw.weights_)
 sets = ad.predict_from_test_scores(test_scores_bk)  # [B, K] bool
 pb = tr.test_time.weighted_split_classification_predictive_batch(

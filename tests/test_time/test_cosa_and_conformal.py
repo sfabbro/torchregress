@@ -1,17 +1,15 @@
-"""Tests of the delayed-label residual adapter and the weighted conformal regression adapter."""
+"""Tests of the delayed-label residual adapter and of classifier-weighted split conformal."""
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 import torch
 from torch.distributions import Gamma, Independent, Normal, Poisson
 
 from torchregress.conformal import SplitConformal
 from torchregress.distributions import interval
-from torchregress.prediction import PredictiveBatch
+from torchregress.test_time import DomainClassifierRatioEstimator
 from torchregress.test_time.cosa import DelayedLabelResidualAdapter
-from torchregress.test_time.ot_conformal import WeightedConformalRegressionAdapter
 
 
 def _normal(mean: float, std: float, n: int) -> Normal:
@@ -146,63 +144,25 @@ def test_delayed_label_residual_adapter_cross_fit() -> None:
         SplitConformal(alpha=0.2).fit(adapter(base), y, cv=3)
 
 
-def test_weighted_conformal_regression_adapter_basics() -> None:
-    # Set seed
+def test_classifier_weighted_split_conformal_replaces_the_weighted_adapter() -> None:
+    # 0.7 removed WeightedConformalRegressionAdapter: a domain classifier's density
+    # ratios go to SplitConformal as weights and test weights, and std-normalised
+    # scores go through normalize_fn with x=std.
     torch.manual_seed(0)
-    np.random.seed(0)
-
-    X_cal = np.random.normal(0, 1, size=(100, 2))
-    X_tgt = np.random.normal(1, 1, size=(80, 2))
-
-    y_cal = np.random.normal(0, 0.5, size=(100, 1))
-    y_pred_cal = np.zeros_like(y_cal)
-
-    adapter = WeightedConformalRegressionAdapter(alpha=0.1)
-    adapter.calibrate(y_pred_cal, y_cal, X_cal, X_tgt)
-
-    # Verify classifier and weights are estimated
-    assert adapter.classifier is not None
-    assert adapter.w_cal_ is not None
-    assert adapter.w_cal_.shape == (100,)
-    assert torch.all(adapter.w_cal_ > 0)
-
-    # Predict intervals for query points
-    X_test = np.random.normal(0.5, 1, size=(10, 2))
-    y_pred_test = np.zeros((10, 1))
-
-    lower, upper = adapter.predict_interval(y_pred_test, X_test)
-    assert isinstance(lower, torch.Tensor)
-    assert isinstance(upper, torch.Tensor)
-    assert lower.shape == (10, 1)
-    assert upper.shape == (10, 1)
-    assert torch.all(lower < upper)
-
-
-def test_weighted_conformal_regression_adapter_difficulty_adaptive() -> None:
-    X_cal = torch.randn(50, 2)
-    X_tgt = torch.randn(40, 2) + 0.5
-
-    y_cal = torch.randn(50, 1) * 0.2
-    # Define predictive batch with varying standard deviations
-    std_cal = torch.ones(50, 1) * 0.5
-    std_cal[:25] = 2.0  # varying difficulty
-    y_pred_cal = PredictiveBatch(mean=torch.zeros(50, 1), std=std_cal)
-
-    adapter = WeightedConformalRegressionAdapter(alpha=0.1)
-    adapter.calibrate(y_pred_cal, y_cal, X_cal, X_tgt)
-
-    # Predict with varying std on test set
-    x_single = torch.randn(1, 2)
-    X_test = x_single.repeat(5, 1)  # Identical features to ensure same density ratios
-    std_test = torch.tensor([[0.1], [1.0], [2.0], [0.5], [1.5]])
-    y_pred_test = PredictiveBatch(mean=torch.zeros(5, 1), std=std_test)
-
-    lower, upper = adapter.predict_interval(y_pred_test, X_test)
-    assert torch.is_tensor(lower)
-    assert torch.is_tensor(upper)
-
-    widths = upper - lower
-    # Widths should scale exactly with std_test because scores were normalized by std
-    np.testing.assert_allclose(
-        (widths / std_test).numpy(), (widths[0] / std_test[0]).item(), rtol=1e-3
+    x_cal, x_tgt = torch.randn(200, 2), torch.randn(160, 2) + 0.5
+    y_cal = torch.randn(200) * 0.2
+    std_cal = torch.full((200,), 0.5)
+    std_cal[:100] = 2.0
+    est = DomainClassifierRatioEstimator(hidden=(16,), epochs=50, lr=1e-2).fit(x_cal, x_tgt)
+    w_cal = est.weights_for(x_cal)
+    assert w_cal.shape == (200,) and bool((w_cal > 0).all())
+    cp = SplitConformal(alpha=0.1, normalize_fn=lambda pred, s: s).fit(
+        torch.zeros(200), y_cal, x=std_cal, weights=w_cal
     )
+    # Identical features, so identical test weights: widths scale with std alone.
+    x_test = torch.randn(1, 2).repeat(5, 1)
+    std_test = torch.tensor([0.1, 1.0, 2.0, 0.5, 1.5])
+    lo, hi = interval(cp(torch.zeros(5), x=std_test, test_weights=est.weights_for(x_test)))
+    assert lo.shape == (5,) and bool((lo < hi).all())
+    ratio = (hi - lo) / std_test
+    torch.testing.assert_close(ratio, ratio[:1].expand(5), rtol=1e-4, atol=0.0)

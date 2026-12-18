@@ -69,7 +69,7 @@ g = torch.Generator().manual_seed(0)
 scores = torch.randn(1000, generator=g).abs()        # |y - y_pred| on calibration rows
 budget = DriftBudget.kl(0.05)
 
-cp = DriftRobustConformal(alpha=0.1, budget=budget).calibrate(scores)
+cp = DriftRobustConformal(alpha=0.1, budget=budget).fit(scores)
 lower, upper = cp.interval(torch.zeros(5))             # y_pred -/+ threshold
 print(cp.statement())                                   # guarantee and assumptions in words
 print(cp.breakdown_budget())                           # largest KL with a finite set at this n
@@ -83,7 +83,7 @@ print(budget.effective_alpha(0.1))                     # level for any other con
 
 ```python
 cp = DriftRobustConformal(0.1, DriftBudget.kl(0.05))
-cp.calibrate(scores, weights=w_cal, weights_known=True)   # w = dQ_X / dP_X
+cp.fit(scores, weights=w_cal, weights_known=True)   # w = dQ_X / dP_X
 thr = cp.thresholds(test_weights=w_test)                  # one threshold per test point
 bd = cp.breakdown_budget(test_weights=w_test)             # less drift is certifiable at high weight
 ```
@@ -106,7 +106,7 @@ from torchregress.experimental.drift import selection_weight_box
 
 box_cal = selection_weight_box(e_cal, gamma=2.0)
 box_test = selection_weight_box(e_test, gamma=2.0)
-cp = DriftRobustConformal(0.1).calibrate(scores, weight_box=box_cal)
+cp = DriftRobustConformal(0.1).fit(scores, weight_box=box_cal)
 thr = cp.thresholds(test_weight_box=box_test)
 ```
 

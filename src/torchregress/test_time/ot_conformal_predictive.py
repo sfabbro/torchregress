@@ -2,7 +2,7 @@
 ``PredictiveBatch`` helpers for classification-style weighted split conformal outputs.
 
 Pairs with :class:`~torchregress.test_time.ot_conformal.WeightedSplitConformalAdapter` after
-``calibrate``; packs prediction sets and optional shift diagnostics into ``extra``.
+``fit``; packs prediction sets and optional shift diagnostics into ``extra``.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def weighted_split_classification_predictive_batch(
         ...     weighted_split_classification_predictive_batch,
         ... )
         >>> adapter = WeightedSplitConformalAdapter(alpha=0.1)
-        >>> adapter = adapter.calibrate(torch.rand(100), torch.ones(100))
+        >>> adapter = adapter.fit(torch.rand(100), torch.ones(100))
         >>> batch = weighted_split_classification_predictive_batch(adapter, torch.rand(4, 3))
         >>> type(batch).__name__
         'PredictiveBatch'

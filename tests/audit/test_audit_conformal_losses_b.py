@@ -18,7 +18,6 @@ import torch
 import torch.nn as nn
 from torch.distributions import Independent, Normal, Uniform
 
-from torchregress.calibration.semicp import SemiConformalCalibrator
 from torchregress.conformal import CQR, SplitConformal
 from torchregress.conformal.predictors import (
     CTI,
@@ -216,7 +215,7 @@ def test_B_CONF_002_test_weights_other_entry_points() -> None:
     expected = [_tibshirani_threshold(scores, w, float(v), alpha) for v in wt]
     assert math.isinf(expected[-1])
     s_t, w_t, wt_t = (torch.from_numpy(a) for a in (scores, w, wt))
-    drc = DriftRobustConformal(alpha).calibrate(s_t, w_t)
+    drc = DriftRobustConformal(alpha).fit(s_t, w_t)
     assert drc.thresholds(wt_t).tolist() == expected
     # Mondrian + test weights: each group uses its own calibration scores/weights.
     groups = torch.tensor([0] * 15 + [1] * 15)
@@ -250,61 +249,49 @@ def test_B_CONF_002_test_weights_other_entry_points() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# B-CONF-003 — SemiConformalCalibrator thresholds
+# B-CONF-003 — weighted thresholds (found in SemiConformalCalibrator, which 0.7
+# removes; the same rule is SplitConformal's weighted path)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def test_B_CONF_003_semicp_inf_when_test_atom_needed() -> None:
-    cal = SemiConformalCalibrator().fit(torch.arange(1.0, 11.0), torch.ones(10))
-    assert cal.compute_thresholds(1.0, alpha=0.05) == math.inf
-    batch = cal.compute_thresholds(torch.tensor([1.0, 1.0]), alpha=0.05)
-    assert torch.isposinf(batch).all()
+def _weighted_split_threshold(scores: torch.Tensor, alpha: float, test_weight: float) -> float:
+    """SplitConformal's threshold for one test row of weight ``test_weight``, with unit
+    calibration weights (scores as residuals of zero predictions)."""
+    n = scores.shape[0]
+    cp = SplitConformal(alpha=alpha)
+    cp._calibrate(torch.zeros(n, dtype=scores.dtype), scores, weights=torch.ones_like(scores))
+    _, hi = cp._predict_interval(
+        torch.zeros(1, dtype=scores.dtype), test_weights=torch.tensor([test_weight])
+    )
+    return float(hi)
 
 
-def test_B_CONF_003_semicp_exact_order_statistic() -> None:
-    """Uniform weights, w_target=1: exactly the ceil((n+1)(1-alpha))-th order statistic
-    (the float32 CDF missed it by one in ~1% of (n, alpha) pairs)."""
+def test_B_CONF_003_weighted_exact_order_statistic() -> None:
+    """Uniform weights, test weight 1: exactly the ceil((n+1)(1-alpha))-th order
+    statistic, +inf when that rank exceeds n (a float32 CDF missed it by one in ~1% of
+    (n, alpha) pairs)."""
     bad = []
     for n in range(5, 120):
         s = torch.arange(1.0, n + 1.0, dtype=torch.float64)
-        cal = SemiConformalCalibrator().fit(s, torch.ones(n, dtype=torch.float64))
         for alpha in (0.05, 0.1, 0.2, 0.25, 0.3):
             k = math.ceil((n + 1) * (1 - alpha))
             expected = float(k) if k <= n else math.inf
-            got = cal.compute_thresholds(1.0, alpha=alpha)
+            got = _weighted_split_threshold(s, alpha, 1.0)
             if got != expected:
                 bad.append((n, alpha, got, expected))
     assert not bad, bad[:4]
 
 
-def test_B_CONF_003_semicp_coverage_small_n() -> None:
-    """n=10, alpha=0.05: the max-score fallback covered 10/11; +inf covers always."""
+def test_B_CONF_003_weighted_coverage_small_n() -> None:
+    """n=10, alpha=0.05: the test row's mass is needed, so the threshold is +inf and
+    covers always (a max-score fallback covered 10/11)."""
     rng = np.random.default_rng(0)
     n, reps = 10, 200
     covered = 0
     for _ in range(reps):
-        s = np.abs(rng.standard_normal(n + 1))
-        cal = SemiConformalCalibrator().fit(torch.from_numpy(s[:n]), torch.ones(n))
-        covered += int(s[n] <= cal.compute_thresholds(1.0, alpha=0.05))
+        s = torch.from_numpy(np.abs(rng.standard_normal(n + 1)))
+        covered += int(float(s[n]) <= _weighted_split_threshold(s[:n], 0.05, 1.0))
     assert covered == reps
-
-
-def test_B_CONF_003_semicp_covariate_shift_coverage() -> None:
-    """True density-ratio weights for calibration and target points, n=20,
-    alpha=0.1, 1000 reps.  Old behaviour ~0.78; fixed >= 0.9 (3-sigma bound 0.872)."""
-    rng = np.random.default_rng(0)
-    n, alpha, shift, reps = 20, 0.1, 1.5, 1000
-    covered = 0
-    for _ in range(reps):
-        xc = rng.standard_normal(n)
-        yc = rng.standard_normal(n) * np.exp(xc / 2)
-        xt = rng.standard_normal() + shift
-        yt = rng.standard_normal() * np.exp(xt / 2)
-        w = np.exp(shift * xc - shift**2 / 2)
-        wt = float(np.exp(shift * xt - shift**2 / 2))
-        cal = SemiConformalCalibrator().fit(torch.from_numpy(np.abs(yc)), torch.from_numpy(w))
-        covered += int(abs(yt) <= cal.compute_thresholds(wt, alpha=alpha))
-    assert covered / reps >= _binom_lower(1 - alpha, reps)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -261,48 +261,48 @@ class TestWeightedSplitConformalAdapterEdge:
         ad2 = WeightedSplitConformalAdapter(alpha=0.99)
         assert ad2.alpha == 0.99
 
-    def test_predict_before_calibrate_raises(self) -> None:
-        """Predict before calibrate raises."""
+    def test_predict_before_fit_raises(self) -> None:
+        """Predict before fit raises."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
-        with pytest.raises(RuntimeError, match="calibrate"):
+        with pytest.raises(RuntimeError, match="fit"):
             ad.predict_from_test_scores(torch.randn(3, 2))
 
-    def test_coverage_diagnostics_before_calibrate_raises(self) -> None:
-        """Coverage diagnostics before calibrate raises."""
+    def test_coverage_diagnostics_before_fit_raises(self) -> None:
+        """Coverage diagnostics before fit raises."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
-        with pytest.raises(RuntimeError, match="calibrate"):
+        with pytest.raises(RuntimeError, match="fit"):
             ad.coverage_diagnostics(torch.randn(5), torch.ones(5))
 
-    def test_calibrate_weights_shape_mismatch_raises(self) -> None:
+    def test_fit_weights_shape_mismatch_raises(self) -> None:
         """Calibrate weights shape mismatch raises."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
         with pytest.raises(ValueError, match="weights must match"):
-            ad.calibrate(torch.randn(5), torch.ones(3))
+            ad.fit(torch.randn(5), torch.ones(3))
 
     def test_coverage_diagnostics_shape_mismatch_raises(self) -> None:
         """Coverage diagnostics shape mismatch raises."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
-        ad.calibrate(torch.randn(5), torch.ones(5))
+        ad.fit(torch.randn(5), torch.ones(5))
         with pytest.raises(ValueError, match="weights must match"):
             ad.coverage_diagnostics(torch.randn(5), torch.ones(3))
 
     def test_predict_1d_candidate_raises(self) -> None:
         """Predict 1d candidate raises."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
-        ad.calibrate(torch.randn(10), torch.ones(10))
+        ad.fit(torch.randn(10), torch.ones(10))
         with pytest.raises(ValueError, match="2-D"):
             ad.predict_from_test_scores(torch.randn(5))
 
-    def test_calibrate_returns_self(self) -> None:
+    def test_fit_returns_self(self) -> None:
         """Calibrate returns self."""
         ad = WeightedSplitConformalAdapter(alpha=0.1)
-        result = ad.calibrate(torch.randn(10), torch.ones(10))
+        result = ad.fit(torch.randn(10), torch.ones(10))
         assert result is ad
 
     def test_predict_all_above_threshold(self) -> None:
         """Predict all above threshold."""
         scores = torch.randn(20)
-        ad = WeightedSplitConformalAdapter(alpha=0.1).calibrate(scores, torch.ones(20))
+        ad = WeightedSplitConformalAdapter(alpha=0.1).fit(scores, torch.ones(20))
         # All candidates well above threshold → no inclusion
         cand = torch.full((5, 3), float(ad.threshold_) + 10.0)
         mask = ad.predict_from_test_scores(cand)
@@ -311,7 +311,7 @@ class TestWeightedSplitConformalAdapterEdge:
     def test_predict_all_below_threshold(self) -> None:
         """Predict all below threshold."""
         scores = torch.randn(20)
-        ad = WeightedSplitConformalAdapter(alpha=0.1).calibrate(scores, torch.ones(20))
+        ad = WeightedSplitConformalAdapter(alpha=0.1).fit(scores, torch.ones(20))
         # All candidates well below threshold → all included
         cand = torch.full((5, 3), float(ad.threshold_) - 10.0)
         mask = ad.predict_from_test_scores(cand)
@@ -320,7 +320,7 @@ class TestWeightedSplitConformalAdapterEdge:
     def test_predict_at_threshold(self) -> None:
         """Scores exactly at threshold should be included (<=)."""
         scores = torch.randn(20)
-        ad = WeightedSplitConformalAdapter(alpha=0.1).calibrate(scores, torch.ones(20))
+        ad = WeightedSplitConformalAdapter(alpha=0.1).fit(scores, torch.ones(20))
         cand = torch.full((3, 2), ad.threshold_)
         mask = ad.predict_from_test_scores(cand)
         assert mask.all()
@@ -329,7 +329,7 @@ class TestWeightedSplitConformalAdapterEdge:
         """Coverage diagnostics keys."""
         scores = torch.randn(30)
         w = torch.ones(30)
-        ad = WeightedSplitConformalAdapter(alpha=0.1).calibrate(scores, w)
+        ad = WeightedSplitConformalAdapter(alpha=0.1).fit(scores, w)
         diag = ad.coverage_diagnostics(scores, w)
         expected_keys = {
             "alpha",

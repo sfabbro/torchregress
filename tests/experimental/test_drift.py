@@ -70,7 +70,7 @@ def _phi(x: torch.Tensor) -> torch.Tensor:
 def test_zero_budget_is_bitwise_split_conformal(budget: DriftBudget, dtype: torch.dtype) -> None:
     for n, alpha in [(7, 0.2), (250, 0.1), (999, 0.05), (19, 0.04)]:
         scores = torch.randn(n, generator=_gen(n), dtype=torch.float64).abs().to(dtype)
-        cp = DriftRobustConformal(alpha, budget).calibrate(scores)
+        cp = DriftRobustConformal(alpha, budget).fit(scores)
         expected = finite_sample_quantile(scores, alpha)
         assert cp.threshold_ is not None
         assert cp.threshold_.dtype == dtype
@@ -85,13 +85,13 @@ def test_zero_budget_is_bitwise_weighted_conformal(budget: DriftBudget, dtype: t
     scores = torch.rand(300, generator=g, dtype=torch.float64).to(dtype)
     weights = torch.exp(torch.randn(300, generator=g, dtype=torch.float64)).to(dtype)
     test_w = torch.exp(torch.randn(40, generator=g, dtype=torch.float64)).to(dtype)
-    cp = DriftRobustConformal(ALPHA, budget).calibrate(scores, weights)
+    cp = DriftRobustConformal(ALPHA, budget).fit(scores, weights)
     assert torch.equal(cp.threshold_, _weighted_conformal_threshold(scores, weights, ALPHA))
     assert torch.equal(
         cp.thresholds(test_w), _weighted_conformal_threshold(scores, weights, ALPHA, test_w)
     )
     # Unit calibration weights with explicit test weights, as the existing helper.
-    cp_unit = DriftRobustConformal(ALPHA, budget).calibrate(scores)
+    cp_unit = DriftRobustConformal(ALPHA, budget).fit(scores)
     assert torch.equal(
         cp_unit.thresholds(test_w), _weighted_conformal_threshold(scores, None, ALPHA, test_w)
     )
@@ -103,8 +103,8 @@ def test_exact_weights_match_degenerate_box() -> None:
     weights = torch.exp(torch.randn(400, generator=g, dtype=torch.float64))
     test_w = torch.exp(torch.randn(25, generator=g, dtype=torch.float64))
     for budget in [DriftBudget.none(), *BUDGETS]:
-        exact = DriftRobustConformal(ALPHA, budget).calibrate(scores, weights)
-        boxed = DriftRobustConformal(ALPHA, budget).calibrate(scores, weight_box=(weights, weights))
+        exact = DriftRobustConformal(ALPHA, budget).fit(scores, weights)
+        boxed = DriftRobustConformal(ALPHA, budget).fit(scores, weight_box=(weights, weights))
         torch.testing.assert_close(boxed.thresholds(test_w), exact.thresholds(test_w))
 
 
@@ -239,7 +239,7 @@ def test_thresholds_monotone_in_budget(budget: DriftBudget) -> None:
     null = 1.0 if budget.family == "odds_tilt" else 0.0
     grid = [null + (budget.value - null) * k / 4 for k in range(9)]
     for w in (None, weights):
-        cp = DriftRobustConformal(ALPHA, budget).calibrate(scores, w)
+        cp = DriftRobustConformal(ALPHA, budget).fit(scores, w)
         curve = cp.budget_curve(grid, test_weights=test_w)
         assert curve.shape == (len(grid), 7)
         assert bool((curve[1:] >= curve[:-1]).all())
@@ -266,7 +266,7 @@ def _unweighted_location_shift_coverage(
     covs = []
     for seed in range(seeds):
         z = torch.randn(n, generator=_gen(1000 + seed), dtype=torch.float64)
-        thr = DriftRobustConformal(ALPHA, budget).calibrate(z.abs()).threshold_
+        thr = DriftRobustConformal(ALPHA, budget).fit(z.abs()).threshold_
         assert thr is not None
         if torch.isinf(thr):
             covs.append(1.0)
@@ -314,12 +314,10 @@ def test_odds_tilt_coverage_on_tail_selection() -> None:
         s = torch.randn(n, generator=_gen(2000 + seed), dtype=torch.float64).abs()
         robust.append(
             target_coverage(
-                float(
-                    DriftRobustConformal(ALPHA, DriftBudget.odds_tilt(lam)).calibrate(s).threshold_
-                )
+                float(DriftRobustConformal(ALPHA, DriftBudget.odds_tilt(lam)).fit(s).threshold_)
             )
         )
-        plain.append(target_coverage(float(DriftRobustConformal(ALPHA).calibrate(s).threshold_)))
+        plain.append(target_coverage(float(DriftRobustConformal(ALPHA).fit(s).threshold_)))
     mean, tol = _mean_and_tol(torch.tensor(robust))
     assert mean >= C - tol
     assert float(torch.tensor(plain).mean()) < 0.7
@@ -343,7 +341,7 @@ def test_weighted_coverage_with_covariate_shift_and_conditional_drift() -> None:
         w_test = torch.exp(x_test - 0.5)
         scores = (y_cal - x_cal).abs()
         for bud, sink in ((budget, robust), (DriftBudget.none(), weights_only)):
-            thr = DriftRobustConformal(ALPHA, bud).calibrate(scores, w_cal).thresholds(w_test)
+            thr = DriftRobustConformal(ALPHA, bud).fit(scores, w_cal).thresholds(w_test)
             u = thr / sigma(x_test)
             cov = torch.where(
                 torch.isinf(thr), torch.ones_like(u), _phi(u - delta) - _phi(-u - delta)
@@ -410,13 +408,13 @@ def test_selection_box_covers_unlabeled_rows() -> None:
         x_test = x[~labelled]
         box_cal = selection_weight_box(e_nominal(x_cal), gamma)
         box_test = selection_weight_box(e_nominal(x_test), gamma)
-        cp = DriftRobustConformal(ALPHA).calibrate(s_cal, weight_box=box_cal)
+        cp = DriftRobustConformal(ALPHA).fit(s_cal, weight_box=box_cal)
         robust.append(
             float(unlabeled_coverage(x_test, cp.thresholds(test_weight_box=box_test)).mean())
         )
         w_cal = 1 / e_nominal(x_cal) - 1
         w_test = 1 / e_nominal(x_test) - 1
-        plain = DriftRobustConformal(ALPHA).calibrate(s_cal, w_cal).thresholds(w_test)
+        plain = DriftRobustConformal(ALPHA).fit(s_cal, w_cal).thresholds(w_test)
         nominal_cov.append(float(unlabeled_coverage(x_test, plain).mean()))
     mean, tol = _mean_and_tol(torch.tensor(robust))
     assert mean >= C - tol
@@ -448,10 +446,8 @@ def test_box_failure_probability_shifts_the_level() -> None:
     box = (0.8 * w, 1.25 * w)
     budget = DriftBudget.kl(0.02)
     delta = 0.03
-    cp = DriftRobustConformal(ALPHA, budget).calibrate(
-        scores, weight_box=box, box_failure_prob=delta
-    )
-    ref = DriftRobustConformal(ALPHA, budget).calibrate(scores, weight_box=box)
+    cp = DriftRobustConformal(ALPHA, budget).fit(scores, weight_box=box, box_failure_prob=delta)
+    ref = DriftRobustConformal(ALPHA, budget).fit(scores, weight_box=box)
     assert cp.effective_alpha_ == pytest.approx(ref.effective_alpha_ - delta)
     assert bool((cp.thresholds() >= ref.thresholds()).all())
 
@@ -473,7 +469,7 @@ def test_box_valid_with_probability_keeps_coverage_minus_delta() -> None:
             box = (box[0] * 0.01, box[1] * 0.01)  # the box misses the true weights
         thr = (
             DriftRobustConformal(ALPHA)
-            .calibrate((y_cal - x_cal).abs(), weight_box=box)
+            .fit((y_cal - x_cal).abs(), weight_box=box)
             .thresholds(test_weight_box=(w_test, w_test))
         )
         u = thr / (0.5 + 0.5 * x_test.abs())
@@ -517,7 +513,7 @@ def test_box_matches_brute_force_over_vertices(seed: int) -> None:
     points = torch.cat([scores, scores + 1e-3, torch.tensor([-1.0, 2.0], dtype=torch.float64)])
     for alpha in (0.25, 0.4, 0.6):
         thr_bf, low_bf, up_bf = _vertex_envelopes(scores, lo, hi, ut_lo, ut_hi, alpha, points)
-        cp = DriftRobustConformal(alpha).calibrate(scores, weight_box=(lo, hi))
+        cp = DriftRobustConformal(alpha).fit(scores, weight_box=(lo, hi))
         tbox = (ut_lo.reshape(1), ut_hi.reshape(1))
         thr = float(cp.thresholds(test_weight_box=tbox)[0])
         assert thr == thr_bf
@@ -560,16 +556,12 @@ def _nudge(budget: DriftBudget, value: float, up: bool) -> DriftBudget:
     "name,scores,cal_kw,test_kw", _configs(), ids=lambda v: v if isinstance(v, str) else ""
 )
 def test_breakdown_separates_finite_from_infinite(budget, name, scores, cal_kw, test_kw) -> None:
-    cp = DriftRobustConformal(ALPHA, budget).calibrate(scores, **cal_kw)
+    cp = DriftRobustConformal(ALPHA, budget).fit(scores, **cal_kw)
     bd = cp.breakdown_budget(**test_kw)
     for i, value in enumerate(bd.tolist()):
         assert math.isfinite(value) and value > (1.0 if budget.family == "odds_tilt" else 0.0)
-        below = DriftRobustConformal(ALPHA, _nudge(budget, value, up=False)).calibrate(
-            scores, **cal_kw
-        )
-        above = DriftRobustConformal(ALPHA, _nudge(budget, value, up=True)).calibrate(
-            scores, **cal_kw
-        )
+        below = DriftRobustConformal(ALPHA, _nudge(budget, value, up=False)).fit(scores, **cal_kw)
+        above = DriftRobustConformal(ALPHA, _nudge(budget, value, up=True)).fit(scores, **cal_kw)
         sel = {
             k: (v[i : i + 1] if isinstance(v, torch.Tensor) else (v[0][i : i + 1], v[1][i : i + 1]))
             for k, v in test_kw.items()
@@ -588,9 +580,9 @@ def test_decision_breakdown_is_where_the_set_reaches_the_score(
     base = DriftRobustConformal(
         ALPHA, budget.with_value(0.0 if budget.family != "odds_tilt" else 1.0)
     )
-    base.calibrate(scores, **cal_kw)
+    base.fit(scores, **cal_kw)
     t = float(base.thresholds(**{k: v for k, v in test_kw.items()}).max()) + 0.4
-    cp = DriftRobustConformal(ALPHA, budget).calibrate(scores, **cal_kw)
+    cp = DriftRobustConformal(ALPHA, budget).fit(scores, **cal_kw)
     bd = cp.breakdown_budget(score=t, **test_kw)
     for i, value in enumerate(bd.tolist()):
         assert math.isfinite(value)
@@ -598,12 +590,8 @@ def test_decision_breakdown_is_where_the_set_reaches_the_score(
             k: (v[i : i + 1] if isinstance(v, torch.Tensor) else (v[0][i : i + 1], v[1][i : i + 1]))
             for k, v in test_kw.items()
         }
-        below = DriftRobustConformal(ALPHA, _nudge(budget, value, up=False)).calibrate(
-            scores, **cal_kw
-        )
-        above = DriftRobustConformal(ALPHA, _nudge(budget, value, up=True)).calibrate(
-            scores, **cal_kw
-        )
+        below = DriftRobustConformal(ALPHA, _nudge(budget, value, up=False)).fit(scores, **cal_kw)
+        above = DriftRobustConformal(ALPHA, _nudge(budget, value, up=True)).fit(scores, **cal_kw)
         assert float(below.thresholds(**sel)[0]) < t
         assert float(above.thresholds(**sel)[0]) >= t
     # A score already inside the zero-budget set has no breakdown.
@@ -615,21 +603,19 @@ def test_breakdown_matches_known_values_unweighted() -> None:
     n = 2000
     scores = torch.randn(n, generator=_gen(0), dtype=torch.float64).abs()
     beta_max = n / (n + 1)
-    tv = DriftRobustConformal(ALPHA, DriftBudget.tv(0.01)).calibrate(scores).breakdown_budget()
+    tv = DriftRobustConformal(ALPHA, DriftBudget.tv(0.01)).fit(scores).breakdown_budget()
     assert float(tv[0]) == pytest.approx(beta_max - C)
-    odds = (
-        DriftRobustConformal(ALPHA, DriftBudget.odds_tilt(2.0)).calibrate(scores).breakdown_budget()
-    )
+    odds = DriftRobustConformal(ALPHA, DriftBudget.odds_tilt(2.0)).fit(scores).breakdown_budget()
     assert float(odds[0]) == pytest.approx(beta_max * ALPHA / (C * (1 - beta_max)))
     with pytest.raises(ValueError):
-        DriftRobustConformal(ALPHA).calibrate(scores).breakdown_budget()
+        DriftRobustConformal(ALPHA).fit(scores).breakdown_budget()
 
 
 def test_breakdown_calibration_conditional() -> None:
     n, delta = 400, 0.05
     scores = torch.rand(n, generator=_gen(1), dtype=torch.float64)
     budget = DriftBudget.kl(0.01)
-    cp = DriftRobustConformal(ALPHA, budget, calibration_conditional=delta).calibrate(scores)
+    cp = DriftRobustConformal(ALPHA, budget, calibration_conditional=delta).fit(scores)
     bd = float(cp.breakdown_budget()[0])
     assert bd == pytest.approx(budget.budget_for_level(delta ** (1 / n), C))
     lo = DriftRobustConformal(
@@ -638,8 +624,8 @@ def test_breakdown_calibration_conditional() -> None:
     hi = DriftRobustConformal(
         ALPHA, budget.with_value(bd * (1 + 1e-6)), calibration_conditional=delta
     )
-    assert math.isfinite(float(lo.calibrate(scores).threshold_))
-    assert math.isinf(float(hi.calibrate(scores).threshold_))
+    assert math.isfinite(float(lo.fit(scores).threshold_))
+    assert math.isinf(float(hi.fit(scores).threshold_))
     t = 0.99
     bd_t = float(cp.breakdown_budget(score=t)[0])
     lo = DriftRobustConformal(
@@ -648,7 +634,7 @@ def test_breakdown_calibration_conditional() -> None:
     hi = DriftRobustConformal(
         ALPHA, budget.with_value(bd_t * (1 + 1e-6)), calibration_conditional=delta
     )
-    assert float(lo.calibrate(scores).threshold_) < t <= float(hi.calibrate(scores).threshold_)
+    assert float(lo.fit(scores).threshold_) < t <= float(hi.fit(scores).threshold_)
 
 
 # ---------------------------------------------------------------------------
@@ -661,7 +647,7 @@ def test_breakdown_calibration_conditional() -> None:
     "name,scores,cal_kw,test_kw", _configs(), ids=lambda v: v if isinstance(v, str) else ""
 )
 def test_cdf_band_inverts_to_the_threshold(budget, name, scores, cal_kw, test_kw) -> None:
-    cp = DriftRobustConformal(ALPHA, budget).calibrate(scores, **cal_kw)
+    cp = DriftRobustConformal(ALPHA, budget).fit(scores, **cal_kw)
     thr = cp.thresholds(**test_kw)
     points = torch.sort(scores).values + budget.threshold_shift
     low, up = cp.cdf_band(points, **test_kw)
@@ -680,7 +666,7 @@ def test_cdf_band_inverts_to_the_threshold(budget, name, scores, cal_kw, test_kw
 
 def test_cdf_band_shapes_and_plain_envelopes() -> None:
     scores = torch.tensor([0.1, 0.4, 0.4, 0.9], dtype=torch.float64)
-    cp = DriftRobustConformal(0.2).calibrate(scores)
+    cp = DriftRobustConformal(0.2).fit(scores)
     low, up = cp.cdf_band(torch.tensor([0.0, 0.4, 1.0], dtype=torch.float64))
     torch.testing.assert_close(low, torch.tensor([0.0, 3 / 5, 4 / 5], dtype=torch.float64))
     torch.testing.assert_close(up, torch.tensor([1 / 5, 4 / 5, 1.0], dtype=torch.float64))
@@ -705,11 +691,7 @@ def test_calibration_conditional_holds_with_probability() -> None:
     marginal_good = 0
     for seed in range(seeds):
         s = torch.rand(n, generator=_gen(7000 + seed), dtype=torch.float64)
-        thr = (
-            DriftRobustConformal(ALPHA, budget, calibration_conditional=delta)
-            .calibrate(s)
-            .threshold_
-        )
+        thr = DriftRobustConformal(ALPHA, budget, calibration_conditional=delta).fit(s).threshold_
         good += int(float(thr) >= C)
         marginal_good += int(float(finite_sample_quantile(s, ALPHA)) >= C)
     frac = good / seeds
@@ -722,8 +704,8 @@ def test_calibration_conditional_rejects_weights() -> None:
     s = torch.rand(50, dtype=torch.float64)
     cp = DriftRobustConformal(ALPHA, calibration_conditional=0.1)
     with pytest.raises(ValueError):
-        cp.calibrate(s, torch.ones(50))
-    cp.calibrate(s)
+        cp.fit(s, torch.ones(50))
+    cp.fit(s)
     with pytest.raises(ValueError):
         cp.thresholds(torch.ones(3))
 
@@ -737,27 +719,27 @@ def test_statement_records_assumptions_and_status() -> None:
     g = _gen(2)
     s = torch.rand(100, generator=g, dtype=torch.float64)
     w = torch.exp(torch.randn(100, generator=g, dtype=torch.float64))
-    st = DriftRobustConformal(ALPHA, DriftBudget.kl(0.05)).calibrate(s).statement()
+    st = DriftRobustConformal(ALPHA, DriftBudget.kl(0.05)).fit(s).statement()
     assert isinstance(st, DriftStatement)
     assert st.weights == "none" and st.modulus_kind == "kl" and st.shift_budget == 0.05
     assert st.status == "valid if the assumptions hold" and st.guarantee == "marginal"
     assert st.source_level == pytest.approx(DriftBudget.kl(0.05).required_level(C))
     assert "Cauchois" in str(st)
-    st = DriftRobustConformal(ALPHA).calibrate(s, w).statement()
+    st = DriftRobustConformal(ALPHA).fit(s, w).statement()
     assert st.weights == "estimated" and any("Lei and Cand" in a for a in st.assumptions)
-    st = DriftRobustConformal(ALPHA).calibrate(s, w, weights_known=True).statement()
+    st = DriftRobustConformal(ALPHA).fit(s, w, weights_known=True).statement()
     assert st.weights == "known"
-    st = DriftRobustConformal(ALPHA).calibrate(s, weight_box=(w, 2 * w)).statement()
+    st = DriftRobustConformal(ALPHA).fit(s, weight_box=(w, 2 * w)).statement()
     assert st.weights == "bounded"
-    st = DriftRobustConformal(ALPHA, DriftBudget.tv(0.2)).calibrate(s).statement()
+    st = DriftRobustConformal(ALPHA, DriftBudget.tv(0.2)).fit(s).statement()
     assert st.status == "vacuous" and math.isinf(st.threshold)
-    st = DriftRobustConformal(ALPHA, calibration_conditional=0.05).calibrate(s).statement()
+    st = DriftRobustConformal(ALPHA, calibration_conditional=0.05).fit(s).statement()
     assert st.guarantee == "calibration-conditional" and "probability" in str(st)
 
 
 def test_interval_shapes_scale_and_infinite_thresholds() -> None:
     s = torch.rand(100, generator=_gen(3), dtype=torch.float64)
-    cp = DriftRobustConformal(ALPHA, DriftBudget.kl(0.05)).calibrate(s)
+    cp = DriftRobustConformal(ALPHA, DriftBudget.kl(0.05)).fit(s)
     y = torch.zeros(4, 2, dtype=torch.float32)
     lo, hi = cp.interval(y, scale=torch.full((4, 2), 2.0))
     assert lo.dtype == torch.float32 and lo.shape == (4, 2)
@@ -766,7 +748,7 @@ def test_interval_shapes_scale_and_infinite_thresholds() -> None:
     )
     lo, hi = cp.interval(torch.zeros(3), test_weights=torch.tensor([1.0, 2.0, 1e9]))
     assert math.isinf(float(hi[2])) and math.isfinite(float(hi[0]))
-    vac = DriftRobustConformal(ALPHA, DriftBudget.tv(0.5)).calibrate(s)
+    vac = DriftRobustConformal(ALPHA, DriftBudget.tv(0.5)).fit(s)
     lo, hi = vac.interval(torch.zeros(2), scale=torch.zeros(2))
     assert bool(torch.isinf(hi).all()) and bool(torch.isinf(lo).all())
     with pytest.raises(ValueError):
@@ -780,24 +762,24 @@ def test_weight_diagnostics_and_input_validation() -> None:
         cp.thresholds()
     with pytest.raises(RuntimeError):
         cp.weight_diagnostics()
-    assert cp.calibrate(s).weight_diagnostics()["effective_sample_size"] == 10.0
-    d = cp.calibrate(s, weight_box=(torch.ones(10), 3 * torch.ones(10))).weight_diagnostics()
+    assert cp.fit(s).weight_diagnostics()["effective_sample_size"] == 10.0
+    d = cp.fit(s, weight_box=(torch.ones(10), 3 * torch.ones(10))).weight_diagnostics()
     assert d["max_bound_ratio"] == pytest.approx(3.0)
     with pytest.raises(ValueError):
-        cp.calibrate(s, torch.ones(10), weight_box=(torch.ones(10), torch.ones(10)))
+        cp.fit(s, torch.ones(10), weight_box=(torch.ones(10), torch.ones(10)))
     with pytest.raises(ValueError):
-        cp.calibrate(s, weight_box=(2 * torch.ones(10), torch.ones(10)))
+        cp.fit(s, weight_box=(2 * torch.ones(10), torch.ones(10)))
     with pytest.raises(ValueError):
-        cp.calibrate(s, torch.ones(9))
+        cp.fit(s, torch.ones(9))
     with pytest.raises(ValueError):
-        cp.calibrate(s, -torch.ones(10))
+        cp.fit(s, -torch.ones(10))
     with pytest.raises(ValueError):
-        cp.calibrate(s, box_failure_prob=0.1)
+        cp.fit(s, box_failure_prob=0.1)
     with pytest.raises(ValueError):
-        cp.calibrate(torch.empty(0))
+        cp.fit(torch.empty(0))
     with pytest.raises(ValueError):
-        cp.calibrate(torch.tensor([0.1, float("nan")]))
-    cp.calibrate(s)
+        cp.fit(torch.tensor([0.1, float("nan")]))
+    cp.fit(s)
     with pytest.raises(ValueError):
         cp.thresholds(torch.ones(2), test_weight_box=(torch.ones(2), torch.ones(2)))
     with pytest.raises(ValueError):
@@ -826,14 +808,14 @@ def test_device_and_dtype_agree_with_cpu_float64(device: str, dtype: torch.dtype
             ({"weights": w64}, {"test_weights": tw64}),
             ({"weight_box": (0.8 * w64, 1.2 * w64)}, {"test_weight_box": (0.8 * tw64, 1.2 * tw64)}),
         ):
-            ref = DriftRobustConformal(ALPHA, budget).calibrate(s64, **kw).thresholds(**tkw)
+            ref = DriftRobustConformal(ALPHA, budget).fit(s64, **kw).thresholds(**tkw)
 
             def move(v):
                 if isinstance(v, tuple):
                     return tuple(t.to(device=device, dtype=dtype) for t in v)
                 return v.to(device=device, dtype=dtype)
 
-            cp = DriftRobustConformal(ALPHA, budget).calibrate(
+            cp = DriftRobustConformal(ALPHA, budget).fit(
                 s64.to(device=device, dtype=dtype), **{k: move(v) for k, v in kw.items()}
             )
             out = cp.thresholds(**{k: move(v) for k, v in tkw.items()})
@@ -845,7 +827,7 @@ def test_device_and_dtype_agree_with_cpu_float64(device: str, dtype: torch.dtype
 @pytest.mark.parametrize("budget", [DriftBudget.none(), *BUDGETS], ids=["none", *FAMILY_IDS])
 def test_calibration_conditional_band_inverts_to_the_threshold(budget: DriftBudget) -> None:
     scores = torch.randn(300, generator=_gen(12), dtype=torch.float64).abs()
-    cp = DriftRobustConformal(ALPHA, budget, calibration_conditional=0.05).calibrate(scores)
+    cp = DriftRobustConformal(ALPHA, budget, calibration_conditional=0.05).fit(scores)
     points = torch.sort(scores).values + budget.threshold_shift
     low, up = cp.cdf_band(points)
     assert bool((low <= up).all())

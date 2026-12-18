@@ -33,7 +33,7 @@ def main() -> None:
         learning_rate=0.08,
     ).fit(cal, tgt)
     ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1)
-    ad.calibrate(cal, rw.weights_)
+    ad.fit(cal, rw.weights_)
     diag = ad.coverage_diagnostics(cal, rw.weights_)
     cand = torch.rand(6, 4) * 0.9
     sets = ad.predict_from_test_scores(cand)

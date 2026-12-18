@@ -60,7 +60,7 @@ import copy
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Literal, Optional, Union
 
 import torch
 import torch.nn.functional as F
@@ -632,7 +632,7 @@ class NeymanConfidenceSet:
 
     Examples:
         >>> import torch
-        >>> from torchregress.inference import NeymanConfidenceSet
+        >>> from torchregress.inference import CriticalValueRegressor, NeymanConfidenceSet
         >>> _ = torch.manual_seed(0)
         >>> def statistic_fn(theta, x):  # lambda(theta; x) for x ~ N(theta, 1), shape [n, K]
         ...     return 0.5 * (x - theta.squeeze(-1)) ** 2
@@ -640,7 +640,8 @@ class NeymanConfidenceSet:
         >>> theta_cal = torch.rand(2000, 1) * 4.0
         >>> x_cal = theta_cal + torch.randn(2000, 1)
         >>> stat_cal = 0.5 * (x_cal - theta_cal).squeeze(-1) ** 2
-        >>> cs = NeymanConfidenceSet.calibrate(theta_cal, stat_cal, alpha=0.32, method="knn")
+        >>> c_alpha = CriticalValueRegressor(0.32, method="knn").fit(theta_cal, stat_cal)
+        >>> cs = NeymanConfidenceSet(c_alpha)
         >>> bank = torch.linspace(0.0, 4.0, 81).unsqueeze(-1)
         >>> masks = cs.region(statistic_fn, bank, torch.tensor([[2.0]]))  # [N, K] bool
         >>> lo, hi = bank[masks[0]].min().item(), bank[masks[0]].max().item()
@@ -655,30 +656,6 @@ class NeymanConfidenceSet:
         elif not callable(critical_value):
             raise TypeError("critical_value must be a CriticalValueRegressor or a callable")
         self.critical_value_model = critical_value
-
-    @classmethod
-    def calibrate(
-        cls,
-        theta: Tensor,
-        statistic: Tensor,
-        alpha: AlphaLike = 0.1,
-        *,
-        x: Optional[Tensor] = None,
-        **regressor_kwargs: Any,
-    ) -> "NeymanConfidenceSet":
-        """Fit a :class:`CriticalValueRegressor` on calibration pairs and wrap it.
-
-        Args:
-            theta: Calibration parameters ``[N, P]``.
-            statistic: ``lambda(theta_i; x_i)`` per row, ``[N]``.
-            alpha: Miscoverage level(s).
-            x: Calibration observations ``[N, ...]``, with
-                ``method="knn", statistic_fn=...`` (re-scored neighbours; use
-                this for count data and other discrete statistics).
-            **regressor_kwargs: Forwarded to :class:`CriticalValueRegressor`.
-        """
-        regressor = CriticalValueRegressor(alpha, **regressor_kwargs)
-        return cls(regressor.fit(theta, statistic, x))
 
     def critical_value(self, theta: Tensor) -> Tensor:
         """Critical values at ``theta [..., P]``: shape ``[...]`` or ``[..., L]``."""

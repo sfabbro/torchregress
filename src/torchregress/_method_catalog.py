@@ -2055,15 +2055,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         notes="COSA-style output-space residual adaptation under delayed label observations.",
     ),
     MethodMetadata(
-        name="WeightedConformalRegressionAdapter",
-        family="test_time",
-        public_path="torchregress.test_time.WeightedConformalRegressionAdapter",
-        task_tags=("distribution_shift", "conformal", "calibration", "covariate_shift"),
-        maturity="Available",
-        calibration="yes",
-        notes="Weighted split-conformal regression using classifier density-ratio estimation.",
-    ),
-    MethodMetadata(
         name="TaylorInducedCovarianceHead",
         family="tictac",
         public_path="torchregress.algorithms.TaylorInducedCovarianceHead",
@@ -2145,15 +2136,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         task_tags=("covariance_evaluation", "conditioning"),
         maturity="Available",
         notes="Task-Agnostic Correlations metric to evaluate covariance prediction quality.",
-    ),
-    MethodMetadata(
-        name="SemiConformalCalibrator",
-        family="calibration_transform",
-        public_path="torchregress.calibration.SemiConformalCalibrator",
-        task_tags=("calibration", "conformal", "semi_supervised", "shift_adaptation"),
-        maturity="Strong",
-        calibration="yes",
-        notes="Semi-supervised conformal prediction intervals under covariate/label shift.",
     ),
     MethodMetadata(
         name="DriftRobustConformal",

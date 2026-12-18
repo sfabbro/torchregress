@@ -153,7 +153,7 @@ def test_learned_critical_value_restores_coverage_in_rare_region(p: int, method:
     theta_t, stat_t = theta_t[keep], stat_t[keep]
 
     constant = stat_t <= finite_sample_quantile(stat, alpha)
-    cs = NeymanConfidenceSet.calibrate(theta, stat, alpha=alpha, method=method)
+    cs = NeymanConfidenceSet(CriticalValueRegressor(alpha, method=method).fit(theta, stat))
     calibrated = cs.contains(stat_t, theta_t)
 
     key = _region_key(theta_t)
@@ -341,7 +341,7 @@ def _gaussian_statistic(theta_bank: torch.Tensor, x: torch.Tensor) -> torch.Tens
 
 def test_region_matches_contains_and_covers_nominally() -> None:
     theta, _, stat = _gaussian_mean(3000, 2, seed=12)
-    cs = NeymanConfidenceSet.calibrate(theta, stat, alpha=[0.32, 0.1], method="knn")
+    cs = NeymanConfidenceSet(CriticalValueRegressor([0.32, 0.1], method="knn").fit(theta, stat))
     theta_t, x_t, stat_t = _gaussian_mean(400, 2, seed=13)
 
     axis = torch.linspace(-4, 4, 41, dtype=torch.float64)
@@ -568,11 +568,12 @@ def test_rescored_knn_covers_count_data_where_pooled_estimates_do_not() -> None:
     assert bool((certified.predict(grid) >= rescored.predict(grid)).all())
 
 
-def test_calibrate_forwards_observations_and_validates() -> None:
+def test_knn_regressor_takes_observations_and_validates() -> None:
     mu, x, stat = _poisson_calibration(500, seed=5)
-    cs = NeymanConfidenceSet.calibrate(
-        mu, stat, alpha=0.1, x=x, method="knn", statistic_fn=_poisson_statistic, confidence=0.9
-    )
+    c_alpha = CriticalValueRegressor(
+        0.1, method="knn", statistic_fn=_poisson_statistic, confidence=0.9
+    ).fit(mu, stat, x)
+    cs = NeymanConfidenceSet(c_alpha)
     bank = torch.linspace(0, 15, 31, dtype=torch.float64).unsqueeze(-1)
     assert cs.region(_poisson_statistic, bank, x[:7]).shape == (7, 31)
     with pytest.raises(ValueError, match="knn"):

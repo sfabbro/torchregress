@@ -73,7 +73,7 @@ on a skewed population), it over-covers some regions and under-covers others.
 | Object | Role |
 |:-------|:-----|
 | `CriticalValueRegressor(alpha, method="mlp" \| "knn", ...)` | Fits $\hat C_\alpha(\theta)$ for one or several levels. `fit(theta [N, P], statistic [N], x=None)`, `predict(theta [M, P]) -> [M]` or `[M, L]`. k-NN options: `statistic_fn` (re-scored neighbours) and `confidence`. |
-| `NeymanConfidenceSet(critical_value)` | Holds a fitted regressor (or any callable $\theta \mapsto C$). `contains(statistic, theta)`, `region(statistic_fn, theta_bank, x)`, `critical_value(theta)`, and `NeymanConfidenceSet.calibrate(theta, statistic, alpha, **regressor_kwargs)`. |
+| `NeymanConfidenceSet(critical_value)` | Holds a fitted regressor (or any callable $\theta \mapsto C$). `contains(statistic, theta)`, `region(statistic_fn, theta_bank, x)`, and `critical_value(theta)`. |
 | `binned_conditional_coverage(theta, covered, nominal=...)` | Coverage per bin of each parameter with Wilson intervals (Bonferroni over bins). |
 | `smooth_conditional_coverage(theta, covered, nominal=...)` | Logistic-regression estimate of $P(\text{covered} \mid \theta)$ with a Scheffé simultaneous band. |
 
@@ -135,10 +135,10 @@ reference distribution.  The price is over-coverage of about
 $1.64\sqrt{\alpha(1-\alpha)/k}$ (2 points for $k = 1380$ at 68.27%).
 
 ```python
-cs = NeymanConfidenceSet.calibrate(
-    theta_cal, stat_cal, alpha=[0.3173, 0.1],
-    x=x_cal, method="knn", statistic_fn=statistic_fn, confidence=0.95,
-)
+c_alpha = CriticalValueRegressor(
+    [0.3173, 0.1], method="knn", statistic_fn=statistic_fn, confidence=0.95
+).fit(theta_cal, stat_cal, x_cal)
+cs = NeymanConfidenceSet(c_alpha)
 ```
 
 `statistic_fn(theta, x)` follows the convention of `NeymanConfidenceSet.region`.
@@ -173,6 +173,7 @@ import math
 import torch
 
 from torchregress.inference import (
+    CriticalValueRegressor,
     NeymanConfidenceSet,
     binned_conditional_coverage,
     smooth_conditional_coverage,
@@ -197,7 +198,7 @@ theta_test, stat_test = simulate(10_000, seed=1)  # held-out pairs
 # Constant threshold: the split-conformal (marginal) quantile.
 constant = stat_test <= torch.quantile(stat_cal, 1 - alpha)
 # Neyman construction: learned C(theta) (quantile MLP).
-cs = NeymanConfidenceSet.calibrate(theta_cal, stat_cal, alpha=alpha)
+cs = NeymanConfidenceSet(CriticalValueRegressor(alpha).fit(theta_cal, stat_cal))
 neyman = cs.contains(stat_test, theta_test)
 
 key = theta_test.sum(-1) / math.sqrt(2)
@@ -251,7 +252,7 @@ of parameters, pass a callable `statistic_fn(theta_bank, x) -> [N, K]`, where
 ```python
 import torch
 
-from torchregress.inference import NeymanConfidenceSet
+from torchregress.inference import CriticalValueRegressor, NeymanConfidenceSet
 
 # A ratio estimator log r(x, theta) gives lambda = -log r (or -2 log LR).
 def statistic_fn(theta_bank: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
@@ -260,7 +261,7 @@ def statistic_fn(theta_bank: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
 
 # Calibrate on labelled pairs: the statistic at each row's own parameter.
 stat_cal = statistic_fn(theta_cal.unsqueeze(1), x_cal)[:, 0]
-cs = NeymanConfidenceSet.calibrate(theta_cal, stat_cal, alpha=[0.32, 0.05])
+cs = NeymanConfidenceSet(CriticalValueRegressor([0.32, 0.05]).fit(theta_cal, stat_cal))
 
 masks = cs.region(statistic_fn, theta_bank, x_test, chunk_size=1024)  # [N, K, 2] bool
 ```

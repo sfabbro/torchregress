@@ -502,8 +502,8 @@ class DriftRobustConformal:
         >>> import torch
         >>> from torchregress.experimental.drift import DriftBudget, DriftRobustConformal
         >>> scores = torch.rand(500, generator=torch.Generator().manual_seed(0))
-        >>> cp = DriftRobustConformal(0.1, DriftBudget.kl(0.05)).calibrate(scores)
-        >>> bool(cp.threshold_ > DriftRobustConformal(0.1).calibrate(scores).threshold_)
+        >>> cp = DriftRobustConformal(0.1, DriftBudget.kl(0.05)).fit(scores)
+        >>> bool(cp.threshold_ > DriftRobustConformal(0.1).fit(scores).threshold_)
         True
     """
 
@@ -534,7 +534,7 @@ class DriftRobustConformal:
         self._box_failure_prob = 0.0
 
     # -- calibration ------------------------------------------------------
-    def calibrate(
+    def fit(
         self,
         scores: Tensor,
         weights: Optional[Tensor] = None,
@@ -609,7 +609,7 @@ class DriftRobustConformal:
 
     def _check_calibrated(self) -> Tensor:
         if self._scores is None:
-            raise RuntimeError("call calibrate() first")
+            raise RuntimeError("call fit() first")
         return self._scores
 
     # -- core -------------------------------------------------------------

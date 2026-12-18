@@ -493,6 +493,39 @@ A model that predicts a distribution returns it, and `interval` takes its quanti
 | `VIRRegressor(...).predict_interval(X, confidence=0.9)` | `interval(regressor.distribution(X), alpha=0.1)` |
 | `interval(MultivariateNormal(...))` raised `TypeError` | per-target marginal intervals |
 
+### Removed (breaking): the duplicate weighted conformal classes (0.7, thirteenth part)
+
+Weighted conformal prediction under covariate shift is one call: the conformal predictor
+fitted with `weights=` (density ratios of the calibration rows) and called with
+`test_weights=` (those of the new rows). The classes that repeated it go, and the
+other fitted objects that still had `calibrate` are fitted with `fit`.
+
+- `WeightedConformalRegressionAdapter` goes. A `DomainClassifierRatioEstimator` (or any
+  classifier, with `w = p / (1 - p)`) gives the ratios, and `SplitConformal` the sets;
+  for scores normalised by a predicted standard deviation pass
+  `normalize_fn=lambda pred, s: s` and `x=std` to `fit` and to the call.
+- `SemiConformalCalibrator` goes. Its thresholds on precomputed scores are those of the
+  conformal predictor that made the scores, fitted with `weights=`: `CQR` for quantile
+  pairs, `SplitConformal` for residuals (a score `s` is the residual of the point
+  prediction 0, so `SplitConformal(alpha).fit(torch.zeros(n), s, weights=w)` gives its
+  thresholds). Where a test weight needs more mass than the calibration rows hold, its
+  threshold was silently infinite; the call now warns, and that row's bounds are
+  infinite.
+- `WeightedSplitConformalAdapter.calibrate`, `DriftRobustConformal.calibrate` and the
+  `NeymanConfidenceSet.calibrate` constructor go: the first two are `fit`, with the same
+  arguments, and a Neyman set wraps a fitted `CriticalValueRegressor`.
+- The B-CONF-003 and TT-002 audit tests (0.3.0) now check the weighted thresholds and
+  the covariate-shift coverage of `SplitConformal`.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `WeightedConformalRegressionAdapter(alpha, classifier).calibrate(pred_cal, y_cal, X_cal, X_tgt)`; `predict_interval(pred, X)` | `est = DomainClassifierRatioEstimator().fit(X_cal, X_tgt)`; `cp = SplitConformal(alpha).fit(pred_cal, y_cal, weights=est.weights_for(X_cal))`; `interval(cp(pred, test_weights=est.weights_for(X)))` |
+| `SemiConformalCalibrator().fit(scores, w)`; `calibrate_interval(lo, hi, w_t, alpha)` (CQR scores) | `cqr = CQR(alpha).fit(q_cal, y_cal, weights=w)`; `interval(cqr(q_test, test_weights=w_t))` |
+| `SemiConformalCalibrator().fit(s, w).compute_thresholds(w_t, alpha)` | `cp = SplitConformal(alpha).fit(torch.zeros(n), s, weights=w)`; `interval(cp(torch.zeros(m), test_weights=w_t))[1]` |
+| `WeightedSplitConformalAdapter(alpha).calibrate(scores, w)` | `WeightedSplitConformalAdapter(alpha).fit(scores, w)` |
+| `DriftRobustConformal(alpha, ...).calibrate(scores, w)` | `DriftRobustConformal(alpha, ...).fit(scores, w)` |
+| `NeymanConfidenceSet.calibrate(theta, stat, alpha, x=x, **kw)` | `NeymanConfidenceSet(CriticalValueRegressor(alpha, **kw).fit(theta, stat, x))` |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

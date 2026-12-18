@@ -56,7 +56,7 @@ def test_worst_subgroup_budget_reaches_every_group(family: str) -> None:
     assert res.group_sizes == {"a": 600, "b": 300, "c": 100, "tiny": 5}
     assert res.coverage_at_zero["c"] < 0.9 < res.coverage_at_zero["a"]
     assert "backtested" in str(res).lower()
-    cp = DriftRobustConformal(ALPHA, res.budget).calibrate(scores)
+    cp = DriftRobustConformal(ALPHA, res.budget).fit(scores)
     thr = float(cp.threshold_)
     arr = np.asarray(labels)
     for name in ("a", "b", "c"):
@@ -69,7 +69,7 @@ def test_worst_subgroup_budget_reaches_every_group(family: str) -> None:
     beta_prev = (k - 1) / (n + 1)
     if beta_prev > 1 - ALPHA:
         prev = smaller.budget_for_level(beta_prev, 1 - ALPHA)
-        below = DriftRobustConformal(ALPHA, smaller.with_value(prev)).calibrate(scores)
+        below = DriftRobustConformal(ALPHA, smaller.with_value(prev)).fit(scores)
         q_c = float(finite_sample_quantile(scores[torch.from_numpy(arr == "c")], ALPHA))
         assert float(below.threshold_) < q_c
 

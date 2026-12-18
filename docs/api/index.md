@@ -72,7 +72,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Post-hoc recalibration and shift calibration. <small>19 names</small>
+    Post-hoc recalibration and shift calibration. <small>18 names</small>
 
 -   :lucide-sigma:{ .lg .middle } **[Inference](inference.md)**
 
@@ -90,7 +90,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Adapting a trained model to shifted test data. <small>35 names</small>
+    Adapting a trained model to shifted test data. <small>34 names</small>
 
 -   :lucide-network:{ .lg .middle } **[Models](models.md)**
 

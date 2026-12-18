@@ -81,7 +81,6 @@ _LISTED = (
     "torchregress.utils.pytorch_compat",
     "torchregress.utils.semisupervised",
     "torchregress.utils.transform",
-    "torchregress.calibration.semicp",
     "torchregress.calibration.metrics",
     "torchregress.calibration.shift",
     # Inference.

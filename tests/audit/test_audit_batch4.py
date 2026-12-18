@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -28,6 +29,8 @@ from torchregress.algorithms import (
     RegressionCalibration,
 )
 from torchregress.algorithms.irls import huber_weights, reweight_fixed_predictions
+from torchregress.conformal import SplitConformal
+from torchregress.distributions import contains, interval
 from torchregress.experimental.transport import (
     ShiftFactoredPredictiveTransport,
     ShiftFactoredTransportConfig,
@@ -43,7 +46,6 @@ from torchregress.test_time.label_shift import (
     correct_gaussian_predictions_for_label_shift,
     gaussian_moments_from_binned_probabilities,
 )
-from torchregress.test_time.ot_conformal import WeightedConformalRegressionAdapter
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -476,60 +478,45 @@ def test_TT_001_correct_gaussian_predictions_keep_input_dtype() -> None:
 # ---------------------------------------------------------------------------
 
 
-class _OracleRatio:
-    """Domain 'classifier' returning the exact posterior for N(0,1) -> N(1.5,1)."""
-
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_OracleRatio":
-        return self
-
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        r = norm.pdf(X[:, 0], 1.5, 1.0) / norm.pdf(X[:, 0], 0.0, 1.0)
-        p = r / (1.0 + r)
-        return np.stack([1 - p, p], axis=1)
+def _oracle_ratio(x: np.ndarray) -> torch.Tensor:
+    """Exact density ratio of N(1.5, 1) to N(0, 1)."""
+    return torch.from_numpy(norm.pdf(x, 1.5, 1.0) / norm.pdf(x, 0.0, 1.0))
 
 
-class _ConstRatio:
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_ConstRatio":
-        return self
-
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        return np.full((len(X), 2), 0.5)
+# TT-002 was found in WeightedConformalRegressionAdapter, which 0.7 removes: its
+# replacement is SplitConformal with weights= and test_weights=, checked here.
 
 
-def test_TT_002_weighted_conformal_interval_is_infinite_when_test_mass_needed() -> None:
-    # uniform weights, n=10, alpha=0.05: ceil(0.95 * 11) = 11 > 10 -> unbounded interval
-    a = WeightedConformalRegressionAdapter(alpha=0.05, classifier=_ConstRatio())
-    Xc = np.zeros((10, 1))
-    a.calibrate(
-        torch.zeros(10, dtype=torch.float64),
-        torch.arange(1.0, 11.0, dtype=torch.float64),
-        Xc,
-        Xc,
+def test_TT_002_weighted_conformal_refuses_or_warns_when_test_mass_needed() -> None:
+    # uniform weights, n=10, alpha=0.05: ceil(0.95 * 11) = 11 > 10 -> every set unbounded
+    y10 = torch.arange(1.0, 11.0, dtype=torch.float64)
+    with pytest.raises(ValueError, match="too few"):
+        SplitConformal(alpha=0.05).fit(
+            torch.zeros(10, dtype=torch.float64), y10, weights=torch.ones(10, dtype=torch.float64)
+        )
+    # n=19, alpha=0.1: a heavy test row needs its own mass -> warning and an infinite set
+    cp = SplitConformal(alpha=0.1).fit(
+        torch.zeros(19, dtype=torch.float64),
+        torch.arange(1.0, 20.0, dtype=torch.float64),
+        weights=torch.ones(19, dtype=torch.float64),
     )
-    mean = torch.zeros(3, dtype=torch.float64)
-    lo, hi = a.predict_interval(mean, np.zeros((3, 1)))
-    assert torch.isneginf(lo).all() and torch.isposinf(hi).all()
-    # (m, 1)-shaped predictions and a zero std do not produce NaN (inf * 0)
-    pb = PredictiveBatch(
-        point=mean.unsqueeze(-1),
-        mean=mean.unsqueeze(-1),
-        std=torch.zeros(3, 1, dtype=torch.float64),
-    )
-    lo2, hi2 = a.predict_interval(pb, np.zeros((3, 1)))
-    assert torch.isneginf(lo2).all() and torch.isposinf(hi2).all()
+    with pytest.warns(UserWarning, match="unbounded"):
+        lo, hi = interval(
+            cp(torch.zeros(2, dtype=torch.float64), test_weights=torch.tensor([1.0, 50.0]))
+        )
+    assert torch.isfinite(lo[0]) and torch.isneginf(lo[1]) and torch.isposinf(hi[1])
 
 
 def test_TT_002_weighted_conformal_finite_when_enough_calibration_mass() -> None:
     # n=19, alpha=0.1: k = ceil(0.9 * 20) = 18 <= 19 -> k-th smallest score (here 18)
-    a = WeightedConformalRegressionAdapter(alpha=0.1, classifier=_ConstRatio())
-    Xc = np.zeros((19, 1))
-    a.calibrate(
+    cp = SplitConformal(alpha=0.1).fit(
         torch.zeros(19, dtype=torch.float64),
         torch.arange(1.0, 20.0, dtype=torch.float64),
-        Xc,
-        Xc,
+        weights=torch.ones(19, dtype=torch.float64),
     )
-    lo, hi = a.predict_interval(torch.zeros(2, dtype=torch.float64), np.zeros((2, 1)))
+    lo, hi = interval(
+        cp(torch.zeros(2, dtype=torch.float64), test_weights=torch.ones(2, dtype=torch.float64))
+    )
     torch.testing.assert_close(hi, torch.full((2,), 18.0, dtype=torch.float64))
     torch.testing.assert_close(lo, torch.full((2,), -18.0, dtype=torch.float64))
 
@@ -547,10 +534,13 @@ def test_TT_002_weighted_conformal_coverage_under_covariate_shift() -> None:
         yc = Xc[:, 0] + rng.normal(0, 1, n) * (0.2 + np.abs(Xc[:, 0]))
         Xt = rng.normal(1.5, 1, (200, 1))
         yt = Xt[:, 0] + rng.normal(0, 1, 200) * (0.2 + np.abs(Xt[:, 0]))
-        a = WeightedConformalRegressionAdapter(alpha=0.1, classifier=_OracleRatio())
-        a.calibrate(torch.tensor(Xc[:, 0]), torch.tensor(yc), Xc, Xt)
-        lo, hi = a.predict_interval(torch.tensor(Xt[:, 0]), Xt)
-        cov.append(np.mean((yt >= lo.numpy()) & (yt <= hi.numpy())))
+        cp = SplitConformal(alpha=0.1).fit(
+            torch.tensor(Xc[:, 0]), torch.tensor(yc), weights=_oracle_ratio(Xc[:, 0])
+        )
+        with warnings.catch_warnings():  # heavy test rows get unbounded sets
+            warnings.simplefilter("ignore", UserWarning)
+            out = cp(torch.tensor(Xt[:, 0]), test_weights=_oracle_ratio(Xt[:, 0]))
+        cov.append(float(contains(out, torch.tensor(yt)).double().mean()))
     assert float(np.mean(cov)) >= 0.88
 
 

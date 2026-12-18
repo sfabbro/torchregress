@@ -20,7 +20,7 @@ def _make_adapter(
     adapter = WeightedSplitConformalAdapter(alpha=alpha)
     if calibration_scores is not None:
         n = calibration_scores.numel()
-        adapter.calibrate(calibration_scores, torch.ones(n))
+        adapter.fit(calibration_scores, torch.ones(n))
     return adapter
 
 
@@ -164,11 +164,11 @@ class TestWeightedSplitPredictiveBatchValidation:
         with pytest.raises(ValueError, match="2-D"):
             weighted_split_classification_predictive_batch(adapter, scores)
 
-    def test_before_calibrate_raises(self) -> None:
-        """Before calibrate raises."""
+    def test_before_fit_raises(self) -> None:
+        """Before fit raises."""
         adapter = WeightedSplitConformalAdapter(alpha=0.1)
         scores = torch.tensor([[0.2, 0.4], [0.6, 0.8]])
-        with pytest.raises(RuntimeError, match="calibrate"):
+        with pytest.raises(RuntimeError, match="fit"):
             weighted_split_classification_predictive_batch(adapter, scores)
 
 

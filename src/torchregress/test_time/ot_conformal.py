@@ -14,11 +14,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Union, cast
 
-import numpy as np
 import torch
 
-from torchregress.conformal.predictors import _LEVEL_RTOL, _weighted_quantile
-from torchregress.prediction import PredictiveBatch
+from torchregress.conformal.predictors import _weighted_quantile
 
 
 def _as_1d_scores(x: Union[torch.Tensor, Any], *, name: str) -> torch.Tensor:
@@ -203,6 +201,7 @@ class WeightedSplitConformalAdapter:
     when weights are uniform; for general nonnegative weights, delegates to
     :func:`torchregress.conformal.predictors._weighted_quantile`.
 
+    :meth:`fit` takes the calibration scores and their weights;
     ``predict_from_test_scores`` expects per-example, per-class nonconformity scores
     ``[batch, n_classes]`` and returns a boolean mask of included labels.
 
@@ -212,7 +211,7 @@ class WeightedSplitConformalAdapter:
         >>> _ = torch.manual_seed(0)
         >>> cal_scores = torch.rand(200)
         >>> adapter = WeightedSplitConformalAdapter(alpha=0.1)
-        >>> adapter = adapter.calibrate(cal_scores, torch.ones(200))
+        >>> adapter = adapter.fit(cal_scores, torch.ones(200))
         >>> sets = adapter.predict_from_test_scores(torch.rand(5, 3))
         >>> sets.shape, sets.dtype
         (torch.Size([5, 3]), torch.bool)
@@ -224,11 +223,12 @@ class WeightedSplitConformalAdapter:
         self.alpha = float(alpha)
         self.threshold_: Optional[torch.Tensor] = None
 
-    def calibrate(
+    def fit(
         self,
         calibration_scores: torch.Tensor,
         calibration_weights: torch.Tensor,
     ) -> WeightedSplitConformalAdapter:
+        """Fit the weighted ``1 - alpha`` quantile of the calibration scores; returns ``self``."""
         scores = _as_1d_scores(calibration_scores, name="calibration_scores")
         weights = _as_1d_scores(calibration_weights, name="calibration_weights")
         if weights.shape != scores.shape:
@@ -241,7 +241,7 @@ class WeightedSplitConformalAdapter:
 
     def predict_from_test_scores(self, candidate_scores: torch.Tensor) -> torch.Tensor:
         if self.threshold_ is None:
-            raise RuntimeError("Call calibrate before predict_from_test_scores.")
+            raise RuntimeError("Call fit before predict_from_test_scores.")
         if candidate_scores.dim() != 2:
             raise ValueError("candidate_scores must be 2-D [batch, n_classes]")
         return candidate_scores <= self.threshold_
@@ -261,7 +261,7 @@ class WeightedSplitConformalAdapter:
         fraction should be close to nominal for large ``n``.
         """
         if self.threshold_ is None:
-            raise RuntimeError("Call calibrate before coverage_diagnostics.")
+            raise RuntimeError("Call fit before coverage_diagnostics.")
         scores = _as_1d_scores(calibration_scores, name="calibration_scores")
         weights = _as_1d_scores(calibration_weights, name="calibration_weights")
         if weights.shape != scores.shape:
@@ -285,251 +285,3 @@ class WeightedSplitConformalAdapter:
             "coverage_gap": weighted_frac - nominal,
             "calibration_ess_inv_square": float(ess.item()),
         }
-
-
-class WeightedConformalRegressionAdapter:
-    """
-    Weighted split-conformal regression adapter using classifier-based density ratio estimation.
-
-    Estimates the covariate shift density ratio w(x) = p_target(x) / p_source(x)
-    by training a classifier (defaulting to Logistic Regression) to distinguish
-    between calibration and target features.
-
-    The default classifier needs scikit-learn, which is not a core dependency
-    of torchregress; any classifier with ``fit`` and ``predict_proba`` works.
-
-    Examples:
-        >>> import torch
-        >>> from sklearn.linear_model import LogisticRegression
-        >>> from torchregress.test_time import WeightedConformalRegressionAdapter
-        >>> _ = torch.manual_seed(0)
-        >>> x_cal, x_tgt = torch.randn(200, 2), torch.randn(50, 2) + 0.5
-        >>> y_cal = x_cal.sum(-1) + 0.3 * torch.randn(200)
-        >>> adapter = WeightedConformalRegressionAdapter(alpha=0.1, classifier=LogisticRegression())
-        >>> adapter = adapter.calibrate(x_cal.sum(-1), y_cal, x_cal, x_tgt)
-        >>> lo, hi = adapter.predict_interval(x_tgt.sum(-1), x_tgt)
-        >>> lo.shape, bool((hi > lo).all())
-        (torch.Size([50]), True)
-    """
-
-    def __init__(
-        self,
-        alpha: float = 0.1,
-        classifier: Any | None = None,
-    ) -> None:
-        if not 0 < alpha < 1:
-            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-        self.alpha = float(alpha)
-
-        if classifier is None:
-            # scikit-learn is not a core dependency: only the default classifier
-            # needs it, so it is imported here rather than at module level.
-            try:
-                from sklearn.linear_model import LogisticRegression
-            except ImportError as exc:
-                raise ImportError(
-                    "WeightedConformalRegressionAdapter's default classifier needs "
-                    "scikit-learn (pip install scikit-learn), or pass classifier= "
-                    "(any object with fit and predict_proba)."
-                ) from exc
-            classifier = LogisticRegression(random_state=42, max_iter=1000)
-        self.classifier = classifier
-        self.scores_: torch.Tensor | None = None
-        self.w_cal_: torch.Tensor | None = None
-        self.X_cal_: torch.Tensor | None = None
-
-    def fit_density_ratio(
-        self,
-        X_cal: torch.Tensor | np.ndarray,
-        X_tgt: torch.Tensor | np.ndarray,
-    ) -> WeightedConformalRegressionAdapter:
-        """
-        Fit the classifier to estimate the density ratio w(x) = p_tgt(x) / p_cal(x).
-        """
-        if torch.is_tensor(X_cal):
-            X_cal_np = X_cal.detach().cpu().numpy()
-        else:
-            X_cal_np = np.asarray(X_cal)
-
-        if torch.is_tensor(X_tgt):
-            X_tgt_np = X_tgt.detach().cpu().numpy()
-        else:
-            X_tgt_np = np.asarray(X_tgt)
-
-        n_cal = X_cal_np.shape[0]
-        n_tgt = X_tgt_np.shape[0]
-
-        X_comb = np.concatenate([X_cal_np, X_tgt_np], axis=0)
-        y_comb = np.concatenate([np.zeros(n_cal), np.ones(n_tgt)], axis=0)
-
-        self.classifier.fit(X_comb, y_comb)
-        return self
-
-    def compute_density_ratios(self, X: torch.Tensor | np.ndarray) -> torch.Tensor:
-        """
-        Compute density ratio weights for given features.
-        """
-        if torch.is_tensor(X):
-            X_np = X.detach().cpu().numpy()
-            device = X.device
-        else:
-            X_np = np.asarray(X)
-            device = torch.device("cpu")
-
-        probs = self.classifier.predict_proba(X_np)[:, 1]
-        probs = np.clip(probs, 1e-7, 1.0 - 1e-7)
-        w = probs / (1.0 - probs)
-        return torch.as_tensor(w, dtype=torch.float32, device=device)
-
-    def calibrate(
-        self,
-        y_pred_cal: torch.Tensor | np.ndarray | PredictiveBatch | dict[str, Any],
-        y_cal: torch.Tensor | np.ndarray,
-        X_cal: torch.Tensor | np.ndarray,
-        X_tgt: torch.Tensor | np.ndarray,
-    ) -> WeightedConformalRegressionAdapter:
-        """
-        Calibrate the adapter on held-out calibration data.
-        """
-        self.fit_density_ratio(X_cal, X_tgt)
-
-        if not torch.is_tensor(y_cal):
-            y_cal_t = torch.as_tensor(y_cal, dtype=torch.float32)
-        else:
-            y_cal_t = y_cal
-
-        std_cal = None
-        if isinstance(y_pred_cal, PredictiveBatch):
-            mean_cal = y_pred_cal.mean if y_pred_cal.mean is not None else y_pred_cal.point
-            std_cal = y_pred_cal.std
-        elif isinstance(y_pred_cal, dict):
-            mean_cal = y_pred_cal.get("mean")
-            if mean_cal is None:
-                mean_cal = y_pred_cal.get("point")
-            std_cal = y_pred_cal.get("std")
-        else:
-            mean_cal = y_pred_cal
-
-        if not torch.is_tensor(mean_cal):
-            mean_cal_t = torch.as_tensor(mean_cal, dtype=torch.float32)
-        else:
-            mean_cal_t = mean_cal
-
-        std_cal_t: torch.Tensor | None = None
-        if std_cal is not None:
-            std_cal_t = torch.as_tensor(std_cal, dtype=torch.float32)
-
-        # Align shapes
-        if y_cal_t.dim() == 1 and mean_cal_t.dim() > 1:
-            y_cal_t = y_cal_t.view_as(mean_cal_t)
-        elif mean_cal_t.dim() == 1 and y_cal_t.dim() > 1:
-            mean_cal_t = mean_cal_t.view_as(y_cal_t)
-
-        scores = torch.abs(y_cal_t - mean_cal_t)
-        if std_cal_t is not None:
-            if std_cal_t.dim() == 1 and scores.dim() > 1:
-                std_cal_t = std_cal_t.view_as(scores)
-            elif scores.dim() == 1 and std_cal_t.dim() > 1:
-                scores = scores.view_as(std_cal_t)
-            scores = scores / torch.clamp(std_cal_t, min=1e-8)
-
-        if scores.dim() > 1:
-            scores = scores.max(dim=-1).values
-
-        self.scores_ = scores.reshape(-1)
-        self.w_cal_ = self.compute_density_ratios(X_cal)
-        if torch.is_tensor(X_cal):
-            self.X_cal_ = X_cal
-        else:
-            self.X_cal_ = torch.as_tensor(X_cal, dtype=torch.float32)
-
-        return self
-
-    def predict_interval(
-        self,
-        y_pred: torch.Tensor | np.ndarray | PredictiveBatch | dict[str, Any],
-        X: torch.Tensor | np.ndarray,
-    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[np.ndarray, np.ndarray]:
-        """
-        Compute weighted split conformal prediction intervals for test features X.
-        """
-        if self.scores_ is None or self.w_cal_ is None:
-            raise RuntimeError("Adapter must be calibrated before calling predict_interval.")
-
-        X_t = torch.as_tensor(X)
-
-        device = X_t.device
-        dtype = X_t.dtype
-
-        w_test = self.compute_density_ratios(X_t).to(device=device, dtype=dtype)
-        w_cal = self.w_cal_.to(device=device, dtype=dtype)
-        scores = self.scores_.to(device=device, dtype=dtype)
-
-        std_test = None
-        if isinstance(y_pred, PredictiveBatch):
-            mean_test = y_pred.mean if y_pred.mean is not None else y_pred.point
-            std_test = y_pred.std
-        elif isinstance(y_pred, dict):
-            mean_test = y_pred.get("mean")
-            if mean_test is None:
-                mean_test = y_pred.get("point")
-            std_test = y_pred.get("std")
-        elif torch.is_tensor(y_pred):
-            mean_test = y_pred
-        elif isinstance(y_pred, np.ndarray):
-            mean_test = torch.as_tensor(y_pred, dtype=dtype, device=device)
-        else:
-            raise TypeError("Unsupported prediction type.")
-
-        if not torch.is_tensor(mean_test):
-            mean_test = torch.as_tensor(mean_test, dtype=dtype, device=device)
-        if std_test is not None and not torch.is_tensor(std_test):
-            std_test = torch.as_tensor(std_test, dtype=dtype, device=device)
-
-        sorted_idx = torch.argsort(scores)
-        scores_sorted = scores[sorted_idx]
-        w_cal_sorted = w_cal[sorted_idx]
-
-        c_cum = torch.cumsum(w_cal_sorted, dim=0)
-
-        # Level (1 - alpha) of the augmented distribution
-        #   sum_i p_i delta_{s_i} + p_{n+1} delta_{+inf},  p_i = w_i / (sum_j w_j + w_{n+1})
-        # (Tibshirani et al., 2019): the first calibration score whose cumulative mass
-        # reaches (1 - alpha) (s_w + w_test).  If even the full calibration mass falls short
-        # the level lies on the test-point atom and the threshold is +inf (whole real line).
-        # Same semantics (float64 cumulative mass, relative tolerance) as
-        # ``conformal.predictors._weighted_conformal_thresholds``.
-        c_cum64 = c_cum.to(torch.float64)
-        need = (1.0 - self.alpha) * (c_cum64[-1] + w_test.to(torch.float64))
-        need = need - _LEVEL_RTOL * need.abs()
-        idx = torch.searchsorted(c_cum64, need)
-
-        n_cal = scores.shape[0]
-        reached = idx < n_cal
-        # Finite stand-in where the level is not reached (replaced by +/-inf below).
-        q_hat = torch.where(
-            reached, scores_sorted[torch.clamp(idx, max=n_cal - 1)], scores_sorted.new_zeros(())
-        )
-
-        if mean_test.dim() > 1:
-            q_hat_broadcast = q_hat.view(-1, 1)
-            reached = reached.view(-1, 1)
-        else:
-            q_hat_broadcast = q_hat
-
-        if std_test is not None:
-            if std_test.dim() > 1:
-                width = q_hat_broadcast * std_test
-            else:
-                if mean_test.dim() > 1:
-                    width = q_hat_broadcast * std_test.view(-1, 1)
-                else:
-                    width = q_hat_broadcast * std_test
-        else:
-            width = q_hat_broadcast
-
-        inf = torch.full_like(width, float("inf"))
-        lower_bound = torch.where(reached, mean_test - width, -inf)
-        upper_bound = torch.where(reached, mean_test + width, inf)
-
-        return lower_bound, upper_bound
