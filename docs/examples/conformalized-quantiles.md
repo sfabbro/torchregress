@@ -14,6 +14,7 @@ import torch
 from sklearn.datasets import load_diabetes
 
 from torchregress.conformal import CQR
+from torchregress.distributions import interval
 from torchregress.losses import MultiQuantileLoss
 from torchregress.metrics import coverage
 
@@ -46,9 +47,8 @@ net, ym, ys = train(
 )
 q = (ym + ys * net(X)).sort(dim=-1).values  # [n, 2] = 5% and 95% quantiles
 
-cqr = CQR(alpha=0.1)
-cqr.calibrate(q[cal], y[cal])  # one margin added to both ends
-lo, hi = (b[:, 0] for b in cqr.predict_interval(q[test]))  # [n, 1] -> [n]
+cqr = CQR(alpha=0.1).fit(q[cal], y[cal])  # one margin added to both ends
+lo, hi = (b[:, 0] for b in interval(cqr(q[test])))  # one target: [n, 1] -> [n]
 raw_lo, raw_hi = q[test, 0], q[test, 1]
 
 order = (lo + hi).argsort()

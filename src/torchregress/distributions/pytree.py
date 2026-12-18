@@ -588,17 +588,29 @@ def _register_torchregress() -> None:
 def _reference_tensor(d: Distribution) -> Tensor:
     """A floating tensor of ``d``, for its dtype and device: a leaf, else an empty
     tensor of the ``dtype`` and ``device`` it declares (a ``JointPredictive``,
-    whose mean may cost draws), else ``d.mean``."""
+    whose mean may cost draws), else ``d.mean``, else that of the distribution it
+    transforms (``base``, as in a normalizing flow, or ``base_dist``), else a draw
+    (a distribution from another library that has none of these)."""
     for leaf in _pytree.tree_leaves(d):
         if isinstance(leaf, Tensor) and leaf.is_floating_point():
             return leaf
     try:
         dtype, device = getattr(d, "dtype"), getattr(d, "device")
     except (AttributeError, NotImplementedError):
+        pass
+    else:
+        if isinstance(dtype, torch.dtype) and isinstance(device, torch.device):
+            return torch.empty((), dtype=dtype, device=device)
+    try:
         return d.mean
-    if isinstance(dtype, torch.dtype) and isinstance(device, torch.device):
-        return torch.empty((), dtype=dtype, device=device)
-    return d.mean
+    except NotImplementedError:
+        inner = getattr(d, "base", None)
+        if not isinstance(inner, Distribution):
+            inner = getattr(d, "base_dist", None)
+        if isinstance(inner, Distribution):
+            return _reference_tensor(inner)
+        with torch.no_grad():
+            return d.sample()
 
 
 _register_torch_families()

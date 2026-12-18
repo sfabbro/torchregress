@@ -12,12 +12,19 @@ A level-set predictor returns the input distribution unchanged (a shallow copy) 
 its calibrated set: an object with ``alphas``, ``contains(y, alpha)`` and
 ``interval(alpha)``, which :func:`~torchregress.distributions.contains` and
 :func:`~torchregress.distributions.interval` use.
+
+A set can be unbounded on some rows (a test weight too large, too little kernel weight
+near a row): those rows get an infinite interval and a warning, and the rest of the batch
+is calibrated as usual. An interval predictor then leaves their distributions as given
+and carries the exact bounds (:class:`BoundsSet`).
 """
 
 from __future__ import annotations
 
 import copy
 import math
+import os
+import warnings
 from typing import Any, Callable, Optional, Union
 
 import torch
@@ -173,8 +180,12 @@ def rows_needed(alpha: float) -> int:
     return n
 
 
-def require_finite(q_hat: Any, alpha: float, n: int, who: str, weighted: bool) -> None:
-    """Raise when a calibrated threshold is infinite: every set would be unbounded."""
+def require_finite(
+    q_hat: Any, alpha: float, n: int, who: str, weighted: bool, why: Optional[str] = None
+) -> None:
+    """Raise when a calibrated threshold is infinite: every set would be unbounded.
+    ``why`` replaces the default reason for groups (a predictor whose groups have
+    their own levels)."""
     hint = (
         "or calibration weights that leave too little mass below the test point"
         if weighted
@@ -185,7 +196,7 @@ def require_finite(q_hat: Any, alpha: float, n: int, who: str, weighted: bool) -
         if bad:
             raise ValueError(
                 f"{who}: group(s) {bad} have too few calibration rows for alpha={alpha}, "
-                f"so their prediction sets would be unbounded ({hint} per group); "
+                f"so their prediction sets would be unbounded ({why or hint + ' per group'}); "
                 "merge small groups, raise alpha or calibrate on more rows"
             )
     elif isinstance(q_hat, Tensor) and not bool(torch.isfinite(q_hat).all()):
@@ -202,19 +213,43 @@ UNBOUNDED_HINT = (
 )
 
 
-def _raise_unbounded(unbounded: Tensor, alpha: float, who: str, hint: str) -> None:
-    if _values_checked() and bool(unbounded.any()):
-        raise ValueError(
-            f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
-            f"unbounded at alpha={alpha} ({hint})"
-        )
+# Warnings point at the first frame outside the package: the user's call.
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+
+def warn_unbounded(unbounded: Tensor, alpha: float, who: str, hint: str, what: str) -> bool:
+    """Warn when some prediction sets are unbounded (``unbounded``, one flag per set),
+    saying ``what`` becomes of them; whether any is. Values are not checked under
+    ``torch.compile``."""
+    if not _values_checked() or not bool(unbounded.any()):
+        return False
+    warnings.warn(
+        f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
+        f"unbounded at alpha={alpha:g}, so {what} ({hint})",
+        UserWarning,
+        skip_file_prefixes=(_PACKAGE,),
+    )
+    return True
 
 
 def require_bounded(
     threshold: Tensor, alpha: float, who: str, hint: str = UNBOUNDED_HINT
 ) -> Tensor:
-    """``threshold`` (one per row), after checking that every set it gives is bounded."""
-    _raise_unbounded(~torch.isfinite(threshold), alpha, who, hint)
+    """``threshold`` (one per row), after checking that every set it gives is bounded:
+    for regions, whose geometry needs a finite threshold."""
+    unbounded = ~torch.isfinite(threshold)
+    if _values_checked() and bool(unbounded.any()):
+        raise ValueError(
+            f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
+            f"unbounded at alpha={alpha:g} ({hint})"
+        )
+    return threshold
+
+
+def warn_unbounded_sets(threshold: Tensor, alpha: float, who: str, hint: str) -> Tensor:
+    """``threshold`` (one per row), with a warning when some sets it gives hold every
+    value (an infinite threshold)."""
+    warn_unbounded(~torch.isfinite(threshold), alpha, who, hint, "their sets hold every value")
     return threshold
 
 
@@ -227,8 +262,9 @@ def pin(
     hint: str = UNBOUNDED_HINT,
 ) -> Distribution:
     """``base`` mapped affinely so that its central ``1 - alpha`` interval is
-    ``[lower, upper]`` (value shape)."""
-    _raise_unbounded(~(torch.isfinite(lower) & torch.isfinite(upper)), alpha, who, hint)
+    ``[lower, upper]`` (value shape). Where a set is unbounded (an infinite bound),
+    ``base`` stays as it is, with a warning, and the output carries the exact bounds
+    (a :class:`BoundsSet`), which ``interval`` and ``contains`` then use."""
     q_lo, q_hi = interval(base, alpha)
     width = q_hi - q_lo
     if _values_checked() and not bool((width > 0).all()):
@@ -236,14 +272,31 @@ def pin(
             f"{who}: the input distribution's central {1 - alpha:.0%} interval has zero "
             "width on some rows, so it cannot be mapped onto the conformal set"
         )
-    lower = lower.to(width.dtype)
-    upper = upper.to(width.dtype)
+    exact_lo = lower = lower.to(width.dtype)
+    exact_hi = upper = upper.to(width.dtype)
+    unbounded = ~(torch.isfinite(lower) & torch.isfinite(upper))
+    some = warn_unbounded(
+        unbounded,
+        alpha,
+        who,
+        hint,
+        "their intervals are infinite and their distributions stay as given",
+    )
+    if some:
+        lower = torch.where(unbounded, q_lo, lower)
+        upper = torch.where(unbounded, q_hi, upper)
     mid = 0.5 * (lower + upper)
     # An empty set (upper < lower, possible with CQR) becomes its midpoint, and a point
     # set keeps a sliver of width so that the map stays invertible.
     lower = torch.minimum(lower, mid)
     upper = torch.maximum(torch.maximum(upper, mid), lower + torch.finfo(width.dtype).eps * width)
-    return onto(base, (q_lo, q_hi), (lower, upper))
+    out = onto(base, (q_lo, q_hi), (lower, upper))
+    if not some:
+        return out
+    exact = BoundsSet(
+        torch.where(unbounded, exact_lo, lower), torch.where(unbounded, exact_hi, upper), alpha
+    )
+    return with_set(out, exact)
 
 
 def set_level(out: Distribution, alpha: float) -> Distribution:
@@ -321,6 +374,30 @@ def _by_rows(t: Tensor, batch: tuple[int, ...], event: int = 0) -> Tensor:
     return t.expand(tuple(batch) + tuple(t.shape[t.dim() - event :]) if event else tuple(batch))
 
 
+class BoundsSet:
+    """The interval ``[lower, upper]`` of each row (value shape), carried by the output
+    of an interval predictor when some of its sets are unbounded: no affine map of the
+    input reaches an infinite bound, so the bounds are kept as they are."""
+
+    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
+        self.lower = lower
+        self.upper = upper
+        self.alphas = (float(alpha),)
+
+    def contains(self, y: Tensor, alpha: float) -> Tensor:
+        y = _candidates(y, self.lower.shape, self.lower)
+        return (self.lower <= y) & (y <= self.upper)
+
+    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
+        return self.lower, self.upper
+
+    def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
+        sets = (self, *others)
+        _same_levels(sets)
+        lower = fn(*(s.lower for s in sets))
+        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
+
+
 class DensitySet:
     """The density level set ``{y : -log p(y) <= t}`` of each row (:class:`CTI`)."""
 
@@ -339,13 +416,16 @@ class DensitySet:
         return score <= self.threshold.to(score)
 
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
-        if self.dist.event_shape:
+        event = self.dist.event_shape
+        if event.numel() != 1:
             raise TypeError(
                 "the density level set of a vector target has no interval; test membership "
                 "with contains(out, y), or use torchregress.joint.JointConformal for joint "
                 "regions with volumes and bounding boxes"
             )
-        return density_hull(self.dist, self.threshold, self.grid_size)
+        lower, upper = density_hull(self.dist, self.threshold, self.grid_size)
+        shape = self.dist.batch_shape + event
+        return lower.reshape(shape), upper.reshape(shape)
 
     def map(self, fn: Callable[..., Any], *others: DensitySet) -> DensitySet:
         sets = (self, *others)
@@ -356,29 +436,60 @@ class DensitySet:
 
 
 _HULL_TAIL = 1e-6  # the search starts on the input's [tail, 1 - tail] quantile range
+_HULL_DRAWS = 256  # without a CDF, it starts on the range of this many draws
 _BISECTIONS = 50
+_PAIRS = 131_072  # (row, candidate) pairs per log_prob call of the grid search
+
+
+def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
+    """Where the interval search starts, per row: the ``[1e-6, 1 - 1e-6]`` quantile
+    range, or without a CDF (a normalizing flow) the range of 256 draws under a fixed
+    seed (the caller's random state is kept)."""
+    batch = dist.batch_shape
+    try:
+        lo = quantile_at(dist, torch.full(batch, _HULL_TAIL, dtype=ref.dtype, device=ref.device))
+        hi = quantile_at(
+            dist, torch.full(batch, 1 - _HULL_TAIL, dtype=ref.dtype, device=ref.device)
+        )
+        return lo.reshape(batch), hi.reshape(batch)
+    except (TypeError, NotImplementedError):
+        pass
+    devices = [ref.device] if ref.device.type == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        torch.manual_seed(0)
+        draws = dist.sample((_HULL_DRAWS,)).reshape((_HULL_DRAWS,) + tuple(batch))
+    return draws.amin(0).to(ref.dtype), draws.amax(0).to(ref.dtype)
 
 
 @torch.no_grad()
 def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple[Tensor, Tensor]:
-    """Lowest and highest point of ``{y : -log p(y) <= t}`` for each row of a scalar
-    distribution, found on a grid over its ``[1e-6, 1 - 1e-6]`` quantile range (walking
-    outward when the set reaches past it) and refined by bisection; both bounds sit just
-    outside the set. A row whose set holds no grid point gets the point of the grid with
-    the highest density, twice."""
+    """Lowest and highest point of ``{y : -log p(y) <= t}`` for each row of a
+    distribution over one value (a scalar event, or an event of one element), found
+    on a grid over its ``[1e-6, 1 - 1e-6]`` quantile range (the range of draws without
+    a CDF), walking outward when the set reaches past it, and refined by bisection;
+    both bounds sit just outside the set. A row whose set holds no grid point gets the
+    point of the grid with the highest density, twice, and a row with an infinite
+    threshold gets infinite bounds. Bounds have the batch shape."""
     ref = _reference_tensor(dist)
-    batch = dist.batch_shape
+    batch, event = dist.batch_shape, dist.event_shape
     t = threshold.to(device=ref.device, dtype=ref.dtype).expand(batch)
-    lo = quantile_at(dist, torch.full(batch, _HULL_TAIL, dtype=ref.dtype, device=ref.device))
-    hi = quantile_at(dist, torch.full(batch, 1 - _HULL_TAIL, dtype=ref.dtype, device=ref.device))
+    every = t == math.inf  # the set holds every value
+    lo, hi = _search_range(dist, ref)
     anchor = _anchor(dist)
 
+    def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
+        return -log_density(dist, v.reshape(v.shape + event), anchor)
+
     def outside(v: Tensor) -> Tensor:
-        return -log_density(dist, v, anchor) > t
+        return score_of(v) > t
 
     frac = torch.linspace(0.0, 1.0, grid_size, dtype=ref.dtype, device=ref.device)
     grid = lo + (hi - lo) * frac.reshape((-1,) + (1,) * len(batch))  # [G, *batch]
-    score = -log_density(dist, grid, anchor)
+    step = max(1, _PAIRS // max(1, batch.numel()))
+    if grid_size <= step or torch.compiler.is_compiling():
+        score = score_of(grid)
+    else:  # bounded memory for densities that cost a network per pair (flows)
+        score = torch.cat([score_of(grid[i : i + step]) for i in range(0, grid_size, step)])
     inside = score <= t
     has = inside.any(0)
     first = inside.to(torch.uint8).argmax(0, keepdim=True)
@@ -388,8 +499,10 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     out_lo = grid.gather(0, (first - 1).clamp(min=0)).squeeze(0)
     out_hi = grid.gather(0, (last + 1).clamp(max=grid_size - 1)).squeeze(0)
     span = (hi - lo).clamp(min=torch.finfo(ref.dtype).tiny)
-    out_lo = _walk_out(outside, in_lo, -span, has & (first.squeeze(0) == 0), out_lo)
-    out_hi = _walk_out(outside, in_hi, span, has & (last.squeeze(0) == grid_size - 1), out_hi)
+    out_lo = _walk_out(outside, in_lo, -span, has & ~every & (first.squeeze(0) == 0), out_lo)
+    out_hi = _walk_out(
+        outside, in_hi, span, has & ~every & (last.squeeze(0) == grid_size - 1), out_hi
+    )
     finite_lo, finite_hi = torch.isfinite(out_lo), torch.isfinite(out_hi)
     for _ in range(_BISECTIONS):
         mid = torch.where(finite_lo, 0.5 * (out_lo + in_lo), in_lo)
@@ -399,7 +512,8 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
         away = outside(mid)
         out_hi, in_hi = torch.where(away, mid, out_hi), torch.where(away, in_hi, mid)
     best = grid.gather(0, score.argmin(0, keepdim=True)).squeeze(0)
-    return torch.where(has, out_lo, best), torch.where(has, out_hi, best)
+    lower, upper = torch.where(has, out_lo, best), torch.where(has, out_hi, best)
+    return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
 
 
 def _walk_out(
@@ -516,6 +630,7 @@ class EllipsoidSet:
                 logdet = torch.linalg.slogdet(self.cov).logabsdet
             q = 2.0 * q - d * math.log(2.0 * math.pi) - logdet
         half = (q.clamp(min=0).unsqueeze(-1) * diagonal).sqrt()
+        half = torch.where((q == math.inf).unsqueeze(-1), math.inf, half)
         return self.mean - half, self.mean + half
 
     def map(self, fn: Callable[..., Any], *others: EllipsoidSet) -> EllipsoidSet:

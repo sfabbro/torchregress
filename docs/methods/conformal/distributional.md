@@ -8,7 +8,7 @@ These methods leverage **full predictive distributions** — CDF, density, or cl
     Parametric models (GaussianNLL, MDN, normalizing flows) provide **shape information** about the predictive distribution.  Distributional conformal adds a **finite-sample coverage guarantee** on top — no matter how wrong the parametric assumptions are.
 
 !!! info "Mondrian groups and too few rows"
-    All three predictors take `groups=` in `fit` and in the call; each row uses its **own group's** threshold. With too few calibration rows for the requested $\alpha$ the threshold is $+\infty$ and every set would be unbounded: `fit` raises and names the number of rows needed, and a call raises for rows whose set is unbounded (a group unseen in calibration).
+    All three predictors take `groups=` in `fit` and in the call; each row uses its **own group's** threshold. With too few calibration rows for the requested $\alpha$ the threshold is $+\infty$ and every set would be unbounded: `fit` raises and names the number of rows needed, and a call raises for a group unseen in calibration. Rows whose set is unbounded at the call (a test weight too large) get infinite bounds and a warning.
 
 ---
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Optional
 
 import torch
 from torch import Tensor
@@ -14,18 +14,20 @@ from .loss_registry import register_regression_loss
 
 @register_regression_loss("conformal")
 class ConformalLoss(RegressionLoss):
-    """Conformal prediction loss with calibration and interval prediction.
+    """A training loss paired with the conformal predictor that calibrates it.
 
-    Combines a training loss with a conformal predictor.  Supports two
-    training regimes:
+    Three regimes:
 
-    - ``split``: MSE loss (point prediction) + SplitConformal calibration.
-    - ``cqr``: Pinball loss (quantile prediction) + CQR calibration.
-    - ``uacqr``: Same training loss as ``cqr`` + :class:`UACQR` calibration
-      (width-normalized scores).
+    - ``split``: squared error (point predictions), calibrated by
+      :class:`~torchregress.conformal.SplitConformal`.
+    - ``cqr``: the pinball loss at ``alpha / 2`` and ``1 - alpha / 2`` (``[lower,
+      upper]`` predictions), calibrated by :class:`~torchregress.conformal.CQR`.
+    - ``uacqr``: the same training loss, calibrated by
+      :class:`~torchregress.conformal.UACQR` (width-normalized scores).
 
-    All composable features (normalized scores, Mondrian groups, covariate
-    shift weighting) are available through the ``calibrate`` method.
+    :attr:`predictor` is that conformal predictor: fit it on held-out rows and call
+    it on new predictions, with its options (normalized scores, Mondrian groups,
+    covariate-shift weights).
 
     Args:
         method: ``'split'``, ``'cqr'``, or ``'uacqr'``.
@@ -38,13 +40,14 @@ class ConformalLoss(RegressionLoss):
     Example:
         >>> import torch
         >>> _ = torch.manual_seed(0)
+        >>> from torchregress.distributions import interval
         >>> from torchregress.losses import ConformalLoss
         >>> loss_fn = ConformalLoss(method="cqr", alpha=0.1)
         >>> y = torch.randn(200, 1)
         >>> pred = torch.cat([y - 1.0, y + 1.0], dim=-1)  # [lower, upper] quantiles
         >>> train_loss = loss_fn(pred, y)
-        >>> loss_fn.calibrate(pred[:100], y[:100])
-        >>> lower, upper = loss_fn.predict_interval(pred[100:])
+        >>> cp = loss_fn.predictor.fit(pred[:100], y[:100])  # held-out rows
+        >>> lower, upper = interval(cp(pred[100:]))
         >>> lower.shape, bool((upper >= lower).all())
         (torch.Size([100, 1]), True)
     """
@@ -119,42 +122,8 @@ class ConformalLoss(RegressionLoss):
 
         return self._reduce(loss, mask, weights)
 
-    def calibrate(
-        self,
-        y_pred: Tensor,
-        target: Tensor,
-        mask: Optional[Tensor] = None,
-        *,
-        groups: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-        x: Optional[Tensor] = None,
-    ) -> None:
-        """Calibrate the conformal predictor.
-
-        Args:
-            y_pred: Predictions on calibration set.
-            target: True values.
-            mask: Optional mask.
-            groups: Optional Mondrian groups.
-            weights: Optional importance weights.
-            x: Optional features for normalized CP.
-        """
-        self._predictor.calibrate(y_pred, target, mask=mask, groups=groups, weights=weights, x=x)
-
-    def predict_interval(
-        self,
-        y_pred: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-        x: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Predict intervals using the calibrated predictor.
-
-        ``test_weights`` (optional) gives per-test-point weighted thresholds;
-        see :meth:`ConformalPredictor.predict_interval`.  Bounds are infinite
-        when the calibrated threshold is ``+inf``.
-        """
-        return self._predictor.predict_interval(
-            y_pred, groups=groups, x=x, test_weights=test_weights
-        )
+    @property
+    def predictor(self) -> ConformalPredictor:
+        """The conformal predictor of this loss: ``fit`` it on held-out rows, then
+        call it on new predictions."""
+        return self._predictor

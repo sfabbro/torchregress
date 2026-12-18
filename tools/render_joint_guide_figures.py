@@ -120,7 +120,7 @@ def example(save: Saver) -> None:
         cal.mean, torch.diag_embed(cal.covariance_matrix.diagonal(dim1=-2, dim2=-1))
     )
     for name, p_cal, p_new in (("full", cal, dist), ("independent", cal_independent, independent)):
-        r = JointConformal(LatentScore(), alpha=0.1).calibrate(p_cal, y_cal).region(p_new)
+        r = JointConformal(LatentScore(), alpha=0.1).fit(p_cal, y_cal).region(p_new)
         print(
             f"{name:<12} coverage {r.contains(y_new).float().mean():.3f}, "
             f"median log volume {r.log_volume()[0].median():.2f}"

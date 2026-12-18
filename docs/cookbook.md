@@ -140,10 +140,10 @@ scikit-learn fits one model per level.
 
     ```python
     from torchregress.conformal import SplitConformal
+    from torchregress.distributions import interval
 
-    cp = SplitConformal(alpha=0.1)
-    cp.calibrate(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1))
-    lo, hi = cp.predict_interval(y_hat)
+    cp = SplitConformal(alpha=0.1).fit(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1))
+    lo, hi = interval(cp(y_hat))
     ```
 
 === "MAPIE"
@@ -168,9 +168,8 @@ a scikit-learn estimator. Both use the finite-sample quantile
     from torchregress.conformal import CQR
 
     q_cal = quant(X_cal).sort(dim=-1).values
-    cqr = CQR(alpha=0.1)
-    cqr.calibrate(q_cal[:, [0, 2]], torch.from_numpy(y_cal).unsqueeze(-1))
-    cqr_lo, cqr_hi = cqr.predict_interval(torch.cat([q_lo, q_hi], dim=-1))
+    cqr = CQR(alpha=0.1).fit(q_cal[:, [0, 2]], torch.from_numpy(y_cal).unsqueeze(-1))
+    cqr_lo, cqr_hi = interval(cqr(torch.cat([q_lo, q_hi], dim=-1)))
     ```
 
 === "MAPIE"
@@ -196,9 +195,10 @@ it by one calibrated amount ([C3](math/conformal.md#eq-cqr)).
     groups_cal = torch.from_numpy((X_cal[:, 0] > 0).astype("int64"))
     groups_test = torch.from_numpy((X_test[:, 0] > 0).astype("int64"))
 
-    mondrian = SplitConformal(alpha=0.1)
-    mondrian.calibrate(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1), groups=groups_cal)
-    m_lo, m_hi = mondrian.predict_interval(y_hat, groups=groups_test)
+    mondrian = SplitConformal(alpha=0.1).fit(
+        point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1), groups=groups_cal
+    )
+    m_lo, m_hi = interval(mondrian(y_hat, groups=groups_test))
     ```
 
 Each group gets its own threshold, so coverage holds within each group, not

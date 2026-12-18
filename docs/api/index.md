@@ -54,7 +54,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Split, CQR, Mondrian, jackknife+ and other conformal predictors. <small>21 names</small>
+    Split, CQR, Mondrian, jackknife+ and other conformal predictors. <small>19 names</small>
 
 -   :lucide-scatter-chart:{ .lg .middle } **[Joint (several targets)](joint.md)**
 

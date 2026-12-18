@@ -27,7 +27,7 @@ from torch.distributions import Normal
 from torchregress.calibration import calibration_score
 from torchregress.causal import dr_ate
 from torchregress.conformal import DensityConformal, MonteCarloConformal
-from torchregress.distributions import censor, convolve
+from torchregress.distributions import censor, convolve, interval
 from torchregress.inference import PPIConfig, ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
 from torchregress.losses import (
     AFTLoss,
@@ -532,9 +532,8 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="conformal_density_calibrate_predict",
-            fn=lambda: (
-                density_conformal.calibrate(density_cal_pred, density_cal_target),
-                density_conformal.predict_interval(density_test_pred),
+            fn=lambda: interval(
+                density_conformal.fit(density_cal_pred, density_cal_target)(density_test_pred)
             ),
             device=device_obj,
             iterations=max(1, min(2, iterations)),
@@ -544,10 +543,7 @@ def run_benchmark_smoke(
     results.append(
         _time_case(
             name="conformal_monte_carlo_calibrate_predict",
-            fn=lambda: (
-                mc_conformal.calibrate(mc_samples_cal, mc_target),
-                mc_conformal.predict_interval(mc_samples_test),
-            ),
+            fn=lambda: interval(mc_conformal.fit(mc_samples_cal, mc_target)(mc_samples_test)),
             device=device_obj,
             iterations=max(1, min(2, iterations)),
             warmup=0,

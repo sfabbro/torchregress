@@ -15,6 +15,7 @@ then shares.
 """
 
 import argparse
+import math
 from dataclasses import dataclass
 
 import torch
@@ -34,7 +35,7 @@ from torchregress.conformal import (
     PrevalenceAdjustedCP,
     SplitConformal,
 )
-from torchregress.distributions import convolve
+from torchregress.distributions import convolve, interval
 from torchregress.losses import ConsistencyRegLoss, PseudoLabelNLL
 from torchregress.metrics import nll
 
@@ -393,26 +394,32 @@ def run_comparison(cfg: UncertainGTConfig) -> tuple[list[dict[str, object]], lis
     point_losses = _uncertain_losses(pred_test, inputs)
 
     split_cp = SplitConformal(alpha=cfg.alpha)
-    _, fit_s = timed_call(split_cp.calibrate, pred_cal, y_cal)
-    (lower, upper), eval_s = timed_call(split_cp.predict_interval, pred_test)
+    _, fit_s = timed_call(split_cp.fit, pred_cal, y_cal)
+    (lower, upper), eval_s = timed_call(lambda p: interval(split_cp(p)), pred_test)
     add_row(
         "SplitConformal", *_coverage_and_width(lower, upper, y_clean), point_losses, fit_s, eval_s
     )
 
     density_cp = DensityConformal(alpha=cfg.alpha, bandwidth=0.25)
-    _, fit_s = timed_call(density_cp.calibrate, pred_cal, y_cal)
-    (lower, upper), eval_s = timed_call(density_cp.predict_interval, pred_test)
+    _, fit_s = timed_call(density_cp.fit, pred_cal, y_cal)
+    (lower, upper), eval_s = timed_call(lambda p: interval(density_cp(p)), pred_test)
     add_row(
         "DensityConformal", *_coverage_and_width(lower, upper, y_clean), point_losses, fit_s, eval_s
     )
 
-    # Prevalence groups: quintiles of the observed calibration labels.
-    prev_cp = PrevalenceAdjustedCP(alpha=cfg.alpha, n_bins=5)
-    bins = torch.quantile(y_cal.view(-1), torch.linspace(0, 1, 6))[1:-1]
-    cal_groups = torch.bucketize(y_cal.view(-1), bins)
+    # Prevalence groups: quantile bins of the predictions, for calibration and test rows
+    # alike (assigning calibration rows by their labels would void the group guarantee).
+    # Each group's level is alpha * sqrt(its share), so k groups of n_cal / k rows need
+    # about sqrt(k) / alpha rows each: take the most groups, up to five, that have them.
+    k = max((k for k in range(2, 6) if cfg.n_cal // k >= math.sqrt(k) / cfg.alpha), default=2)
+    prev_cp = PrevalenceAdjustedCP(alpha=cfg.alpha, n_bins=k)
+    bins = torch.quantile(pred_cal.view(-1), torch.linspace(0, 1, k + 1))[1:-1]
+    cal_groups = torch.bucketize(pred_cal.view(-1), bins)
     test_groups = torch.bucketize(pred_test.view(-1), bins)
-    _, fit_s = timed_call(prev_cp.calibrate, pred_cal, y_cal, groups=cal_groups)
-    (lower, upper), eval_s = timed_call(prev_cp.predict_interval, pred_test, groups=test_groups)
+    _, fit_s = timed_call(prev_cp.fit, pred_cal, y_cal, groups=cal_groups)
+    (lower, upper), eval_s = timed_call(
+        lambda p, g: interval(prev_cp(p, groups=g)), pred_test, test_groups
+    )
     add_row(
         "PrevalenceAdjustedCP",
         *_coverage_and_width(lower, upper, y_clean),
@@ -422,8 +429,8 @@ def run_comparison(cfg: UncertainGTConfig) -> tuple[list[dict[str, object]], lis
     )
 
     mc_cp = MonteCarloConformal(alpha=cfg.alpha)
-    _, fit_s = timed_call(mc_cp.calibrate, inputs.mc_cal, y_cal)
-    (lower, upper), eval_s = timed_call(mc_cp.predict_interval, inputs.mc_test)
+    _, fit_s = timed_call(mc_cp.fit, inputs.mc_cal, y_cal)
+    (lower, upper), eval_s = timed_call(lambda draws: interval(mc_cp(draws)), inputs.mc_test)
     mc_losses = _uncertain_losses(inputs.mc_test.mean(dim=0), inputs)
     add_row(
         "MonteCarloConformal", *_coverage_and_width(lower, upper, y_clean), mc_losses, fit_s, eval_s

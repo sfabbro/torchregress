@@ -555,11 +555,24 @@ _METHODS: tuple[MethodMetadata, ...] = (
         name="CTI",
         family="conformal",
         public_path="torchregress.conformal.CTI",
-        task_tags=("coverage_guarantees", "calibration", "distributional"),
+        task_tags=(
+            "coverage_guarantees",
+            "calibration",
+            "distributional",
+            "density",
+            "multimodal",
+        ),
         maturity="Available",
+        multi_target="yes",
         non_gaussian="yes",
         calibration="yes",
-        notes="Conditional Tightness Indicator for distributional conformal prediction.",
+        notes=(
+            "Conformal Thresholded Intervals: split-conformal density level sets of any "
+            "torch distribution (mixtures; flows and other density heads through "
+            "head.distribution(context)). A union of intervals for multimodal predictives, "
+            "the smallest enclosing interval for scalar targets, joint membership for "
+            "vector targets. Marginal, not conditional, coverage."
+        ),
     ),
     MethodMetadata(
         name="CVPlus",
@@ -1140,35 +1153,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         ),
     ),
     MethodMetadata(
-        name="ConformalizedDensity",
-        family="conformal",
-        public_path="torchregress.conformal.ConformalizedDensity",
-        task_tags=("conformal", "density", "calibration", "multimodal"),
-        maturity="Available",
-        multi_target="yes",
-        non_gaussian="yes",
-        calibration="yes",
-        notes=(
-            "Split-conformal level sets for any -log p(y|x) score; scalar intervals via "
-            "CTI grid inversion, multi-target level-set membership. Valid marginal coverage, "
-            "not conditional coverage."
-        ),
-    ),
-    MethodMetadata(
-        name="ContrastiveFlowConformal",
-        family="conformal",
-        public_path="torchregress.conformal.ContrastiveFlowConformal",
-        task_tags=("conformal", "contrastive", "density", "calibration"),
-        maturity="Available",
-        multi_target="yes",
-        non_gaussian="yes",
-        calibration="yes",
-        notes=(
-            "Conformal level sets around a ContrastiveFlowLoss positive density; "
-            "coverage is split-conformal, not a likelihood-ratio calibration."
-        ),
-    ),
-    MethodMetadata(
         name="WaldoConformal",
         family="conformal",
         public_path="torchregress.inference.WaldoConformal",
@@ -1329,7 +1313,7 @@ _METHODS: tuple[MethodMetadata, ...] = (
             "the chi-square-mapped Mahalanobis score; closed-form or importance-sampled volumes. "
             "Thresholds from finite_sample_quantile and the weighted helper of "
             "conformal.predictors: same rule as the raw-tensor MultivariateScoreConformal "
-            "(Mahalanobis / NLL) and ConformalizedDensity (density level sets); "
+            "(Mahalanobis / NLL) and CTI (density level sets); "
             "MultiTargetConformal is per-target with no joint guarantee."
         ),
     ),

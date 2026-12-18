@@ -11,6 +11,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from torchregress.distributions import interval
 from torchregress.losses import ConformalLoss
 from torchregress.losses.balanced_mse import BalancedMSELoss, BinReweightedMSELoss
 from torchregress.losses.censored import AFTLoss, CensoredQuantileLoss
@@ -926,23 +927,23 @@ class TestConformalLossRelationships:
         torch.testing.assert_close(cqr, uacqr)
 
     def test_calibrate_then_predict_produces_valid_intervals(self):
-        """After calibration, predict_interval returns valid intervals."""
+        """After fitting, the predictor's intervals are valid."""
         loss_fn = ConformalLoss(method="split", alpha=0.1)
         n_cal = 60
         pred_cal = torch.randn(n_cal, 2)
         target_cal = torch.randn(n_cal, 2)
 
-        loss_fn.calibrate(pred_cal, target_cal)
-        lower, upper = loss_fn.predict_interval(pred_cal)
+        loss_fn.predictor.fit(pred_cal, target_cal)
+        lower, upper = interval(loss_fn.predictor(pred_cal))
 
         assert lower.shape == pred_cal.shape
         assert (lower <= upper).all()
 
     def test_predict_before_calibrate_raises(self):
-        """Calling predict_interval before calibrate raises RuntimeError."""
+        """Calling the predictor before fitting it raises RuntimeError."""
         loss_fn = ConformalLoss(method="split", alpha=0.1)
-        with pytest.raises(RuntimeError, match="calibrate"):
-            loss_fn.predict_interval(torch.randn(10, 2))
+        with pytest.raises(RuntimeError, match="fit"):
+            loss_fn.predictor(torch.randn(10, 2))
 
     def test_forward_does_not_require_calibration(self):
         """Forward pass works fine without calibration."""
@@ -951,16 +952,16 @@ class TestConformalLossRelationships:
         assert torch.isfinite(loss)
 
     def test_calibrate_with_mask(self):
-        """Calibration respects mask."""
+        """Rows left out of calibration are left out by indexing."""
         loss_fn = ConformalLoss(method="split", alpha=0.1)
         n = 40
         y_pred = torch.randn(n, 2)
         target = torch.randn(n, 2)
-        mask = torch.ones(n, 2, dtype=torch.bool)
-        mask[:5] = False
+        keep = torch.ones(n, dtype=torch.bool)
+        keep[:5] = False
 
-        loss_fn.calibrate(y_pred, target, mask=mask)
-        assert loss_fn._predictor._is_calibrated
+        loss_fn.predictor.fit(y_pred[keep], target[keep])
+        assert loss_fn.predictor._n_cal == 35
 
 
 # ── EIV family helpers ────────────────────────────────────────────────

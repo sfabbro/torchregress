@@ -13,9 +13,10 @@ was fitted on. Split, CQR and CTI-style methods give finite-sample marginal
 coverage ``>= 1 - alpha`` under exchangeability; CV+ gives ``>= 1 - 2 alpha``;
 weighted calibration with the true density ratio keeps ``>= 1 - alpha`` under
 covariate shift. See each class for its exact guarantee. The level-set predictors
-(:class:`CTI`, :class:`R2CConformal`, :class:`SLSConformal`,
-:class:`ConformalizedDensity`) and :class:`CVPlus` still use ``calibrate`` and
-``predict_interval``.
+(:class:`CTI`, :class:`R2CConformal`, :class:`MultivariateScoreConformal`) return
+the input carrying its set, which :func:`~torchregress.distributions.contains`
+tests; :class:`SLSConformal` takes features and returns regions. For a normalizing
+flow or any density head, fit :class:`CTI` on ``head.distribution(context)``.
 
 Example:
     >>> import torch
@@ -33,9 +34,7 @@ from .predictors import (
     CQR,
     CTI,
     UACQR,
-    ConformalizedDensity,
     ConformalPredictor,
-    ContrastiveFlowConformal,
     CVPlus,
     DensityConformal,
     DistributionalConformal,
@@ -58,8 +57,6 @@ __all__ = [
     "CTI",
     "CVPlus",
     "ConformalPredictor",
-    "ConformalizedDensity",
-    "ContrastiveFlowConformal",
     "DensityConformal",
     "DistributionalConformal",
     "EnsembleBatchCP",

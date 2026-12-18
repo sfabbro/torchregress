@@ -644,7 +644,7 @@ def test_conformal_region_covers_and_plots(name: str) -> None:
         y_cal = targets(pred_cal, N_CAL, 1).detach()
         y_test = targets(pred_test, N_TEST, 2).detach()
     score = DensityScore() if pred_cal.has_density else SampleBallScore(n_samples=32)
-    conformal = JointConformal(score, alpha=ALPHA).calibrate(pred_cal, y_cal)
+    conformal = JointConformal(score, alpha=ALPHA).fit(pred_cal, y_cal)
     region = conformal.region(pred_test)
     coverage = float(region.contains(y_test).float().mean())
     assert abs(coverage - (1 - ALPHA)) < COVERAGE_TOL, coverage
@@ -726,8 +726,17 @@ def _sls(k: int, mode: str = "full", n_cal: int = 400, seed: int = 0) -> SLSConf
         SLSLoss(d=D, context_dim=C, K=k, mode=mode, hidden_dim=16, n_transforms=2), seed + 50
     )
     conformal = SLSConformal(loss, alpha=ALPHA)
-    conformal.calibrate(*_xy(n_cal, seed + 1))
+    x, y = _xy(n_cal, seed + 1)
+    if n_cal * ALPHA < 1:  # too few rows: fit refuses, the raw calibration keeps them
+        conformal._calibrate(x, y)
+    else:
+        conformal.fit(x, y)
     return conformal
+
+
+def _sls_inside(conformal: SLSConformal, x: Tensor, y: Tensor, groups=None) -> Tensor:
+    """The SLS set ``{y : G(x, y) <= r q_tau(x)}``, from the conformal object's parts."""
+    return conformal._frontier_values(x, y) <= conformal._frontier_level(x, groups=groups)
 
 
 @pytest.mark.parametrize(("k", "mode"), [(1, "full"), (1, "low_rank"), (2, "full")])
@@ -739,8 +748,8 @@ def test_sls_region_reproduces_conformal_membership(k: int, mode: str) -> None:
     y = 1.5 * torch.randn(30, 20, D, generator=_gen(8))  # 30 candidates for each of 20 rows
     inside = region.contains(y)
     assert inside.shape == (30, 20) and 0 < float(inside.float().mean()) < 1
-    assert torch.equal(inside, conformal.contains(x, y))
-    assert torch.equal(region.contains(y[0]), conformal.contains(x, y[0]))
+    assert torch.equal(inside, _sls_inside(conformal, x, y))
+    assert torch.equal(region.contains(y[0]), _sls_inside(conformal, x, y[0]))
     assert region.contains(y[0]).shape == (20,)
     # the explicit adapter is the same region
     assert torch.equal(SLSRegion(conformal, x).contains(y), inside)
@@ -751,12 +760,12 @@ def test_sls_region_follows_mondrian_groups() -> None:
     loss = SLSLoss(d=D, context_dim=C, hidden_dim=16, n_transforms=2)
     conformal = SLSConformal(loss, alpha=ALPHA)
     x_cal, y_cal = _xy(300, 1)
-    conformal.calibrate(x_cal, y_cal, groups=(x_cal[:, 0] > 0).long())
+    conformal.fit(x_cal, y_cal, groups=(x_cal[:, 0] > 0).long())
     x, _ = _xy(15, 2)
     groups = (x[:, 0] > 0).long()
     y = torch.randn(10, 15, D, generator=_gen(3))
     region = as_joint(conformal, x, groups=groups)
-    assert torch.equal(region.contains(y), conformal.contains(x, y, groups=groups))
+    assert torch.equal(region.contains(y), _sls_inside(conformal, x, y, groups))
 
 
 @pytest.mark.parametrize("k", [1, 2])

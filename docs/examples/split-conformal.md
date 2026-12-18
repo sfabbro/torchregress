@@ -62,14 +62,8 @@ for rep in range(50):  # 50 random calibration / test splits
         )
         cp = SplitConformal(
             alpha=float(1 - level), normalize_fn=lambda pred, s: s
-        )
-        cp.calibrate(
-            mean[cal], y_new[cal], x=std[cal]
-        )  # residuals divided by std
-        conf[i] += (
-            coverage(cp.predict_interval(mean[test], x=std[test]), y_new[test])
-            / 50
-        )
+        ).fit(mean[cal], y_new[cal], x=std[cal])  # residuals divided by std
+        conf[i] += coverage(cp(mean[test], x=std[test]), y_new[test]) / 50
 
 fig, ax = plt.subplots(figsize=(5, 4))
 ax.plot([0.5, 0.95], [0.5, 0.95], "k:", lw=1, label="nominal")

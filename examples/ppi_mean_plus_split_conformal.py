@@ -18,6 +18,7 @@ from __future__ import annotations
 import torch
 
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import interval
 from torchregress.inference import PPIConfig, ppi_calibrated_mean_ci, ppi_mean_ci
 
 
@@ -72,9 +73,8 @@ def main() -> None:
     )
 
     # --- 2) Individual Y: split conformal on calibration fold, evaluate on PPI fold ---
-    cp = SplitConformal(alpha=alpha)
-    cp.calibrate(pred_cal, y_cal)
-    lo, hi = cp.predict_interval(pred_ppi)
+    cp = SplitConformal(alpha=alpha).fit(pred_cal, y_cal)
+    lo, hi = interval(cp(pred_ppi))
     lo1, hi1 = lo.reshape(-1), hi.reshape(-1)
     yv = y_ppi.reshape(-1)
     covered = ((yv >= lo1) & (yv <= hi1)).float().mean()

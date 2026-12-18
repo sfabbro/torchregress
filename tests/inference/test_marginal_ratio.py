@@ -485,7 +485,7 @@ def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
         post_cal = as_joint(est, x_cal, prior_samples=bank, prior_log_prob=_prior_log_prob)
         post_test = est.posterior(x_test, bank, prior_log_prob=_prior_log_prob)
     assert isinstance(post_cal, RatioPosterior)
-    conformal = JointConformal(DensityScore(), alpha=alpha).calibrate(post_cal, theta_cal[:, :2])
+    conformal = JointConformal(DensityScore(), alpha=alpha).fit(post_cal, theta_cal[:, :2])
     coverage = float(conformal.region(post_test).contains(theta_test[:, :2]).float().mean())
     print(f"conformal coverage {coverage:.3f} at nominal {1 - alpha}")
     # Finite-sample guarantee over the simulated population: E[coverage] in

@@ -79,7 +79,7 @@ def test_marginal_coverage(name: str, case: str) -> None:
     m_cal, l_cal, y_cal = _problem(N_CAL, seed=10)
     m_test, l_test, y_test = _problem(N_TEST, seed=11)
     cp = JointConformal(SCORES[name](), alpha=ALPHA)
-    cp.calibrate(_predictive(m_cal, l_cal, case), y_cal)
+    cp.fit(_predictive(m_cal, l_cal, case), y_cal)
     region = cp.region(_predictive(m_test, l_test, case))
     covered = region.contains(y_test)
     assert covered.shape == (N_TEST,) and covered.dtype == torch.bool
@@ -96,7 +96,7 @@ def test_threshold_is_the_conformal_order_statistic() -> None:
     mean, tril, y = _problem(50, seed=0)
     pred = GaussianJoint(mean, tril)
     alphas = (0.1, 0.3)
-    cp = JointConformal(DensityScore(), alpha=alphas).calibrate(pred, y)
+    cp = JointConformal(DensityScore(), alpha=alphas).fit(pred, y)
     scores = DensityScore().score(pred, y).sort().values
     for i, a in enumerate(alphas):
         k = math.ceil(51 * (1 - a))
@@ -107,7 +107,9 @@ def test_threshold_is_the_conformal_order_statistic() -> None:
 def test_threshold_is_infinite_when_n_is_too_small() -> None:
     mean, tril, y = _problem(5, seed=0)  # ceil(6 * 0.9) = 6 > 5
     pred = GaussianJoint(mean, tril)
-    cp = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(pred, y)
+    with pytest.raises(ValueError, match="too few for alpha=0.1"):
+        JointConformal(MahalanobisScore(), alpha=0.1).fit(pred, y)
+    cp = JointConformal(MahalanobisScore(), alpha=0.1)._calibrate(pred, y)
     assert math.isinf(cp.thresholds_.item())
     region = cp.region(pred)
     assert bool(region.contains(y + 1e6).all())
@@ -118,7 +120,7 @@ def test_threshold_is_infinite_when_n_is_too_small() -> None:
 def test_levels_are_nested() -> None:
     mean, tril, y = _problem(400, seed=2)
     pred = GaussianJoint(mean, tril)
-    cp = JointConformal(LatentScore(), alpha=[0.05, 0.1, 0.3]).calibrate(pred, y)
+    cp = JointConformal(LatentScore(), alpha=[0.05, 0.1, 0.3]).fit(pred, y)
     assert bool((cp.thresholds_[:-1] >= cp.thresholds_[1:]).all())
     m2, l2, y2 = _problem(300, seed=3)
     inside = cp.region(GaussianJoint(m2, l2)).contains(y2)
@@ -130,8 +132,8 @@ def test_equal_weights_reduce_to_the_unweighted_threshold() -> None:
     mean, tril, y = _problem(199, seed=4)
     pred = GaussianJoint(mean, tril)
     alphas = [0.05, 0.1, 0.25]
-    plain = JointConformal(MaxResidualScore(), alpha=alphas).calibrate(pred, y)
-    weighted = JointConformal(MaxResidualScore(), alpha=alphas).calibrate(
+    plain = JointConformal(MaxResidualScore(), alpha=alphas).fit(pred, y)
+    weighted = JointConformal(MaxResidualScore(), alpha=alphas).fit(
         pred, y, weights=torch.full((199,), 2.5, dtype=F64)
     )
     torch.testing.assert_close(weighted.thresholds_, plain.thresholds_, rtol=0, atol=0)
@@ -148,7 +150,7 @@ def test_weighted_quantile_by_hand() -> None:
     y = torch.tensor([[1.0], [2.0], [3.0], [4.0]], dtype=F64)
     weights = torch.tensor([1.0, 1.0, 1.0, 3.0], dtype=F64)
     cp = JointConformal(MaxResidualScore(), alpha=[0.5, 0.7, 0.2])
-    cp.calibrate(pred, y, weights=weights)
+    cp.fit(pred, y, weights=weights)
     test_pred = GaussianJoint(torch.zeros(2, 1, dtype=F64), torch.ones(1, 1, dtype=F64))
     region = cp.region(test_pred, test_weights=torch.tensor([2.0, 0.0], dtype=F64))
     # Test weight 2: total 8, cumulative 1, 2, 3, 6; targets 4, 2.4, 6.4.
@@ -161,12 +163,12 @@ def test_mondrian_equals_per_group_calibration() -> None:
     mean, tril, y = _problem(300, seed=6)
     pred = GaussianJoint(mean, tril)
     groups = torch.randint(0, 3, (300,), generator=torch.Generator().manual_seed(0)) * 5
-    cp = JointConformal(DensityScore(), alpha=[0.1, 0.2]).calibrate(pred, y, groups=groups)
+    cp = JointConformal(DensityScore(), alpha=[0.1, 0.2]).fit(pred, y, groups=groups)
     assert cp.thresholds_.shape == (3, 2)
     torch.testing.assert_close(cp.group_ids_, torch.tensor([0, 5, 10]))
     for i, gid in enumerate([0, 5, 10]):
         sel = groups == gid
-        alone = JointConformal(DensityScore(), alpha=[0.1, 0.2]).calibrate(pred.select(sel), y[sel])
+        alone = JointConformal(DensityScore(), alpha=[0.1, 0.2]).fit(pred.select(sel), y[sel])
         torch.testing.assert_close(cp.thresholds_[i], alone.thresholds_, rtol=0, atol=0)
     m2, l2, _ = _problem(4, seed=7)
     region = cp.region(GaussianJoint(m2, l2), groups=torch.tensor([10, 0, 5, 99]))
@@ -185,7 +187,7 @@ def _log_unit_ball(d: int) -> float:
 
 def test_mahalanobis_closed_form_volume() -> None:
     mean, tril, y = _problem(500, seed=8)
-    cp = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(GaussianJoint(mean, tril), y)
+    cp = JointConformal(MahalanobisScore(), alpha=0.1).fit(GaussianJoint(mean, tril), y)
     m2, l2, _ = _problem(10, seed=9)
     log_v, se = cp.region(GaussianJoint(m2, l2)).log_volume()
     r = cp.thresholds_.item()
@@ -196,7 +198,7 @@ def test_mahalanobis_closed_form_volume() -> None:
     # calibrated with a mask: chi-square log-survival scale, radius^2 = F^{-1}_{chi2_d}(1 - e^{-t})
     mask = torch.ones(500, D, dtype=torch.bool)
     cp_m = JointConformal(MahalanobisScore(), alpha=0.1)
-    cp_m.calibrate(GaussianJoint(mean, tril), y, mask=mask)
+    cp_m.fit(GaussianJoint(mean, tril), y, mask=mask)
     t = cp_m.thresholds_.item()
     radius = math.sqrt(chi2.isf(math.exp(-t), D))
     torch.testing.assert_close(torch.tensor([radius], dtype=F64), cp.thresholds_)
@@ -228,10 +230,10 @@ def test_importance_sampling_volume_matches_the_ellipsoid(name: str, case: str) 
         cal = DistributionJoint(MultivariateNormal(cal_pred.loc, scale_tril=cal_pred.scale_tril))
         test = DistributionJoint(MultivariateNormal(test_pred.loc, scale_tril=test_pred.scale_tril))
         assert not test.has_latent
-        cp = JointConformal(DensityScore(), alpha=0.1).calibrate(cal, y)
+        cp = JointConformal(DensityScore(), alpha=0.1).fit(cal, y)
         region = cp.region(test)
     else:
-        cp = JointConformal(SCORES[name](), alpha=0.1).calibrate(cal_pred, y)
+        cp = JointConformal(SCORES[name](), alpha=0.1).fit(cal_pred, y)
         region = cp.region(test_pred)
     log_v, se = region.log_volume(n_samples=4096)
     t = cp.thresholds_.item()
@@ -248,9 +250,7 @@ def test_importance_sampling_volume_matches_the_ellipsoid(name: str, case: str) 
 
 def test_box_volume_is_exact() -> None:
     mean, tril, y = _problem(500, seed=14)
-    cp = JointConformal(MaxResidualScore(), alpha=[0.1, 0.2]).calibrate(
-        GaussianJoint(mean, tril), y
-    )
+    cp = JointConformal(MaxResidualScore(), alpha=[0.1, 0.2]).fit(GaussianJoint(mean, tril), y)
     m2, l2, _ = _problem(6, seed=15)
     region = cp.region(GaussianJoint(m2, l2))
     log_v, se = region.log_volume()
@@ -268,7 +268,7 @@ def test_sample_ball_volume_without_density_agrees_with_importance_sampling() ->
     torch.manual_seed(4)
     mean, tril, y = _problem(500, seed=16)
     cp = JointConformal(SampleBallScore(n_samples=32), alpha=0.2)
-    cp.calibrate(GaussianJoint(mean, tril), y)
+    cp.fit(GaussianJoint(mean, tril), y)
     m2, l2, _ = _problem(8, seed=17)
     region = cp.region(GaussianJoint(m2, l2))
     is_est, is_se = region._importance_log_volume(8192)
@@ -277,7 +277,7 @@ def test_sample_ball_volume_without_density_agrees_with_importance_sampling() ->
     assert bool(((is_est - box_est).abs() <= 4 * combined).all())
 
     sample_pred = SampleJoint(GaussianJoint(mean, tril).sample((200,)))
-    cp_s = JointConformal(SampleBallScore(n_samples=32), alpha=0.2).calibrate(sample_pred, y)
+    cp_s = JointConformal(SampleBallScore(n_samples=32), alpha=0.2).fit(sample_pred, y)
     log_v, se = cp_s.region(sample_pred).log_volume(2048)
     assert bool(torch.isfinite(log_v).all() & torch.isfinite(se).all())
 
@@ -288,7 +288,7 @@ def test_ellipsoid_regions_are_smaller_than_the_box() -> None:
     m2, l2, _ = _problem(200, seed=19)
     mean_log_v = {}
     for name in ["density", "latent", "mahalanobis", "max_residual"]:
-        cp = JointConformal(SCORES[name](), alpha=0.1).calibrate(GaussianJoint(mean, tril), y)
+        cp = JointConformal(SCORES[name](), alpha=0.1).fit(GaussianJoint(mean, tril), y)
         log_v, _ = cp.region(GaussianJoint(m2, l2)).log_volume(n_samples=2048)
         mean_log_v[name] = log_v.mean().item()
     for name in ["density", "latent", "mahalanobis"]:
@@ -311,7 +311,7 @@ def test_missing_targets_coverage(name: str) -> None:
     mask_cal[:5] = False  # all-missing rows are dropped
     y_cal = torch.where(mask_cal, y_cal, torch.full_like(y_cal, math.nan))
     cp = JointConformal(SCORES[name](), alpha=ALPHA)
-    cp.calibrate(_predictive(m_cal, l_cal, "misspecified"), y_cal, mask=mask_cal)
+    cp.fit(_predictive(m_cal, l_cal, "misspecified"), y_cal, mask=mask_cal)
     assert cp.n_calibration_ == int(mask_cal.any(-1).sum()) <= N_CAL - 5
     region = cp.region(_predictive(m_test, l_test, "misspecified"))
     inside = region.contains(y_test, mask=mask_test)
@@ -328,8 +328,8 @@ def test_mask_capability_errors() -> None:
     mask = torch.ones(20, D, dtype=torch.bool)
     for score in [HPDScore(), LatentScore(), SampleBallScore()]:
         with pytest.raises(ValueError, match="mask"):
-            JointConformal(score).calibrate(pred, y, mask=mask)
-    cp = JointConformal(DensityScore()).calibrate(pred, y)
+            JointConformal(score).fit(pred, y, mask=mask)
+    cp = JointConformal(DensityScore()).fit(pred, y)
     with pytest.raises(ValueError, match="without a mask"):
         cp.region(pred).contains(y, mask=mask)
 
@@ -343,7 +343,7 @@ def test_mask_capability_errors() -> None:
 def test_sample_is_inside_and_in_the_box(name: str) -> None:
     torch.manual_seed(6)
     mean, tril, y = _problem(500, seed=24)
-    cp = JointConformal(SCORES[name](), alpha=0.2).calibrate(GaussianJoint(mean, tril), y)
+    cp = JointConformal(SCORES[name](), alpha=0.2).fit(GaussianJoint(mean, tril), y)
     m2, l2, _ = _problem(5, seed=25)
     region = cp.region(GaussianJoint(m2, l2))
     draws = region.sample((300,))
@@ -374,7 +374,7 @@ def test_sample_is_inside_and_in_the_box(name: str) -> None:
 def test_sample_ball_region_is_deterministic() -> None:
     mean, tril, y = _problem(200, seed=26)
     cp = JointConformal(SampleBallScore(n_samples=16), alpha=0.1)
-    cp.calibrate(GaussianJoint(mean, tril), y)
+    cp.fit(GaussianJoint(mean, tril), y)
     m2, l2, y2 = _problem(50, seed=27)
     region = cp.region(GaussianJoint(m2, l2))
     probe = y2 + torch.randn(40, 50, D, dtype=F64)  # candidates first, [S, n, d]
@@ -387,8 +387,8 @@ def test_shapes_for_scalar_and_multi_level_alpha() -> None:
     pred = GaussianJoint(mean, tril)
     m2, l2, y2 = _problem(7, seed=29)
     test_pred = GaussianJoint(m2, l2)
-    single = JointConformal(DensityScore(), alpha=0.1).calibrate(pred, y).region(test_pred)
-    multi = JointConformal(DensityScore(), alpha=(0.1, 0.2)).calibrate(pred, y).region(test_pred)
+    single = JointConformal(DensityScore(), alpha=0.1).fit(pred, y).region(test_pred)
+    multi = JointConformal(DensityScore(), alpha=(0.1, 0.2)).fit(pred, y).region(test_pred)
     probe = test_pred.sample((11,))
     assert single.threshold.shape == (7, 1) and multi.threshold.shape == (7, 2)
     assert single.contains(y2).shape == (7,) and multi.contains(y2).shape == (7, 2)
@@ -408,14 +408,14 @@ def test_capability_errors() -> None:
     draws = SampleJoint(GaussianJoint(mean, tril).sample((50,)))
     for score in [LatentScore(), DensityScore(), HPDScore()]:
         with pytest.raises(ValueError, match="needs a predictive"):
-            JointConformal(score).calibrate(draws, y)
+            JointConformal(score).fit(draws, y)
     # moment-based scores and sample balls work on draws only
     for score in [MahalanobisScore(), MaxResidualScore(), SampleBallScore()]:
-        region = JointConformal(score, alpha=0.2).calibrate(draws, y).region(draws)
+        region = JointConformal(score, alpha=0.2).fit(draws, y).region(draws)
         assert region.contains(y).shape == (30,)
     with pytest.raises(ValueError, match="alpha"):
         JointConformal(DensityScore(), alpha=1.5)
-    with pytest.raises(RuntimeError, match="calibrate"):
+    with pytest.raises(RuntimeError, match="fit"):
         JointConformal(DensityScore()).region(GaussianJoint(mean, tril))
 
 
@@ -425,7 +425,7 @@ def test_marginal_region_for_targets_of_interest() -> None:
     m2, l2, y2 = _problem(N_TEST, seed=32)
     dims = [0, 2]
     cp = JointConformal(LatentScore(), alpha=ALPHA)
-    cp.calibrate(GaussianJoint(mean, tril).marginal(dims), y[:, dims])
+    cp.fit(GaussianJoint(mean, tril).marginal(dims), y[:, dims])
     region = cp.region(GaussianJoint(m2, l2).marginal(dims))
     coverage = region.contains(y2[:, dims]).double().mean().item()
     assert abs(coverage - (1 - ALPHA)) <= 4 * _coverage_sd(N_CAL, N_TEST, ALPHA)
@@ -442,7 +442,7 @@ def test_thresholds_equal_the_shipped_conformal_helpers(n: int) -> None:
     mean, tril, y = _problem(n, seed=40 + n)
     pred = GaussianJoint(mean, tril)
     alphas = [k / 40 for k in range(1, 40)] + [0.3, 0.7, 0.1]
-    cp = JointConformal(DensityScore(), alpha=alphas).calibrate(pred, y)
+    cp = JointConformal(DensityScore(), alpha=alphas)._calibrate(pred, y)  # some are infinite
     scores = DensityScore().score(pred, y)
     ordered = scores.sort().values
     msc_scores = None
@@ -452,14 +452,14 @@ def test_thresholds_equal_the_shipped_conformal_helpers(n: int) -> None:
         assert cp.thresholds_[i] == expected, (n, a)
         assert cp.thresholds_[i] == finite_sample_quantile(scores, a)
         # MultivariateScoreConformal(score_fn="nll") scores are the same -log p
-        msc = MultivariateScoreConformal(a, score_fn="nll").calibrate(mean, tril @ tril.mT, y)
+        msc = MultivariateScoreConformal(a, score_fn="nll")._calibrate(mean, tril @ tril.mT, y)
         if msc_scores is None:
             msc_scores = msc._scores_cal
             torch.testing.assert_close(msc_scores, scores, rtol=0, atol=1e-10)
         if math.isinf(float(expected)):
-            assert math.isinf(msc.region_radius())
+            assert math.isinf(float(msc.threshold_))
         else:
-            assert math.isclose(msc.region_radius(), float(cp.thresholds_[i]), abs_tol=1e-10)
+            assert math.isclose(float(msc.threshold_), float(cp.thresholds_[i]), abs_tol=1e-10)
 
 
 def test_rank_above_an_integer_in_floating_point_takes_the_next_order_statistic() -> None:
@@ -467,7 +467,7 @@ def test_rank_above_an_integer_in_floating_point_takes_the_next_order_statistic(
     assert (9 + 1) * (1 - 0.7) > 3
     mean, tril, y = _problem(9, seed=50)
     pred = GaussianJoint(mean, tril)
-    cp = JointConformal(DensityScore(), alpha=0.7).calibrate(pred, y)
+    cp = JointConformal(DensityScore(), alpha=0.7).fit(pred, y)
     assert cp.thresholds_.item() == DensityScore().score(pred, y).sort().values[3].item()
 
 
@@ -478,7 +478,7 @@ def test_weighted_thresholds_equal_the_shipped_weighted_quantile() -> None:
     w = torch.rand(120, generator=gen, dtype=F64) + 0.05
     tw = torch.rand(7, generator=gen, dtype=F64) * 3
     alphas = [0.05, 0.1, 0.25]
-    cp = JointConformal(MaxResidualScore(), alpha=alphas).calibrate(pred, y, weights=w)
+    cp = JointConformal(MaxResidualScore(), alpha=alphas).fit(pred, y, weights=w)
     scores = MaxResidualScore().score(pred, y)
     for i, a in enumerate(alphas):
         assert cp.thresholds_[i] == _weighted_conformal_thresholds(scores, 1 - a, w)[0]
@@ -511,18 +511,18 @@ def test_nan_scores_count_as_infinite_in_calibration_and_membership() -> None:
     mean = torch.zeros(40, 1, dtype=F64)
     pred = GaussianJoint(mean, torch.ones(1, 1, dtype=F64))
     y = torch.linspace(-0.5, 3.0, 40, dtype=F64).unsqueeze(1)  # 6 negative -> NaN scores
-    finite = JointConformal(_NaNScore(), alpha=0.5).calibrate(pred, y)
+    finite = JointConformal(_NaNScore(), alpha=0.5).fit(pred, y)
     assert math.isfinite(finite.thresholds_.item())
     region = finite.region(pred)
     probe = torch.full((40, 1), -1.0, dtype=F64)
     assert not bool(region.contains(probe).any())  # NaN score: outside a finite region
-    infinite = JointConformal(_NaNScore(), alpha=0.01).calibrate(pred, y)  # 41 * 0.99 > 40
+    infinite = JointConformal(_NaNScore(), alpha=0.01)._calibrate(pred, y)  # 41 * 0.99 > 40
     assert math.isinf(infinite.thresholds_.item())
     assert bool(infinite.region(pred).contains(probe).all())  # inside an infinite one
     # a +inf score stays +inf (it is not clamped to the largest float)
     y_inf = y.clone()
     y_inf[-1] = math.inf
-    top = JointConformal(MaxResidualScore(), alpha=0.01).calibrate(pred, y_inf)
+    top = JointConformal(MaxResidualScore(), alpha=0.01)._calibrate(pred, y_inf)
     assert math.isinf(top.thresholds_.item())
 
 
@@ -531,7 +531,7 @@ def test_mondrian_with_every_calibration_row_dropped() -> None:
     pred = GaussianJoint(mean, tril)
     mask = torch.zeros(30, D, dtype=torch.bool)
     groups = torch.arange(30) % 3
-    cp = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(pred, y, mask=mask, groups=groups)
+    cp = JointConformal(MahalanobisScore(), alpha=0.1)._calibrate(pred, y, mask=mask, groups=groups)
     assert cp.n_calibration_ == 0 and cp.group_ids_.numel() == 0
     region = cp.region(pred, groups=groups)
     assert bool(torch.isinf(region.threshold).all())
@@ -561,9 +561,9 @@ def test_a_mask_calibrated_threshold_is_not_used_for_complete_rows(
     pred, y, mask = _half_missing(4000, 5, seed=30)
     test, y_test, mask_test = _half_missing(4000, 5, seed=31)
     assert not score.mask_comparable
-    region = JointConformal(score(), alpha=0.1).calibrate(pred, y, mask=mask).region(test)
+    region = JointConformal(score(), alpha=0.1).fit(pred, y, mask=mask).region(test)
     assert not region.covers_complete_rows
-    assert JointConformal(score(), alpha=0.1).calibrate(pred, y).region(test).covers_complete_rows
+    assert JointConformal(score(), alpha=0.1).fit(pred, y).region(test).covers_complete_rows
     for call in (
         lambda: region.contains(y_test),
         lambda: region.log_volume(),
@@ -585,9 +585,7 @@ def test_mahalanobis_keeps_one_scale_across_missingness_patterns() -> None:
     pred, y, mask = _half_missing(4000, 5, seed=32)
     test, y_test, _ = _half_missing(4000, 5, seed=33)
     assert MahalanobisScore.mask_comparable
-    region = (
-        JointConformal(MahalanobisScore(), alpha=0.1).calibrate(pred, y, mask=mask).region(test)
-    )
+    region = JointConformal(MahalanobisScore(), alpha=0.1).fit(pred, y, mask=mask).region(test)
     assert region.covers_complete_rows
     coverage = float(region.contains(y_test).double().mean())  # complete rows, no mask
     assert abs(coverage - 0.9) <= 4 * _coverage_sd(int(mask.any(-1).sum()), 4000, 0.1), coverage
@@ -610,8 +608,8 @@ def test_mahalanobis_with_a_mask_handles_a_singular_covariance() -> None:
     # The unmasked path adds jitter to rows that do not factorise; the masked path used to
     # raise "total covariance must have a positive finite diagonal".
     pred, y, mask = _constant_target()
-    plain = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(pred, y)
-    masked = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(pred, y, mask=mask)
+    plain = JointConformal(MahalanobisScore(), alpha=0.1).fit(pred, y)
+    masked = JointConformal(MahalanobisScore(), alpha=0.1).fit(pred, y, mask=mask)
     assert bool(torch.isfinite(plain.thresholds_).all())
     assert bool(torch.isfinite(masked.thresholds_).all()) and 0 < float(masked.thresholds_)
     region = masked.region(pred)
@@ -628,7 +626,7 @@ def test_max_residual_ignores_a_target_with_zero_spread_and_zero_residual() -> N
     # 0 / 0 was NaN, counted as +inf: every threshold infinite, the region all of R^d.
     pred, y, mask = _constant_target()
     for kwargs in ({}, {"mask": mask}):
-        cp = JointConformal(MaxResidualScore(), alpha=0.1).calibrate(pred, y, **kwargs)
+        cp = JointConformal(MaxResidualScore(), alpha=0.1).fit(pred, y, **kwargs)
         assert bool(torch.isfinite(cp.thresholds_).all())
     # With one set of moments: the constant target adds nothing to the maximum.
     score = MaxResidualScore()
@@ -645,7 +643,7 @@ def test_max_residual_ignores_a_target_with_zero_spread_and_zero_residual() -> N
 
 def test_region_refuses_a_predictive_with_another_number_of_targets() -> None:
     mean, tril, y = _problem(200, seed=35)
-    cp = JointConformal(DensityScore(), alpha=0.1).calibrate(GaussianJoint(mean, tril), y)
+    cp = JointConformal(DensityScore(), alpha=0.1).fit(GaussianJoint(mean, tril), y)
     fewer = GaussianJoint(mean[:, :2], tril[:, :2, :2])
     with pytest.raises(ValueError, match="calibrated on 3 targets, but the predictive has 2"):
         cp.region(fewer)
@@ -656,7 +654,7 @@ def test_an_infinite_test_weight_gives_an_infinite_threshold() -> None:
     mean, tril, y = _problem(300, seed=36)
     pred = GaussianJoint(mean, tril)
     weights = torch.ones(300, dtype=F64)
-    cp = JointConformal(MaxResidualScore(), alpha=0.1).calibrate(pred, y, weights=weights)
+    cp = JointConformal(MaxResidualScore(), alpha=0.1).fit(pred, y, weights=weights)
     test = GaussianJoint(mean[:3], tril[:3])
     region = cp.region(test, test_weights=torch.tensor([1.0, math.inf, 1e12], dtype=F64))
     reference = cp.region(test, test_weights=torch.tensor([1.0, 1.0, 1.0], dtype=F64))
@@ -716,7 +714,7 @@ def test_masked_mahalanobis_region_of_an_overconfident_head_is_not_the_whole_spa
     assert float((old == 1.0).float().mean()) > 0.5  # the saturation the score avoids
     cal, test = slice(0, 1500), slice(1500, n)
     sub_cal = GaussianJoint(loc[cal], tril[cal])
-    cp = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(sub_cal, y[cal], mask=mask[cal])
+    cp = JointConformal(MahalanobisScore(), alpha=0.1).fit(sub_cal, y[cal], mask=mask[cal])
     t = float(cp.thresholds_)
     assert math.isfinite(t) and t > 0
     region = cp.region(GaussianJoint(loc[test], tril[test]))

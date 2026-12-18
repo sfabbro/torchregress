@@ -316,6 +316,13 @@ def test_conformal_regression_example_tour_mode_smoke() -> None:
 def test_conformal_regression_example_sweep_mode_smoke(monkeypatch) -> None:
     mod = _load_example_module("conformal_regression_example")
 
+    class _StubPredictor:
+        def fit(self, y_pred_cal, y_cal):
+            return self
+
+        def __call__(self, y_pred_test):  # one target per row, as the calibrated output
+            return torch.distributions.Normal(y_pred_test.mean(-1, keepdim=True), 0.1)
+
     class _StubConformalLoss:
         def __init__(self, method="split", alpha=0.1, **kwargs):
             self.method = method
@@ -324,17 +331,9 @@ def test_conformal_regression_example_sweep_mode_smoke(monkeypatch) -> None:
         def __call__(self, y_pred, y_true):
             return ((y_pred[..., :1] - y_true) ** 2).mean()
 
-        def calibrate(self, y_pred_cal, y_cal):
-            return None
-
-        def predict_interval(self, y_pred_test):
-            if y_pred_test.shape[-1] >= 2:
-                lower = y_pred_test[:, :1] - 0.05
-                upper = y_pred_test[:, 1:2] + 0.05
-            else:
-                lower = y_pred_test - 0.1
-                upper = y_pred_test + 0.1
-            return lower, upper
+        @property
+        def predictor(self):
+            return _StubPredictor()
 
     monkeypatch.setattr(
         mod,

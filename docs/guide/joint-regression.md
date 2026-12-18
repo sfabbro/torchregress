@@ -103,7 +103,7 @@ and a calibrated region covers fresh draws at the nominal level.
 | `MarginalRatioEstimator` (`torchregress.inference`) | `as_joint(estimator, x, prior_samples=prior_draws, marginal=(0, 1), prior_log_prob=log_p)` | `RatioPosterior`: importance-resampled prior draws, a Monte-Carlo-normalised density, `effective_sample_size()` and `normalisation()` |
 | A calibrated `SLSConformal` | `as_joint(conformal, x)` | `SLSRegion`: a region, no density |
 | Means and covariances as tensors | `GaussianJoint.from_covariance(mu, cov)`, then `JointConformal(MahalanobisScore())` | the regions of `MultivariateScoreConformal` (same thresholds) |
-| `ConformalizedDensity`, `ContrastiveFlowConformal` | `JointConformal(DensityScore())` on the head's joint predictive | the same score, plus masks, volumes and draws |
+| `CTI` on a density head (`CTI().fit(head.distribution(x), y)`) | `JointConformal(DensityScore())` on the head's joint predictive | the same score, plus masks, volumes and draws |
 | Per-target intervals (`MultiTargetConformal`, `MonteCarloConformal`) | `JointConformal(MaxResidualScore())` | a box with a joint guarantee |
 | Point ensembles, SWAG, Laplace, MC dropout, `BayesianNeuralNetwork` | not supported: they give the spread of $f(\mathbf x)$, not a predictive of $\mathbf y$ | `as_joint` raises |
 
@@ -1062,9 +1062,8 @@ for step in range(1500):
     opt.zero_grad()
     sls(x[idx], y[idx]).backward()
     opt.step()
-conformal = SLSConformal(sls, alpha=0.1)
-conformal.calibrate(x_cal, y_cal)
-region_sls = as_joint(conformal, x_new)
+conformal = SLSConformal(sls, alpha=0.1).fit(x_cal, y_cal)
+region_sls = conformal(x_new)  # the same SLSRegion as as_joint(conformal, x_new)
 print(
     f"{type(region_sls).__name__}: coverage {region_sls.contains(y_new).float().mean():.3f}, "
     f"median log volume {region_sls.log_volume()[0].median():.2f}"

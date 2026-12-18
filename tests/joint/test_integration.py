@@ -208,9 +208,7 @@ def test_conformal_region_on_a_wrapped_density_head(kind: str) -> None:
     with torch.no_grad():
         y_cal = ConditionalModelJoint(model, c_cal).sample()
     for score in (DensityScore(), HPDScore(n_samples=32), SampleBallScore(n_samples=16)):
-        conformal = JointConformal(score, alpha=0.2).calibrate(
-            ConditionalModelJoint(model, c_cal), y_cal
-        )
+        conformal = JointConformal(score, alpha=0.2).fit(ConditionalModelJoint(model, c_cal), y_cal)
         assert bool(torch.isfinite(conformal.thresholds_).all())
         region = conformal.region(ConditionalModelJoint(model, c_test))
         assert region.contains(torch.zeros(40, 2)).shape == (40,)

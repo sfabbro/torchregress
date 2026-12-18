@@ -67,12 +67,13 @@ width from the calibration rows, so its coverage holds whatever the model
 
 ```python
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import interval
 
 gauss_lo, gauss_hi = mean - 1.645 * sigma, mean + 1.645 * sigma
 
 cp = SplitConformal(alpha=0.1, normalize_fn=lambda pred, s: s)
-cp.calibrate(mean[cal], y[cal], x=sigma[cal])
-conf_lo, conf_hi = cp.predict_interval(mean[test], x=sigma[test])
+cp.fit(mean[cal], y[cal], x=sigma[cal])
+conf_lo, conf_hi = interval(cp(mean[test], x=sigma[test]))
 ```
 
 ## 4. Check coverage and width

@@ -93,11 +93,11 @@ pip install torchregress
     ```python
     import torch
     from torchregress.conformal import SplitConformal
+    from torchregress.distributions import interval
 
     y_cal, pred_cal = torch.randn(500), torch.randn(500)   # any model's predictions
-    cp = SplitConformal(alpha=0.1)                          # 90% intervals
-    cp.calibrate(pred_cal, y_cal)
-    lower, upper = cp.predict_interval(torch.randn(100))
+    cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)    # 90% intervals
+    lower, upper = interval(cp(torch.randn(100)))
     ```
 
 === "Score it"

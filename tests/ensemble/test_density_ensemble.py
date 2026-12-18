@@ -28,15 +28,15 @@ class GaussianHead(nn.Module):
         self.shift = shift
         self.scale = scale
 
-    def _dist(self, context: Tensor) -> torch.distributions.Distribution:
+    def distribution(self, context: Tensor) -> torch.distributions.Distribution:
         base = torch.distributions.Normal(context + self.shift, self.scale)
         return torch.distributions.Independent(base, 1)
 
     def log_prob(self, context: Tensor, target: Tensor) -> Tensor:
-        return self._dist(context).log_prob(target)
+        return self.distribution(context).log_prob(target)
 
     def sample(self, context: Tensor, n_samples: int = 1) -> Tensor:
-        draws = self._dist(context).sample((n_samples,)).transpose(0, 1)
+        draws = self.distribution(context).sample((n_samples,)).transpose(0, 1)
         return draws.squeeze(1) if n_samples == 1 else draws
 
 
@@ -159,17 +159,16 @@ def test_overconfident_member_fails_joint_hpd_coverage() -> None:
 
 def test_ensemble_is_a_conformal_density_score() -> None:
     # An over-confident ensemble regains nominal joint coverage once conformalised.
-    from torchregress.conformal import ConformalizedDensity
+    from torchregress.conformal import CTI
+    from torchregress.distributions import contains
 
     torch.manual_seed(8)
     ensemble = DensityEnsemble([GaussianHead(0.0, 0.5), GaussianHead(0.2, 0.5)])
     x = torch.randn(6000, 2)
     y = x + torch.randn(6000, 2)
-    conformal = ConformalizedDensity(alpha=0.1)
-    conformal.calibrate(ensemble, x[:3000], y[:3000])
-    assert conformal.threshold is not None
     with torch.no_grad():
-        inside = ensemble(x[3000:], y[3000:]) <= conformal.threshold
+        cp = CTI(alpha=0.1).fit(ensemble.distribution(x[:3000]), y[:3000])
+        inside = contains(cp(ensemble.distribution(x[3000:])), y[3000:])
     assert abs(float(inside.to(torch.float32).mean()) - 0.9) < 0.02
 
 

@@ -32,14 +32,6 @@ import torchregress.conformal
     options:
       heading_level: 3
 
-::: torchregress.conformal.ConformalizedDensity
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.ContrastiveFlowConformal
-    options:
-      heading_level: 3
-
 ::: torchregress.conformal.DensityConformal
     options:
       heading_level: 3

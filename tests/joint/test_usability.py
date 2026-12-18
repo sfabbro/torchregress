@@ -125,15 +125,13 @@ def test_latent_maps_hpd_and_regions_accept_arrays_of_any_dtype() -> None:
     b = g.hpd_level(torch.as_tensor(y, dtype=torch.float32), 64)
     assert torch.equal(a, b)
     weights = np.full(20, 2.0)
-    cp = JointConformal(DensityScore(), 0.2).calibrate(
+    cp = JointConformal(DensityScore(), 0.2).fit(
         g, y, weights=weights, groups=np.zeros(20, dtype=np.int64)
     )
     region = cp.region(g, test_weights=weights, groups=np.zeros(20, dtype=np.int64))
     inside = region.contains(y)
     assert inside.shape == (20,) and inside.dtype == torch.bool
-    masked = JointConformal(MahalanobisScore(), 0.2).calibrate(
-        g, y, mask=np.ones((20, 2), dtype=bool)
-    )
+    masked = JointConformal(MahalanobisScore(), 0.2).fit(g, y, mask=np.ones((20, 2), dtype=bool))
     assert masked.region(g).contains(y, mask=np.ones((20, 2), dtype=bool)).shape == (20,)
 
 
@@ -242,7 +240,7 @@ def test_calibrate_replaces_the_conformal_rows() -> None:
     assert model.n_conformal_ == 400
     after = model.region(x[:5], 0.2)
     assert not torch.equal(after.threshold, before)
-    expected = JointConformal(LatentScore(), 0.2).calibrate(model.predict(x_new), y_new)
+    expected = JointConformal(LatentScore(), 0.2).fit(model.predict(x_new), y_new)
     torch.testing.assert_close(after.threshold[0], expected.thresholds_.reshape(1))
     with pytest.raises(ValueError, match="columns"):
         model.calibrate(x_new[:, :1], y_new)

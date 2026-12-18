@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from torch.distributions import Independent, Normal, Uniform
 
 from torchregress.calibration.semicp import SemiConformalCalibrator
 from torchregress.conformal import CQR, SplitConformal
@@ -31,6 +32,7 @@ from torchregress.conformal.predictors import (
     _weighted_quantile,
     finite_sample_quantile,
 )
+from torchregress.distributions import contains, interval
 from torchregress.experimental.drift import DriftRobustConformal
 from torchregress.losses import (
     BalancedMSELoss,
@@ -71,36 +73,41 @@ def test_B_CONF_001_finite_sample_quantile_inf_when_rank_exceeds_n() -> None:
 
 
 def test_B_CONF_001_small_n_predictors_return_infinite_intervals() -> None:
+    # The private hooks keep the +inf thresholds; fit refuses them (every set unbounded).
     torch.manual_seed(0)
     # Split CP, n = 10, alpha = 0.05.
     cp = SplitConformal(alpha=0.05)
-    cp.calibrate(torch.zeros(10), torch.randn(10))
-    lo, hi = cp.predict_interval(torch.zeros(3))
+    cp._calibrate(torch.zeros(10), torch.randn(10))
+    lo, hi = cp._predict_interval(torch.zeros(3))
     assert torch.isneginf(lo).all() and torch.isposinf(hi).all()
+    with pytest.raises(ValueError, match="10 calibration rows are too few for alpha=0.05"):
+        SplitConformal(alpha=0.05).fit(torch.zeros(10), torch.randn(10))
     # CQR, n = 12, alpha = 0.05 (ceil(13 * 0.95) = 13 > 12).
     band = torch.tensor([[-0.5, 0.5]]).repeat(12, 1)
     cqr = CQR(alpha=0.05)
-    cqr.calibrate(band, torch.randn(12, 1))
-    lo, hi = cqr.predict_interval(band[:2])
+    cqr._calibrate(band, torch.randn(12, 1))
+    lo, hi = cqr._predict_interval(band[:2])
     assert torch.isneginf(lo).all() and torch.isposinf(hi).all()
     # Mondrian: group 1 has 15 points (ceil(16 * 0.95) = 16 > 15), group 0 has 200.
     groups = torch.tensor([0] * 200 + [1] * 15)
     cp = SplitConformal(alpha=0.05)
-    cp.calibrate(torch.zeros(215), torch.randn(215), groups=groups)
-    lo, hi = cp.predict_interval(torch.zeros(2), groups=torch.tensor([0, 1]))
+    cp._calibrate(torch.zeros(215), torch.randn(215), groups=groups)
+    lo, hi = cp._predict_interval(torch.zeros(2), groups=torch.tensor([0, 1]))
     assert torch.isfinite(hi[0]) and torch.isposinf(hi[1]) and torch.isneginf(lo[1])
+    with pytest.raises(ValueError, match=r"group\(s\) \[1\] have too few calibration rows"):
+        SplitConformal(alpha=0.05).fit(torch.zeros(215), torch.randn(215), groups=groups)
     # MultiTargetConformal, n = 5, alpha = 0.1 (ceil(6 * 0.9) = 6 > 5).
     mtc = MultiTargetConformal(alpha=0.1)
-    mtc.calibrate(torch.zeros(5, 2), torch.randn(5, 2))
-    lo, hi = mtc.predict_interval(torch.zeros(1, 2))
+    mtc._calibrate(torch.zeros(5, 2), torch.randn(5, 2))
+    lo, hi = mtc._predict_interval(torch.zeros(1, 2))
     assert torch.isposinf(hi).all() and torch.isneginf(lo).all()
 
 
 def test_B_CONF_001_split_conformal_coverage_small_n() -> None:
     """n=10, alpha=0.05: the clamp covered exactly 10/11 = 0.909 < 0.95.
 
-    With the fix the threshold is +inf, so coverage is exactly 1 for every draw
-    (deterministic; 200 replications suffice).
+    With the fix the threshold is +inf (fit refuses it; the private hooks keep it), so
+    coverage is exactly 1 for every draw (deterministic; 200 replications suffice).
     """
     rng = np.random.default_rng(0)
     n, alpha, reps = 10, 0.05, 200
@@ -108,8 +115,8 @@ def test_B_CONF_001_split_conformal_coverage_small_n() -> None:
     for _ in range(reps):
         y = torch.from_numpy(rng.standard_normal(n + 1))
         cp = SplitConformal(alpha=alpha)
-        cp.calibrate(torch.zeros(n, dtype=torch.float64), y[:n])
-        lo, hi = cp.predict_interval(torch.zeros(1, dtype=torch.float64))
+        cp._calibrate(torch.zeros(n, dtype=torch.float64), y[:n])
+        lo, hi = cp._predict_interval(torch.zeros(1, dtype=torch.float64))
         covered += int(lo.item() <= y[n].item() <= hi.item())
     assert covered == reps
 
@@ -163,9 +170,8 @@ def test_B_CONF_002_constant_weights_coverage() -> None:
     covered = 0
     for _ in range(reps):
         y = torch.from_numpy(rng.standard_normal(n + 1))
-        cp = SplitConformal(alpha=alpha)
-        cp.calibrate(torch.zeros(n, dtype=torch.float64), y[:n], weights=w)
-        lo, hi = cp.predict_interval(torch.zeros(1, dtype=torch.float64))
+        cp = SplitConformal(alpha=alpha).fit(torch.zeros(n, dtype=torch.float64), y[:n], weights=w)
+        lo, hi = interval(cp(torch.zeros(1, dtype=torch.float64)))
         covered += int(lo.item() <= y[n].item() <= hi.item())
     assert covered / reps >= _binom_lower(1 - alpha, reps)
 
@@ -177,6 +183,7 @@ def test_B_CONF_002_covariate_shift_test_weights_match_reference() -> None:
     With the test point's own weight (``test_weights=``) the library threshold equals
     the independent Tibshirani reference in every replication, and covers >= 0.9
     (observed ~0.97; 3-sigma bound 0.872).  The old raw-scale ``w_{n+1}=1`` gave ~0.77.
+    The private hooks keep the +inf threshold of a heavy test point (the call refuses it).
     """
     rng = np.random.default_rng(0)
     n, alpha, shift, reps = 20, 0.1, 1.5, 1000
@@ -189,10 +196,10 @@ def test_B_CONF_002_covariate_shift_test_weights_match_reference() -> None:
         w = np.exp(shift * xc - shift**2 / 2)
         wt = float(np.exp(shift * xt - shift**2 / 2))
         cp = SplitConformal(alpha=alpha)
-        cp.calibrate(
+        cp._calibrate(
             torch.zeros(n, dtype=torch.float64), torch.from_numpy(yc), weights=torch.from_numpy(w)
         )
-        lo, hi = cp.predict_interval(
+        lo, hi = cp._predict_interval(
             torch.zeros(1, dtype=torch.float64), test_weights=torch.tensor([wt])
         )
         assert float(hi) == _tibshirani_threshold(np.abs(yc), w, wt, alpha)
@@ -214,8 +221,8 @@ def test_B_CONF_002_test_weights_other_entry_points() -> None:
     # Mondrian + test weights: each group uses its own calibration scores/weights.
     groups = torch.tensor([0] * 15 + [1] * 15)
     cp = SplitConformal(alpha=alpha)
-    cp.calibrate(torch.zeros(n, dtype=torch.float64), s_t, groups=groups, weights=w_t)
-    _, hi = cp.predict_interval(
+    cp._calibrate(torch.zeros(n, dtype=torch.float64), s_t, groups=groups, weights=w_t)
+    _, hi = cp._predict_interval(
         torch.zeros(2, dtype=torch.float64),
         groups=torch.tensor([0, 1]),
         test_weights=torch.tensor([1.0, 1.0], dtype=torch.float64),
@@ -225,17 +232,21 @@ def test_B_CONF_002_test_weights_other_entry_points() -> None:
     # MultivariateScoreConformal: per-point radii from test weights.
     mu = torch.zeros(n, 2, dtype=torch.float64)
     y = torch.from_numpy(rng.standard_normal((n, 2)))
-    msc = MultivariateScoreConformal(alpha=alpha).calibrate(
-        mu, torch.ones(2, dtype=torch.float64), y, w_t
+    unit = torch.ones(2, dtype=torch.float64)
+    msc = MultivariateScoreConformal(alpha=alpha).fit(
+        Independent(Normal(mu, unit), 1), y, weights=w_t
     )
     maha = ((y - mu) ** 2).sum(dim=-1).numpy()
     radii = [_tibshirani_threshold(maha, w, float(v), alpha) for v in wt]
     assert math.isinf(radii[-1]) and not math.isinf(radii[0])
-    far = torch.full((4, 2), 1e3, dtype=torch.float64)
-    inside = msc.covers(
-        torch.zeros(4, 2, dtype=torch.float64), torch.ones(2), far, test_weights=wt_t
-    )
-    assert inside.tolist() == [math.isinf(r) for r in radii]  # only +inf radii cover
+    rows = Independent(Normal(torch.zeros(len(wt), 2, dtype=torch.float64), unit), 1)
+    with pytest.warns(UserWarning, match="unbounded"):  # an +inf radius holds every value
+        out = msc(rows, test_weights=wt_t)
+    _, hi = interval(out)  # the box is +- sqrt(radius)
+    expected = torch.tensor(radii, dtype=torch.float64).sqrt()
+    assert torch.allclose(hi[:, 0], expected, rtol=1e-12, atol=0.0)
+    far = torch.full((len(wt), 2), 1e100, dtype=torch.float64)
+    assert contains(out, far).tolist() == [math.isinf(r) for r in radii]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -327,20 +338,20 @@ def test_B_CONF_004_jackknife_plus_matches_barber_reference() -> None:
     y_cal = rng.standard_normal(10)
     alpha = 0.1  # (n+1) alpha = 1.1 -> floor 1 (the old code used ceil = 2)
     oob, members, folds = _jackknife_mean_inputs(y_cal)
-    jp = CVPlus(alpha=alpha)
-    jp.calibrate_ensemble(oob, torch.from_numpy(y_cal).reshape(-1, 1), folds)
-    lo, hi = jp.predict_interval(members)
-    assert (float(lo), float(hi)) == _reference_jackknife_plus(y_cal, alpha)
+    jp = CVPlus(alpha=alpha).fit(oob, torch.from_numpy(y_cal).reshape(-1, 1), folds=folds)
+    lo, hi = interval(jp(members, dim=0))
+    assert (float(lo), float(hi)) == pytest.approx(
+        _reference_jackknife_plus(y_cal, alpha), rel=1e-12
+    )
 
 
-def test_B_CONF_004_cvplus_infinite_endpoints_small_n() -> None:
-    """n=8, alpha=0.1: floor(0.9)=0 and ceil(8.1)=9>8 -> (-inf, inf)."""
+def test_B_CONF_004_cvplus_refuses_infinite_endpoints_small_n() -> None:
+    """n=8, alpha=0.1: floor(0.9)=0 and ceil(8.1)=9>8, so every interval would be
+    (-inf, inf): fit refuses."""
     y_cal = np.random.default_rng(2).standard_normal(8)
-    oob, members, folds = _jackknife_mean_inputs(y_cal)
-    cp = CVPlus(alpha=0.1)
-    cp.calibrate_ensemble(oob, torch.from_numpy(y_cal).reshape(-1, 1), folds)
-    lo, hi = cp.predict_interval(members)
-    assert float(lo) == -math.inf and float(hi) == math.inf
+    oob, _, folds = _jackknife_mean_inputs(y_cal)
+    with pytest.raises(ValueError, match="8 calibration rows are too few for alpha=0.1"):
+        CVPlus(alpha=0.1).fit(oob, torch.from_numpy(y_cal).reshape(-1, 1), folds=folds)
 
 
 def test_B_CONF_004_cvplus_coverage_matches_reference() -> None:
@@ -356,10 +367,10 @@ def test_B_CONF_004_cvplus_coverage_matches_reference() -> None:
     for _ in range(reps):
         y = rng.standard_t(2, size=n + 1)
         oob, members, folds = _jackknife_mean_inputs(y[:n])
-        cp = CVPlus(alpha=alpha)
-        cp.calibrate_ensemble(oob, torch.from_numpy(y[:n]).reshape(-1, 1), folds)
-        lo, hi = cp.predict_interval(members)
-        assert (float(lo), float(hi)) == _reference_jackknife_plus(y[:n], alpha)
+        cp = CVPlus(alpha=alpha).fit(oob, torch.from_numpy(y[:n]).reshape(-1, 1), folds=folds)
+        lo, hi = interval(cp(members, dim=0))
+        reference = _reference_jackknife_plus(y[:n], alpha)
+        assert (float(lo), float(hi)) == pytest.approx(reference, rel=1e-12, abs=1e-12)
         cov += int(float(lo) <= y[n] <= float(hi))
     assert cov / reps >= 1 - 2 * alpha
 
@@ -382,9 +393,8 @@ def test_B_CONF_005_density_conformal_coverage_lognormal() -> None:
         x = rng.standard_normal(n + 1)
         y = np.exp(x + 0.5 * rng.standard_normal(n + 1))
         yp = np.exp(x + 0.125)
-        cp = DensityConformal(alpha=alpha)
-        cp.calibrate(torch.from_numpy(yp[:n]), torch.from_numpy(y[:n]))
-        lo, hi = cp.predict_interval(torch.from_numpy(yp[n:]))
+        cp = DensityConformal(alpha=alpha).fit(torch.from_numpy(yp[:n]), torch.from_numpy(y[:n]))
+        lo, hi = interval(cp(torch.from_numpy(yp[n:])))
         cov += int(lo.item() <= y[n] <= hi.item())
     assert cov / reps >= _binom_lower(1 - alpha, reps)
 
@@ -398,14 +408,14 @@ def test_B_CONF_005_density_conformal_coverage_bimodal() -> None:
     for _ in range(reps):
         y = 2 * rng.choice([-1.0, 1.0], size=n + 1) + 0.3 * rng.standard_normal(n + 1)
         yp = np.zeros(n + 1)
-        cp = DensityConformal(alpha=alpha)
-        cp.calibrate(torch.from_numpy(yp[:n]), torch.from_numpy(y[:n]))
-        lo, hi = cp.predict_interval(torch.from_numpy(yp[n:]))
+        cp = DensityConformal(alpha=alpha).fit(torch.from_numpy(yp[:n]), torch.from_numpy(y[:n]))
+        lo, hi = interval(cp(torch.from_numpy(yp[n:])))
         cov += int(lo.item() <= y[n] <= hi.item())
     assert cov / reps >= _binom_lower(1 - alpha, reps)
 
 
 def test_B_CONF_005_density_conformal_calibrate_with_mask() -> None:
+    # fit takes no mask (index the rows); the private hook still masks once.
     torch.manual_seed(0)
     y = torch.randn(40)
     yp = y + 0.1 * torch.randn(40)
@@ -414,9 +424,9 @@ def test_B_CONF_005_density_conformal_calibrate_with_mask() -> None:
     y_nan = y.clone()
     y_nan[~mask] = float("nan")  # masked targets may be missing
     cp = DensityConformal(alpha=0.1)
-    cp.calibrate(yp, y_nan, mask=mask)  # used to raise IndexError (double masking)
+    cp._calibrate(yp, y_nan, mask=mask)  # used to raise IndexError (double masking)
     ref = DensityConformal(alpha=0.1)
-    ref.calibrate(yp[mask], y[mask])
+    ref._calibrate(yp[mask], y[mask])
     assert torch.equal(cp.q_hat, ref.q_hat)
 
 
@@ -429,13 +439,12 @@ def test_B_CONF_006_mondrian_negative_group_ids() -> None:
     torch.manual_seed(0)
     g = torch.tensor([-1, 0, 1] * 40)
     y = torch.randn(120) * torch.tensor([1.0, 10.0, 100.0]).repeat(40)
-    cp = SplitConformal(alpha=0.1)
-    cp.calibrate(torch.zeros(120), y, groups=g)
-    _, hi = cp.predict_interval(torch.zeros(4), groups=torch.tensor([-1, 0, 1, -1]))
+    cp = SplitConformal(alpha=0.1).fit(torch.zeros(120), y, groups=g)
+    _, hi = interval(cp(torch.zeros(4), groups=torch.tensor([-1, 0, 1, -1])))
     expected = torch.stack([cp.q_hat[-1], cp.q_hat[0], cp.q_hat[1], cp.q_hat[-1]])
-    assert torch.equal(hi, expected)
+    assert torch.allclose(hi, expected.to(hi), rtol=1e-6, atol=0.0)
     with pytest.raises(ValueError, match="unseen group"):
-        cp.predict_interval(torch.zeros(1), groups=torch.tensor([-2]))
+        cp(torch.zeros(1), groups=torch.tensor([-2]))
 
 
 def test_B_CONF_006_mondrian_negative_group_coverage() -> None:
@@ -447,11 +456,10 @@ def test_B_CONF_006_mondrian_negative_group_coverage() -> None:
     for _ in range(reps):
         y_wide = 10 * rng.standard_normal(n + 1)
         y = torch.from_numpy(np.concatenate([y_wide[:n], rng.standard_normal(n)]))
-        cp = SplitConformal(alpha=alpha)
-        cp.calibrate(
+        cp = SplitConformal(alpha=alpha).fit(
             torch.zeros(2 * n, dtype=torch.float64), y, groups=torch.tensor([-1] * n + [1] * n)
         )
-        lo, hi = cp.predict_interval(torch.zeros(1, dtype=torch.float64), groups=torch.tensor([-1]))
+        lo, hi = interval(cp(torch.zeros(1, dtype=torch.float64), groups=torch.tensor([-1])))
         covered += int(lo.item() <= y_wide[n] <= hi.item())
     assert covered / reps >= _binom_lower(1 - alpha, reps)
 
@@ -469,16 +477,16 @@ def test_B_CONF_006_r2c_uses_per_sample_group_threshold() -> None:
     g = torch.tensor([0] * (n // 2) + [1] * (n // 2))
     y = torch.randn(n) * torch.where(g == 0, 1.0, 4.0)  # group 1: model 4x over-confident
     r2c = R2CConformal(alpha=0.1, bin_edges=edges)
-    r2c.calibrate(_r2c_probs(torch.zeros(n), edges, 1.0), y, groups=g)
+    r2c.fit(_r2c_probs(torch.zeros(n), edges, 1.0), y, groups=g)
     test_probs = _r2c_probs(torch.zeros(2), edges, 1.0)
-    lo, hi = r2c.predict_interval(test_probs, groups=torch.tensor([0, 1]))
-    width = (hi - lo).squeeze(-1)
+    lo, hi = interval(r2c(test_probs, groups=torch.tensor([0, 1])))
+    width = hi - lo
     assert width[1] > width[0]
     # Each point matches a predictor calibrated on its own group only.
     for k in (0, 1):
         alone = R2CConformal(alpha=0.1, bin_edges=edges)
-        alone.calibrate(_r2c_probs(torch.zeros(n // 2), edges, 1.0), y[g == k])
-        lo_k, hi_k = alone.predict_interval(test_probs[k : k + 1])
+        alone.fit(_r2c_probs(torch.zeros(n // 2), edges, 1.0), y[g == k])
+        lo_k, hi_k = interval(alone(test_probs[k : k + 1]))
         assert torch.equal(lo[k], lo_k[0]) and torch.equal(hi[k], hi_k[0])
 
 
@@ -487,17 +495,17 @@ def test_B_CONF_006_dcp_groups_at_prediction() -> None:
     g = torch.tensor([0] * 200 + [1] * 200)
     pit0 = torch.rand(200)
     pit1 = torch.where(torch.rand(200) < 0.5, torch.rand(200) * 0.02, 1 - torch.rand(200) * 0.02)
-    dcp = DistributionalConformal(alpha=0.1)
-    dcp.calibrate(torch.cat([pit0, pit1]), torch.zeros(400), groups=g)
+
+    # Uniform(0, 1) predictions: the PIT of a target is the target itself, and the set
+    # of a row is [(1 - q) / 2, (1 + q) / 2], of width q.
+    def uniform(n: int) -> Uniform:
+        return Uniform(torch.zeros(n), torch.ones(n), validate_args=False)
+
+    dcp = DistributionalConformal(alpha=0.1).fit(uniform(400), torch.cat([pit0, pit1]), groups=g)
     q0, q1 = float(dcp.q_hat[0]), float(dcp.q_hat[1])
     assert q1 > q0
-
-    def icdf(levels: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        return levels.unsqueeze(0).expand(x.shape[0], 2)
-
-    lo, hi = dcp.predict_intervals_from_cdf(icdf, torch.zeros(3, 1), groups=torch.tensor([1, 0, 1]))
-    width = (hi - lo).squeeze(-1)
-    assert torch.allclose(width, torch.tensor([q1, q0, q1]), atol=1e-6)
+    lo, hi = interval(dcp(uniform(3), groups=torch.tensor([1, 0, 1])))
+    assert torch.allclose(hi - lo, torch.tensor([q1, q0, q1]), atol=1e-6)
 
 
 def test_B_CONF_006_cti_groups_at_prediction() -> None:
@@ -506,23 +514,13 @@ def test_B_CONF_006_cti_groups_at_prediction() -> None:
     g = torch.tensor([0] * n + [1] * n)
     # Model density N(0, 1) for everyone; group 1 targets are 3x wider.
     y = torch.randn(2 * n) * torch.where(g == 0, 1.0, 3.0)
-    log_dens_cal = -0.5 * y**2 - 0.5 * math.log(2 * math.pi)
-
-    def density_fn(y_grid: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        return (-0.5 * y_grid**2 - 0.5 * math.log(2 * math.pi)).expand(x.shape[0], -1)
-
-    cti = CTI(alpha=0.1, grid_size=801)
-    cti.calibrate(log_dens_cal, y, groups=g)
-    lo, hi = cti.predict_intervals_from_density(
-        density_fn, torch.zeros(2, 1), -20.0, 20.0, groups=torch.tensor([0, 1])
-    )
+    cti = CTI(alpha=0.1, grid_size=801).fit(Normal(torch.zeros(2 * n), 1.0), y, groups=g)
+    lo, hi = interval(cti(Normal(torch.zeros(2), 1.0), groups=torch.tensor([0, 1])))
     for k in (0, 1):
-        alone = CTI(alpha=0.1, grid_size=801)
-        alone.calibrate(log_dens_cal[g == k], y[g == k])
-        lo_k, hi_k = alone.predict_intervals_from_density(
-            density_fn, torch.zeros(1, 1), -20.0, 20.0
-        )
-        assert torch.equal(lo[k], lo_k[0]) and torch.equal(hi[k], hi_k[0])
+        alone = CTI(alpha=0.1, grid_size=801).fit(Normal(torch.zeros(n), 1.0), y[g == k])
+        lo_k, hi_k = interval(alone(Normal(torch.zeros(1), 1.0)))
+        assert torch.allclose(lo[k], lo_k[0], rtol=0.0, atol=1e-6)
+        assert torch.allclose(hi[k], hi_k[0], rtol=0.0, atol=1e-6)
     assert (hi - lo)[1] > (hi - lo)[0]
 
 
@@ -533,15 +531,12 @@ def test_B_CONF_006_sls_conformal_groups_at_prediction() -> None:
     x = torch.randn(2 * n, 2)
     g = torch.tensor([0] * n + [1] * n)
     y = torch.randn(2 * n, 1) * torch.where(g == 0, 1.0, 3.0).unsqueeze(-1)
-    conf = SLSConformal(sls, alpha=0.1, grid_size=200)
-    conf.calibrate(x, y, groups=g)
+    conf = SLSConformal(sls, alpha=0.1, grid_size=200).fit(x, y, groups=g)
     x_test = torch.randn(2, 2)
-    lo, hi = conf.predict_interval_from_grid(x_test, -15.0, 15.0, groups=torch.tensor([0, 1]))
+    level = conf(x_test, groups=torch.tensor([0, 1])).threshold[:, 0]  # G(x, y) <= level
     for k in (0, 1):
-        alone = SLSConformal(sls, alpha=0.1, grid_size=200)
-        alone.calibrate(x[g == k], y[g == k])
-        lo_k, hi_k = alone.predict_interval_from_grid(x_test[k : k + 1], -15.0, 15.0)
-        assert torch.equal(lo[k], lo_k[0]) and torch.equal(hi[k], hi_k[0])
+        alone = SLSConformal(sls, alpha=0.1, grid_size=200).fit(x[g == k], y[g == k])
+        assert torch.allclose(level[k], alone(x_test[k : k + 1]).threshold[0, 0], rtol=1e-6)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

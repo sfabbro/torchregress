@@ -412,14 +412,13 @@ union bound), and it is $(1 - \alpha)^K$ for independent errors.
 
 ```python
 from torchregress.conformal import MultiTargetConformal
+from torchregress.distributions import contains
 
 with torch.no_grad():
     full_cal = as_joint(full_loss, mean_and_covariance(full_net(x_cal)))
 
-cp = MultiTargetConformal(alpha=0.1)
-cp.calibrate(full_cal.mean, y_cal)
-lower, upper = cp.predict_interval(full.mean)
-inside = (y_test >= lower) & (y_test <= upper)
+cp = MultiTargetConformal(alpha=0.1).fit(full_cal.mean, y_cal)
+inside = contains(cp(full.mean), y_test)  # [n, K]: is each target in its interval?
 print("per-target coverage:", inside.float().mean(0))
 print("all targets covered:", inside.all(1).float().mean())
 ```
@@ -453,10 +452,9 @@ from torchregress.losses import SLSLoss
 
 sls_loss = SLSLoss(d=K, context_dim=16, hidden_dim=64)
 sls_net = fit(mlp(16), sls_loss)
-sls = SLSConformal(sls_loss, alpha=0.1)
 with torch.no_grad():
-    sls.calibrate(sls_net(x_cal), y_cal)
-    sls_region = as_joint(sls, sls_net(x_test))  # a region the joint tools accept
+    sls = SLSConformal(sls_loss, alpha=0.1).fit(sls_net(x_cal), y_cal)
+    sls_region = sls(sls_net(x_test))  # an SLSRegion, which the joint tools accept
 print("joint coverage:", sls_region.contains(y_test).float().mean())
 ```
 

@@ -790,7 +790,7 @@ class JointConformal:
         self._fitted = False
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
-    def calibrate(
+    def _calibrate(
         self,
         predictive: JointPredictive,
         y: Tensor,
@@ -799,25 +799,8 @@ class JointConformal:
         weights: Optional[Tensor] = None,
         groups: Optional[Tensor] = None,
     ) -> "JointConformal":
-        """Compute the thresholds from calibration rows.
-
-        Args:
-            predictive: Predictive of the calibration rows.
-            y: Observed targets ``[n, d]``.
-            mask: Boolean ``[n, d]`` (``True`` = observed) for missing
-                calibration targets.  Only for scores with ``supports_mask``
-                (and, for :class:`DensityScore`, predictives with
-                ``exact_marginals``).  Rows with nothing observed are dropped.
-                The guarantee then holds for test points with the same
-                missingness mechanism, scored with their mask
-                (``region.contains(y, mask=...)``).  Only a score with
-                ``mask_comparable`` (:class:`MahalanobisScore`) also gives a
-                threshold for complete rows, volumes, draws and boxes; the others
-                raise there, because their values depend on how many targets are
-                observed.
-            weights: Non-negative ``[n]`` for weighted split conformal.
-            groups: Integer ``[n]`` group ids for Mondrian calibration.
-        """
+        """The thresholds of :meth:`fit`, without its checks (infinite thresholds are
+        kept: :class:`JointRegressor` reports them in its own words)."""
         self.score.check(predictive)
         y = _check_y(predictive, y)
         if y.dim() != 2:
@@ -890,14 +873,24 @@ class JointConformal:
         weights: Optional[Tensor] = None,
         groups: Optional[Tensor] = None,
     ) -> "JointConformal":
-        """Calibrate the thresholds on held-out rows (see :meth:`calibrate`).
+        """Calibrate the thresholds on held-out rows.
 
         Args:
             predictive: Predictive of the calibration rows.
             y: Observed targets ``[n, d]``.
             rows: Optional integer ids of the rows, compared with the ids that
                 upstream objects were fitted with.
-            mask: Boolean ``[n, d]`` (``True`` = observed), as in :meth:`calibrate`.
+            mask: Boolean ``[n, d]`` (``True`` = observed) for missing
+                calibration targets.  Only for scores with ``supports_mask``
+                (and, for :class:`DensityScore`, predictives with
+                ``exact_marginals``).  Rows with nothing observed are dropped.
+                The guarantee then holds for test points with the same
+                missingness mechanism, scored with their mask
+                (``region.contains(y, mask=...)``).  Only a score with
+                ``mask_comparable`` (:class:`MahalanobisScore`) also gives a
+                threshold for complete rows, volumes, draws and boxes; the others
+                raise there, because their values depend on how many targets are
+                observed.
             weights: Non-negative ``[n]`` for weighted split conformal.
             groups: Integer ``[n]`` group ids for Mondrian calibration.
 
@@ -909,7 +902,7 @@ class JointConformal:
         target = _check_y(predictive, y)
         keys, ids = row_keys(predictive, target, rows)
         check_fresh(predictive, keys, ids, "JointConformal", cross_fits=False)
-        self.calibrate(predictive, target, mask=mask, weights=weights, groups=groups)
+        self._calibrate(predictive, target, mask=mask, weights=weights, groups=groups)
         if not bool(torch.isfinite(self.thresholds_).all()):
             alpha = min(self._alphas)
             need = _out.rows_needed(alpha)
@@ -922,7 +915,7 @@ class JointConformal:
             raise ValueError(
                 f"JointConformal: {self.n_calibration_} calibration rows are too few for "
                 f"alpha={alpha}, so some regions would be the whole target space ({reason}); "
-                "raise alpha or calibrate on more rows"
+                "raise alpha or fit on more rows"
             )
         self._rows = (keys, ids)
         return self
@@ -979,13 +972,13 @@ class JointConformal:
                 calibration).  A group unseen in calibration gets ``+inf``.
         """
         if not self._fitted:
-            raise RuntimeError("call calibrate() before region()")
+            raise RuntimeError("call fit(predictive, y) before region()")
         self.score.check(predictive)
         if predictive.event_dim != self._event_dim:
             raise ValueError(
                 f"calibrated on {self._event_dim} targets, but the predictive has "
                 f"{predictive.event_dim}: a threshold belongs to the target vector it was "
-                "calibrated on (for a subset, calibrate on predictive.marginal(dims))"
+                "calibrated on (for a subset, fit on predictive.marginal(dims))"
             )
         n = predictive.batch_size
         device = self.thresholds_.device
@@ -1166,7 +1159,7 @@ class JointRegion:
                 f"{what} needs a threshold for complete rows, but this region was calibrated "
                 f"on rows with missing targets with {self.score!r}, whose values depend on how "
                 "many targets are observed (on complete rows such a 90% region covered 33% "
-                "in a five-target example). Pass mask= to contains(), calibrate on complete "
+                "in a five-target example). Pass mask= to contains(), fit on complete "
                 "rows, or use MahalanobisScore, which puts every pattern on one scale."
             )
 

@@ -162,8 +162,9 @@ covers `SplitConformal`, `CQR`, `UACQR`, `LocalConformal`, `LocalConformalMAD`,
 - A fit raises when its calibration rows were already used to fit an object upstream: a
   calibrator or conformal step that returned the predictions, or the same `rows=` ids.
 - A fit raises when its threshold would be infinite (too few rows for `alpha`, or a
-  Mondrian group too small) and names the rows needed; a call raises when test weights
-  leave a set unbounded. No output has an infinite bound.
+  Mondrian group too small) and names the rows needed. When test weights leave some
+  sets of a call unbounded, the call warns and gives those rows infinite bounds (see the
+  eleventh part).
 - `DistributionalConformal` returns the input distribution's central interval at the
   calibrated PIT levels `(1 - q)/2` and `(1 + q)/2`, mapped the same way. It takes
   continuous distributions with scalar targets.
@@ -218,7 +219,8 @@ smallest interval, or box, that holds it.
   a level-set output by its set; `interval_score` and `interval_width` use the smallest
   interval that holds it.
 - As for the interval predictors, a fit refuses calibration rows already used upstream
-  and rows too few for `alpha`, and a call raises on unbounded sets. The message for too
+  and rows too few for `alpha`, and a call warns on unbounded sets (`SLSConformal` and
+  `JointConformal` raise: their regions need finite thresholds). The message for too
   few rows now says the sets would be unbounded rather than the whole line.
 - Not yet on the protocol: `ConformalizedDensity` and `ContrastiveFlowConformal`
   (`CVPlus` follows in the seventh part). Every predictor keeps its 0.6 calls until
@@ -403,6 +405,54 @@ One public name per behaviour: what an operator or a torch recipe already does i
 | `MixtureMarginals(weights, means, stds)` | `mixture([GaussianMarginals(means[..., k], stds[..., k]) for k in range(K)], logits=weights.log())` |
 | `MaskedMarginalJoint(joint, dims)`, `ProjectedJoint(joint, dims)` | `marginal(joint, dims)` |
 | `from torchregress.losses.noise_aware_density import BinnedDensityLoss` | `from torchregress.losses import BinnedDensityLoss` |
+
+### Removed (breaking): the 0.6 conformal calls (0.7, eleventh part)
+
+Every conformal predictor is fitted and called: `cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)`,
+then `interval(cp(pred))` or `contains(cp(pred), y)`. The 0.6 calls are gone.
+
+- `calibrate` and `predict_interval` leave every predictor in `torchregress.conformal`,
+  `joint.JointConformal.calibrate` leaves (its `fit` stays), and `ConformalLoss` loses
+  both: `loss.predictor` is its conformal predictor, to fit and call. The scikit-learn
+  shells keep their calls: `ConformalRegressor.predict_interval`,
+  `CalibratedRegressor.predict_interval` and `JointRegressor.calibrate`.
+- `ConformalizedDensity` and `ContrastiveFlowConformal` are `CTI`: fit it on the head's
+  distribution, `CTI(alpha=0.1).fit(head.distribution(context), y)`. Distributions
+  without a mean or a CDF (zuko flows) work, and so does `interval` on an event of one
+  element (a flow over one target, event `[1]`): the ends come from a grid over the
+  range of draws, refined by bisection, without `y_min` and `y_max`. `CTI` scores all
+  calibration rows in one `log_prob` call, where `ConformalizedDensity` streamed them
+  (`chunk_size=`); split a very large calibration set into fewer rows rather than chunks.
+- The other 0.6 methods go too: `CVPlus.calibrate_ensemble`,
+  `CTI.predict_intervals_from_density`, `DistributionalConformal.predict_intervals_from_cdf`,
+  `R2CConformal`'s interval on probabilities, `SLSConformal.contains` and
+  `predict_interval_from_grid`, `MultivariateScoreConformal.covers` and `region_radius`.
+- `fit` takes no `mask=` (`JointConformal.fit` keeps it, for missing targets): index the
+  rows instead, `cp.fit(pred[keep], y[keep])`.
+- A call whose test weights (or, for `LocalConformal`, kernel weights) leave too little
+  calibration mass near some rows no longer raises for the whole batch: it warns, and
+  those rows' sets hold every value. `interval` gives them infinite bounds and `contains`
+  is `True`; interval predictors leave their distributions as given, and the rest of the
+  batch is calibrated as usual. On the covariate-shift example this gives the 0.6
+  coverage numbers. `SLSConformal` and `JointConformal` still raise.
+- `PrevalenceAdjustedCP`'s fit error names the level its groups actually get,
+  `alpha * sqrt(share of rows)`, and the rows that needs (five equal groups need 23 rows
+  each at `alpha = 0.1`, not 9). Its comparison example groups calibration and test
+  rows alike, by quantiles of the predictions, with as many groups as the rows allow.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cp.calibrate(pred_cal, y_cal)`; `cp.predict_interval(pred)` | `cp.fit(pred_cal, y_cal)`; `interval(cp(pred))` |
+| `cp.calibrate(pred_cal, y_cal, mask=m)` | `cp.fit(pred_cal[m], y_cal[m])` |
+| `loss = ConformalLoss(method="cqr")`; `loss.calibrate(pred_cal, y_cal)`; `loss.predict_interval(pred)` | `cp = loss.predictor.fit(pred_cal, y_cal)`; `interval(cp(pred))` |
+| `ConformalizedDensity(alpha=0.1).calibrate_log_prob(log_prob_fn, ctx, y)` | `cti = CTI(alpha=0.1).fit(head.distribution(ctx), y)` |
+| `ConformalizedDensity.contains(nld_fn, ctx, y)`; `predict_interval(nld_fn, ctx, y_min, y_max)` | `contains(cti(head.distribution(ctx)), y)`; `interval(cti(head.distribution(ctx)))` |
+| `ContrastiveFlowConformal(loss, alpha=0.1).calibrate(ctx, y)` | `CTI(alpha=0.1).fit(loss.distribution(ctx), y)` |
+| `CVPlus.calibrate_ensemble(oof, y, folds)`; `predict_interval(members)` | `CVPlus().fit(oof, y, folds=folds)`; `interval(cp(members, dim=0))` |
+| `msc.covers(mu, cov, y)`; `msc.region_radius` | `contains(msc(MultivariateNormal(mu, cov)), y)`; `msc.threshold_` |
+| `sls.contains(x, y)`; `sls.predict_interval_from_grid(x, grid)` | `sls(x).contains(y)`; `sls(x).bounding_box()` |
+| `JointConformal(score).calibrate(pred, y)` | `JointConformal(score).fit(pred, y)` |
+| `ValueError` from a weighted call with an unbounded set | a `UserWarning`, and infinite bounds for those rows |
 
 ### Fixed: conformal coverage (0.7, fifth part)
 

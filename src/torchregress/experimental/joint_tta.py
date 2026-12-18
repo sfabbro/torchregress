@@ -12,7 +12,7 @@ approximately, and no guarantee covers a change in ``p(y | x)``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Literal, Optional
+from typing import Any, Callable, Dict, Literal, Optional, cast
 
 import numpy as np
 import torch
@@ -424,7 +424,7 @@ class JointDistributionalTTA:
         # (possibly adapted) frozen model and calibrate last.
         with torch.no_grad():
             mu_c, var_c = gaussian_outputs(model, X_cal_src)
-        conformal = MultivariateScoreConformal(self.alpha).calibrate(mu_c, var_c, y_cal_src, w_cal)
+        conformal = MultivariateScoreConformal(self.alpha)._calibrate(mu_c, var_c, y_cal_src, w_cal)
 
         if was_training:
             model.train()
@@ -450,7 +450,7 @@ class JointDistributionalTTA:
             mu, var = gaussian_outputs(model, X_test)
         if was_training:
             model.train()
-        r = result.conformal.region_radius()
+        r = float(cast(Tensor, result.conformal.threshold_))
         half_width = torch.sqrt(r * var.clamp_min(_VAR_EPS))
         return {
             "mean": mu,

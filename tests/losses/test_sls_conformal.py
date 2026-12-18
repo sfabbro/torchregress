@@ -25,15 +25,15 @@ def test_sls_conformal_predictor() -> None:
 
     # Check uncalibrated predictions raise error
     with pytest.raises(RuntimeError):
-        conformal.predict_interval_from_grid(x_test, y_min=-3.0, y_max=3.0)
+        conformal(x_test)
 
     # Calibrate
-    conformal.calibrate(x_cal, y_cal)
+    conformal.fit(x_cal, y_cal)
     assert conformal._is_calibrated
     assert conformal.q_hat is not None
 
-    # Predict intervals
-    lower, upper = conformal.predict_interval_from_grid(x_test, y_min=-3.0, y_max=3.0)
+    # The regions of new rows, and their bounding boxes
+    lower, upper = conformal(x_test).bounding_box()
 
     assert lower.shape == (n_test, 1)
     assert upper.shape == (n_test, 1)

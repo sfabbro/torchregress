@@ -12,6 +12,7 @@ from torch.distributions import Normal
 
 import torchregress as tr
 from torchregress.conformal.predictors import CQR, CVPlus, SplitConformal
+from torchregress.distributions import interval
 from torchregress.estimators import (
     CalibratedRegressor,
     ConformalRegressor,
@@ -80,9 +81,8 @@ class TestParityWithConformalClasses:
         base = LinearRegression().fit(self.Xtr, self.ytr)
         cr = ConformalRegressor(base, "split", alpha=0.1, prefit=True).fit(self.Xc, self.yc)
         lo, hi = cr.predict_interval(self.Xt)
-        cp = SplitConformal(alpha=0.1)
-        cp.calibrate(_t(base.predict(self.Xc)), _t(self.yc))
-        e_lo, e_hi = cp.predict_interval(_t(base.predict(self.Xt)))
+        cp = SplitConformal(alpha=0.1).fit(_t(base.predict(self.Xc)), _t(self.yc))
+        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt))))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
         np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
 
@@ -113,8 +113,8 @@ class TestParityWithConformalClasses:
         lo, hi = cr.predict_interval(self.Xt)
 
         cqr = CQR(alpha=0.1)
-        cqr.calibrate(_t(np.c_[lo_m.predict(self.Xc), hi_m.predict(self.Xc)]), _t(self.yc))
-        e_lo, e_hi = cqr.predict_interval(_t(np.c_[lo_m.predict(self.Xt), hi_m.predict(self.Xt)]))
+        cqr.fit(_t(np.c_[lo_m.predict(self.Xc), hi_m.predict(self.Xc)]), _t(self.yc))
+        e_lo, e_hi = interval(cqr(_t(np.c_[lo_m.predict(self.Xt), hi_m.predict(self.Xt)])))
         np.testing.assert_allclose(lo, e_lo.numpy().ravel(), atol=1e-12)
         np.testing.assert_allclose(hi, e_hi.numpy().ravel(), atol=1e-12)
 
@@ -169,8 +169,8 @@ class TestParityWithConformalClasses:
         cr = ConformalRegressor(base, "normalized", prefit=True).fit(self.Xc, self.yc)
         lo, hi = cr.predict_interval(self.Xt)
         cp = SplitConformal(alpha=0.1, normalize_fn=lambda _p, s: s)
-        cp.calibrate(_t(base.predict(self.Xc)), _t(self.yc), x=_t(base.predict_std(self.Xc)))
-        e_lo, e_hi = cp.predict_interval(_t(base.predict(self.Xt)), x=_t(base.predict_std(self.Xt)))
+        cp.fit(_t(base.predict(self.Xc)), _t(self.yc), x=_t(base.predict_std(self.Xc)))
+        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt)), x=_t(base.predict_std(self.Xt))))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
         np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
         # Adaptive: wider where the noise is larger.
@@ -205,10 +205,8 @@ class TestParityWithConformalClasses:
             m = LinearRegression().fit(X[fold != j], y[fold != j])
             oof[fold == j] = m.predict(X[fold == j])
             members[j] = m.predict(self.Xt)
-        cls = CVPlus
-        cp = cls(alpha=0.2)
-        cp.calibrate_ensemble(_t(oof)[:, None], _t(y)[:, None], torch.as_tensor(fold))
-        e_lo, e_hi = cp.predict_interval(_t(members)[:, :, None])
+        cp = CVPlus(alpha=0.2).fit(_t(oof), _t(y), folds=torch.as_tensor(fold))
+        e_lo, e_hi = interval(cp(_t(members), dim=0))
         np.testing.assert_allclose(lo, e_lo.numpy().ravel(), atol=1e-12)
         np.testing.assert_allclose(hi, e_hi.numpy().ravel(), atol=1e-12)
         np.testing.assert_allclose(cr.predict(self.Xt), members.mean(0), atol=1e-12)
@@ -227,9 +225,10 @@ class TestParityWithConformalClasses:
         w_test = rng.uniform(0.5, 2.0, size=len(self.Xt))
         cr = ConformalRegressor(base, prefit=True).fit(self.Xc, self.yc, cal_weights=w_cal)
         lo, hi = cr.predict_interval(self.Xt, test_weights=w_test)
-        cp = SplitConformal(alpha=0.1)
-        cp.calibrate(_t(base.predict(self.Xc)), _t(self.yc), weights=_t(w_cal))
-        e_lo, e_hi = cp.predict_interval(_t(base.predict(self.Xt)), test_weights=_t(w_test))
+        cp = SplitConformal(alpha=0.1).fit(
+            _t(base.predict(self.Xc)), _t(self.yc), weights=_t(w_cal)
+        )
+        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt)), test_weights=_t(w_test)))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
         np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
         # Unit weights reproduce the unweighted interval.
@@ -321,10 +320,9 @@ class TestIOAndBases:
         )
         assert cr.n_calibration_ == 200
         base = Ridge().fit(self.X[:300], self.y[:300])
-        cp = SplitConformal(alpha=0.1)
-        cp.calibrate(_t(base.predict(self.X[300:])), _t(self.y[300:]))
+        cp = SplitConformal(alpha=0.1).fit(_t(base.predict(self.X[300:])), _t(self.y[300:]))
         lo, _ = cr.predict_interval(self.Xt)
-        e_lo, _ = cp.predict_interval(_t(base.predict(self.Xt)))
+        e_lo, _ = interval(cp(_t(base.predict(self.Xt))))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-10)
 
     def test_user_base_is_not_mutated(self):
@@ -494,8 +492,8 @@ class TestCalibratedRegressor:
 
         vts = VarianceTemperatureScaler().fit(Normal(_t(cmean), _t(cvar).sqrt()), _t(self.yc))
         cstd = vts(Normal(_t(cmean), _t(cvar).sqrt())).stddev
-        cp.calibrate(_t(cmean), _t(self.yc), x=cstd)
-        e_lo, e_hi = cp.predict_interval(_t(mean), x=_t(std))
+        cp.fit(_t(cmean), _t(self.yc), x=cstd)
+        e_lo, e_hi = interval(cp(_t(mean), x=_t(std)))
         np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-10)
         np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-10)
         with pytest.raises(ValueError, match="conformal"):

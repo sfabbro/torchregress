@@ -8,7 +8,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `176`
+- Total methods: `174`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -19,7 +19,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `calibration_transform` | 14 |
 | `causal` | 2 |
 | `censored` | 2 |
-| `conformal` | 19 |
+| `conformal` | 17 |
 | `constraints` | 1 |
 | `density_loss` | 2 |
 | `distribution_operator` | 3 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 149 |
+| `Available` | 147 |
 
 ## Method Rows
 
@@ -97,12 +97,10 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `AFTLoss` | `censored` | `Available` | `censored`, `interval_censored`, `survival_regression` | `calibration*`, `ood*` | `torchregress.losses.AFTLoss` |
 | `CensoredQuantileLoss` | `censored` | `Available` | `censored`, `interval_censored`, `non_gaussian` | `calibration*`, `ood*` | `torchregress.losses.CensoredQuantileLoss` |
 | `CQR` | `conformal` | `Strong` | `coverage_guarantees`, `calibration`, `heteroscedastic_noise` | `calibration`, `ood*` | `torchregress.conformal.CQR` |
-| `CTI` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `distributional` | `calibration`, `ood*` | `torchregress.conformal.CTI` |
+| `CTI` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `distributional`, `density`, `multimodal` | `calibration`, `ood*` | `torchregress.conformal.CTI` |
 | `CVPlus` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.conformal.CVPlus` |
 | `ConformalLoss` | `conformal` | `Core` | `coverage_guarantees`, `calibration` | `calibration`, `ood*` | `torchregress.losses.ConformalLoss` |
 | `ConformalRegressor` | `conformal` | `Available` | `coverage_guarantees`, `prediction_intervals`, `calibration` | `calibration`, `ood*` | `torchregress.estimators.ConformalRegressor` |
-| `ConformalizedDensity` | `conformal` | `Available` | `conformal`, `density`, `calibration`, `multimodal` | `calibration`, `ood*` | `torchregress.conformal.ConformalizedDensity` |
-| `ContrastiveFlowConformal` | `conformal` | `Available` | `conformal`, `contrastive`, `density`, `calibration` | `calibration`, `ood*` | `torchregress.conformal.ContrastiveFlowConformal` |
 | `DensityConformal` | `conformal` | `Available` | `coverage_guarantees`, `density_conformal`, `imbalance` | `calibration`, `ood*` | `torchregress.conformal.DensityConformal` |
 | `EnsembleBatchCP` | `conformal` | `Available` | `coverage_guarantees`, `calibration`, `ensemble` | `calibration`, `ood*` | `torchregress.conformal.EnsembleBatchCP` |
 | `JointConformal` | `conformal` | `Available` | `coverage_guarantees`, `multi_target`, `prediction_regions`, `missing_targets` | `calibration`, `ood*` | `torchregress.joint.JointConformal` |

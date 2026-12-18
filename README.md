@@ -152,6 +152,7 @@ Wrap a pre-trained regression model to output interval predictions with guarante
 ```python
 import torch
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import interval
 
 # Any frozen point predictor works; here a fixed linear map
 torch.manual_seed(0)
@@ -159,11 +160,10 @@ base_model = torch.nn.Linear(10, 1)
 x_cal, x_test = torch.randn(200, 10), torch.randn(10, 10)
 y_cal = base_model(x_cal).detach() + torch.randn(200, 1)
 
-# Calibrate on held-out data, then wrap new predictions
-conformal = SplitConformal(alpha=0.1)
+# Fit on held-out rows, then call on new predictions
 with torch.no_grad():
-    conformal.calibrate(base_model(x_cal), y_cal)
-    lower, upper = conformal.predict_interval(base_model(x_test))  # 90% intervals
+    conformal = SplitConformal(alpha=0.1).fit(base_model(x_cal), y_cal)
+    lower, upper = interval(conformal(base_model(x_test)))  # 90% intervals
 ```
 
 ### 4. Joint Multi-Target Prediction

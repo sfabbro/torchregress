@@ -59,14 +59,10 @@ w = p / (1 - p)
 alphas = 1 - torch.linspace(0.5, 0.95, 10)
 plain, weighted = [], []
 for a in alphas:
-    cp = SplitConformal(alpha=float(a))
-    cp.calibrate(pred[cal], y[cal])
-    plain.append(coverage(cp.predict_interval(pred[tgt]), y[tgt]))
-    cpw = SplitConformal(alpha=float(a))
-    cpw.calibrate(pred[cal], y[cal], weights=w[cal])
-    weighted.append(
-        coverage(cpw.predict_interval(pred[tgt], test_weights=w[tgt]), y[tgt])
-    )
+    cp = SplitConformal(alpha=float(a)).fit(pred[cal], y[cal])
+    plain.append(coverage(cp(pred[tgt]), y[tgt]))
+    cpw = SplitConformal(alpha=float(a)).fit(pred[cal], y[cal], weights=w[cal])
+    weighted.append(coverage(cpw(pred[tgt], test_weights=w[tgt]), y[tgt]))
 
 fig, ax = plt.subplots(figsize=(5, 4))
 nominal = 1 - alphas
@@ -83,5 +79,6 @@ ax.legend()
 
 - Plain split conformal under-covers the shifted patients at every level.
 - Weighting by the classifier's density ratio moves the curve most of the way back to the diagonal; it can only correct the shift the classifier sees.
+- Some shifted patients get a weight so large that too little calibration mass lies near them: their weighted set is the whole line (48 of 215 patients at 90%, 88 at 95%). The call warns and gives them infinite intervals, which count as covered, so the weighted curve's high end says as much about missing calibration rows as about coverage.
 
 **Used here:** [`SplitConformal`][torchregress.conformal.SplitConformal] with `weights=`, [`coverage`][torchregress.metrics.coverage], [weighted conformal](../math/conformal.md).

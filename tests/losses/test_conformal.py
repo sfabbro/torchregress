@@ -4,6 +4,8 @@ Tests for native conformal prediction module.
 Tests cover all predictor classes and backward-compatible loss wrappers.
 """
 
+import math
+
 import pytest
 import torch
 
@@ -24,6 +26,7 @@ from torchregress.conformal import (
     R2CConformal,
     SplitConformal,
 )
+from torchregress.distributions import interval
 from torchregress.losses import ConformalLoss
 
 # ---------------------------------------------------------------------------
@@ -37,7 +40,7 @@ def test_conformal_loss_initialization(method):
     loss_fn = ConformalLoss(method=method, alpha=0.1)
     assert loss_fn.method == method
     assert loss_fn.alpha == 0.1
-    assert not loss_fn._predictor._is_calibrated
+    assert not loss_fn.predictor._is_calibrated
 
 
 def test_conformal_loss_invalid_method():
@@ -87,12 +90,12 @@ def test_conformal_loss_calibration_and_prediction(method):
     y_true_cal = torch.randn(batch_size, n_features)
 
     with pytest.raises(RuntimeError):
-        loss_fn.predict_interval(y_pred_test)
+        interval(loss_fn.predictor(y_pred_test))
 
-    loss_fn.calibrate(y_pred_cal, y_true_cal)
-    assert loss_fn._predictor._is_calibrated
+    loss_fn.predictor.fit(y_pred_cal, y_true_cal)
+    assert loss_fn.predictor._is_calibrated
 
-    lower, upper = loss_fn.predict_interval(y_pred_test)
+    lower, upper = interval(loss_fn.predictor(y_pred_test))
     assert isinstance(lower, torch.Tensor)
     assert isinstance(upper, torch.Tensor)
 
@@ -117,9 +120,9 @@ def test_conformal_coverage():
     pred_test = truth_test + noise_test
 
     loss_fn = ConformalLoss(method="split", alpha=alpha)
-    loss_fn.calibrate(pred_cal, truth_cal)
+    loss_fn.predictor.fit(pred_cal, truth_cal)
 
-    lower, upper = loss_fn.predict_interval(pred_test)
+    lower, upper = interval(loss_fn.predictor(pred_test))
     covered = (truth_test >= lower) & (truth_test <= upper)
     coverage = covered.float().mean().item()
 
@@ -133,9 +136,9 @@ def test_uacqr_calibrate_and_predict_interval() -> None:
     upper = target + torch.rand(n, 1).abs()
     y_pred_cal = torch.cat([lower, upper], dim=-1)
     u = UACQR(alpha=0.1)
-    u.calibrate(y_pred_cal, target)
+    u._calibrate(y_pred_cal, target)
     y_pred_test = torch.cat([torch.zeros(7, 1), torch.ones(7, 1)], dim=-1)
-    lo, hi = u.predict_interval(y_pred_test)
+    lo, hi = u._predict_interval(y_pred_test)
     assert lo.shape == (7, 1) and hi.shape == (7, 1)
     assert (lo <= hi).all()
 
@@ -165,9 +168,9 @@ def test_cqr_coverage():
     pred_test = torch.cat([lower_test, upper_test], dim=-1)
 
     loss_fn = ConformalLoss(method="cqr", alpha=alpha)
-    loss_fn.calibrate(pred_cal, truth_cal)
+    loss_fn.predictor.fit(pred_cal, truth_cal)
 
-    lower, upper = loss_fn.predict_interval(pred_test)
+    lower, upper = interval(loss_fn.predictor(pred_test))
     covered = (truth_test >= lower) & (truth_test <= upper)
     coverage = covered.float().mean().item()
 
@@ -182,19 +185,19 @@ def test_conformalized_quantile_loss_method():
 
 
 def test_conformal_with_mask():
-    """Test that masking works during calibration."""
+    """Rows left out of calibration are left out by indexing."""
     loss_fn = ConformalLoss(method="split", alpha=0.1)
     batch_size, n_features = 20, 1
 
     y_pred = torch.randn(batch_size, n_features)
     y_true = torch.randn(batch_size, n_features)
-    mask = torch.ones(batch_size, n_features, dtype=torch.bool)
+    mask = torch.ones(batch_size, dtype=torch.bool)
     mask[:5] = False
 
-    loss_fn.calibrate(y_pred, y_true, mask=mask)
-    assert loss_fn._predictor._is_calibrated
+    cp = loss_fn.predictor.fit(y_pred[mask], y_true[mask])
+    assert loss_fn.predictor._is_calibrated and cp is loss_fn.predictor
 
-    lower, upper = loss_fn.predict_interval(y_pred)
+    lower, upper = interval(loss_fn.predictor(y_pred))
     assert lower.shape == y_pred.shape
 
 
@@ -211,8 +214,8 @@ class TestSplitConformal:
         torch.manual_seed(42)
         preds = torch.randn(100, 1)
         targets = preds + torch.randn(100, 1) * 0.3
-        cp.calibrate(preds, targets)
-        lower, upper = cp.predict_interval(preds)
+        cp._calibrate(preds, targets)
+        lower, upper = cp._predict_interval(preds)
         assert lower.shape == preds.shape
         assert (lower <= upper).all()
 
@@ -228,8 +231,8 @@ class TestSplitConformal:
         pred_test = truth_test + torch.randn(n_test, 1) * 0.5
 
         cp = SplitConformal(alpha=alpha)
-        cp.calibrate(pred_cal, truth_cal)
-        lower, upper = cp.predict_interval(pred_test)
+        cp._calibrate(pred_cal, truth_cal)
+        lower, upper = cp._predict_interval(pred_test)
 
         covered = (truth_test >= lower) & (truth_test <= upper)
         coverage = covered.float().mean().item()
@@ -243,8 +246,8 @@ class TestSplitConformal:
 
     def test_predict_before_calibrate(self):
         cp = SplitConformal(alpha=0.1)
-        with pytest.raises(RuntimeError, match="calibrate"):
-            cp.predict_interval(torch.randn(10, 1))
+        with pytest.raises(RuntimeError, match="fit"):
+            cp._predict_interval(torch.randn(10, 1))
 
 
 class TestCQR:
@@ -261,8 +264,8 @@ class TestCQR:
     def test_basic(self):
         cqr = CQR(alpha=0.1)
         pred_cal, truth_cal = self._make_synthetic_quantile_data(100)
-        cqr.calibrate(pred_cal, truth_cal)
-        lower, upper = cqr.predict_interval(pred_cal)
+        cqr._calibrate(pred_cal, truth_cal)
+        lower, upper = cqr._predict_interval(pred_cal)
         assert (lower <= upper).all()
 
     def test_coverage(self):
@@ -270,8 +273,8 @@ class TestCQR:
         cqr = CQR(alpha=alpha)
         pred_cal, truth_cal = self._make_synthetic_quantile_data(300, seed=10)
         pred_test, truth_test = self._make_synthetic_quantile_data(1000, seed=20)
-        cqr.calibrate(pred_cal, truth_cal)
-        lower, upper = cqr.predict_interval(pred_test)
+        cqr._calibrate(pred_cal, truth_cal)
+        lower, upper = cqr._predict_interval(pred_test)
         covered = (truth_test >= lower) & (truth_test <= upper)
         coverage = covered.float().mean().item()
         assert coverage >= (1 - alpha) - 0.05
@@ -294,8 +297,8 @@ class TestNormalizedCP:
         truth = torch.randn(n, 1)
         preds = truth + torch.randn(n, 1) * 0.5
 
-        cp.calibrate(preds, truth, x=x)
-        lower, upper = cp.predict_interval(preds, x=x)
+        cp._calibrate(preds, truth, x=x)
+        lower, upper = cp._predict_interval(preds, x=x)
 
         widths = (upper - lower).squeeze()
         assert widths.shape == (n,)
@@ -321,8 +324,8 @@ class TestNormalizedCP:
         truth_test = torch.randn(n_test, 1)
         pred_test = truth_test + torch.randn(n_test, 1) * 0.5
 
-        cp.calibrate(pred_cal, truth_cal, x=x_cal)
-        lower, upper = cp.predict_interval(pred_test, x=x_test)
+        cp._calibrate(pred_cal, truth_cal, x=x_cal)
+        lower, upper = cp._predict_interval(pred_test, x=x_test)
 
         covered = (truth_test >= lower) & (truth_test <= upper)
         coverage = covered.float().mean().item()
@@ -342,7 +345,7 @@ class TestMondrianCP:
         targets = preds + torch.randn(n, 1) * 0.5
         groups = torch.randint(0, 3, (n,))
 
-        cp.calibrate(preds, targets, groups=groups)
+        cp._calibrate(preds, targets, groups=groups)
         assert isinstance(cp.q_hat, dict)
         assert len(cp.q_hat) == 3
 
@@ -356,14 +359,14 @@ class TestMondrianCP:
         targets = preds + torch.randn(n, 1) * 0.5
         groups = torch.randint(0, 2, (n,))
 
-        cp.calibrate(preds, targets, groups=groups)
+        cp._calibrate(preds, targets, groups=groups)
 
         # Should fail without groups
         with pytest.raises(ValueError, match="groups"):
-            cp.predict_interval(preds)
+            cp._predict_interval(preds)
 
         # Should succeed with groups
-        lower, upper = cp.predict_interval(preds, groups=groups)
+        lower, upper = cp._predict_interval(preds, groups=groups)
         assert (lower <= upper).all()
 
     def test_mondrian_per_group_coverage(self):
@@ -384,8 +387,8 @@ class TestMondrianCP:
         pred_test = truth_test + torch.randn(n_test, 1) * noise_scales_test
 
         cp = SplitConformal(alpha=alpha)
-        cp.calibrate(pred_cal, truth_cal, groups=groups_cal)
-        lower, upper = cp.predict_interval(pred_test, groups=groups_test)
+        cp._calibrate(pred_cal, truth_cal, groups=groups_cal)
+        lower, upper = cp._predict_interval(pred_test, groups=groups_test)
 
         for g in [0, 1]:
             g_mask = groups_test == g
@@ -407,7 +410,7 @@ class TestMondrianCP:
         groups_uniq = torch.tensor([0.1, 0.2, 0.3])
         groups = groups_uniq[groups.long()]
 
-        cp.calibrate(preds, targets, groups=groups)
+        cp._calibrate(preds, targets, groups=groups)
         assert isinstance(cp.q_hat, dict)
         assert len(cp.q_hat) == 3
         # Check keys are floats
@@ -420,7 +423,7 @@ class TestMondrianCP:
         groups_test_idx = torch.randint(0, 3, (n_test,))
         groups_test = groups_uniq[groups_test_idx]
 
-        lower_test, upper_test = cp.predict_interval(preds_test, groups=groups_test)
+        lower_test, upper_test = cp._predict_interval(preds_test, groups=groups_test)
 
         assert lower_test.shape == (n_test, 1)
         assert (lower_test <= upper_test).all()
@@ -443,10 +446,10 @@ class TestWeightedCP:
         targets = preds + torch.randn(n, 1) * 0.5
         weights = torch.rand(n) + 0.5  # positive weights
 
-        cp.calibrate(preds, targets, weights=weights)
+        cp._calibrate(preds, targets, weights=weights)
         assert cp._is_calibrated
 
-        lower, upper = cp.predict_interval(preds)
+        lower, upper = cp._predict_interval(preds)
         assert (lower <= upper).all()
 
     def test_weighted_vs_unweighted(self):
@@ -457,14 +460,14 @@ class TestWeightedCP:
         targets = preds + torch.randn(n, 1) * 0.5
 
         cp1 = SplitConformal(alpha=0.1)
-        cp1.calibrate(preds, targets)
+        cp1._calibrate(preds, targets)
 
         cp2 = SplitConformal(alpha=0.1)
-        cp2.calibrate(preds, targets, weights=torch.ones(n))
+        cp2._calibrate(preds, targets, weights=torch.ones(n))
 
         # Should be close (not exact due to algorithm differences)
-        _, upper1 = cp1.predict_interval(preds)
-        _, upper2 = cp2.predict_interval(preds)
+        _, upper1 = cp1._predict_interval(preds)
+        _, upper2 = cp2._predict_interval(preds)
         # Within 20% since weighted quantile is approximate
         q1 = cp1.q_hat.item()
         q2 = cp2.q_hat.item()
@@ -485,30 +488,21 @@ class TestCTI:
         log_density = -0.5 * targets**2  # Gaussian log-density
         log_density = log_density.squeeze()
 
-        cti.calibrate(log_density, targets)
+        cti._calibrate(log_density, targets)
         assert cti._is_calibrated
 
     def test_intervals_from_density(self):
-        """CTI should produce intervals from density function."""
+        """CTI sets of Normal predictives are their closed-form density level sets."""
+        from torch.distributions import Normal
+
         torch.manual_seed(42)
-        cti = CTI(alpha=0.1, grid_size=200)
-
-        n = 100
-        targets = torch.randn(n, 1)
-        log_density = -0.5 * targets.squeeze() ** 2
-
-        cti.calibrate(log_density, targets)
-
-        # Gaussian density function
-        def density_fn(y_grid, x):
-            mu = x[0]  # first feature as mean
-            return -0.5 * (y_grid - mu) ** 2
-
-        x_test = torch.randn(20, 2)
-        lower, upper = cti.predict_intervals_from_density(density_fn, x_test, y_min=-5, y_max=5)
-        assert lower.shape == (20, 1)
-        assert upper.shape == (20, 1)
-        assert (lower <= upper).all()
+        mu = torch.randn(300, dtype=torch.float64)
+        y = mu + torch.randn(300, dtype=torch.float64)
+        cti = CTI(alpha=0.1, grid_size=200).fit(Normal(mu[:200], 1.0), y[:200])
+        lower, upper = interval(cti(Normal(mu[200:], 1.0)))
+        half = (2 * (cti.q_hat - 0.5 * math.log(2 * math.pi))).sqrt()
+        torch.testing.assert_close(lower, mu[200:] - half, atol=1e-6, rtol=0)
+        torch.testing.assert_close(upper, mu[200:] + half, atol=1e-6, rtol=0)
 
     def test_cti_smaller_than_split(self):
         """CTI intervals should be tighter than naive split CP."""
@@ -522,7 +516,7 @@ class TestCTI:
         cti = CTI(alpha=0.1, grid_size=500)
         means = targets.squeeze()
         log_dens = -0.5 * (targets.squeeze() - means) ** 2  # perfect density
-        cti.calibrate(log_dens, targets)
+        cti._calibrate(log_dens, targets)
 
         # Just check calibration succeeds
         assert cti._is_calibrated
@@ -544,124 +538,22 @@ class TestDistributionalConformal:
 
         cdf_values = Normal(0, 1).cdf(targets.squeeze())
 
-        dcp.calibrate(cdf_values, targets)
+        dcp._calibrate(cdf_values, targets)
         assert dcp._is_calibrated
 
     def test_intervals_from_cdf(self):
-        """Distributional CP should produce intervals from inverse CDF."""
-        torch.manual_seed(42)
-        dcp = DistributionalConformal(alpha=0.1)
-
+        """Distributional CP sets are central intervals of the predictive."""
         from torch.distributions import Normal
 
-        n = 200
-        targets = torch.randn(n, 1)
-        cdf_values = Normal(0, 1).cdf(targets.squeeze())
-
-        dcp.calibrate(cdf_values, targets)
-
-        def icdf_fn(levels, x):
-            mu = x[0]
-            return Normal(mu, 1.0).icdf(levels)
-
-        x_test = torch.randn(30, 2)
-        lower, upper = dcp.predict_intervals_from_cdf(icdf_fn, x_test)
-        assert lower.shape == (30, 1)
-        assert upper.shape == (30, 1)
+        torch.manual_seed(42)
+        mu = torch.randn(230)
+        y = mu + torch.randn(230)
+        dcp = DistributionalConformal(alpha=0.1).fit(Normal(mu[:200], 1.0), y[:200])
+        lower, upper = interval(dcp(Normal(mu[200:], 1.0)))
+        assert lower.shape == upper.shape == (30,)
         assert (lower < upper).all()
-
-    def test_vectorized_icdf(self):
-        """Test that vectorized path is used when icdf_fn supports it."""
-        torch.manual_seed(42)
-        dcp = DistributionalConformal(alpha=0.1)
-        dcp.q_hat = torch.tensor(0.9)
-        dcp._is_calibrated = True
-
-        n_test = 10
-        n_features = 2
-        x_test = torch.randn(n_test, n_features)
-
-        # Flag to verify vectorized call
-        vectorized_called = False
-
-        def icdf_fn_vectorized(levels, x):
-            nonlocal vectorized_called
-            if x.shape[0] == n_test and x.ndim == 2:
-                vectorized_called = True
-            mu = x[:, 0]
-            # levels: (2,) -> (2, 1) broadcast with (N,) -> (2, N) -> T -> (N, 2)
-            from torch.distributions import Normal
-
-            return Normal(mu, 1.0).icdf(levels.unsqueeze(-1)).T
-
-        lower, upper = dcp.predict_intervals_from_cdf(icdf_fn_vectorized, x_test)
-
-        assert vectorized_called, "Vectorized path was not used"
-        assert lower.shape == (n_test, 1)
-        assert upper.shape == (n_test, 1)
-
-    def test_fallback_logic(self):
-        """Test fallback when vectorized call fails or returns wrong shape."""
-        torch.manual_seed(42)
-        dcp = DistributionalConformal(alpha=0.1)
-        dcp.q_hat = torch.tensor(0.9)
-        dcp._is_calibrated = True
-
-        n_test = 10
-        x_test = torch.randn(n_test, 2)
-        from torch.distributions import Normal
-
-        # Case 1: Exception triggers vmap (optimization)
-        loop_calls = 0
-
-        def icdf_fn_fail(levels, x):
-            nonlocal loop_calls
-            if x.ndim == 2 and x.shape[0] > 1:
-                raise ValueError("No batch support")
-            loop_calls += 1
-            return Normal(x[0], 1.0).icdf(levels)
-
-        dcp.predict_intervals_from_cdf(icdf_fn_fail, x_test)
-        # vmap traces the function once, so loop_calls should be 1, not n_test
-        assert loop_calls == 1
-
-        # Case 2: Wrong shape triggers vmap (optimization)
-        loop_calls = 0
-
-        def icdf_fn_wrong_shape(levels, x):
-            nonlocal loop_calls
-            if x.ndim == 2 and x.shape[0] > 1:
-                return torch.zeros(2)  # Wrong shape (should be N, 2)
-            loop_calls += 1
-            return Normal(x[0], 1.0).icdf(levels)
-
-        dcp.predict_intervals_from_cdf(icdf_fn_wrong_shape, x_test)
-        # vmap also fixes the shape issue by vectorizing the single-sample path
-        assert loop_calls == 1
-
-        # Case 3: vmap failure triggers explicit loop (true fallback)
-        loop_calls = 0
-
-        def icdf_fn_hard_fail(levels, x):
-            nonlocal loop_calls
-            if x.ndim == 2 and x.shape[0] > 1:
-                raise ValueError("No batch support")
-
-            # Trigger vmap failure: .item() is not allowed in vmap
-            # But allowed in standard loop
-            try:
-                # We need to be careful not to fail in the loop case.
-                # In loop case, x is (features,), x[0] is scalar tensor.
-                _ = x[0].item()
-            except RuntimeError:
-                # This catches the vmap error and propagates it (or rather the function fails)
-                raise
-
-            loop_calls += 1
-            return Normal(x[0], 1.0).icdf(levels)
-
-        dcp.predict_intervals_from_cdf(icdf_fn_hard_fail, x_test)
-        assert loop_calls == n_test
+        q = float(dcp.q_hat)
+        torch.testing.assert_close(lower, Normal(mu[200:], 1.0).icdf(torch.tensor((1 - q) / 2)))
 
 
 class TestR2CConformal:
@@ -684,7 +576,7 @@ class TestR2CConformal:
         r2c = R2CConformal(alpha=0.1)
         probs, targets, bin_edges = self._make_r2c_data(100)
         r2c.bin_edges = bin_edges
-        r2c.calibrate(probs, targets)
+        r2c._calibrate(probs, targets)
         assert r2c._is_calibrated
 
     def test_intervals(self):
@@ -693,10 +585,10 @@ class TestR2CConformal:
         probs_test, _, _ = self._make_r2c_data(50, seed=20)
         r2c.bin_edges = bin_edges
 
-        r2c.calibrate(probs_cal, targets_cal)
-        lower, upper = r2c.predict_interval(probs_test)
-        assert lower.shape == (50, 1)
-        assert upper.shape == (50, 1)
+        r2c.fit(probs_cal, targets_cal)
+        lower, upper = interval(r2c(probs_test))
+        assert lower.shape == (50,)
+        assert upper.shape == (50,)
         assert (lower <= upper).all()
 
     def test_coverage(self):
@@ -707,10 +599,10 @@ class TestR2CConformal:
         probs_test, targets_test, _ = self._make_r2c_data(500, n_bins=100, seed=40)
         r2c.bin_edges = bin_edges
 
-        r2c.calibrate(probs_cal, targets_cal)
-        lower, upper = r2c.predict_interval(probs_test)
+        r2c.fit(probs_cal, targets_cal)
+        lower, upper = interval(r2c(probs_test))
 
-        covered = (targets_test >= lower) & (targets_test <= upper)
+        covered = (targets_test.squeeze(-1) >= lower) & (targets_test.squeeze(-1) <= upper)
         coverage = covered.float().mean().item()
         assert coverage >= (1 - alpha) - 0.10, f"Coverage {coverage:.3f} too low"
 
@@ -723,7 +615,7 @@ class TestMultiTargetConformal:
         torch.manual_seed(42)
         preds = torch.randn(100, 3)
         targets = preds + torch.randn(100, 3) * 0.3
-        cp.calibrate(preds, targets)
+        cp._calibrate(preds, targets)
         assert cp._is_calibrated
         assert cp.q_hat.shape == (3,)
 
@@ -735,7 +627,7 @@ class TestMultiTargetConformal:
         preds = torch.randn(n, 3)
         noise = torch.randn(n, 3) * torch.tensor([0.1, 0.5, 2.0])
         targets = preds + noise
-        cp.calibrate(preds, targets)
+        cp._calibrate(preds, targets)
 
         # Thresholds should increase across dimensions
         assert cp.q_hat[0] < cp.q_hat[2]
@@ -752,8 +644,8 @@ class TestMultiTargetConformal:
         preds_test = torch.randn(n_test, 3)
         targets_test = preds_test + torch.randn(n_test, 3) * 0.5
 
-        cp.calibrate(preds_cal, targets_cal)
-        lower, upper = cp.predict_interval(preds_test)
+        cp._calibrate(preds_cal, targets_cal)
+        lower, upper = cp._predict_interval(preds_test)
 
         for d in range(3):
             covered = (targets_test[:, d] >= lower[:, d]) & (targets_test[:, d] <= upper[:, d])
@@ -777,11 +669,11 @@ class TestConformalLossMondrianWeighted:
         targets = preds + torch.randn(n, 1) * 0.5
         groups = torch.randint(0, 2, (n,))
 
-        loss_fn.calibrate(preds, targets, groups=groups)
-        assert loss_fn._predictor._is_calibrated
+        loss_fn.predictor.fit(preds, targets, groups=groups)
+        assert loss_fn.predictor._is_calibrated
         assert isinstance(loss_fn._predictor.q_hat, dict)
 
-        lower, upper = loss_fn.predict_interval(preds, groups=groups)
+        lower, upper = interval(loss_fn.predictor(preds, groups=groups))
         assert (lower <= upper).all()
 
     def test_weighted_through_loss(self):
@@ -792,10 +684,10 @@ class TestConformalLossMondrianWeighted:
         targets = preds + torch.randn(n, 1) * 0.5
         weights = torch.rand(n) + 0.5
 
-        loss_fn.calibrate(preds, targets, weights=weights)
-        assert loss_fn._predictor._is_calibrated
+        loss_fn.predictor.fit(preds, targets, weights=weights)
+        assert loss_fn.predictor._is_calibrated
 
-        lower, upper = loss_fn.predict_interval(preds)
+        lower, upper = interval(loss_fn.predictor(preds))
         assert (lower <= upper).all()
 
 
@@ -807,8 +699,8 @@ class TestDensityConformal:
         cp = DensityConformal(alpha=0.1, bandwidth=0.3)
         pred_cal = torch.randn(200, 1)
         target_cal = pred_cal + 0.35 * torch.randn(200, 1)
-        cp.calibrate(pred_cal, target_cal)
-        lower, upper = cp.predict_interval(pred_cal)
+        cp._calibrate(pred_cal, target_cal)
+        lower, upper = cp._predict_interval(pred_cal)
         assert lower.shape == pred_cal.shape
         assert upper.shape == pred_cal.shape
         assert (lower <= upper).all()
@@ -820,8 +712,8 @@ class TestDensityConformal:
         target_cal = pred_cal + 0.4 * torch.randn(300, 1)
         pred_test = torch.randn(600, 1)
         target_test = pred_test + 0.4 * torch.randn(600, 1)
-        cp.calibrate(pred_cal, target_cal)
-        lower, upper = cp.predict_interval(pred_test)
+        cp._calibrate(pred_cal, target_cal)
+        lower, upper = cp._predict_interval(pred_test)
         cov = ((target_test >= lower) & (target_test <= upper)).float().mean().item()
         assert cov >= 0.82
 
@@ -834,8 +726,8 @@ class TestPrevalenceAdjustedCP:
         cp = PrevalenceAdjustedCP(alpha=0.1, n_bins=4)
         pred_cal = torch.randn(240, 1)
         target_cal = pred_cal + 0.5 * torch.randn(240, 1)
-        cp.calibrate(pred_cal, target_cal)
-        lower, upper = cp.predict_interval(pred_cal)
+        cp._calibrate(pred_cal, target_cal)
+        lower, upper = cp._predict_interval(pred_cal)
         assert lower.shape == pred_cal.shape
         assert (lower <= upper).all()
 
@@ -845,8 +737,8 @@ class TestPrevalenceAdjustedCP:
         pred_cal = torch.randn(180, 1)
         target_cal = pred_cal + 0.45 * torch.randn(180, 1)
         groups = torch.cat([torch.zeros(120), torch.ones(60)]).long()
-        cp.calibrate(pred_cal, target_cal, groups=groups)
-        lower, upper = cp.predict_interval(pred_cal, groups=groups)
+        cp._calibrate(pred_cal, target_cal, groups=groups)
+        lower, upper = cp._predict_interval(pred_cal, groups=groups)
         assert lower.shape == pred_cal.shape
         assert (lower <= upper).all()
 
@@ -873,8 +765,8 @@ class TestMonteCarloConformal:
         n_mc, n = 20, 200
         true = torch.randn(n, 1)
         mc_cal = true.unsqueeze(0) + 0.4 * torch.randn(n_mc, n, 1)
-        cp.calibrate(mc_cal, true)
-        lower, upper = cp.predict_interval(mc_cal)
+        cp._calibrate(mc_cal, true)
+        lower, upper = cp._predict_interval(mc_cal)
         assert lower.shape == true.shape
         assert upper.shape == true.shape
         assert (lower <= upper).all()
@@ -887,8 +779,8 @@ class TestMonteCarloConformal:
         mc_cal = true_cal.unsqueeze(0) + 0.45 * torch.randn(n_mc, 240, 1)
         true_test = torch.randn(600, 1)
         mc_test = true_test.unsqueeze(0) + 0.45 * torch.randn(n_mc, 600, 1)
-        cp.calibrate(mc_cal, true_cal)
-        lower, upper = cp.predict_interval(mc_test)
+        cp._calibrate(mc_cal, true_cal)
+        lower, upper = cp._predict_interval(mc_test)
         cov = ((true_test >= lower) & (true_test <= upper)).float().mean().item()
         assert cov >= 0.82
 
@@ -910,7 +802,7 @@ class TestEmptyInputs:
         target = torch.tensor([])
 
         with pytest.raises(ValueError, match="Calibration set is empty"):
-            cp.calibrate(y_pred, target)
+            cp._calibrate(y_pred, target)
 
     def test_weighted_quantile_empty_scores(self):
         """Test that _weighted_quantile raises ValueError on empty scores."""
@@ -988,8 +880,8 @@ class TestOneDimensionalTargets:
         pred_test = pred_test + 0.3 * torch.randn(n_test, 2)
 
         cqr = CQR(alpha=alpha)
-        cqr.calibrate(pred_cal, y_cal)
-        lower, upper = cqr.predict_interval(pred_test)
+        cqr._calibrate(pred_cal, y_cal)
+        lower, upper = cqr._predict_interval(pred_test)
         covered = (y_test.unsqueeze(-1) >= lower) & (y_test.unsqueeze(-1) <= upper)
         coverage = covered.float().mean().item()
         # Near-nominal coverage: neither under-covering nor the pathological
@@ -1020,18 +912,18 @@ class TestLocalConformal:
 
         # Test validation of x
         with pytest.raises(ValueError, match="requires features"):
-            cp.calibrate(preds, targets)
+            cp._calibrate(preds, targets)
 
-        cp.calibrate(preds, targets, x=x_cal)
+        cp._calibrate(preds, targets, x=x_cal)
         assert cp._is_calibrated
 
         x_test = torch.randn(20, 2)
         y_test_pred = torch.randn(20, 1)
 
         with pytest.raises(ValueError, match="requires test features"):
-            cp.predict_interval(y_test_pred)
+            cp._predict_interval(y_test_pred)
 
-        lower, upper = cp.predict_interval(y_test_pred, x=x_test)
+        lower, upper = cp._predict_interval(y_test_pred, x=x_test)
         assert lower.shape == (20, 1)
         assert upper.shape == (20, 1)
         assert (lower <= upper).all()
@@ -1057,8 +949,8 @@ class TestLocalConformal:
         targets_test = preds_test + noise_test
 
         cp = LocalConformal(alpha=alpha, bandwidth=0.5)
-        cp.calibrate(preds_cal, targets_cal, x=x_cal)
-        lower, upper = cp.predict_interval(preds_test, x=x_test)
+        cp._calibrate(preds_cal, targets_cal, x=x_cal)
+        lower, upper = cp._predict_interval(preds_test, x=x_test)
 
         covered = (targets_test >= lower) & (targets_test <= upper)
         coverage = covered.float().mean().item()
@@ -1082,8 +974,8 @@ class TestLocalConformal:
         targets = preds + torch.randn(50, 1) * 0.2
         x = torch.randn(50, 2)
 
-        cp.calibrate(preds, targets, x=x)
-        lower, upper = cp.predict_interval(preds, x=x)
+        cp._calibrate(preds, targets, x=x)
+        lower, upper = cp._predict_interval(preds, x=x)
         assert (lower <= upper).all()
 
     def test_mondrian_and_weights(self):
@@ -1096,10 +988,10 @@ class TestLocalConformal:
         groups = torch.randint(0, 2, (100,))
         weights = torch.rand(100) + 0.5
 
-        cp.calibrate(preds, targets, x=x, groups=groups, weights=weights)
+        cp._calibrate(preds, targets, x=x, groups=groups, weights=weights)
         assert cp._is_calibrated
 
-        lower, upper = cp.predict_interval(preds, x=x, groups=groups)
+        lower, upper = cp._predict_interval(preds, x=x, groups=groups)
         assert (lower <= upper).all()
 
 
@@ -1116,11 +1008,11 @@ class TestLocalConformalMAD:
 
         # Test validation of x and mad
         with pytest.raises(ValueError, match="requires features"):
-            cp.calibrate(preds, targets)
+            cp._calibrate(preds, targets)
         with pytest.raises(ValueError, match="requires MAD"):
-            cp.calibrate(preds, targets, x=x_cal)
+            cp._calibrate(preds, targets, x=x_cal)
 
-        cp.calibrate(preds, targets, x=x_cal, mad=mad_cal)
+        cp._calibrate(preds, targets, x=x_cal, mad=mad_cal)
         assert cp._is_calibrated
 
         x_test = torch.randn(20, 2)
@@ -1128,11 +1020,11 @@ class TestLocalConformalMAD:
         mad_test = torch.rand(20, 1) + 0.1
 
         with pytest.raises(ValueError, match="requires test features"):
-            cp.predict_interval(y_test_pred)
+            cp._predict_interval(y_test_pred)
         with pytest.raises(ValueError, match="requires test MAD"):
-            cp.predict_interval(y_test_pred, x=x_test)
+            cp._predict_interval(y_test_pred, x=x_test)
 
-        lower, upper = cp.predict_interval(y_test_pred, x=x_test, mad=mad_test)
+        lower, upper = cp._predict_interval(y_test_pred, x=x_test, mad=mad_test)
         assert lower.shape == (20, 1)
         assert upper.shape == (20, 1)
         assert (lower <= upper).all()
@@ -1160,8 +1052,8 @@ class TestLocalConformalMAD:
         targets_test = preds_test + noise_test
 
         cp = LocalConformalMAD(alpha=alpha, bandwidth=0.5)
-        cp.calibrate(preds_cal, targets_cal, x=x_cal, mad=mad_cal)
-        lower, upper = cp.predict_interval(preds_test, x=x_test, mad=mad_test)
+        cp._calibrate(preds_cal, targets_cal, x=x_cal, mad=mad_cal)
+        lower, upper = cp._predict_interval(preds_test, x=x_test, mad=mad_test)
 
         covered = (targets_test >= lower) & (targets_test <= upper)
         coverage = covered.float().mean().item()
@@ -1184,49 +1076,18 @@ class TestCVPlus:
         fold_indices = torch.randint(0, n_folds, (n_cal,))
 
         cp = CVPlus(alpha=0.1)
+        with pytest.raises(RuntimeError, match="fit"):
+            cp(torch.randn(n_folds, n_test, output_dim), dim=0)
 
-        # Test predict before calibrate
-        with pytest.raises(RuntimeError, match="calibrate"):
-            cp.predict_interval(torch.randn(n_folds, n_test, output_dim))
-
-        # Calibrate
-        cp.calibrate_ensemble(y_pred_oob, target, fold_indices)
+        cp.fit(y_pred_oob, target, folds=fold_indices)
         assert cp._is_calibrated
-        assert cp.residuals is not None
-        assert cp.residuals.shape == (n_cal,)
 
-        # Test prediction
         y_pred_members = torch.randn(n_folds, n_test, output_dim)
-        lower, upper = cp.predict_interval(y_pred_members)
+        lower, upper = interval(cp(y_pred_members, dim=0))
 
         assert lower.shape == (n_test, output_dim)
         assert upper.shape == (n_test, output_dim)
         assert (lower <= upper).all()
-
-    def test_with_mask(self):
-        torch.manual_seed(42)
-        n_cal = 100
-        n_folds = 5
-        output_dim = 2
-
-        y_pred_oob = torch.randn(n_cal, output_dim)
-        target = y_pred_oob + torch.randn(n_cal, output_dim) * 0.2
-        fold_indices = torch.randint(0, n_folds, (n_cal,))
-
-        mask = torch.ones(n_cal, output_dim, dtype=torch.bool)
-        mask[:10] = False  # Mask out first 10 samples
-
-        cp = CVPlus(alpha=0.1)
-        cp.calibrate_ensemble(y_pred_oob, target, fold_indices, mask=mask)
-        assert cp._is_calibrated
-
-        # Total valid residuals should be 90
-        assert cp.residuals.shape == (90,)
-
-        # Empty calibration set
-        empty_mask = torch.zeros(n_cal, dtype=torch.bool)
-        with pytest.raises(ValueError, match="Calibration set is empty"):
-            cp.calibrate_ensemble(y_pred_oob, target, fold_indices, mask=empty_mask)
 
     def test_coverage(self):
         """Simulation to verify approximate coverage for CV+."""
@@ -1242,8 +1103,7 @@ class TestCVPlus:
         target = y_pred_oob + torch.randn(n_cal, output_dim) * 0.5
         fold_indices = torch.randint(0, n_folds, (n_cal,))
 
-        cp = CVPlus(alpha=alpha)
-        cp.calibrate_ensemble(y_pred_oob, target, fold_indices)
+        cp = CVPlus(alpha=alpha).fit(y_pred_oob, target, folds=fold_indices)
 
         # For prediction, we need member predictions
         # Simulate member predictions: K models centered around the true target with some variance
@@ -1253,7 +1113,7 @@ class TestCVPlus:
             + torch.randn(n_folds, n_test, output_dim) * 0.1
         )
 
-        lower, upper = cp.predict_interval(y_pred_members)
+        lower, upper = interval(cp(y_pred_members, dim=0))
 
         covered = (target_test >= lower) & (target_test <= upper)
         coverage = covered.float().mean().item()
@@ -1278,17 +1138,17 @@ class TestEnsembleBatchCP:
         cp = EnsembleBatchCP(alpha=0.1)
 
         # Test predict before calibrate
-        with pytest.raises(RuntimeError, match="calibrate"):
-            cp.predict_interval(torch.randn(n_test, output_dim))
+        with pytest.raises(RuntimeError, match="fit"):
+            cp._predict_interval(torch.randn(n_test, output_dim))
 
         # Calibrate
-        cp.calibrate(y_pred_oob, target)
+        cp._calibrate(y_pred_oob, target)
         assert cp._is_calibrated
         assert cp.q_hat is not None
 
         # Test prediction
         y_pred_mean = torch.randn(n_test, output_dim)
-        lower, upper = cp.predict_interval(y_pred_mean)
+        lower, upper = cp._predict_interval(y_pred_mean)
 
         assert lower.shape == (n_test, output_dim)
         assert upper.shape == (n_test, output_dim)
@@ -1306,12 +1166,12 @@ class TestEnsembleBatchCP:
         target = y_pred_oob + torch.randn(n_cal, output_dim) * 0.5
 
         cp = EnsembleBatchCP(alpha=alpha)
-        cp.calibrate(y_pred_oob, target)
+        cp._calibrate(y_pred_oob, target)
 
         target_test = torch.randn(n_test, output_dim)
         y_pred_mean = target_test + torch.randn(n_test, output_dim) * 0.1
 
-        lower, upper = cp.predict_interval(y_pred_mean)
+        lower, upper = cp._predict_interval(y_pred_mean)
 
         covered = (target_test >= lower) & (target_test <= upper)
         coverage = covered.float().mean().item()
@@ -1339,15 +1199,15 @@ def test_local_conformal_row_blocks_match_single_block(monkeypatch) -> None:
 
     def run() -> list[torch.Tensor]:
         lc = LocalConformal(alpha=0.1, bandwidth=0.8)
-        lc.calibrate(p_cal, y_cal, x=x_cal)
+        lc._calibrate(p_cal, y_cal, x=x_cal)
         lm = LocalConformalMAD(alpha=0.1, bandwidth=0.8)
-        lm.calibrate(p_cal, y_cal, x=x_cal, mad=mad_cal)
+        lm._calibrate(p_cal, y_cal, x=x_cal, mad=mad_cal)
         dc = DensityConformal(alpha=0.1)
-        dc.calibrate(p_cal, y_cal)
+        dc._calibrate(p_cal, y_cal)
         return [
-            *lc.predict_interval(p_test, x=x_test),
-            *lm.predict_interval(p_test, x=x_test, mad=mad_test),
-            *dc.predict_interval(p_test),
+            *lc._predict_interval(p_test, x=x_test),
+            *lm._predict_interval(p_test, x=x_test, mad=mad_test),
+            *dc._predict_interval(p_test),
         ]
 
     dense = run()
@@ -1355,25 +1215,3 @@ def test_local_conformal_row_blocks_match_single_block(monkeypatch) -> None:
     blocked = run()
     for a, b in zip(dense, blocked):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
-
-
-def test_cvplus_blocked_kthvalue_matches_sorted_reference() -> None:
-    """Row-blocked kthvalue CV+ equals the dense sort over all candidates."""
-    import math
-
-    g = torch.Generator().manual_seed(1)
-    K, n_cal, n_test = 5, 403, 61
-    fold = torch.randint(0, K, (n_cal,), generator=g)
-    resid = torch.rand(n_cal, generator=g)
-    preds = torch.randn(K, n_test, 1, generator=g)
-    cp = CVPlus(alpha=0.1)
-    cp.residuals, cp.fold_indices, cp._is_calibrated = resid, fold, True
-    lo, hi = cp.predict_interval(preds)
-
-    cand = preds[fold]
-    k_hi = math.ceil((n_cal + 1) * 0.9)
-    k_lo = math.floor((n_cal + 1) * 0.1)
-    ref_lo = torch.sort(cand - resid.view(-1, 1, 1), dim=0).values[k_lo - 1]
-    ref_hi = torch.sort(cand + resid.view(-1, 1, 1), dim=0).values[k_hi - 1]
-    torch.testing.assert_close(lo, ref_lo, rtol=0, atol=0)
-    torch.testing.assert_close(hi, ref_hi, rtol=0, atol=0)

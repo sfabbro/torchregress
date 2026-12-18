@@ -115,7 +115,7 @@ def region_and_truth(out: Path) -> Path:
     pred, y = _gaussian_batch(1500, d, seed=3)
     cal = GaussianJoint(pred.loc[:1000], pred.scale_tril[:1000])
     test = GaussianJoint(pred.loc[1000:], pred.scale_tril[1000:])
-    region = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(cal, y[:1000]).region(test)
+    region = JointConformal(MahalanobisScore(), alpha=0.1).fit(cal, y[:1000]).region(test)
     fig = plot_corner_plot(
         test,
         row=0,
@@ -181,9 +181,7 @@ def diagnostics(out: Path) -> Path:
     cal = GaussianJoint(model.loc[:1000], model.scale_tril[:1000])
     test = GaussianJoint(model.loc[1000:], model.scale_tril[1000:])
     region = (
-        JointConformal(MahalanobisScore(), alpha=[0.5, 0.2, 0.1])
-        .calibrate(cal, y[:1000])
-        .region(test)
+        JointConformal(MahalanobisScore(), alpha=[0.5, 0.2, 0.1]).fit(cal, y[:1000]).region(test)
     )
     fig = plot_joint_diagnostics(
         test,

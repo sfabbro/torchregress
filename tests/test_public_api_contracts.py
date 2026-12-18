@@ -501,8 +501,6 @@ EXPECTED_EXPORTS = {
         "CTI",
         "CVPlus",
         "ConformalPredictor",
-        "ConformalizedDensity",
-        "ContrastiveFlowConformal",
         "DensityConformal",
         "DistributionalConformal",
         "EnsembleBatchCP",
@@ -721,8 +719,9 @@ EXPECTED_SIGNATURES = {
         "fold_predictives: 'Sequence[JointPredictive]', fold_scores: 'Sequence[Tensor]', *, "
         "masked: 'bool' = False) -> 'None'"
     ),
-    "joint.JointConformal.calibrate": (
+    "joint.JointConformal.fit": (
         "(self, predictive: 'JointPredictive', y: 'Tensor', *, "
+        "rows: 'Optional[Tensor]' = None, "
         "mask: 'Optional[Tensor]' = None, weights: 'Optional[Tensor]' = None, "
         "groups: 'Optional[Tensor]' = None) -> \"'JointConformal'\""
     ),

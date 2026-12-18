@@ -63,6 +63,7 @@ from torchregress.conformal import (
     MultiTargetConformal,
     SplitConformal,
 )
+from torchregress.distributions import contains, interval
 from torchregress.losses import ConformalLoss
 from torchregress.losses.quantile import MultiQuantileLoss
 
@@ -144,15 +145,16 @@ def demo_basic_conformal() -> None:
     train_loss = loss_fn(y_pred_train, y_train)
     print(f"Training loss: {train_loss.item():.4f}")
 
-    # Calibrate on calibration set (uses conformal correction for q-hat)
-    loss_fn.calibrate(y_pred_cal, y_cal)
+    # Calibrate the loss's predictor on held-out rows (the conformal correction q-hat)
+    cp = loss_fn.predictor.fit(y_pred_cal, y_cal)
     print("Calibrated successfully.")
 
-    # Get prediction intervals on test set
-    lower_interval, upper_interval = loss_fn.predict_interval(y_pred_test)
+    # Calibrated predictions of the test rows, and their intervals
+    calibrated = cp(y_pred_test)
+    lower_interval, upper_interval = interval(calibrated)
 
     # Calculate coverage
-    coverage = ((y_test >= lower_interval) & (y_test <= upper_interval)).float().mean()
+    coverage = contains(calibrated, y_test).float().mean()
     print(f"Test coverage: {coverage.item():.4f} (target: {1 - loss_fn.alpha:.2f})")
 
     # Calculate interval width
@@ -205,15 +207,16 @@ def demo_conformalized_quantile() -> None:
     train_loss = loss_fn(y_pred_train, y_train)
     print(f"Training loss: {train_loss.item():.4f}")
 
-    # Calibrate on calibration set (uses conformal correction for q-hat)
-    loss_fn.calibrate(y_pred_cal, y_cal)
+    # Calibrate the loss's predictor on held-out rows (the conformal correction q-hat)
+    cp = loss_fn.predictor.fit(y_pred_cal, y_cal)
     print("Calibrated successfully.")
 
-    # Get calibrated prediction intervals
-    lower_interval, upper_interval = loss_fn.predict_interval(y_pred_test)
+    # Calibrated predictions of the test rows, and their intervals
+    calibrated = cp(y_pred_test)
+    lower_interval, upper_interval = interval(calibrated)
 
     # Calculate coverage
-    coverage = ((y_test >= lower_interval) & (y_test <= upper_interval)).float().mean()
+    coverage = contains(calibrated, y_test).float().mean()
     print(f"Test coverage: {coverage.item():.4f} (target: {1 - loss_fn.alpha:.2f})")
 
     # Calculate interval width
@@ -265,15 +268,16 @@ def demo_width_adaptive_conformal() -> None:
     train_loss = loss_fn(y_pred_train, y_train)
     print(f"Training loss: {train_loss.item():.4f}")
 
-    # Calibrate on calibration set (uses conformal correction for q-hat)
-    loss_fn.calibrate(y_pred_cal, y_cal)
+    # Calibrate the loss's predictor on held-out rows (the conformal correction q-hat)
+    cp = loss_fn.predictor.fit(y_pred_cal, y_cal)
     print("Calibrated successfully.")
 
-    # Get prediction intervals on test set
-    lower_interval, upper_interval = loss_fn.predict_interval(y_pred_test)
+    # Calibrated predictions of the test rows, and their intervals
+    calibrated = cp(y_pred_test)
+    lower_interval, upper_interval = interval(calibrated)
 
     # Calculate coverage
-    coverage = ((y_test >= lower_interval) & (y_test <= upper_interval)).float().mean()
+    coverage = contains(calibrated, y_test).float().mean()
     print(f"Test coverage: {coverage.item():.4f} (target: {1 - loss_fn.alpha:.2f})")
 
     # Calculate interval width
@@ -301,19 +305,17 @@ def demo_multidimensional_conformal() -> None:
 
     # Create dummy predictions (point predictions from an untrained model)
     model = DummyModel(3, 3)
-    y_pred_cal = model(X_cal)
-    y_pred_test = model(X_test)
+    with torch.no_grad():
+        y_pred_cal = model(X_cal)
+        y_pred_test = model(X_test)
 
     # Per-dimension conformal predictor (one threshold per output dimension).
     # It is a post-hoc calibrator, not a loss: train the model with any loss.
-    loss_fn = MultiTargetConformal(alpha=0.1)
-
-    # Calibrate on calibration set (uses conformal correction for q-hat)
-    loss_fn.calibrate(y_pred_cal, y_cal)
+    cp = MultiTargetConformal(alpha=0.1).fit(y_pred_cal, y_cal)
     print("Calibrated successfully.")
 
     # Get prediction intervals
-    lower_intervals, upper_intervals = loss_fn.predict_interval(y_pred_test)
+    lower_intervals, upper_intervals = interval(cp(y_pred_test))
 
     # Calculate coverage per dimension
     for i in range(y_test.shape[1]):
@@ -322,7 +324,7 @@ def demo_multidimensional_conformal() -> None:
             .float()
             .mean()
         )
-        print(f"Dimension {i} coverage: {coverage.item():.4f} (target: {1 - loss_fn.alpha:.2f})")
+        print(f"Dimension {i} coverage: {coverage.item():.4f} (target: {1 - cp.alpha:.2f})")
 
     # Calculate average interval widths per dimension
     avg_widths = (upper_intervals - lower_intervals).mean(dim=0)
@@ -370,18 +372,17 @@ def demo_cv_plus() -> None:
         # Simulate model f predicting on test set
         y_pred_members[f] = y_test + 0.15 * torch.randn(n_test, 1) + 0.05 * f
 
-    # Create CVPlus conformal predictor
-    cp = CVPlus(alpha=0.1)
-
-    # Calibrate using out-of-fold predictions
-    cp.calibrate_ensemble(y_pred_oob, y, fold_indices)
+    # Calibrate CV+ on the out-of-fold predictions (row i predicted by the model that
+    # did not train on it, fold_indices[i])
+    cp = CVPlus(alpha=0.1).fit(y_pred_oob, y, folds=fold_indices)
     print("Calibrated CV+ ensemble successfully.")
 
-    # Get CV+ prediction intervals
-    lower_interval, upper_interval = cp.predict_interval(y_pred_members)
+    # CV+ predictions of the test rows from the K members (axis 0)
+    calibrated = cp(y_pred_members, dim=0)
+    lower_interval, upper_interval = interval(calibrated)
 
     # Calculate coverage
-    coverage = ((y_test >= lower_interval) & (y_test <= upper_interval)).float().mean()
+    coverage = contains(calibrated, y_test).float().mean()
     print(f"Test coverage: {coverage.item():.4f} (target: {1 - cp.alpha:.2f})")
 
     # Calculate interval width
@@ -408,18 +409,16 @@ def demo_ensemble_batch_cp() -> None:
     # Simulate ensemble mean prediction for test samples
     y_pred_mean = y_test + 0.15 * torch.randn_like(y_test)
 
-    # Create EnsembleBatchCP conformal predictor
-    cp = EnsembleBatchCP(alpha=0.1)
-
-    # Calibrate using OOB predictions
-    cp.calibrate(y_pred_oob, y_cal)
+    # Calibrate EnsembleBatchCP on the out-of-bag predictions
+    cp = EnsembleBatchCP(alpha=0.1).fit(y_pred_oob, y_cal)
     print("Calibrated EnsembleBatchCP successfully.")
 
-    # Get prediction intervals
-    lower_interval, upper_interval = cp.predict_interval(y_pred_mean)
+    # Calibrated predictions of the test rows, and their intervals
+    calibrated = cp(y_pred_mean)
+    lower_interval, upper_interval = interval(calibrated)
 
     # Calculate coverage
-    coverage = ((y_test >= lower_interval) & (y_test <= upper_interval)).float().mean()
+    coverage = contains(calibrated, y_test).float().mean()
     print(f"Test coverage: {coverage.item():.4f} (target: {1 - cp.alpha:.2f})")
 
     # Calculate interval width
@@ -504,9 +503,9 @@ def run_sweep() -> list[dict[str, object]]:
                 with torch.no_grad():
                     pred_cal = model(X_cal)
                     pred_test = model(X_test)
-                loss_fn.calibrate(pred_cal, y_cal)
-                lower, upper = loss_fn.predict_interval(pred_test)
-                coverage = ((y_test >= lower) & (y_test <= upper)).float().mean().item()
+                calibrated = loss_fn.predictor.fit(pred_cal, y_cal)(pred_test)
+                lower, upper = interval(calibrated)
+                coverage = contains(calibrated, y_test).float().mean().item()
                 width = (upper - lower).mean().item()
                 return coverage, width
 
@@ -678,24 +677,14 @@ def run_mondrian(epochs: int = 100) -> dict[str, dict[int, float]]:
     alpha = 0.1  # Target coverage: 90%
 
     # 2. Calibrate Standard Conformal Predictor (Global Calibration)
-    standard_cp = SplitConformal(alpha=alpha)
-    standard_cp.calibrate(cal_preds, y_cal)
+    standard_cp = SplitConformal(alpha=alpha).fit(cal_preds, y_cal)
 
     # 3. Calibrate Mondrian Conformal Predictor (Group-Conditional Calibration)
-    mondrian_cp = SplitConformal(alpha=alpha)
-    mondrian_cp.calibrate(cal_preds, y_cal, groups=groups_cal)
+    mondrian_cp = SplitConformal(alpha=alpha).fit(cal_preds, y_cal, groups=groups_cal)
 
-    # 4. Predict intervals and evaluate
-    with torch.no_grad():
-        # Standard intervals
-        std_lower, std_upper = standard_cp.predict_interval(test_preds)
-        std_cov = ((y_test >= std_lower) & (y_test <= std_upper)).float()
-
-        # Mondrian intervals
-        mondrian_lower, mondrian_upper = mondrian_cp.predict_interval(
-            test_preds, groups=groups_test
-        )
-        mon_cov = ((y_test >= mondrian_lower) & (y_test <= mondrian_upper)).float()
+    # 4. Calibrated predictions of the test rows; is each target in its interval?
+    std_cov = contains(standard_cp(test_preds), y_test).float()
+    mon_cov = contains(mondrian_cp(test_preds, groups=groups_test), y_test).float()
 
     print(f"\n--- Coverage Results (Alpha = {alpha}, Target = {1 - alpha:.2%}) ---")
     print(f"{'Group':<10} | {'Standard CP Coverage':<22} | {'Mondrian CP Coverage':<22}")

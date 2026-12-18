@@ -6,7 +6,9 @@ import math
 
 import pytest
 import torch
+from torch.distributions import Independent, Normal
 
+from torchregress.distributions import contains
 from torchregress.experimental.joint_tta import (
     JointDistributionalTTA,
     JointTTAResult,
@@ -109,7 +111,7 @@ def test_adapt_and_calibrate_all_estimator_paths_run() -> None:
         )
         res = tta.adapt_and_calibrate(model, xs[:320], ys[:320], xt)
         assert isinstance(res, JointTTAResult)
-        r = res.conformal.region_radius()
+        r = float(res.conformal.threshold_)
         assert r > 0.0
         assert "coverage_bounds" not in res.diagnostics
         assert 0.0 < res.diagnostics["weight_ess"] <= 320.0
@@ -176,12 +178,13 @@ def test_synthetic_covariate_shift_improves_coverage() -> None:
         )
         result = tta.adapt_and_calibrate(model, Xc, yc, xt)
         covered = []
-        for j in range(0, yt.shape[0], 8):  # covers() in chunks keeps memory flat
+        for j in range(0, yt.shape[0], 8):  # contains() in chunks keeps memory flat
             xb, yb = xt[j : j + 8], yt[j : j + 8]
             with torch.no_grad():
                 out = result.adapted_model(xb)
                 mu_b, var_b = out[:, :2], out[:, 2:].exp().clamp_min(1e-6)
-            covered.append(result.conformal.covers(mu_b, var_b, yb))
+            region = result.conformal(Independent(Normal(mu_b, var_b.sqrt()), 1))
+            covered.append(contains(region, yb))
         joint_covs.append(float(torch.cat(covered).float().mean()))
 
     mean_vanilla = sum(vanilla_covs) / len(vanilla_covs)

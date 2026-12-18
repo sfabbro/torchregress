@@ -2,7 +2,7 @@
 
 Covers:
 - ``finite_sample_quantile`` identity vs brute-force order statistic (TR-MET-07).
-- Mondrian predict_interval rejects unseen group ids instead of silently
+- Mondrian calls reject unseen group ids instead of silently
   producing zero-width intervals (TR-LOSS-22).
 - CQR finite-sample order-statistic threshold (B3 / TR-MET-07).
 - CV+ finite-sample order statistics replace linear-interpolated quantiles.
@@ -19,6 +19,7 @@ from torchregress.conformal.predictors import (
     SplitConformal,
     finite_sample_quantile,
 )
+from torchregress.distributions import interval
 
 # ---------------------------------------------------------------------------
 # B1 / TR-MET-07 — finite_sample_quantile semantics
@@ -77,7 +78,7 @@ def _calibrate_mondrian(alpha_groups: torch.Tensor) -> SplitConformal:
     predictor = SplitConformal(alpha=0.1)
     y_cal = torch.randn(60, 1)
     y_pred = torch.randn(60, 1)
-    predictor.calibrate(y_pred, y_cal, groups=alpha_groups)
+    predictor._calibrate(y_pred, y_cal, groups=alpha_groups)
     return predictor
 
 
@@ -87,25 +88,25 @@ def test_mondrian_unseen_int_group_raises() -> None:
     # Group id 1 lies strictly between calibrated keys {0, 2}: pre-fix LUT
     # zero-fill produced q_hat=0 and zero-width intervals.
     with pytest.raises(ValueError, match="unseen group id\\(s\\) \\[1\\].*PrevalenceAdjustedCP"):
-        predictor.predict_interval(torch.randn(4, 1), groups=torch.tensor([0, 1, 2, 1]))
+        predictor._predict_interval(torch.randn(4, 1), groups=torch.tensor([0, 1, 2, 1]))
 
 
 def test_mondrian_unseen_int_group_above_max_raises() -> None:
     predictor = _calibrate_mondrian(torch.tensor([0, 1] * 30))
     with pytest.raises(ValueError, match="unseen group id\\(s\\) \\[5\\]"):
-        predictor.predict_interval(torch.randn(3, 1), groups=torch.tensor([0, 5, 1]))
+        predictor._predict_interval(torch.randn(3, 1), groups=torch.tensor([0, 5, 1]))
 
 
 def test_mondrian_unseen_float_key_raises() -> None:
     """Float-key searchsorted path previously read uninitialized memory."""
     predictor = _calibrate_mondrian(torch.tensor([0.5, 1.5] * 30).float())
     with pytest.raises(ValueError, match="unseen group id\\(s\\)"):
-        predictor.predict_interval(torch.randn(3, 1), groups=torch.tensor([0.5, 9.5, 0.5]))
+        predictor._predict_interval(torch.randn(3, 1), groups=torch.tensor([0.5, 9.5, 0.5]))
 
 
 def test_mondrian_known_groups_still_predict() -> None:
     predictor = _calibrate_mondrian(torch.tensor([0, 1, 2] * 20))
-    lo, hi = predictor.predict_interval(torch.randn(6, 1), groups=torch.tensor([0, 1, 2, 0, 1, 2]))
+    lo, hi = predictor._predict_interval(torch.randn(6, 1), groups=torch.tensor([0, 1, 2, 0, 1, 2]))
     assert torch.isfinite(lo).all() and torch.isfinite(hi).all()
     assert (hi > lo).all()
 
@@ -123,7 +124,7 @@ def test_cqr_q_hat_matches_finite_sample_rule() -> None:
     lo = y_cal - torch.rand(n_cal, 1)
     hi = y_cal + torch.rand(n_cal, 1)
     cqr = CQR(alpha=alpha)
-    cqr.calibrate(torch.cat([lo, hi], -1), y_cal)
+    cqr.fit(torch.cat([lo, hi], -1), y_cal)
 
     scores = torch.maximum(lo - y_cal, y_cal - hi).squeeze(-1)
     k = math.ceil((n_cal + 1) * (1.0 - alpha))
@@ -145,14 +146,13 @@ def test_cvplus_uses_order_statistics_not_interpolation() -> None:
     """
     torch.manual_seed(13)
     n_cal, n_test, alpha = 20, 4, 0.25
-    cv = CVPlus(alpha=alpha)
-    residuals = torch.abs(torch.randn(n_cal)) + 0.1
+    residuals = torch.abs(torch.randn(n_cal, dtype=torch.float64)) + 0.1
     fold_indices = torch.randint(0, 3, (n_cal,))
-    cv.calibrate_ensemble(torch.randn(n_cal, 1) + 5.0, torch.randn(n_cal, 1), fold_indices)
-    cv.residuals = residuals
+    oof = torch.randn(n_cal, 1, dtype=torch.float64) + 5.0
+    cv = CVPlus(alpha=alpha).fit(oof, oof + residuals.unsqueeze(-1), folds=fold_indices)
 
-    member_preds = torch.randn(3, n_test, 1) + 5.0
-    lo, hi = cv.predict_interval(member_preds)
+    member_preds = torch.randn(3, n_test, 1, dtype=torch.float64) + 5.0
+    lo, hi = interval(cv(member_preds, dim=0))
 
     res_unsq = residuals.view(-1, 1, 1)
     pred_per_cal = member_preds[fold_indices]

@@ -32,17 +32,19 @@ for **any** exchangeable $(x_{n+1}, y_{n+1})$ — no density model, no asymptoti
 ```python
 import torch
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import interval
 
 cal_pred, cal_true = torch.randn(500), torch.randn(500)
-cp = SplitConformal(alpha=0.1)
-cp.calibrate(cal_pred, cal_true)                # held-out calibration set
+cp = SplitConformal(alpha=0.1).fit(cal_pred, cal_true)  # held-out calibration set
 
 test_pred = torch.randn(200)
-lower, upper = cp.predict_interval(test_pred)   # >= 90% coverage under exchangeability
+lower, upper = interval(cp(test_pred))  # >= 90% coverage under exchangeability
 ```
 
 !!! note
-    The single-number `ConformalLoss` wrapper exists for loss-style integration; most users are better served by calling a predictor's `fit`/`predict` directly.
+    `ConformalLoss` is the training loss of a split, CQR or UACQR model with the
+    matching predictor attached: train with it, then fit `loss_fn.predictor` on
+    held-out rows (see [Predictors](../methods/conformal/predictors.md#conformalloss)).
 
 ## References
 
@@ -55,30 +57,33 @@ lower, upper = cp.predict_interval(test_pred)   # >= 90% coverage under exchange
 
 ## Density level sets and Wald regions
 
-Two newer calibration layers are available for conditional density models:
+Two calibration layers are available for conditional density models:
 
-- `ConformalizedDensity` / `ContrastiveFlowConformal` — split-conformal
-  level sets using `-log p(y|x)` as the nonconformity score.  Scalar targets get
-  intervals through `CTI`; multi-target targets get exact level-set membership
-  through `contains`.  `ContrastiveFlowConformal` wraps a fitted
-  `ContrastiveFlowLoss`'s positive-context density.  For multi-target regions
-  with HPD or latent scores, missing or nuisance targets, volumes and sampling,
-  use `JointConformal` with the same score (`DensityScore`) on a
-  `JointPredictive` (→ See [Joint Multi-Target Regression](../guide/joint-regression.md#2-i-have-x-call-y)).
+- `CTI` — split-conformal level sets of any torch distribution, with
+  `-log p(y|x)` as the nonconformity score: mixtures, and normalizing flows or
+  any other density head through `head.distribution(context)` (a
+  `NormalizingFlowLoss`, the positive-context density of a fitted
+  `ContrastiveFlowLoss`, the mixture of a `DensityEnsemble`).  A call returns
+  the input carrying its set, which can be a union of intervals: `contains`
+  tests membership in the set itself, and `interval` returns the smallest
+  interval that holds it (scalar targets).  For multi-target regions with HPD
+  or latent scores, missing or nuisance targets, volumes and sampling, use
+  `JointConformal` with the same score (`DensityScore`) on a `JointPredictive`
+  (→ See [Joint Multi-Target Regression](../guide/joint-regression.md#2-i-have-x-call-y)).
 - `WaldoConformal` / `WaldoPosteriorCalibrator` / `WaldoDensityConformal` — WALDO's Wald statistic
   `(mean - y)^T Cov^{-1}(mean - y)` with Neyman inversion and optionally binned
   critical values.  The posterior calibrator estimates moments from predictive
   samples (flow/ensemble) and supports joint multi-target regions.
 
 ```python
-from torchregress.conformal import ConformalizedDensity
+from torchregress.conformal import CTI
+from torchregress.distributions import contains, interval
 from torchregress.inference import WaldoPosteriorCalibrator
 
-cp = ConformalizedDensity(alpha=0.1)
-cp.calibrate(lambda c, y: -flow_loss.log_prob(c, y), ctx_cal, y_cal)
-lower, upper = cp.predict_interval(
-    lambda c, y: -flow_loss.log_prob(c, y), ctx_test, -3.0, 3.0
-)
+cp = CTI(alpha=0.1).fit(flow_loss.distribution(ctx_cal), y_cal)
+calibrated = cp(flow_loss.distribution(ctx_test))
+inside = contains(calibrated, y_test)  # the level set itself
+lower, upper = interval(calibrated)  # the smallest interval that holds it
 
 waldo = WaldoPosteriorCalibrator(alpha=0.1)
 waldo.calibrate(samples_cal, y_cal)
@@ -86,20 +91,16 @@ inside = waldo.contains(samples_test, y_test)
 ```
 
 !!! tip "Large calibration and test splits"
-    Calibration, `contains` and `predict_interval` stream over rows, so the
-    split never has to pass through the density in one call.
-    `ConformalizedDensity(..., chunk_size=131072)` bounds the number of
-    `(context, y)` pairs per density call (`chunk_size // grid_size` contexts
-    per call for scalar intervals); `WaldoDensityConformal(..., chunk_size=None)`
-    bounds the contexts per `sample_fn` call (default `2**20 // n_samples`).
-    Lower `chunk_size` if one call runs out of GPU memory.  Scores are per row,
-    so chunking does not change thresholds for a row-wise density.  The one
-    exception is a random sampler split over several chunks: draws then come
-    from the generator in a different order, so a WALDO threshold changes by
-    Monte Carlo error.
+    `CTI` scores each split with one `log_prob` call, and `interval` scores its
+    search grid in slices of at most 131 072 (row, candidate) pairs.
+    `WaldoDensityConformal(..., chunk_size=None)` bounds the contexts per
+    `sample_fn` call (default `2**20 // n_samples`); lower `chunk_size` if one
+    call runs out of GPU memory.  Draws of a random sampler split over several
+    chunks come from the generator in a different order, so a WALDO threshold
+    changes by Monte Carlo error.
 
 `MultivariateScoreConformal` (Mahalanobis or Gaussian-NLL score of a
-multivariate Gaussian predictive) and `ConformalizedDensity` share their threshold rule
+multivariate Gaussian predictive) and `CTI` share their threshold rule
 with `torchregress.joint.JointConformal` (`MahalanobisScore`, `DensityScore`);
 the [joint regression guide](../guide/joint-regression.md#2-i-have-x-call-y) says when to
 use which.

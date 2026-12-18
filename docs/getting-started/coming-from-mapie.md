@@ -14,11 +14,11 @@ anything else. Side-by-side code is in the [Cookbook](../cookbook.md#intervals-w
 |:--|:--|:--|
 | Input to calibration | the estimator and `X_cal, y_cal` | predictions on the calibration rows and `y_cal` |
 | Level | `confidence_level=0.9` | `alpha=0.1` (miscoverage) |
-| Calibrate | `conformalize(X_cal, y_cal)` | `calibrate(pred_cal, y_cal)` |
-| Predict | `predict_interval(X)` returns `(y_pred, intervals[n, 2, k])` | `predict_interval(pred)` returns `(lower, upper)`, each shaped like the target |
+| Calibrate | `conformalize(X_cal, y_cal)` | `cp.fit(pred_cal, y_cal)` |
+| Predict | `predict_interval(X)` returns `(y_pred, intervals[n, 2, k])` | `cp(pred)` returns a distribution; `interval(cp(pred))` returns `(lower, upper)`, each shaped like the target |
 | Several levels at once | `confidence_level=[0.8, 0.9]` | one predictor per level |
-| Groups | not in the split API | `groups=` on `calibrate` and `predict_interval` (Mondrian) |
-| Covariate shift | not in the split API | `weights=` on `calibrate`, `test_weights=` on `predict_interval` |
+| Groups | not in the split API | `groups=` on `fit` and the call (Mondrian) |
+| Covariate shift | not in the split API | `weights=` on `fit`, `test_weights=` on the call |
 | Several targets | one model per target | [`MultiTargetConformal`][torchregress.conformal.MultiTargetConformal], joint regions in [`torchregress.joint`](../guide/joint-regression.md) |
 | Data types | NumPy, float64 | torch tensors, any float dtype |
 

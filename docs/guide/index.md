@@ -94,7 +94,7 @@ links to the math and the API entry. To pick a task, see
 | Style | Looks like | Use it when |
 |:--|:--|:--|
 | PyTorch modules | `loss = GaussianNLLLoss()(net(x), y)` | you own the training loop |
-| Post-hoc objects | `cp.calibrate(pred_cal, y_cal)`, then `cp.predict_interval(pred)` | you already have a trained model |
+| Post-hoc objects | `cp = SplitConformal().fit(pred_cal, y_cal)`, then `interval(cp(pred))` | you already have a trained model |
 | Estimators | `ConformalRegressor(model).fit(X_cal, y_cal)`, `JointRegressor().fit(X, y)` | you want arrays in, predictions out |
 
 Losses take `(prediction, target, mask=None, weights=None)`; metrics take

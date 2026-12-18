@@ -2213,12 +2213,12 @@ class JointRegressor:
                 )
                 if not isinstance(self.score, ConformalScore) or self.score.supports_mask:
                     masked_conformal = JointConformal(masked_score, alpha)
-                    masked_conformal.calibrate(full, y_c, mask=m_c)
+                    masked_conformal._calibrate(full, y_c, mask=m_c)
                 keep = complete.cpu()
                 rows_x, rows_y = x_cal[keep], y_c[complete]
                 cal = restrict(self.predict(rows_x))
             conformal = JointConformal(self._score_for(cal, False), alpha)
-            conformal.calibrate(cal, rows_y)
+            conformal._calibrate(cal, rows_y)
             self._conformal_cache[key] = (conformal, masked_conformal)
         conformal, masked_conformal = self._conformal_cache[key]
         test = restrict(self.predict(X))

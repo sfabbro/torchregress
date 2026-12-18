@@ -352,7 +352,7 @@ class MultivariateScoreConformal:
     carrying its ellipsoids: :func:`~torchregress.distributions.contains` tests
     membership, and :func:`~torchregress.distributions.interval` returns their
     bounding boxes, ``mu_j +- sqrt(r Sigma_jj)``, which hold the vector with the same
-    joint guarantee. :meth:`calibrate` and :meth:`covers` take raw tensors.
+    joint guarantee. The radius is ``threshold_``.
 
     This is the Gaussian counterpart of
     :class:`~torchregress.joint.JointConformal` with
@@ -439,7 +439,7 @@ class MultivariateScoreConformal:
             return 0.5 * (d * math.log(2.0 * math.pi) + logdet + quad)
         return quad
 
-    def calibrate(
+    def _calibrate(
         self,
         mu_cal: Tensor,
         cov_cal: Tensor,
@@ -468,40 +468,6 @@ class MultivariateScoreConformal:
         self._w_cal = None if w_cal is None else w_cal.reshape(-1).detach()
         self.threshold_ = _weighted_conformal_threshold(scores, w_cal, self.alpha)
         return self
-
-    def region_radius(self) -> float:
-        """Calibrated scalar radius ``r`` of the joint ellipsoidal region."""
-        if self.threshold_ is None:
-            raise RuntimeError("call calibrate() before region_radius()")
-        return float(self.threshold_)
-
-    def covers(
-        self,
-        mu_test: Tensor,
-        cov_test: Tensor,
-        y_test: Tensor,
-        *,
-        test_weights: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Per-test-point membership of ``y`` in the joint conformal region.
-
-        Args:
-            mu_test: ``[m, d]`` predictive means.
-            cov_test: Predictive covariances (see class docstring).
-            y_test: ``[m, d]`` targets.
-            test_weights: Optional ``[m]`` weights ``w(X_test)`` on the raw
-                calibration-weight scale for per-point weighted radii.
-        """
-        if self.threshold_ is None or self._scores_cal is None:
-            raise RuntimeError("call calibrate() before covers()")
-        scores = self._scores(mu_test, cov_test, y_test)
-        if test_weights is None:
-            radius = self.threshold_
-        else:
-            radius = _weighted_conformal_threshold(
-                self._scores_cal, self._w_cal, self.alpha, test_weights=test_weights
-            )
-        return scores <= radius.to(device=scores.device, dtype=scores.dtype)
 
     # -- Post-hoc protocol ---------------------------------------------------
 
@@ -534,7 +500,7 @@ class MultivariateScoreConformal:
         target = _out.target_like(y, mean.shape, mean.device, who).to(mean.dtype)
         keys, ids = row_keys(pred, target, rows)
         check_fresh(pred, keys, ids, who, cross_fits=False)
-        self.calibrate(mean, cov, target, w_cal=weights)
+        self._calibrate(mean, cov, target, w_cal=weights)
         _out.require_finite(
             cast(Tensor, self.threshold_), self.alpha, mean.shape[0], who, weights is not None
         )
@@ -562,7 +528,7 @@ class MultivariateScoreConformal:
             radius = _weighted_conformal_threshold(
                 self._scores_cal, self._w_cal, self.alpha, test_weights=test_weights
             ).to(mean)
-        _out.require_bounded(radius, self.alpha, who)
+        _out.warn_unbounded_sets(radius, self.alpha, who, _out.UNBOUNDED_HINT)
         carried = _out.EllipsoidSet(mean, cov, radius, self.alpha, self.score_fn)
         out = _out.set_level(_out.with_set(pred, carried), self.alpha)
         return mark(out, pred, self, test_weights=test_weights)
@@ -574,7 +540,7 @@ class MultivariateScoreConformal:
         if not isinstance(pred, Distribution):
             raise TypeError(
                 f"{who} takes a distribution over d targets (MultivariateNormal, or "
-                f"Independent); got {type(pred).__name__}. calibrate(mu, cov, y) takes tensors"
+                f"Independent); got {type(pred).__name__}"
             )
         if len(pred.batch_shape) != 1 or len(pred.event_shape) != 1:
             raise ValueError(
@@ -624,7 +590,7 @@ class ConformalPredictor:
     ceil((n+1)(1-alpha)) > n``, per Mondrian group when ``groups`` are used)
     or, for weighted calibration, when the weighted calibration mass cannot
     reach ``1 - alpha``, the calibrated threshold is ``+inf``: :meth:`fit` and
-    the call raise, and :meth:`predict_interval` returns an infinite interval.
+    the call raise.
 
     Args:
         alpha: Desired miscoverage rate (e.g. 0.1 for 90% coverage).
@@ -648,7 +614,7 @@ class ConformalPredictor:
         (True, 'Normal', torch.Size([200]))
     """
 
-    # Why a set can be unbounded, for the error that the call raises.
+    # Why a set can be unbounded, for the warning of the call.
     _unbounded = _out.UNBOUNDED_HINT
     # Whether fit takes cv= (cross-fitted CV+ over the upstream steps): the score must
     # give nested intervals through ``_scores_of`` and ``_bounds_at``.
@@ -668,7 +634,7 @@ class ConformalPredictor:
         self.q_hat: Optional[Union[Tensor, Dict[Any, Tensor]]] = None
         self._groups_list: Optional[List[Any]] = None
         # Calibration scores/weights/groups kept for per-test-point weighted
-        # thresholds (``predict_interval(test_weights=...)``).
+        # thresholds (the call's ``test_weights``).
         self._cal_scores: Optional[Tensor] = None
         self._cal_weights: Optional[Tensor] = None
         self._cal_groups: Optional[Tensor] = None
@@ -701,7 +667,7 @@ class ConformalPredictor:
 
     # -- Public API ----------------------------------------------------------
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -711,7 +677,7 @@ class ConformalPredictor:
         weights: Optional[Tensor] = None,
         x: Optional[Tensor] = None,
     ) -> None:
-        """Calibrate on held-out data.
+        """Calibrate on held-out data (the scores of :meth:`fit`).
 
         Args:
             y_pred: Predictions on calibration set.
@@ -722,8 +688,7 @@ class ConformalPredictor:
             weights: Optional 1-D importance weights for weighted CP
                 (covariate shift robustness; Tibshirani et al. 2019).  Only
                 relative weights matter: the test point receives the mean
-                calibration weight unless ``test_weights`` is passed to
-                :meth:`predict_interval`.
+                calibration weight unless the call is given ``test_weights``.
             x: Optional input features, passed to ``normalize_fn``.
         """
         # Apply mask
@@ -775,9 +740,7 @@ class ConformalPredictor:
     def _test_weighted_q(self, cal_mask: Optional[Tensor], test_weights: Tensor) -> Tensor:
         """Weighted thresholds for explicit test-point weights (one group)."""
         if self._cal_scores is None:
-            raise RuntimeError(
-                "test_weights require a predictor calibrated via ConformalPredictor.calibrate()."
-            )
+            raise RuntimeError("test_weights need a split conformal fit (fit without cv=)")
         scores = self._cal_scores if cal_mask is None else self._cal_scores[cal_mask]
         if self._cal_weights is None:
             w = torch.ones(scores.shape[0], dtype=torch.float64, device=scores.device)
@@ -811,7 +774,7 @@ class ConformalPredictor:
         """
         if not self._is_calibrated or self.q_hat is None:
             raise RuntimeError(
-                "Predictor must be calibrated before making predictions. Call calibrate() first."
+                f"{type(self).__name__} must be fitted before use: call fit(pred, y) first"
             )
         tw: Optional[Tensor] = None
         if test_weights is not None:
@@ -854,7 +817,7 @@ class ConformalPredictor:
             return self._test_weighted_q(None, tw).to(device=device, dtype=dtype)
         return self.q_hat.to(device=device, dtype=dtype).reshape(()).expand(n)
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -862,7 +825,7 @@ class ConformalPredictor:
         x: Optional[Tensor] = None,
         test_weights: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        """Predict intervals using calibrated quantile(s).
+        """Intervals of point predictions from the calibrated quantile(s) (the call).
 
         Args:
             y_pred: Model predictions.
@@ -881,12 +844,12 @@ class ConformalPredictor:
         """
         if not self._is_calibrated or self.q_hat is None:
             raise RuntimeError(
-                "Predictor must be calibrated before making predictions. Call calibrate() first."
+                f"{type(self).__name__} must be fitted before use: call fit(pred, y) first"
             )
 
         difficulty = None
         if self.normalize_fn is not None and x is not None:
-            # Same clamp as in calibrate() (scores / difficulty.clamp(1e-8)),
+            # Same clamp as in _calibrate() (scores / difficulty.clamp(1e-8)),
             # which also keeps ``inf * difficulty`` from becoming NaN.
             difficulty = _row_difficulty(self.normalize_fn(y_pred, x), y_pred.shape[0])
             difficulty = difficulty.clamp(min=1e-8)
@@ -981,9 +944,11 @@ class ConformalPredictor:
             test_weights: Optional ``[m]`` weights ``w(x)`` of the new rows, on the
                 scale of the calibration weights, for per-row weighted thresholds.
 
-        Raises:
-            ValueError: when a set is unbounded (too few calibration rows near a
-                row, in its group, or a test weight too large).
+        Warns:
+            UserWarning: when some sets are unbounded (a test weight too large, or
+                too few calibration rows near a row). Their intervals are infinite
+                and their distributions stay as given; the other rows are
+                calibrated as usual.
         """
         return self._call(pred, groups=groups, x=x, test_weights=test_weights)
 
@@ -1006,13 +971,22 @@ class ConformalPredictor:
             self._calibrate_on(pred, target, **kwargs)
             self._n_cal = int(shape[0])
             _out.require_finite(
-                self.q_hat, self.alpha, self._n_cal, who, kwargs.get("weights") is not None
+                self.q_hat,
+                self.alpha,
+                self._n_cal,
+                who,
+                kwargs.get("weights") is not None,
+                self._too_few_rows(),
             )
         else:
             self._fit_folds(cross, target, kwargs.get("x"))
         self._fit_tensor_base(pred, target)
         self._rows = (keys, ids)
         return self
+
+    def _too_few_rows(self) -> Optional[str]:
+        """Why groups have too few rows, when their levels are not ``alpha``."""
+        return None
 
     def _call(self, pred: Prediction, **kwargs: Any) -> Distribution:
         who = type(self).__name__
@@ -1141,8 +1115,8 @@ class ConformalPredictor:
         )
 
     def _thresholds(self, n: int, ref: Tensor, **kwargs: Any) -> Tensor:
-        """Calibrated thresholds of ``n`` new rows (per group and test weight), each
-        checked to give a bounded set."""
+        """Calibrated thresholds of ``n`` new rows (per group and test weight), with a
+        warning when some are infinite (sets that hold every value)."""
         q = self._per_sample_q(
             n,
             groups=kwargs.get("groups"),
@@ -1150,7 +1124,7 @@ class ConformalPredictor:
             dtype=ref.dtype if ref.is_floating_point() else torch.get_default_dtype(),
             test_weights=kwargs.get("test_weights"),
         )
-        return _out.require_bounded(q, self.alpha, type(self).__name__, self._unbounded)
+        return _out.warn_unbounded_sets(q, self.alpha, type(self).__name__, self._unbounded)
 
     # Hooks of the protocol. The defaults treat predictions as points: a tensor as it
     # is, the mean of a distribution.
@@ -1163,14 +1137,14 @@ class ConformalPredictor:
         return pred
 
     def _inputs(self, pred: Prediction) -> Tensor:
-        """The predictions as ``calibrate`` and ``predict_interval`` take them."""
+        """The predictions as ``_calibrate`` and ``_predict_interval`` take them."""
         return _out.rows2d(_out.center(pred, type(self).__name__))
 
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
-        self.calibrate(self._inputs(pred), _out.rows2d(target), **kwargs)
+        self._calibrate(self._inputs(pred), _out.rows2d(target), **kwargs)
 
     def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
-        return self.predict_interval(self._inputs(pred), **kwargs)
+        return self._predict_interval(self._inputs(pred), **kwargs)
 
     def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
         self._law = _out.ResidualLaw.fit(_out.center(pred, type(self).__name__), target)
@@ -1193,9 +1167,7 @@ class LevelSetConformalPredictor(ConformalPredictor):
     Subclasses use a function of the prediction (density, CDF, frontier) to decide
     whether each candidate ``y`` belongs to the prediction set. :class:`CTI` returns
     the input distribution carrying that set, :class:`DistributionalConformal` maps
-    the input onto its interval, and :class:`SLSConformal` returns a region. The base
-    class provides a shared :meth:`_grid_search_level_set` utility for grid-based
-    interval construction.
+    the input onto its interval, and :class:`SLSConformal` returns a region.
 
     Examples:
         >>> import torch
@@ -1210,74 +1182,6 @@ class LevelSetConformalPredictor(ConformalPredictor):
         >>> isinstance(dcp, LevelSetConformalPredictor)
         True
     """
-
-    @staticmethod
-    def _grid_search_level_set(
-        eval_fn: Callable[[Tensor, Tensor], Tensor],
-        x: Tensor,
-        threshold: Tensor,
-        y_min: float,
-        y_max: float,
-        grid_size: int,
-    ) -> Tuple[Tensor, Tensor]:
-        """Find the bounding box of a level set via grid evaluation.
-
-        Evaluates ``eval_fn(y_grid, x)`` on a uniform grid, identifies grid
-        points where the output is at or below *threshold*, and returns the
-        tightest ``[lower, upper]`` enclosing box.
-
-        Args:
-            eval_fn: ``(y_grid, x) -> values`` where ``y_grid`` has shape
-                ``(grid_size,)`` and ``x`` has shape ``(n_test, n_features)``.
-                Returns a ``(n_test, grid_size)`` tensor.
-            x: Test inputs, shape ``(n_test, n_features)``.
-            threshold: Per-sample upper bound for the level set, shape
-                ``(n_test,)`` or broadcastable scalar.
-            y_min: Lower bound of the evaluation grid.
-            y_max: Upper bound of the evaluation grid.
-            grid_size: Number of grid points.
-
-        Returns:
-            ``(lower, upper)`` tensors of shape ``(n_test, 1)``.  Samples whose
-            threshold is ``+inf`` (calibrated quantile not attainable with the
-            available calibration data) get ``(-inf, +inf)``: the level set is
-            the whole real line, not just the evaluation grid.
-        """
-        device = x.device
-        dtype = x.dtype
-        n_test = x.shape[0]
-
-        y_grid = torch.linspace(y_min, y_max, grid_size, device=device, dtype=dtype)
-        values = eval_fn(y_grid, x)  # (n_test, grid_size)
-
-        # Ensure threshold broadcasts: (n_test,) or scalar -> (n_test, 1)
-        if threshold.dim() == 0 or threshold.shape[0] == 1:
-            threshold = threshold.expand(n_test)
-        threshold = threshold.view(-1, 1)
-
-        in_set = values <= threshold  # (n_test, grid_size)
-        if values.dim() == 1:
-            # A single-row eval_fn may return ``(grid_size,)``; the comparison
-            # above already broadcast it to ``(n_test, grid_size)``.
-            values = values.unsqueeze(0).expand(n_test, -1)
-
-        has_valid = in_set.any(dim=1)
-
-        # First True from left → lower; last True (first True from right) → upper.
-        # Empty level sets fall back to the argmin of the values.  Selection
-        # uses ``torch.where`` so no host-device synchronisation is needed.
-        start_indices = in_set.int().argmax(dim=1)
-        end_indices = grid_size - 1 - in_set.flip(dims=[1]).int().argmax(dim=1)
-        fallback_idx = values.argmin(dim=1)
-        lower = y_grid[torch.where(has_valid, start_indices, fallback_idx)]
-        upper = y_grid[torch.where(has_valid, end_indices, fallback_idx)]
-
-        # Infinite threshold: every y is in the prediction set.
-        inf_mask = torch.isposinf(threshold.view(-1))
-        lower = torch.where(inf_mask, torch.full_like(lower, float("-inf")), lower)
-        upper = torch.where(inf_mask, torch.full_like(upper, float("inf")), upper)
-
-        return lower.view(-1, 1), upper.view(-1, 1)
 
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
         raise NotImplementedError(f"{type(self).__name__} does not take fit(pred, y)")
@@ -1388,8 +1292,6 @@ class CVPlus(ConformalPredictor):
         normalize_fn: Optional[Callable[..., Tensor]] = None,
     ) -> None:
         super().__init__(alpha=alpha, normalize_fn=normalize_fn)
-        self.residuals: Optional[Tensor] = None
-        self.fold_indices: Optional[Tensor] = None
         self._oof: Optional[Tuple[Tensor, ...]] = None  # the scores of each fold
 
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
@@ -1500,110 +1402,6 @@ class CVPlus(ConformalPredictor):
             base, self.alpha, lower.reshape(shape), upper.reshape(shape), who, self._unbounded
         )
         return mark(_out.set_level(out, self.alpha), base, self, x=x)
-
-    def calibrate_ensemble(
-        self,
-        y_pred_oob: Tensor,
-        target: Tensor,
-        fold_indices: Tensor,
-        *,
-        mask: Optional[Tensor] = None,
-    ) -> None:
-        """Calibrate on out-of-fold predictions.
-
-        Args:
-            y_pred_oob: Out-of-fold predictions [n_samples, output_dim].
-            target: True values [n_samples, output_dim].
-            fold_indices: 1-D integer tensor [n_samples] of fold indices.
-            mask: Optional boolean mask.
-        """
-        if mask is not None:
-            mask_1d = mask.all(dim=-1) if mask.dim() > 1 else mask
-            y_pred_oob = y_pred_oob[mask_1d]
-            target = target[mask_1d]
-            fold_indices = fold_indices[mask_1d]
-
-        if y_pred_oob.shape[0] == 0:
-            raise ValueError("Calibration set is empty after masking.")
-
-        # Compute absolute residuals
-        self.residuals = torch.abs(y_pred_oob - target)
-        if self.residuals.dim() > 1:
-            self.residuals = self.residuals.max(dim=-1).values
-
-        self.fold_indices = fold_indices.long()
-        self._is_calibrated = True
-
-    def predict_interval(
-        self,
-        y_pred: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-        x: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Predict intervals using CV+ combination of member predictions.
-
-        Uses the Barber et al. (2021, eq. 6) ranks: the lower endpoint is the
-        ``floor(alpha (n+1))``-th smallest of ``mu_{-i}(x) - R_i`` (``-inf``
-        when that rank is 0) and the upper endpoint the
-        ``ceil((1-alpha)(n+1))``-th smallest of ``mu_{-i}(x) + R_i`` (``+inf``
-        when that rank exceeds ``n``).
-
-        Args:
-            y_pred: Member predictions of shape [K, n_test_samples, output_dim]
-                where K is the number of folds/models.
-            groups: Unused, kept for signature compatibility.
-            x: Unused, kept for signature compatibility.
-            test_weights: Not supported (CV+ is unweighted); must be ``None``.
-
-        Returns:
-            Tuple of (lower_bound, upper_bound) tensors of shape [n_test_samples, output_dim].
-        """
-        if test_weights is not None:
-            raise ValueError("CVPlus does not support test_weights.")
-        if not self._is_calibrated or self.residuals is None or self.fold_indices is None:
-            raise RuntimeError(
-                "Predictor must be calibrated before making predictions. "
-                "Call calibrate_ensemble() first."
-            )
-
-        device = y_pred.device
-        fold_indices = self.fold_indices.to(device)
-        residuals = self.residuals.to(device)
-
-        # Finite-sample order statistics over the n_cal candidates
-        # (Barber et al., 2021, eq. 6): q^-  = floor(alpha (n+1))-th smallest of
-        # mu_{-i}(x) - R_i and q^+ = ceil((1-alpha)(n+1))-th smallest of
-        # mu_{-i}(x) + R_i; infinite when the rank falls outside [1, n].
-        n_cal = int(fold_indices.shape[0])
-        k_upper = math.ceil((n_cal + 1) * (1.0 - self.alpha))
-        k_lower = math.floor((n_cal + 1) * self.alpha)
-        res = residuals.view(-1, *([1] * (y_pred.dim() - 1)))
-
-        # Candidates are (n_cal, test rows, ...): with CV+ n_cal is the whole
-        # training set, so build them in test-row blocks (O(n_cal) memory per
-        # block) and take the k-th order statistic with kthvalue, not a sort.
-        if y_pred.shape[1] == 0:
-            return y_pred[0].clone(), y_pred[0].clone()
-        per_row = n_cal * max(1, math.prod(y_pred.shape[2:]))
-        block = max(1, (1 << 24) // max(1, per_row))
-        lowers, uppers = [], []
-        for start in range(0, y_pred.shape[1], block):
-            # Member predictions: [K, b, D] -> [n_cal, b, D]
-            pred_per_cal = y_pred[:, start : start + block][fold_indices]
-            if k_lower >= 1:
-                lowers.append(torch.kthvalue(pred_per_cal - res, k_lower, dim=0).values)
-            else:
-                lowers.append(torch.full_like(pred_per_cal[0], float("-inf")))
-            if k_upper <= n_cal:
-                uppers.append(torch.kthvalue(pred_per_cal + res, k_upper, dim=0).values)
-            else:
-                uppers.append(torch.full_like(pred_per_cal[0], float("inf")))
-        lower_bound = torch.cat(lowers, dim=0)
-        upper_bound = torch.cat(uppers, dim=0)
-
-        return lower_bound, upper_bound
 
 
 class EnsembleBatchCP(ConformalPredictor):
@@ -1778,10 +1576,9 @@ class UACQR(CQR):
     variant of CQR without changing the score definition.
 
     Training and calibration use the same pinball / CQR conventions as
-    :class:`CQR`.  If ``x`` is omitted on :meth:`calibrate` or
-    :meth:`predict_interval`, a dummy tensor is supplied so normalization runs
-    from ``y_pred`` alone (the base class only applies ``normalize_fn`` when
-    ``x`` is not ``None``).
+    :class:`CQR`. Without ``x`` (in ``fit`` and the call), a dummy tensor is supplied
+    so normalization runs from the predictions alone (the base class only applies
+    ``normalize_fn`` when ``x`` is not ``None``).
 
     Args:
         alpha: Miscoverage rate.
@@ -1830,7 +1627,7 @@ class UACQR(CQR):
             return width.max(dim=-1).values
         return width.mean(dim=-1)
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -1842,9 +1639,9 @@ class UACQR(CQR):
     ) -> None:
         if x is None:
             x = torch.zeros((y_pred.shape[0], 1), device=y_pred.device, dtype=y_pred.dtype)
-        super().calibrate(y_pred, target, mask=mask, groups=groups, weights=weights, x=x)
+        super()._calibrate(y_pred, target, mask=mask, groups=groups, weights=weights, x=x)
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -1854,7 +1651,7 @@ class UACQR(CQR):
     ) -> Tuple[Tensor, Tensor]:
         if x is None:
             x = torch.zeros((y_pred.shape[0], 1), device=y_pred.device, dtype=y_pred.dtype)
-        return super().predict_interval(y_pred, groups=groups, x=x, test_weights=test_weights)
+        return super()._predict_interval(y_pred, groups=groups, x=x, test_weights=test_weights)
 
 
 # ---------------------------------------------------------------------------
@@ -1897,7 +1694,7 @@ class LocalConformal(ConformalPredictor):
 
     _unbounded = (
         "too little kernel weight from calibration rows near these rows; widen the "
-        "bandwidth, raise alpha or calibrate on more rows"
+        "bandwidth, raise alpha or fit on more rows"
     )
 
     def __init__(
@@ -1914,7 +1711,7 @@ class LocalConformal(ConformalPredictor):
         self.weights_cal: Optional[Tensor] = None
         self.groups_cal: Optional[Tensor] = None
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -2049,7 +1846,7 @@ class LocalConformal(ConformalPredictor):
         q = resids_device[idx]  # (M,)
         return q
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -2060,7 +1857,9 @@ class LocalConformal(ConformalPredictor):
         if test_weights is not None:
             raise ValueError("LocalConformal does not support test_weights.")
         if not self._is_calibrated or self.resids is None or self.X_cal is None:
-            raise RuntimeError("Predictor must be calibrated before making predictions.")
+            raise RuntimeError(
+                f"{type(self).__name__} must be fitted before use: call fit(pred, y, x=x) first"
+            )
         if x is None:
             raise ValueError("LocalConformal requires test features `x` at prediction time.")
 
@@ -2077,7 +1876,7 @@ class LocalConformal(ConformalPredictor):
         q: Tensor,
         difficulty: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        raise NotImplementedError("Use predict_interval() directly.")
+        raise NotImplementedError("LocalConformal builds its intervals in _predict_interval")
 
 
 class LocalConformalMAD(LocalConformal):
@@ -2119,7 +1918,7 @@ class LocalConformalMAD(LocalConformal):
         super().__init__(alpha=alpha, K_obj=K_obj, bandwidth=bandwidth)
         self.eps = eps
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -2172,7 +1971,7 @@ class LocalConformalMAD(LocalConformal):
         self.groups_cal = groups[sorted_idx] if groups is not None else None
         self._is_calibrated = True
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -2184,7 +1983,7 @@ class LocalConformalMAD(LocalConformal):
         if test_weights is not None:
             raise ValueError("LocalConformalMAD does not support test_weights.")
         if not self._is_calibrated or self.resids is None or self.X_cal is None:
-            raise RuntimeError("Predictor must be calibrated before making predictions.")
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use: call fit first")
         if x is None:
             raise ValueError("LocalConformalMAD requires test features `x` at prediction time.")
         if mad is None:
@@ -2246,14 +2045,14 @@ class LocalConformalMAD(LocalConformal):
     def _calibrate_on(
         self, pred: Prediction, target: Tensor, mad: Optional[Tensor] = None, **kwargs: Any
     ) -> None:
-        self.calibrate(
+        self._calibrate(
             self._inputs(pred), _out.rows2d(target), mad=self._spread(pred, mad), **kwargs
         )
 
     def _interval_of(
         self, pred: Prediction, mad: Optional[Tensor] = None, **kwargs: Any
     ) -> Tuple[Tensor, Tensor]:
-        return self.predict_interval(self._inputs(pred), mad=self._spread(pred, mad), **kwargs)
+        return self._predict_interval(self._inputs(pred), mad=self._spread(pred, mad), **kwargs)
 
 
 class CTI(LevelSetConformalPredictor):
@@ -2309,7 +2108,7 @@ class CTI(LevelSetConformalPredictor):
         return -y_pred.view(-1)  # negative log-density as score
 
     # ty: ignore[invalid-method-override]  # subclass-specific first-parameter name; positional API stays compatible
-    def calibrate(
+    def _calibrate(
         self,
         log_density_cal: Tensor,
         target: Tensor,
@@ -2333,7 +2132,7 @@ class CTI(LevelSetConformalPredictor):
         # Bypass normalize_fn — CTI uses density directly
         norm_fn_backup = self.normalize_fn
         self.normalize_fn = None
-        super().calibrate(log_density_cal, target, mask=mask, groups=groups, weights=weights)
+        super()._calibrate(log_density_cal, target, mask=mask, groups=groups, weights=weights)
         self.normalize_fn = norm_fn_backup
 
     def _build_intervals(
@@ -2342,79 +2141,8 @@ class CTI(LevelSetConformalPredictor):
         q: Tensor,
         difficulty: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        # CTI intervals are built via predict_intervals_from_density instead
-        raise NotImplementedError(
-            "CTI intervals require a density function. "
-            "Use predict_intervals_from_density() instead."
-        )
-
-    def predict_intervals_from_density(
-        self,
-        density_fn: Callable[[Tensor, Tensor], Tensor],
-        x: Tensor,
-        y_min: float,
-        y_max: float,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Build prediction intervals from density level sets.
-
-        For each test point, evaluates the density on a grid and returns
-        the tightest [lower, upper] bounding box of the level set.
-
-        Args:
-            density_fn: ``(y_grid, x) -> log_density``.  ``y_grid`` has
-                shape ``(grid_size,)`` and ``x`` has shape ``(n_features,)``.
-                Returns ``(grid_size,)`` log-densities.
-            x: Test inputs, shape ``(n_test, n_features)``.
-            y_min: Lower bound of the evaluation grid.
-            y_max: Upper bound of the evaluation grid.
-            groups: Mondrian group ids of the test points (required when
-                calibrated with ``groups``); each point uses its own group's
-                threshold.
-
-        Returns:
-            (lower, upper) tensors of shape ``(n_test, 1)``; ``(-inf, +inf)``
-            for points whose threshold is ``+inf``.
-        """
-        if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-
-        q = self._per_sample_q(x.shape[0], groups=groups, device=x.device, dtype=x.dtype)
-
-        def eval_fn(y_grid: Tensor, x_batch: Tensor) -> Tensor:
-            return -density_fn(y_grid, x_batch)
-
-        # Try vectorized level-set search first; fall back to per-sample
-        # loop if the user-provided density_fn does not support batching.
-        try:
-            return self._grid_search_level_set(eval_fn, x, q, y_min, y_max, self.grid_size)
-        except Exception as exc:
-            logger.debug(f"CTI grid search failed, falling back to per-sample loop: {exc}")
-
-        n_test = x.shape[0]
-        y_grid = torch.linspace(y_min, y_max, self.grid_size, device=x.device, dtype=x.dtype)
-        lower = torch.full((n_test, 1), y_max, device=x.device, dtype=x.dtype)
-        upper = torch.full((n_test, 1), y_min, device=x.device, dtype=x.dtype)
-
-        for i in range(n_test):
-            if torch.isposinf(q[i]):
-                lower[i, 0] = float("-inf")
-                upper[i, 0] = float("inf")
-                continue
-            log_dens = density_fn(y_grid, x[i])
-            neg_log_dens = -log_dens
-            in_set = neg_log_dens <= q[i]
-            if in_set.any():
-                indices = in_set.nonzero(as_tuple=True)[0]
-                lower[i, 0] = y_grid[indices[0]]
-                upper[i, 0] = y_grid[indices[-1]]
-            else:
-                mode_idx = log_dens.argmax()
-                lower[i, 0] = y_grid[mode_idx]
-                upper[i, 0] = y_grid[mode_idx]
-
-        return lower, upper
+        # CTI sets are density level sets, carried by the call's output
+        raise NotImplementedError("CTI sets come from the call: interval(cp(dist))")
 
     # Post-hoc protocol: the score is the input's negative log-density, and the call
     # returns the input carrying its level set.
@@ -2441,7 +2169,7 @@ class CTI(LevelSetConformalPredictor):
             log_density = _out.log_density(dist, value)
         if bool(torch.isnan(log_density).any()):
             raise ValueError(f"{type(self).__name__}: some calibration log-densities are NaN")
-        self.calibrate(log_density.reshape(-1, 1), _out.rows2d(target), **kwargs)
+        self._calibrate(log_density.reshape(-1, 1), _out.rows2d(target), **kwargs)
 
     def _output(self, pred: Prediction, **kwargs: Any) -> Distribution:
         dist = cast(Distribution, pred)
@@ -2509,99 +2237,8 @@ class DistributionalConformal(LevelSetConformalPredictor):
         difficulty: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
         raise NotImplementedError(
-            "Distributional CP intervals require CDF/ICDF functions. "
-            "Use predict_intervals_from_cdf() instead."
+            "DistributionalConformal sets come from the call: interval(cp(dist))"
         )
-
-    def predict_intervals_from_cdf(
-        self,
-        icdf_fn: Callable[[Tensor, Tensor], Tensor],
-        x: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Build prediction intervals by inverting the calibrated CDF.
-
-        Args:
-            icdf_fn: Inverse CDF function ``(quantile_levels, x) -> y``.
-                Can accept either a single input ``x`` (shape ``(features,)``)
-                returning ``(2,)``, or a batch of inputs ``x`` (shape
-                ``(batch, features)``) returning ``(batch, 2)``.
-                ``quantile_levels`` has shape ``(2,)`` containing
-                ``[alpha_low, alpha_high]``.
-            x: Test inputs, shape ``(n_test, n_features)``.
-            groups: Mondrian group ids of the test points (required when
-                calibrated with ``groups``); each point uses its own group's
-                threshold (``icdf_fn`` is called once per distinct threshold).
-
-        Returns:
-            (lower, upper) tensors of shape ``(n_test, 1)``.  An infinite
-            threshold maps to the levels ``[0, 1]`` (the full support).
-        """
-        if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-
-        q_per_sample = self._per_sample_q(
-            x.shape[0], groups=groups, device=x.device, dtype=torch.float64
-        )
-        unique_q = torch.unique(q_per_sample)
-        if unique_q.numel() == 1:
-            return self._invert_cdf_band(icdf_fn, x, float(unique_q[0]))
-
-        lower = torch.empty(x.shape[0], 1, device=x.device, dtype=x.dtype)
-        upper = torch.empty(x.shape[0], 1, device=x.device, dtype=x.dtype)
-        for q_val in unique_q.tolist():
-            idx = (q_per_sample == q_val).nonzero(as_tuple=True)[0]
-            lo_g, hi_g = self._invert_cdf_band(icdf_fn, x[idx], float(q_val))
-            lower[idx] = lo_g.to(lower.dtype)
-            upper[idx] = hi_g.to(upper.dtype)
-        return lower, upper
-
-    def _invert_cdf_band(
-        self,
-        icdf_fn: Callable[[Tensor, Tensor], Tensor],
-        x: Tensor,
-        q_val: float,
-    ) -> Tuple[Tensor, Tensor]:
-        """Invert the CDF at the PIT band ``[(1-q)/2, (1+q)/2]`` for one threshold."""
-        # Conformal adjustment: widen the PIT quantile levels
-        # q_hat is the quantile of |2*F(y)-1|, so the adjusted band is
-        # [(1-q_hat)/2, (1+q_hat)/2], clipped to [0, 1]
-        alpha_low = max((1 - q_val) / 2, 0.0)
-        alpha_high = min((1 + q_val) / 2, 1.0)
-        levels = torch.tensor([alpha_low, alpha_high], device=x.device, dtype=x.dtype)
-
-        n_test = x.shape[0]
-
-        # Try vectorized execution first
-        try:
-            bounds = icdf_fn(levels, x)
-            if bounds.shape == (n_test, 2):
-                return bounds[:, 0:1], bounds[:, 1:2]
-        except Exception as e:
-            logger.debug(f"DistributionalConformal vectorized execution failed: {e}")
-
-        # Try auto-vectorization with vmap (handles user functions written for single samples)
-        try:
-            # Map over x (dim 0) but keep levels constant (None)
-            vmapped_fn = torch.vmap(icdf_fn, in_dims=(None, 0))
-            bounds = vmapped_fn(levels, x)
-            if bounds.shape == (n_test, 2):
-                return bounds[:, 0:1], bounds[:, 1:2]
-        except Exception as e:
-            logger.debug(
-                f"DistributionalConformal vmap execution failed, falling back to loop: {e}"
-            )
-
-        lower = torch.empty(n_test, 1, device=x.device, dtype=x.dtype)
-        upper = torch.empty(n_test, 1, device=x.device, dtype=x.dtype)
-
-        for i in range(n_test):
-            bounds = icdf_fn(levels, x[i])
-            lower[i, 0] = bounds[0]
-            upper[i, 0] = bounds[1]
-
-        return lower, upper
 
     # Post-hoc protocol: the score is computed from the distribution's CDF, and the
     # set is its central interval at the calibrated PIT level.
@@ -2627,7 +2264,7 @@ class DistributionalConformal(LevelSetConformalPredictor):
             return _out.rows2d(_cdf(base, target.to(ref.dtype).reshape(base.batch_shape)))
 
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
-        self.calibrate(self._pit(pred, target), _out.rows2d(target), **kwargs)
+        self._calibrate(self._pit(pred, target), _out.rows2d(target), **kwargs)
 
     def _scores_of(self, pred: Prediction, target: Tensor, x: Optional[Tensor]) -> Tensor:
         return self._compute_scores(self._pit(pred, target), _out.rows2d(target))
@@ -2750,91 +2387,14 @@ class R2CConformal(ConformalPredictor):
 
         return scores
 
-    def predict_interval(
-        self,
-        y_pred: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-        x: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Predict intervals from softmax probabilities.
-
-        Returns the bounding box [min(bins_in_set), max(bins_in_set)]
-        using bin edge values (the interval spans the full bins).
-
-        Args:
-            y_pred: (n_test, n_bins) softmax probabilities.
-            groups: Mondrian group ids of the test points (required when
-                calibrated with ``groups``); each point uses its own group's
-                threshold.
-            x: Unused.
-            test_weights: Optional per-test-point weights (see
-                :meth:`ConformalPredictor.predict_interval`).
-
-        Returns:
-            (lower, upper) tensors of shape ``(n_test, 1)``; ``(-inf, +inf)``
-            for points whose threshold is ``+inf``.
-        """
-        if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
-        if self.bin_edges is None:
-            raise ValueError("bin_edges must be set.")
-
-        # Per-sample thresholds (one per Mondrian group / test weight).
-        threshold = self._per_sample_q(
-            y_pred.shape[0],
-            groups=groups,
-            device=y_pred.device,
-            dtype=y_pred.dtype,
-            test_weights=test_weights,
-        ).unsqueeze(1)
-
-        # Bin EDGES: lower = left edge of the first included bin,
-        # upper = right edge of the last included bin (full bin spans).
-        left_edges = self.bin_edges[:-1]
-        right_edges = self.bin_edges[1:]
-
-        # Vectorized: sort all samples at once, cumsum, then mask
-        sorted_probs, sorted_idx = y_pred.sort(dim=-1, descending=True)
-        cum_probs = sorted_probs.cumsum(dim=-1)  # (n_test, n_bins)
-
-        # Mask: bins to include (cum_prob < threshold PLUS one more)
-        # Shift cumsum right by one (first bin is always included)
-        shifted = torch.cat(
-            [
-                torch.zeros(y_pred.shape[0], 1, device=y_pred.device, dtype=y_pred.dtype),
-                cum_probs[:, :-1],
-            ],
-            dim=1,
-        )
-        included_mask = shifted < threshold  # (n_test, n_bins)
-
-        # Map sorted indices back to bin indices, then to edges.
-        # Use large/small sentinel for excluded bins
-        left_sorted = left_edges[sorted_idx]  # (n_test, n_bins)
-        right_sorted = right_edges[sorted_idx]  # (n_test, n_bins)
-        INF = float("inf")
-        # For lower: excluded bins → +inf, take min
-        lower = torch.amin(torch.where(included_mask, left_sorted, INF), dim=-1, keepdim=True)
-        # For upper: excluded bins → -inf, take max
-        upper = torch.amax(torch.where(included_mask, right_sorted, -INF), dim=-1, keepdim=True)
-
-        # Infinite threshold: the prediction set is the whole real line.
-        inf_rows = torch.isposinf(threshold)
-        lower = torch.where(inf_rows, torch.full_like(lower, -INF), lower)
-        upper = torch.where(inf_rows, torch.full_like(upper, INF), upper)
-
-        return lower, upper
-
     def _build_intervals(
         self,
         y_pred: Tensor,
         q: Tensor,
         difficulty: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        # R2C uses its own predict_interval implementation
-        raise NotImplementedError("Use predict_interval() directly.")
+        # R2C sets are sets of bins, carried by the call's output
+        raise NotImplementedError("R2CConformal sets come from the call: interval(cp(hist))")
 
     # Post-hoc protocol: a histogram per row (or its bin probabilities); the call
     # returns the histogram carrying its set of bins.
@@ -2874,7 +2434,7 @@ class R2CConformal(ConformalPredictor):
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
         hist = self._histogram(pred)
         self.bin_edges = hist.edges
-        self.calibrate(hist.probs, target.reshape(-1, 1), **kwargs)
+        self._calibrate(hist.probs, target.reshape(-1, 1), **kwargs)
 
     def _output(self, pred: Prediction, **kwargs: Any) -> Distribution:
         hist = self._histogram(pred)
@@ -2918,10 +2478,10 @@ class MultiTargetConformal(ConformalPredictor):
     """
 
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
-        # Not used directly — calibrate is overridden
+        # Not used directly: _calibrate is overridden
         return torch.abs(y_pred - target)
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -2957,7 +2517,7 @@ class MultiTargetConformal(ConformalPredictor):
     ) -> Tuple[Tensor, Tensor]:
         return y_pred - q, y_pred + q
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -2969,7 +2529,7 @@ class MultiTargetConformal(ConformalPredictor):
         if test_weights is not None:
             raise ValueError("MultiTargetConformal does not support test_weights.")
         if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use: call fit first")
         if isinstance(self.q_hat, dict):
             raise RuntimeError("MultiTargetConformal expects tensor q_hat, got grouped thresholds.")
         q = self.q_hat.to(y_pred.device)
@@ -2996,7 +2556,7 @@ class DensityConformal(ConformalPredictor):
     the dependence of the KDE reference on the calibration targets, an
     ``O(1/n)`` effect).  For the exact split-conformal guarantee pass
     ``density`` computed from an independent reference (e.g. training
-    targets) to both :meth:`calibrate` and :meth:`predict_interval`.
+    targets) to both ``fit`` and the call.
 
     Args:
         alpha: Miscoverage rate.
@@ -3067,7 +2627,7 @@ class DensityConformal(ConformalPredictor):
             width = q
         return y_pred - width, y_pred + width
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -3102,15 +2662,15 @@ class DensityConformal(ConformalPredictor):
         self._reference_target_1d = reference.detach()
 
         if density is None:
-            # Same density function of y_hat as in predict_interval().
+            # Same density function of y_hat as in _predict_interval().
             density = self._kde_density_1d(pred_1d, reference)
         if density.shape[0] != target_1d.shape[0]:
             raise ValueError("density must have length equal to calibration batch size")
 
         valid_density = density if mask is None else density[mask_1d]
         self._calibration_density_mean = float(valid_density.mean().item())
-        # ConformalPredictor.calibrate masks y_pred/target/density exactly once.
-        super().calibrate(
+        # ConformalPredictor._calibrate masks y_pred/target/density exactly once.
+        super()._calibrate(
             y_pred,
             target,
             mask=mask,
@@ -3119,7 +2679,7 @@ class DensityConformal(ConformalPredictor):
             x=density,
         )
 
-    def predict_interval(
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -3135,9 +2695,8 @@ class DensityConformal(ConformalPredictor):
             groups: Mondrian groups (when calibrated with groups).
             x: Unused.
             density: Optional density at ``y_pred`` (same reference as used
-                in :meth:`calibrate`).
-            test_weights: Optional per-test-point weights (see
-                :meth:`ConformalPredictor.predict_interval`).
+                in ``_calibrate``).
+            test_weights: Optional per-test-point weights.
 
         Returns:
             ``(lower, upper)``; infinite where the threshold is ``+inf``.
@@ -3155,7 +2714,9 @@ class DensityConformal(ConformalPredictor):
                 dtype=y_pred.dtype,
                 device=y_pred.device,
             )
-        return super().predict_interval(y_pred, groups=groups, x=density, test_weights=test_weights)
+        return super()._predict_interval(
+            y_pred, groups=groups, x=density, test_weights=test_weights
+        )
 
     @records_fit
     def fit(  # type: ignore[override]
@@ -3227,6 +2788,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         self.n_bins = n_bins
         self.min_group_size = min_group_size
         self._bin_edges: Optional[Tensor] = None
+        self._levels: Dict[Any, float] = {}
 
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
         scores = torch.abs(y_pred - target)
@@ -3272,7 +2834,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         self._bin_edges = edges
         return torch.bucketize(_to_1d(y_pred.detach()), edges[1:-1])
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -3298,6 +2860,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         unique_groups = groups.unique()
         n_total = max(int(scores.shape[0]), 1)
         q_map: Dict[Any, Tensor] = {}
+        levels: Dict[Any, float] = {}
 
         for g in unique_groups.tolist():
             g_mask = groups == g
@@ -3305,22 +2868,35 @@ class PrevalenceAdjustedCP(ConformalPredictor):
             if g_scores.numel() == 0:
                 continue
             if g_scores.numel() < self.min_group_size:
-                q_level = 1.0 - self.alpha
+                alpha_g = self.alpha
             else:
                 prevalence = g_scores.numel() / n_total
                 alpha_g = max(self.alpha * math.sqrt(prevalence), 1e-3)
-                q_level = 1.0 - alpha_g
             g_weights = weights[g_mask] if weights is not None else None
-            q_map[g] = _weighted_quantile(g_scores, q_level, g_weights)
+            q_map[g] = _weighted_quantile(g_scores, 1.0 - alpha_g, g_weights)
+            levels[g] = alpha_g
 
         if not q_map:
             raise ValueError("No groups available for prevalence-adjusted calibration")
 
         self.q_hat = q_map
+        self._levels = levels
         self._groups_list = list(q_map.keys())
         self._is_calibrated = True
 
-    def predict_interval(
+    def _too_few_rows(self) -> Optional[str]:
+        q_map = self.q_hat if isinstance(self.q_hat, dict) else {}
+        bad = [g for g, q in q_map.items() if not bool(torch.isfinite(q).all())]
+        if not bad:
+            return None
+        level = min(self._levels[g] for g in bad)
+        return (
+            "each group's alpha is alpha times the square root of its share of the rows, "
+            f"or alpha itself under min_group_size={self.min_group_size} rows; alpha={level:.3g} "
+            f"needs at least {_out.rows_needed(level)} rows"
+        )
+
+    def _predict_interval(
         self,
         y_pred: Tensor,
         *,
@@ -3331,7 +2907,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         if test_weights is not None:
             raise ValueError("PrevalenceAdjustedCP does not support test_weights.")
         if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Predictor must be calibrated before making predictions.")
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use: call fit first")
         if not isinstance(self.q_hat, dict):
             raise RuntimeError("PrevalenceAdjustedCP expects groupwise q_hat values.")
         # Typed local binding: ty cannot narrow ``self.q_hat`` through the
@@ -3429,7 +3005,7 @@ class MonteCarloConformal(ConformalPredictor):
         return center, uncertainty
 
     # ty: ignore[invalid-method-override]  # subclass-specific first-parameter name; positional API stays compatible
-    def calibrate(
+    def _calibrate(
         self,
         mc_samples: Tensor,
         target: Tensor,
@@ -3440,7 +3016,7 @@ class MonteCarloConformal(ConformalPredictor):
         x: Optional[Tensor] = None,
     ) -> None:
         center, uncertainty = self._extract_center_and_uncertainty(mc_samples)
-        super().calibrate(
+        super()._calibrate(
             center,
             target,
             mask=mask,
@@ -3450,7 +3026,7 @@ class MonteCarloConformal(ConformalPredictor):
         )
 
     # ty: ignore[invalid-method-override]  # subclass-specific first-parameter name; positional API stays compatible
-    def predict_interval(
+    def _predict_interval(
         self,
         mc_samples: Tensor,
         *,
@@ -3459,7 +3035,7 @@ class MonteCarloConformal(ConformalPredictor):
         test_weights: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
         center, uncertainty = self._extract_center_and_uncertainty(mc_samples)
-        return super().predict_interval(
+        return super()._predict_interval(
             center, groups=groups, x=uncertainty, test_weights=test_weights
         )
 
@@ -3527,7 +3103,7 @@ class MonteCarloConformal(ConformalPredictor):
 
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
         center, uncertainty = self._moments(pred)
-        ConformalPredictor.calibrate(self, center, _out.rows2d(target), x=uncertainty, **kwargs)
+        ConformalPredictor._calibrate(self, center, _out.rows2d(target), x=uncertainty, **kwargs)
 
     def _scores_of(self, pred: Prediction, target: Tensor, x: Optional[Tensor]) -> Tensor:
         center, uncertainty = self._moments(pred)
@@ -3546,7 +3122,7 @@ class MonteCarloConformal(ConformalPredictor):
 
     def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
         center, uncertainty = self._moments(pred)
-        return ConformalPredictor.predict_interval(self, center, x=uncertainty, **kwargs)
+        return ConformalPredictor._predict_interval(self, center, x=uncertainty, **kwargs)
 
     def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
         pass
@@ -3624,7 +3200,7 @@ class SLSConformal(LevelSetConformalPredictor):
         scores = G / q_tau.clamp(min=1e-8)
         return scores.view(-1)
 
-    def calibrate(
+    def _calibrate(
         self,
         y_pred: Tensor,
         target: Tensor,
@@ -3644,7 +3220,7 @@ class SLSConformal(LevelSetConformalPredictor):
             weights: Optional importance weights.
             x: Unused (y_pred serves as the features X).
         """
-        super().calibrate(y_pred, target, mask=mask, groups=groups, weights=weights)
+        super()._calibrate(y_pred, target, mask=mask, groups=groups, weights=weights)
 
     def _build_intervals(
         self,
@@ -3652,10 +3228,7 @@ class SLSConformal(LevelSetConformalPredictor):
         q: Tensor,
         difficulty: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        raise NotImplementedError(
-            "SLS prediction regions require evaluating a frontier function on a grid. "
-            "Use predict_interval_from_grid() instead."
-        )
+        raise NotImplementedError("SLS regions come from the call: cp(x)")
 
     def fit(  # type: ignore[override]
         self,
@@ -3689,7 +3262,7 @@ class SLSConformal(LevelSetConformalPredictor):
             )
         keys, ids = row_keys(context, target, rows)
         check_fresh(context, keys, ids, who, cross_fits=False)
-        self.calibrate(context, target, groups=groups, weights=weights)
+        self._calibrate(context, target, groups=groups, weights=weights)
         _out.require_finite(self.q_hat, self.alpha, context.shape[0], who, weights is not None)
         self._rows = (keys, ids)
         self._n_cal = int(context.shape[0])
@@ -3730,7 +3303,7 @@ class SLSConformal(LevelSetConformalPredictor):
         ``+inf`` where the calibrated factor ``r`` is ``+inf``.
         """
         if not self._is_calibrated or self.q_hat is None:
-            raise RuntimeError("Call calibrate() first.")
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use: call fit first")
         r = self._per_sample_q(
             x.shape[0], groups=groups, device=x.device, dtype=x.dtype, test_weights=test_weights
         )
@@ -3750,336 +3323,3 @@ class SLSConformal(LevelSetConformalPredictor):
             context = x.unsqueeze(0).expand(s, n, x.shape[-1]).reshape(s * n, x.shape[-1])
             values = self._eval_frontier(flat.reshape(s * n, d), context)[0]
             return values.reshape(y.shape[:-1])
-
-    def contains(
-        self,
-        x: Tensor,
-        y: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Membership ``G(x, y) <= r(x) q_tau(x)``: ``y [n, d] -> [n]``, ``[*S, n, d] -> [*S, n]``.
-
-        The set that :meth:`predict_interval_from_grid` bounds.  For volumes,
-        uniform draws, bounding boxes and corner plots wrap it as a
-        :class:`~torchregress.joint.SLSRegion` (``torchregress.joint.as_joint(self, x)``).
-
-        Args:
-            x: Test features ``[n, context_dim]``.
-            y: Candidate targets ``[n, d]`` or ``[*S, n, d]`` (candidates first).
-            groups: Mondrian group ids (required when calibrated with ``groups``).
-            test_weights: Optional ``[n]`` test-point weights (per-point weighted
-                thresholds, as in :meth:`predict_interval`).
-        """
-        level = self._frontier_level(x, groups=groups, test_weights=test_weights)
-        return self._frontier_values(x, y) <= level
-
-    def predict_interval_from_grid(
-        self,
-        x: Tensor,
-        y_min: float,
-        y_max: float,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
-        """Build prediction intervals from SLS level sets.
-
-        Evaluates the frontier function on a grid and returns the tightest [lower, upper]
-        bounding box of the level set {y : G(x, y) <= r * q_tau(x)}.
-
-        Args:
-            x: Test inputs/features, shape (n_test, context_dim).
-            y_min: Lower bound of the evaluation grid.
-            y_max: Upper bound of the evaluation grid.
-            groups: Mondrian group ids of the test points (required when
-                calibrated with ``groups``); each point uses its own group's
-                threshold.
-
-        Returns:
-            (lower, upper) tensors of shape (n_test, 1); ``(-inf, +inf)`` for
-            points whose calibrated factor ``r`` is ``+inf``.
-        """
-        threshold = self._frontier_level(x, groups=groups)
-
-        with torch.no_grad():
-
-            def eval_fn(y_grid: Tensor, x_batch: Tensor) -> Tensor:
-                # Explicitly reshape to matching batch dims for the frontier
-                # function (preserves the contract from the original
-                # implementation).
-                n_test_b = x_batch.shape[0]
-                x_exp = x_batch.unsqueeze(1).expand(-1, self.grid_size, -1)
-                x_exp = x_exp.reshape(-1, x_batch.shape[-1])
-                y_exp = y_grid.unsqueeze(0).expand(n_test_b, -1).reshape(-1, self.sls_loss.d)
-                G_flat, _ = self._eval_frontier(y_exp, x_exp)
-                return G_flat.reshape(n_test_b, self.grid_size)
-
-            return self._grid_search_level_set(eval_fn, x, threshold, y_min, y_max, self.grid_size)
-
-
-class ConformalizedDensity:
-    """Split-conformal level sets for any conditional log-density.
-
-    This is the built-in conformal calibration for normalizing flows and other
-    density estimators: calibrate the nonconformity score
-    ``s_i = -log p(y_i | x_i)`` on a held-out split, then report the level set
-    ``{y : -log p(y | x) <= q_hat}``.  The finite-sample marginal guarantee is
-    the standard split-conformal one.
-
-    For scalar targets :meth:`predict_interval` uses :class:`CTI`'s grid level
-    search and returns the tightest enclosing interval.  For multi-target
-    targets the threshold and :meth:`contains` are exact level-set membership;
-    a scalar interval is intentionally not manufactured.  For multi-target
-    predictives with missing targets, nuisance targets, HPD or latent scores,
-    see :class:`~torchregress.joint.JointConformal` with
-    :class:`~torchregress.joint.DensityScore` (same score).
-
-    The density callable is evaluated in row chunks of at most ``chunk_size``
-    ``(context, y)`` pairs (calibration, :meth:`contains`, and
-    ``chunk_size // grid_size`` contexts per call in :meth:`predict_interval`),
-    so peak memory does not grow with the split size.  Scores are per row, so
-    the result does not depend on ``chunk_size`` as long as the callable is
-    row-wise (row ``i`` of its output depends only on row ``i`` of its inputs).
-
-    Args:
-        alpha: Miscoverage rate.
-        grid_size: Number of grid points for scalar interval construction.
-        chunk_size: Maximum number of ``(context, y)`` rows passed to the
-            density callable in one call (default ``131072``).  Lower it if a
-            single call does not fit in (GPU) memory.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import Normal
-        >>> from torchregress.conformal import ConformalizedDensity
-        >>> _ = torch.manual_seed(0)
-        >>> context = torch.randn(200, 1)
-        >>> y = context + 0.5 * torch.randn(200, 1)
-        >>> def score(c, t):  # -log p(t | c); a flow's -log_prob works the same way
-        ...     return -Normal(c, 0.5).log_prob(t)
-        >>> cp = ConformalizedDensity(alpha=0.1)
-        >>> cp.calibrate(score, context, y)
-        >>> lower, upper = cp.predict_interval(score, context[:5], -5.0, 5.0)
-        >>> lower.shape
-        torch.Size([5, 1])
-    """
-
-    def __init__(
-        self, alpha: float = 0.1, grid_size: int = 500, *, chunk_size: int = 131_072
-    ) -> None:
-        if not 0.0 < alpha < 1.0:
-            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-        if int(chunk_size) < 1:
-            raise ValueError(f"chunk_size must be a positive integer, got {chunk_size}")
-        self.alpha = float(alpha)
-        self.cti = CTI(alpha=alpha, grid_size=int(grid_size))
-        self.chunk_size = int(chunk_size)
-        self._is_calibrated = False
-
-    @property
-    def threshold(self) -> Optional[Tensor]:
-        """Calibrated negative-log-density threshold (``None`` before calibration)."""
-        return self.cti.q_hat if isinstance(self.cti.q_hat, Tensor) else None
-
-    def _rowwise(
-        self, fn: Callable[[Tensor, Tensor], Tensor], context: Tensor, target: Tensor
-    ) -> Tensor:
-        """Evaluate ``fn(context, target)`` in row chunks, detached and flattened."""
-        n = context.shape[0]
-        step = self.chunk_size
-        if n <= step:
-            return fn(context, target).detach().reshape(-1)
-        if target.shape[0] != n:
-            raise ValueError(
-                f"context and target must have the same number of rows, got {n} and "
-                f"{target.shape[0]}"
-            )
-        return torch.cat(
-            [
-                fn(context[i : i + step], target[i : i + step]).detach().reshape(-1)
-                for i in range(0, n, step)
-            ]
-        )
-
-    def calibrate(
-        self,
-        negative_log_density: Callable[[Tensor, Tensor], Tensor],
-        context: Tensor,
-        target: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> None:
-        """Calibrate from a callable returning ``-log p(y | context)``.
-
-        Pass ``groups`` for Mondrian (group-conditional) thresholds; use the
-        same group ids at prediction time.
-        """
-        log_density = -self._rowwise(negative_log_density, context, target)
-        if not torch.isfinite(log_density).all():
-            raise ValueError("negative log-density must be finite on the calibration split")
-        # CTI computes the nonconformity score itself as -log_density.
-        self.cti.calibrate(
-            log_density,
-            target.reshape(target.shape[0], -1),
-            groups=groups,
-        )
-        self._is_calibrated = True
-
-    def calibrate_log_prob(
-        self,
-        log_prob: Callable[[Tensor, Tensor], Tensor],
-        context: Tensor,
-        target: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> None:
-        """Convenience alias taking ``log p`` instead of negative log-density."""
-        log_density = self._rowwise(log_prob, context, target)
-        if not torch.isfinite(log_density).all():
-            raise ValueError("log-density must be finite on the calibration split")
-        self.cti.calibrate(
-            log_density,
-            target.reshape(target.shape[0], -1),
-            groups=groups,
-        )
-        self._is_calibrated = True
-
-    def contains(
-        self,
-        negative_log_density: Callable[[Tensor, Tensor], Tensor],
-        context: Tensor,
-        target: Tensor,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Boolean level-set membership for each row (works for multi-target)."""
-        if not self._is_calibrated:
-            raise RuntimeError("Call calibrate() first.")
-        score = self._rowwise(negative_log_density, context, target)
-        q = self.cti._per_sample_q(
-            score.numel(), groups=groups, device=score.device, dtype=score.dtype
-        )
-        return score <= q
-
-    def predict_interval(
-        self,
-        negative_log_density: Callable[[Tensor, Tensor], Tensor],
-        context: Tensor,
-        y_min: float,
-        y_max: float,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> tuple[Tensor, Tensor]:
-        """Scalar level-set intervals; raises for multi-target contexts.
-
-        Each context is evaluated on the same ``grid_size`` grid over
-        ``[y_min, y_max]``; contexts are batched, ``chunk_size // grid_size``
-        (at least one) per density call.
-        """
-        if not self._is_calibrated:
-            raise RuntimeError("Call calibrate() first.")
-        if context.dim() != 2:
-            raise ValueError("context must be [N, C]")
-        n = context.shape[0]
-        grid_size = int(self.cti.grid_size)
-        if n == 0:
-            empty = context.new_empty((0, 1))
-            return empty, empty.clone()
-        q = self.cti._per_sample_q(n, groups=groups, device=context.device, dtype=context.dtype)
-        rows = max(1, self.chunk_size // grid_size)
-
-        def eval_fn(y_grid: Tensor, ctx: Tensor) -> Tensor:
-            b = ctx.shape[0]
-            c = ctx.unsqueeze(1).expand(b, grid_size, ctx.shape[1]).reshape(b * grid_size, -1)
-            y = y_grid.reshape(1, grid_size).expand(b, grid_size).reshape(-1, 1)
-            return negative_log_density(c, y).reshape(b, grid_size)
-
-        lower, upper = [], []
-        for start in range(0, n, rows):
-            lo, hi = LevelSetConformalPredictor._grid_search_level_set(
-                eval_fn,
-                context[start : start + rows],
-                q[start : start + rows],
-                y_min,
-                y_max,
-                grid_size,
-            )
-            lower.append(lo)
-            upper.append(hi)
-        return torch.cat(lower), torch.cat(upper)
-
-
-class ContrastiveFlowConformal(ConformalizedDensity):
-    """Conformal level sets around a :class:`ContrastiveFlowLoss` positive flow.
-
-    ``ContrastiveFlowLoss`` exposes the positive-context conditional density
-    through :meth:`log_prob`; its contrastive objective changes the training
-    signal, not the split-conformal coverage guarantee.  For a likelihood-ratio
-    regime (``temperature=1``, ``margin=0``) this is the flow density; outside
-    that regime the level set is still a valid conformal score but should not be
-    read as a calibrated likelihood ratio.
-
-    Args:
-        flow_loss: A fitted :class:`~torchregress.losses.ContrastiveFlowLoss`
-            (or any object with ``log_prob(context, target)``).
-        alpha: Miscoverage rate.
-        grid_size: Grid size for scalar interval inversion.
-        chunk_size: Maximum number of ``(context, y)`` rows per ``log_prob``
-            call; see :class:`ConformalizedDensity`.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.conformal import ContrastiveFlowConformal
-        >>> class GaussianFlow:  # anything with log_prob(context, target)
-        ...     def log_prob(self, context, target):
-        ...         return torch.distributions.Normal(context, 1.0).log_prob(target).sum(-1)
-        ...
-        >>> _ = torch.manual_seed(0)
-        >>> ctx = torch.randn(300, 1)
-        >>> y = ctx + torch.randn(300, 1)
-        >>> cp = ContrastiveFlowConformal(GaussianFlow(), alpha=0.1, grid_size=200)
-        >>> cp.calibrate(ctx, y)
-        >>> lo, hi = cp.predict_interval(torch.zeros(2, 1), y_min=-6.0, y_max=6.0)
-        >>> (hi - lo).round(decimals=1)
-        tensor([[3.4000],
-                [3.4000]])
-    """
-
-    def __init__(
-        self,
-        flow_loss: Any,
-        alpha: float = 0.1,
-        grid_size: int = 500,
-        *,
-        chunk_size: int = 131_072,
-    ) -> None:
-        super().__init__(alpha=alpha, grid_size=grid_size, chunk_size=chunk_size)
-        self.flow_loss = flow_loss
-
-    def calibrate(  # type: ignore[override]
-        self, context: Tensor, target: Tensor, *, groups: Optional[Tensor] = None
-    ) -> None:
-        """Calibrate on held-out contexts/targets using the positive flow density."""
-        super().calibrate_log_prob(self.flow_loss.log_prob, context, target, groups=groups)
-
-    def predict_interval(  # type: ignore[override]
-        self,
-        context: Tensor,
-        y_min: float,
-        y_max: float,
-        *,
-        groups: Optional[Tensor] = None,
-    ) -> tuple[Tensor, Tensor]:
-        """Scalar intervals from the conformal flow level set."""
-        return super().predict_interval(
-            lambda c, y: -self.flow_loss.log_prob(c, y), context, y_min, y_max, groups=groups
-        )
-
-    def contains(  # type: ignore[override]
-        self, context: Tensor, target: Tensor, *, groups: Optional[Tensor] = None
-    ) -> Tensor:
-        """Level-set membership for scalar or multi-target flows."""
-        return super().contains(
-            lambda c, y: -self.flow_loss.log_prob(c, y), context, target, groups=groups
-        )

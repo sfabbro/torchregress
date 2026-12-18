@@ -2,11 +2,12 @@
 
 import argparse
 from dataclasses import dataclass
+from typing import Callable
 
-import numpy as np
 import torch
 import torch.nn as nn
 from torch import Tensor
+from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.comparison import (
@@ -17,6 +18,7 @@ from torchregress.comparison import (
     write_comparison_summary_json,
 )
 from torchregress.conformal import CQR, CTI, SLSConformal
+from torchregress.distributions import contains
 from torchregress.losses import SLSLoss
 
 
@@ -110,12 +112,20 @@ def _train_cqr(data: dict[str, Tensor], cfg: MultimodalComparisonConfig) -> tupl
             optimizer.step()
 
     # Conformalize
-    cqr = CQR(alpha=alpha)
     model.eval()
     with torch.no_grad():
-        cal_preds = model(data["x_cal"])
-    cqr.calibrate(cal_preds, data["y_cal"])
+        cqr = CQR(alpha=alpha).fit(model(data["x_cal"]), data["y_cal"])
     return model, cqr
+
+
+def _mixture(out: Tensor) -> Distribution:
+    """The two-component Gaussian mixture of an MDN output ``[n, 5]`` (mean, log
+    variance, mean, log variance, logit of the first weight)."""
+    means = out[:, [0, 2]]
+    scales = out[:, [1, 3]].exp().clamp(min=1e-4).sqrt()
+    first = torch.sigmoid(out[:, 4])
+    weights = torch.stack([first, 1.0 - first], dim=-1)
+    return MixtureSameFamily(Categorical(probs=weights), Normal(means, scales))
 
 
 def _train_cti(data: dict[str, Tensor], cfg: MultimodalComparisonConfig) -> tuple[nn.Module, CTI]:
@@ -130,52 +140,14 @@ def _train_cti(data: dict[str, Tensor], cfg: MultimodalComparisonConfig) -> tupl
     for _ in range(cfg.epochs):
         for xb, yb in loader:
             optimizer.zero_grad(set_to_none=True)
-            out = model(xb)
-            m1, lv1, m2, lv2, logits = (
-                out[:, 0:1],
-                out[:, 1:2],
-                out[:, 2:3],
-                out[:, 3:4],
-                out[:, 4:5],
-            )
-
-            # MDN loss (NLL of GMM)
-            v1 = torch.exp(lv1).clamp(min=1e-4)
-            v2 = torch.exp(lv2).clamp(min=1e-4)
-            pi = torch.sigmoid(logits)
-
-            log_p1 = -0.5 * (lv1 + (yb - m1) ** 2 / v1 + np.log(2.0 * np.pi))
-            log_p2 = -0.5 * (lv2 + (yb - m2) ** 2 / v2 + np.log(2.0 * np.pi))
-
-            # log sum exp
-            log_p = torch.log(pi * torch.exp(log_p1) + (1.0 - pi) * torch.exp(log_p2) + 1e-8)
-            loss = -log_p.mean()
-
+            loss = -_mixture(model(xb)).log_prob(yb.squeeze(-1)).mean()  # MDN NLL
             loss.backward()
             optimizer.step()
 
-    # Conformalize
+    # Conformalize: CTI thresholds the mixture density of the held-out rows
     model.eval()
     with torch.no_grad():
-        out_cal = model(data["x_cal"])
-        m1, lv1, m2, lv2, logits = (
-            out_cal[:, 0:1],
-            out_cal[:, 1:2],
-            out_cal[:, 2:3],
-            out_cal[:, 3:4],
-            out_cal[:, 4:5],
-        )
-        v1 = torch.exp(lv1).clamp(min=1e-4)
-        v2 = torch.exp(lv2).clamp(min=1e-4)
-        pi = torch.sigmoid(logits)
-
-        log_p1 = -0.5 * (lv1 + (data["y_cal"] - m1) ** 2 / v1 + np.log(2.0 * np.pi))
-        log_p2 = -0.5 * (lv2 + (data["y_cal"] - m2) ** 2 / v2 + np.log(2.0 * np.pi))
-        log_p_cal = torch.log(pi * torch.exp(log_p1) + (1.0 - pi) * torch.exp(log_p2) + 1e-8)
-
-    alpha = 1.0 - cfg.tau
-    cti = CTI(alpha=alpha, grid_size=100)
-    cti.calibrate(log_p_cal.squeeze(-1), data["y_cal"])
+        cti = CTI(alpha=1.0 - cfg.tau).fit(_mixture(model(data["x_cal"])), data["y_cal"])
     return model, cti
 
 
@@ -211,66 +183,52 @@ def _train_sls(
 
     # Conformalize
     alpha = 1.0 - cfg.tau
-    sls_conformal = SLSConformal(sls_loss, alpha=alpha, grid_size=100)
-    sls_conformal.calibrate(data["x_cal"], data["y_cal"])
+    sls_conformal = SLSConformal(sls_loss, alpha=alpha).fit(data["x_cal"], data["y_cal"])
     return sls_loss, sls_conformal
 
 
-def _eval_coverage_and_width(
-    lower: Tensor,
-    upper: Tensor,
+def _coverage_and_length(
+    inside: Callable[[Tensor], Tensor],
     y_test: Tensor,
+    y_min: float = -3.0,
+    y_max: float = 3.0,
+    grid_size: int = 601,
 ) -> tuple[float, float]:
-    covered = (y_test >= lower) & (y_test <= upper)
-    coverage = covered.float().mean().item()
-    width = (upper - lower).mean().item()
-    return coverage, width
+    """Coverage of the prediction sets, and their mean length measured on a grid of
+    target values (the sets of CTI and SLS may be unions of intervals).
+
+    ``inside`` maps targets ``[*S, n]`` to membership ``[*S, n]``.
+    """
+    n = y_test.shape[0]
+    grid = torch.linspace(y_min, y_max, grid_size).unsqueeze(-1).expand(grid_size, n)
+    length = inside(grid).float().mean(0) * (y_max - y_min)
+    coverage = inside(y_test.reshape(n)).float().mean().item()
+    return coverage, length.mean().item()
 
 
 def run_comparison(cfg: MultimodalComparisonConfig) -> list[dict[str, object]]:
     data = _simulate(cfg)
 
-    # 1. Train CQR
+    # 1. Train CQR; a call returns the calibrated predictions of the test rows
     (model_cqr, cqr), train_cqr_s = timed_call(_train_cqr, data, cfg)
-    model_cqr.eval()
     with torch.no_grad():
-        test_preds = model_cqr(data["x_test"])
-    (lower_cqr, upper_cqr), eval_cqr_s = timed_call(cqr.predict_interval, test_preds)
-    cov_cqr, width_cqr = _eval_coverage_and_width(lower_cqr, upper_cqr, data["y_test"])
+        sets_cqr, eval_cqr_s = timed_call(lambda: cqr(model_cqr(data["x_test"])))
+    cov_cqr, width_cqr = _coverage_and_length(
+        lambda y: contains(sets_cqr, y.unsqueeze(-1)).squeeze(-1), data["y_test"]
+    )
 
-    # 2. Train CTI
+    # 2. Train CTI: the test rows' mixtures, carrying their density level sets
     (model_cti, cti), train_cti_s = timed_call(_train_cti, data, cfg)
-    model_cti.eval()
+    with torch.no_grad():
+        sets_cti, eval_cti_s = timed_call(lambda: cti(_mixture(model_cti(data["x_test"]))))
+    cov_cti, width_cti = _coverage_and_length(lambda y: contains(sets_cti, y), data["y_test"])
 
-    def cti_density_fn(y_g: Tensor, x_t: Tensor) -> Tensor:
-        # evaluates density log p(y_g | x_t) for grid
-        # y_g: [grid_size], x_t: [batch, context_dim]
-        # Returns: [batch, grid_size]
-        with torch.no_grad():
-            out = model_cti(x_t)
-        m1, lv1, m2, lv2, logits = out[:, 0:1], out[:, 1:2], out[:, 2:3], out[:, 3:4], out[:, 4:5]
-        v1 = torch.exp(lv1).clamp(min=1e-4)
-        v2 = torch.exp(lv2).clamp(min=1e-4)
-        pi = torch.sigmoid(logits)
-
-        # Expand shapes for vectorized grid evaluation
-        y_g = y_g.unsqueeze(0)  # [1, grid_size]
-        log_p1 = -0.5 * (lv1 + (y_g - m1) ** 2 / v1 + np.log(2.0 * np.pi))
-        log_p2 = -0.5 * (lv2 + (y_g - m2) ** 2 / v2 + np.log(2.0 * np.pi))
-
-        return torch.log(pi * torch.exp(log_p1) + (1.0 - pi) * torch.exp(log_p2) + 1e-8)
-
-    (lower_cti, upper_cti), eval_cti_s = timed_call(
-        cti.predict_intervals_from_density, cti_density_fn, data["x_test"], y_min=-3.0, y_max=3.0
-    )
-    cov_cti, width_cti = _eval_coverage_and_width(lower_cti, upper_cti, data["y_test"])
-
-    # 3. Train SLS
+    # 3. Train SLS: a call on features returns the rows' regions
     (sls_loss, sls_conformal), train_sls_s = timed_call(_train_sls, data, cfg)
-    (lower_sls, upper_sls), eval_sls_s = timed_call(
-        sls_conformal.predict_interval_from_grid, data["x_test"], y_min=-3.0, y_max=3.0
+    region_sls, eval_sls_s = timed_call(sls_conformal, data["x_test"])
+    cov_sls, width_sls = _coverage_and_length(
+        lambda y: region_sls.contains(y.unsqueeze(-1)), data["y_test"]
     )
-    cov_sls, width_sls = _eval_coverage_and_width(lower_sls, upper_sls, data["y_test"])
 
     return [
         {
@@ -310,7 +268,7 @@ def main(
         title="Multimodal SLS Regression Comparison",
         seed_policy="fixed seed and shared bimodal split",
         train_budget="comparable epochs and model capacities",
-        metric_policy="test set coverage, average prediction interval width, runtime",
+        metric_policy="test set coverage, average prediction set length, runtime",
     )
 
     print_comparison_summary(

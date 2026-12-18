@@ -662,8 +662,8 @@ coverage_90 = (levels <= 0.9).float().mean()  # well below 0.9 means over-confid
 
 Short training budgets typically leave flow ensembles over-confident (90% joint coverage well
 below 0.9 in this example). Validation-NLL early stopping and more members both help;
-conformalising the ensemble density with [`ConformalizedDensity`](conformal.md) restores
-marginal coverage.
+conformalising the ensemble density with [`CTI`](conformal.md) restores marginal coverage:
+`CTI().fit(ensemble.distribution(x_cal), y_cal)`.
 
 **Fitted weights with error bars.** Equal weights are a choice, not an estimate.
 `ensemble.fit_weights(x_val, y_val)` fits $\pi$ by maximum likelihood on held-out data (concave, solved

@@ -53,6 +53,7 @@ def test_quickstart_workflows_run_without_errors() -> None:
     import torch.nn as nn
 
     from torchregress.conformal import CQR, SplitConformal
+    from torchregress.distributions import interval
     from torchregress.ensemble import BaseEnsembleModel
     from torchregress.losses import (
         AdaptiveRobustLoss,
@@ -132,17 +133,15 @@ def test_quickstart_workflows_run_without_errors() -> None:
     y_cal_target = torch.randn(50, 1)
     y_pred_test = torch.randn(20, 1)
 
-    cp = SplitConformal(alpha=0.1)
-    cp.calibrate(y_pred_cal, y_cal_target)
-    lower, upper = cp.predict_interval(y_pred_test)
+    cp = SplitConformal(alpha=0.1).fit(y_pred_cal, y_cal_target)
+    lower, upper = interval(cp(y_pred_test))
     assert lower.shape == y_pred_test.shape
     assert upper.shape == y_pred_test.shape
 
     quantile_preds_cal = torch.cat([y_pred_cal - 0.5, y_pred_cal + 0.5], dim=-1)
-    cqr = CQR(alpha=0.1)
-    cqr.calibrate(quantile_preds_cal, y_cal_target)
+    cqr = CQR(alpha=0.1).fit(quantile_preds_cal, y_cal_target)
     quantile_preds_test = torch.cat([y_pred_test - 0.5, y_pred_test + 0.5], dim=-1)
-    lower, upper = cqr.predict_interval(quantile_preds_test)
+    lower, upper = interval(cqr(quantile_preds_test))
     assert lower.shape == y_pred_test.shape
 
     # -- Section 5: Epistemic uncertainty via ensembles ----------------

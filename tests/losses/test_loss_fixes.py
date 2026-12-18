@@ -453,7 +453,7 @@ class TestLocalConformalSentinelFallback:
         x_cal = torch.randn(n_cal, 2)
         # Linspace so the sorted residuals are non-trivial (0 != max).
         y_cal = torch.linspace(0.0, 5.0, n_cal).unsqueeze(1)
-        cp.calibrate(y_cal, y_cal, x=x_cal)
+        cp._calibrate(y_cal, y_cal, x=x_cal)
         return cp
 
     def test_no_collapse_in_normal_alpha(self) -> None:
@@ -462,7 +462,7 @@ class TestLocalConformalSentinelFallback:
         cp = self._build_calibrated_localcp(0.1)
         x_test = torch.randn(5, 2)
         y_test = torch.zeros(5, 1)
-        lower, upper = cp.predict_interval(y_pred=y_test, x=x_test)
+        lower, upper = cp._predict_interval(y_pred=y_test, x=x_test)
         assert torch.isfinite(lower).all() and torch.isfinite(upper).all(), (
             "LocalConformal interval produced non-finite bounds at normal "
             "alpha; this is a regression regardless of pre/post-fix state."
@@ -476,11 +476,11 @@ class TestLocalConformalSentinelFallback:
         x_cal = torch.randn(30, 2)
         y_cal = torch.linspace(0.0, 5.0, 30).unsqueeze(1)
         mad_cal = torch.ones(30, 1) * 0.1
-        mad_cp.calibrate(y_cal, y_cal, x=x_cal, mad=mad_cal)
+        mad_cp._calibrate(y_cal, y_cal, x=x_cal, mad=mad_cal)
         x_test = torch.randn(5, 2)
         y_test = torch.zeros(5, 1)
         mad_test = torch.ones(5, 1) * 0.1
-        lower, upper = mad_cp.predict_interval(y_pred=y_test, x=x_test, mad=mad_test)
+        lower, upper = mad_cp._predict_interval(y_pred=y_test, x=x_test, mad=mad_test)
         assert torch.isfinite(lower).all() and torch.isfinite(upper).all()
         assert (upper >= lower).all()
 
@@ -533,7 +533,7 @@ class TestLocalConformalSentinelFallback:
         shares_search = (
             "_local_quantiles_block" not in vars(LocalConformalMAD)
             and "_local_quantiles" not in vars(LocalConformalMAD)
-            and "self._local_quantiles(" in inspect.getsource(LocalConformalMAD.predict_interval)
+            and "self._local_quantiles(" in inspect.getsource(LocalConformalMAD._predict_interval)
         )
         assert sentinel_per_class.get("LocalConformalMAD", False) or shares_search, (
             "H3 regression: LocalConformalMAD.predict_interval does not "
@@ -557,14 +557,14 @@ class TestCQRCalibrationInvariants:
         n_cal = 30
         y_cal = torch.randn(n_cal, 1)
         y_pred = torch.cat([y_cal - 0.3, y_cal + 0.3], dim=-1)
-        cp.calibrate(y_pred, y_cal)
+        cp._calibrate(y_pred, y_cal)
         assert cp.alpha == pytest.approx(0.1), f"alpha leaked during calibrate: {cp.alpha}"
 
     def test_empty_calibration_raises_value_error(self) -> None:
         """An empty calibration set raises the base-class ValueError."""
         cp = CQR(alpha=0.1)
         with pytest.raises(ValueError):
-            cp.calibrate(torch.empty(0, 2), torch.empty(0, 1))
+            cp._calibrate(torch.empty(0, 2), torch.empty(0, 1))
 
     def test_all_masked_samples_raise_value_error(self) -> None:
         """A fully-masked calibration set also raises ValueError."""
@@ -574,4 +574,4 @@ class TestCQRCalibrationInvariants:
         y_cal = torch.randn(n_cal, 1)
         mask = torch.zeros(n_cal, dtype=torch.bool)
         with pytest.raises(ValueError):
-            cp.calibrate(y_pred, y_cal, mask=mask)
+            cp._calibrate(y_pred, y_cal, mask=mask)

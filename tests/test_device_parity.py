@@ -32,7 +32,7 @@ import torchregress.conformal as CP
 import torchregress.inference as INF
 import torchregress.losses as L
 import torchregress.metrics as M
-from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution, contains
 from torchregress.models import GaussianCopulaSplineHead
 
 pytestmark = pytest.mark.cuda
@@ -1141,32 +1141,39 @@ def _rational_sampler(ctx: torch.Tensor, n: int) -> torch.Tensor:
     return ctx[:, :2].unsqueeze(1) + torch.cat([u, 0.3 * u + v], dim=-1)
 
 
-def _density_conformal_case(d: int) -> Builder:
+class _RationalDensity(torch.distributions.Distribution):
+    """A density with ``-log p = _rational_nld``: row-wise rational arithmetic, so every
+    device evaluates it identically. It has no CDF, like a normalizing flow."""
+
+    arg_constraints: dict = {}
+
+    def __init__(self, ctx: torch.Tensor, d: int) -> None:
+        self.ctx = ctx
+        super().__init__(ctx.shape[:1], torch.Size([d]), validate_args=False)
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.ctx.dtype
+
+    @property
+    def device(self) -> torch.device:
+        return self.ctx.device
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        return -_rational_nld(self.ctx, value)
+
+
+def _cti_density_case(d: int) -> Builder:
+    # CTI on a density without a CDF: the threshold and the level-set membership
+    # (the interval search starts from draws, which differ between devices).
     def build(r: _Rng) -> Built:
         def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-            cp = CP.ConformalizedDensity(alpha=0.2, grid_size=25, chunk_size=5)
-            cp.calibrate(_rational_nld, ctx, y)
-            out: tuple[Any, ...] = (cp.threshold, cp.contains(_rational_nld, ctx_t, y_t))
-            if d == 1:
-                out = (*out, *cp.predict_interval(_rational_nld, ctx_t, -3.0, 3.0))
-            return out
+            cp = CP.CTI(alpha=0.2, grid_size=25).fit(_RationalDensity(ctx, d), y)
+            return cp.q_hat, contains(cp(_RationalDensity(ctx_t, d)), y_t)
 
         return run, (r.normal(3 * N, 3), r.normal(3 * N, d), r.normal(N, 3), r.normal(N, d)), {}
 
     return build
-
-
-def _contrastive_flow_conformal(r: _Rng) -> Built:
-    class _Flow:
-        def log_prob(self, ctx: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-            return -_rational_nld(ctx, y)
-
-    def run(ctx: torch.Tensor, y: torch.Tensor, ctx_t: torch.Tensor, y_t: torch.Tensor) -> Any:
-        cp = CP.ContrastiveFlowConformal(_Flow(), alpha=0.2, grid_size=25, chunk_size=5)
-        cp.calibrate(ctx, y)
-        return (cp.threshold, cp.contains(ctx_t, y_t), *cp.predict_interval(ctx_t, -3.0, 3.0))
-
-    return run, (r.normal(3 * N, 3), r.normal(3 * N, 1), r.normal(N, 3), r.normal(N, 1)), {}
 
 
 def _waldo_density_conformal(r: _Rng) -> Built:
@@ -1314,10 +1321,9 @@ METRIC_CASES: dict[str, Builder] = {
     "consistency_error": _metric(M.consistency_error, _n, _n),
     "pseudo_label_acceptance_rate": _metric(M.pseudo_label_acceptance_rate, lambda r: r.uniform(N)),
     "uncertain_gt_metrics_report": _uncertain_report,
-    # Chunked density-conformal calibrators
-    "ConformalizedDensity[scalar]": _density_conformal_case(1),
-    "ConformalizedDensity[multi]": _density_conformal_case(3),
-    "ContrastiveFlowConformal": _contrastive_flow_conformal,
+    # Density-conformal calibrators
+    "CTI[density, one target]": _cti_density_case(1),
+    "CTI[density, three targets]": _cti_density_case(3),
     "WaldoDensityConformal": _waldo_density_conformal,
     "WaldoPosteriorCalibrator": _waldo_posterior_calibrator,
 }

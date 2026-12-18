@@ -2,9 +2,10 @@
 
 Times one case per invocation and reports wall time and peak memory as JSON:
 
-- ``cd_calibrate``: ``ConformalizedDensity.calibrate_log_prob`` with a 6-D zuko NSF.
-- ``cd_contains``: ``ConformalizedDensity.contains`` on the test split.
-- ``cd_interval``: scalar ``ConformalizedDensity.predict_interval`` (1-D NSF).
+- ``cti_fit``: ``CTI.fit`` on a 6-D zuko NSF (one ``log_prob`` call over all rows).
+- ``cti_contains``: ``contains`` of the calibrated level sets on the test split.
+- ``cti_interval``: ``interval`` of the level sets of a 1-D NSF (grid search and
+  bisection, without a CDF).
 - ``waldo_density_calibrate``: ``WaldoDensityConformal.calibrate`` with an MDN sampler.
 - ``waldo_posterior_calibrate``: ``WaldoPosteriorCalibrator.calibrate`` on given samples.
 - ``waldo_interval``: scalar ``WaldoConformal.predict_interval``.
@@ -15,7 +16,7 @@ CPU number).
 
 Example::
 
-    pixi run python tools/benchmark_conformal_streaming.py --case cd_calibrate \
+    pixi run python tools/benchmark_conformal_streaming.py --case cti_fit \
         --device cuda --n-cal 1000000
 """
 
@@ -33,7 +34,8 @@ import torch
 import zuko
 from torch import Tensor, nn
 
-from torchregress.conformal import ConformalizedDensity
+from torchregress.conformal import CTI
+from torchregress.distributions import contains, interval
 from torchregress.inference import (
     WaldoConformal,
     WaldoDensityConformal,
@@ -41,9 +43,9 @@ from torchregress.inference import (
 )
 
 CASES = (
-    "cd_calibrate",
-    "cd_contains",
-    "cd_interval",
+    "cti_fit",
+    "cti_contains",
+    "cti_interval",
     "waldo_density_calibrate",
     "waldo_posterior_calibrate",
     "waldo_interval",
@@ -136,34 +138,28 @@ def main() -> None:
 
     case = args.case
     detail: dict[str, object] = {}
-    if case in ("cd_calibrate", "cd_contains", "cd_interval"):
-        d = 1 if case == "cd_interval" else args.dim
+    if case in ("cti_fit", "cti_contains", "cti_interval"):
+        d = 1 if case == "cti_interval" else args.dim
         flow = zuko.flows.NSF(d, args.context, transforms=3, hidden_features=[64, 64]).to(device)
         flow.eval()
-
-        def log_prob(c: Tensor, y: Tensor) -> Tensor:
-            return flow(c).log_prob(y)
-
-        def nld(c: Tensor, y: Tensor) -> Tensor:
-            return -flow(c).log_prob(y)
-
-        cp = ConformalizedDensity(alpha=0.1, grid_size=args.grid_size)
+        cp = CTI(alpha=0.1, grid_size=args.grid_size)
         ctx, y = data(args.n_cal, d)
-        if case == "cd_calibrate":
-            elapsed, peak = _timed(device, lambda: cp.calibrate_log_prob(log_prob, ctx, y))
-            detail["threshold"] = _scalar(cp.threshold)
+        if case == "cti_fit":
+            with torch.no_grad():
+                elapsed, peak = _timed(device, lambda: cp.fit(flow(ctx), y))
+            detail["threshold"] = _scalar(cp.q_hat)
         else:
             with torch.no_grad():
-                cp.calibrate_log_prob(log_prob, ctx[:5000], y[:5000])
-            if case == "cd_contains":
+                cp.fit(flow(ctx[:5000]), y[:5000])
+            if case == "cti_contains":
                 tctx, ty = data(args.n_test, d)
-                elapsed, peak = _timed(device, lambda: cp.contains(nld, tctx, ty))
+                with torch.no_grad():
+                    elapsed, peak = _timed(device, lambda: contains(cp(flow(tctx)), ty))
             else:
                 tctx, _ = data(args.n_interval, d)
                 out: list[tuple[Tensor, Tensor]] = []
-                elapsed, peak = _timed(
-                    device, lambda: out.append(cp.predict_interval(nld, tctx, -6.0, 6.0))
-                )
+                with torch.no_grad():
+                    elapsed, peak = _timed(device, lambda: out.append(interval(cp(flow(tctx)))))
                 detail["mean_width"] = float((out[0][1] - out[0][0]).mean())
     elif case in ("waldo_density_calibrate", "waldo_posterior_calibrate"):
         mdn = _MDN(args.context, args.dim).to(device)

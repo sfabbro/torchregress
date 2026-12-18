@@ -30,7 +30,7 @@ from torchregress.conformal import (
     PrevalenceAdjustedCP,
     SplitConformal,
 )
-from torchregress.distributions import Empirical, QuantileDistribution, interval
+from torchregress.distributions import Empirical, QuantileDistribution, contains, interval, tree_map
 
 ALPHA = 0.1
 
@@ -48,23 +48,23 @@ def _take(dist: Normal, rows: slice) -> Normal:
     return Normal(dist.loc[rows], dist.scale[rows])
 
 
-# name -> (constructor, needs features x, old-API call that gives the same set)
+# name -> (constructor, needs features x, the raw hooks on tensors, which give the set)
 OldApi = Callable[[Any, Normal, Tensor, Normal, Tensor, Tensor, Tensor], tuple[Tensor, Tensor]]
 
 
 def _old_point(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
-    cp.calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1))
-    return cp.predict_interval(test.mean.unsqueeze(-1))
+    cp._calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1))
+    return cp._predict_interval(test.mean.unsqueeze(-1))
 
 
 def _old_local(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
-    cp.calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1), x=x_cal)
-    return cp.predict_interval(test.mean.unsqueeze(-1), x=x_test)
+    cp._calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1), x=x_cal)
+    return cp._predict_interval(test.mean.unsqueeze(-1), x=x_test)
 
 
 def _old_mad(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
-    cp.calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1), x=x_cal, mad=cal.stddev)
-    return cp.predict_interval(test.mean.unsqueeze(-1), x=x_test, mad=test.stddev)
+    cp._calibrate(cal.mean.unsqueeze(-1), y.unsqueeze(-1), x=x_cal, mad=cal.stddev)
+    return cp._predict_interval(test.mean.unsqueeze(-1), x=x_test, mad=test.stddev)
 
 
 def _old_cqr(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
@@ -72,8 +72,8 @@ def _old_cqr(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_tes
         levels = torch.tensor([[ALPHA / 2], [1 - ALPHA / 2]], dtype=torch.float64)
         return d.icdf(levels).T
 
-    cp.calibrate(pair(cal), y.unsqueeze(-1))
-    return cp.predict_interval(pair(test))
+    cp._calibrate(pair(cal), y.unsqueeze(-1))
+    return cp._predict_interval(pair(test))
 
 
 def _old_mc(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
@@ -81,17 +81,14 @@ def _old_mc(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test
     def draws(d: Normal) -> Tensor:
         return torch.stack([d.mean - d.stddev, d.mean + d.stddev]).unsqueeze(-1)
 
-    cp.calibrate(draws(cal), y.unsqueeze(-1))
-    return cp.predict_interval(draws(test))
+    cp._calibrate(draws(cal), y.unsqueeze(-1))
+    return cp._predict_interval(draws(test))
 
 
 def _old_dcp(cp: Any, cal: Normal, y: Tensor, test: Normal, x_cal: Tensor, x_test: Tensor):
-    cp.calibrate(cal.cdf(y).unsqueeze(-1), y.unsqueeze(-1))
-
-    def icdf(levels: Tensor, _: Tensor) -> Tensor:
-        return test.icdf(levels.unsqueeze(-1)).T
-
-    return cp.predict_intervals_from_cdf(icdf, x_test)
+    cp._calibrate(cal.cdf(y).unsqueeze(-1), y.unsqueeze(-1))
+    q = cp.q_hat  # the central PIT band of that mass
+    return test.icdf((1 - q) / 2), test.icdf((1 + q) / 2)
 
 
 CASES: dict[str, tuple[Callable[[], Any], bool, OldApi]] = {
@@ -161,8 +158,8 @@ def test_point_predictions_get_the_law_of_the_residuals():
     assert out.batch_shape == (2000,) and out.event_shape == ()
     lower, upper = interval(out)
     old = SplitConformal(alpha=ALPHA)
-    old.calibrate(point[:1000], y[:1000])
-    old_lower, old_upper = old.predict_interval(point[1000:])
+    old._calibrate(point[:1000], y[:1000])
+    old_lower, old_upper = old._predict_interval(point[1000:])
     torch.testing.assert_close(lower, old_lower, rtol=1e-9, atol=1e-9)
     torch.testing.assert_close(upper, old_upper, rtol=1e-9, atol=1e-9)
     # At another level the output is close to that level's split-conformal set: its
@@ -194,8 +191,8 @@ def test_cqr_takes_pairs_of_quantiles():
     out = cp(pair[1000:])
     assert isinstance(out, QuantileDistribution) and out.batch_shape == (500, 1)
     old = CQR(alpha=ALPHA)
-    old.calibrate(pair[:1000], y[:1000].unsqueeze(-1))
-    old_lower, old_upper = old.predict_interval(pair[1000:])
+    old._calibrate(pair[:1000], y[:1000].unsqueeze(-1))
+    old_lower, old_upper = old._predict_interval(pair[1000:])
     torch.testing.assert_close(interval(out)[0], old_lower, rtol=1e-9, atol=1e-9)
     torch.testing.assert_close(interval(out)[1], old_upper, rtol=1e-9, atol=1e-9)
     with pytest.raises(ValueError, match="lower then the upper"):
@@ -230,8 +227,8 @@ def test_vector_targets_get_a_box_per_row():
         out = cp(rows(slice(800, None)))
         assert out.event_shape == (2,) and out.batch_shape == (400,)
         old = cls(alpha=ALPHA)
-        old.calibrate(mean[:800], y[:800])
-        old_lower, old_upper = old.predict_interval(mean[800:])
+        old._calibrate(mean[:800], y[:800])
+        old_lower, old_upper = old._predict_interval(mean[800:])
         torch.testing.assert_close(interval(out)[0], old_lower, rtol=1e-9, atol=1e-9)
         torch.testing.assert_close(interval(out)[1], old_upper, rtol=1e-9, atol=1e-9)
     assert pred.event_shape == (2,)
@@ -258,8 +255,18 @@ def test_mondrian_and_weighted_calls():
     torch.testing.assert_close(interval(same)[1], interval(plain)[1])
     heavy = torch.ones(800, dtype=torch.float64)
     heavy[0] = 1e6  # a test weight that leaves no calibration mass: an unbounded set
-    with pytest.raises(ValueError, match="1 of 800 prediction sets are unbounded"):
-        cpw(_take(dist, test), test_weights=heavy)
+    with pytest.warns(UserWarning, match="1 of 800 prediction sets are unbounded") as caught:
+        out = cpw(_take(dist, test), test_weights=heavy)
+    assert caught[0].filename == __file__  # the warning points at the call
+    lower, upper = interval(out)
+    assert lower[0] == -math.inf and upper[0] == math.inf
+    torch.testing.assert_close(lower[1:], interval(same)[0][1:])
+    torch.testing.assert_close(upper[1:], interval(same)[1][1:])
+    assert bool(contains(out, torch.full((800,), 1e300, dtype=torch.float64))[0])
+    # the unbounded row keeps its distribution; the bounds follow a selection of rows
+    torch.testing.assert_close(out.mean[0], _take(dist, test).mean[0])
+    picked = tree_map(lambda t: t[:3], out)
+    assert interval(picked)[1][0] == math.inf and interval(picked)[1].shape == (3,)
 
 
 def test_too_few_rows_raise_at_fit():
@@ -270,6 +277,12 @@ def test_too_few_rows_raise_at_fit():
     groups[:3] = 1
     with pytest.raises(ValueError, match=r"group\(s\) \[1\]"):
         SplitConformal(alpha=ALPHA).fit(_take(dist, slice(0, 40)), y, groups=groups)
+    # prevalence-adjusted groups have their own levels: 4 groups of 10 rows each get
+    # alpha = 0.1 * sqrt(1/4) = 0.05, which needs 19 rows, not the 9 of alpha = 0.1
+    with pytest.raises(ValueError, match=r"alpha=0.05 needs at least 19 rows"):
+        PrevalenceAdjustedCP(alpha=ALPHA).fit(
+            _take(dist, slice(0, 40)), y, groups=torch.arange(40) % 4
+        )
 
 
 def test_reused_calibration_rows_are_refused():

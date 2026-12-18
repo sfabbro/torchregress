@@ -9,26 +9,39 @@ For distributional methods (CDF/density-based), see [Distributional Conformal](d
 
 ## Base Class — `ConformalPredictor`
 
-All predictors inherit from this base class which provides the calibrate → predict workflow and composable features.
+All predictors share one post-hoc protocol: `fit` calibrates on held-out rows and
+returns the predictor, and calling it on new predictions returns their calibrated
+predictive distribution. Its central $1-\alpha$ interval is the conformal set:
+`interval(cp(pred))` returns it (the level defaults to the calibrated one) and
+`contains(cp(pred), y)` tests whether targets fall in it.
 
 ```python
 class ConformalPredictor:
     def __init__(self, alpha=0.1, normalize_fn=None): ...
-    def calibrate(self, y_pred, target, *, mask=None, groups=None, weights=None, x=None): ...
-    def predict_interval(self, y_pred, *, groups=None, x=None, test_weights=None) -> (lower, upper): ...
+    def fit(self, pred, y, *, rows=None, groups=None, weights=None, x=None, cv=None) -> Self: ...
+    def __call__(self, pred, *, groups=None, x=None, test_weights=None) -> Distribution: ...
 ```
+
+A prediction is a distribution whose first batch axis indexes the rows, or a tensor of
+point predictions. A distribution keeps its family where it can (location-scale
+families are shifted and scaled so that their central interval is the conformal set);
+a tensor stands for the point plus the law of the calibration residuals, with a
+random sign.
 
 | Parameter | Type | Description |
 |:----------|:-----|:------------|
 | `alpha` | `float` | Miscoverage rate. $\alpha = 0.1$ → 90 % coverage target. Must be in $(0, 1)$. |
 | `normalize_fn` | `callable` | Optional. $(\hat{y}, x) \mapsto d(x)$ returning a per-sample difficulty scalar.  Nonconformity scores are divided by $d(x)$ for adaptive intervals. |
-| `mask` | `Tensor` | Boolean mask indicating valid calibration samples. |
-| `groups` | `Tensor` | Integer group labels for Mondrian conditional calibration. |
-| `weights` | `Tensor` | Importance weights for covariate-shift-robust quantiles (Tibshirani et al., 2019). Only relative weights matter. |
-| `test_weights` | `Tensor` | `predict_interval` only: per-test-point weights $w(X_{n+1})$ on the same scale as `weights` (default: the mean calibration weight). Gives one weighted threshold per test point. |
+| `rows` | `Tensor` | `fit` only: integer ids of the calibration rows, compared with the ids that upstream post-hoc objects were fitted with. |
+| `groups` | `Tensor` | Integer group labels for Mondrian conditional calibration; pass the test rows' groups to the call. |
+| `weights` | `Tensor` | `fit` only: importance weights for covariate-shift-robust quantiles (Tibshirani et al., 2019). Only relative weights matter. |
+| `cv` | `int` or `Tensor` | `fit` only: cross-fit (CV+) post-hoc steps upstream of `pred` that were fitted on the same rows (see [Sharing rows with a recalibrator](index.md#sharing-rows-with-a-recalibrator-cv)). |
+| `test_weights` | `Tensor` | Call only: per-test-point weights $w(X_{n+1})$ on the same scale as `weights` (default: the mean calibration weight). Gives one weighted threshold per test point. |
 
-!!! info "Infinite intervals with too few calibration points"
-    The threshold is the $\lceil (n+1)(1-\alpha) \rceil$-th smallest score (per Mondrian group). If that rank exceeds $n$ — or, with `weights`, if the weighted calibration mass cannot reach $1-\alpha$ — the threshold is $+\infty$ and `predict_interval` returns $(-\infty, +\infty)$, as the finite-sample guarantee requires. Downstream widths/means are then `inf`. Mondrian group ids may be any integers (including negative ones); unseen ids raise `ValueError`.
+To leave out calibration rows (missing targets, say), index them: `cp.fit(pred[keep], y[keep])`.
+
+!!! info "Too few calibration rows"
+    The threshold is the $\lceil (n+1)(1-\alpha) \rceil$-th smallest score (per Mondrian group). If that rank exceeds $n$ — or, with `weights`, if the weighted calibration mass cannot reach $1-\alpha$ — the threshold is $+\infty$ and every set would be unbounded, so `fit` raises and names the rows needed (and the groups that have too few). When only some rows of a call have an unbounded set (a test weight too large), the call warns, gives those rows infinite bounds in `interval` and `contains`, leaves their distributions as given, and calibrates the rest of the batch as usual. Mondrian group ids may be any integers (including negative ones); unseen ids raise `ValueError`.
 
 ---
 
@@ -43,10 +56,10 @@ The simplest and most widely used conformal predictor.
 
 ```python
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import interval
 
-cp = SplitConformal(alpha=0.1)
-cp.calibrate(y_pred_cal, y_cal)
-lower, upper = cp.predict_interval(y_pred_test)
+cp = SplitConformal(alpha=0.1).fit(y_pred_cal, y_cal)
+lower, upper = interval(cp(y_pred_test))
 ```
 
 → See [SplitConformal API](../../api/losses-distributional.md).
@@ -71,12 +84,11 @@ lower, upper = cp.predict_interval(y_pred_test)
 
 ```python
 from torchregress.conformal import CQR
+from torchregress.distributions import interval
 
-cqr = CQR(alpha=0.1)
-
-# y_pred_cal: Tensor of shape (n, 2) = [q_lo, q_hi] per sample
-cqr.calibrate(y_pred_cal, y_cal)
-lower, upper = cqr.predict_interval(y_pred_test)
+# y_pred_cal: Tensor of shape (n, 2) = [q_lo, q_hi] per row
+cqr = CQR(alpha=0.1).fit(y_pred_cal, y_cal)
+lower, upper = interval(cqr(y_pred_test))
 ```
 
 → See [CQR API](../../api/losses-distributional.md).
@@ -98,10 +110,10 @@ lower, upper = cqr.predict_interval(y_pred_test)
 
 ```python
 from torchregress.conformal import UACQR
+from torchregress.distributions import interval
 
-u = UACQR(alpha=0.1, min_width=1e-6, aggregation="mean")
-u.calibrate(y_pred_cal, y_cal)  # x optional; width from y_pred only
-lower, upper = u.predict_interval(y_pred_test)
+u = UACQR(alpha=0.1, min_width=1e-6, aggregation="mean").fit(y_pred_cal, y_cal)
+lower, upper = interval(u(y_pred_test))  # the width comes from y_pred alone
 ```
 
 ---
@@ -117,10 +129,10 @@ Density-adaptive split conformal — widens intervals where the **target distrib
 
 ```python
 from torchregress.conformal import DensityConformal
+from torchregress.distributions import interval
 
-dcp = DensityConformal(alpha=0.1)
-dcp.calibrate(y_pred_cal, y_cal)
-lower, upper = dcp.predict_interval(y_pred_test)
+dcp = DensityConformal(alpha=0.1).fit(y_pred_cal, y_cal)
+lower, upper = interval(dcp(y_pred_test))
 ```
 
 !!! tip "When to use"
@@ -141,10 +153,10 @@ Group-prevalence-aware conformal prediction.  Adjusts thresholds to account for 
 
 ```python
 from torchregress.conformal import PrevalenceAdjustedCP
+from torchregress.distributions import interval
 
-pacp = PrevalenceAdjustedCP(alpha=0.1)
-pacp.calibrate(y_pred_cal, y_cal, groups=group_labels_cal)
-lower, upper = pacp.predict_interval(y_pred_test, groups=group_labels_test)
+pacp = PrevalenceAdjustedCP(alpha=0.1).fit(y_pred_cal, y_cal, groups=group_labels_cal)
+lower, upper = interval(pacp(y_pred_test, groups=group_labels_test))
 ```
 
 !!! tip "When to use"
@@ -164,15 +176,15 @@ Conformal prediction using **stochastic forward passes** (MC-Dropout, ensemble, 
 ```python
 import torch
 from torchregress.conformal import MonteCarloConformal
+from torchregress.distributions import interval
 
-mccp = MonteCarloConformal(alpha=0.1)
-# mc_samples: [n_mc, n_cal, ...] stochastic predictive samples
+# draws [S, n, ...]: stochastic predictions, the draw axis first (or any distribution)
 n_mc, n_cal = 20, y_cal.shape[0]
 mc_cal = y_pred_cal.unsqueeze(0) + 0.4 * torch.randn(n_mc, n_cal, *y_cal.shape[1:])
-mccp.calibrate(mc_cal, y_cal)
+mccp = MonteCarloConformal(alpha=0.1).fit(mc_cal, y_cal)
 
 mc_test = y_pred_test.unsqueeze(0) + 0.4 * torch.randn(n_mc, *y_pred_test.shape)
-lower, upper = mccp.predict_interval(mc_test)
+lower, upper = interval(mccp(mc_test))  # the call returns the draws, rescaled per row
 ```
 
 !!! tip "When to use"
@@ -191,11 +203,11 @@ Per-dimension conformal calibration for **multi-output** regression. Each output
 
 ```python
 from torchregress.conformal import MultiTargetConformal
+from torchregress.distributions import interval
 
 # For coordinate-wise 90% coverage
-mtcp = MultiTargetConformal(alpha=0.1)
-mtcp.calibrate(y_pred_cal, y_cal)     # shapes: (n_cal, D)
-lower, upper = mtcp.predict_interval(y_pred_test)  # each shape: (n_test, D)
+mtcp = MultiTargetConformal(alpha=0.1).fit(y_pred_cal, y_cal)  # shapes: (n_cal, D)
+lower, upper = interval(mtcp(y_pred_test))  # each shape: (n_test, D)
 ```
 
 !!! warning "Joint Coverage & Bonferroni Correction"
@@ -230,15 +242,14 @@ lower, upper = mtcp.predict_interval(y_pred_test)  # each shape: (n_test, D)
 
 ```python
 from torchregress.conformal import LocalConformal
+from torchregress.distributions import interval
 
-# Initialize with alpha = 0.1 and a default Gaussian kernel with bandwidth = 0.5
-cp = LocalConformal(alpha=0.1, bandwidth=0.5)
+# alpha = 0.1 and the default Gaussian kernel with bandwidth = 0.5;
+# x_cal: representation/embedding features of the calibration rows
+cp = LocalConformal(alpha=0.1, bandwidth=0.5).fit(y_pred_cal, y_cal, x=x_cal)
 
-# x_cal: representation/embedding features for the calibration set
-cp.calibrate(y_pred_cal, y_cal, x=x_cal)
-
-# Predict intervals using test representations x_test
-lower, upper = cp.predict_interval(y_pred_test, x=x_test)
+# Intervals of the test rows, from their representations x_test
+lower, upper = interval(cp(y_pred_test, x=x_test))
 ```
 
 | Parameter | Type | Default | Description |
@@ -265,14 +276,15 @@ Difficulty-normalized variant of `LocalConformal` where residuals are scaled by 
 
 ```python
 from torchregress.conformal import LocalConformalMAD
+from torchregress.distributions import interval
 
+# x_cal: features, mad_cal: predicted residual/MAD scales (by default the standard
+# deviation of a distribution y_pred_cal)
 cp = LocalConformalMAD(alpha=0.1, bandwidth=0.5, eps=1e-5)
+cp.fit(y_pred_cal, y_cal, x=x_cal, mad=mad_cal)
 
-# x_cal: features, mad_cal: predicted residual/MAD scales
-cp.calibrate(y_pred_cal, y_cal, x=x_cal, mad=mad_cal)
-
-# Predict intervals using test features and predicted MAD scales
-lower, upper = cp.predict_interval(y_pred_test, x=x_test, mad=mad_test)
+# Intervals of the test rows, from their features and predicted MAD scales
+lower, upper = interval(cp(y_pred_test, x=x_test, mad=mad_test))
 ```
 
 | Parameter | Type | Default | Description |
@@ -337,14 +349,13 @@ A call returns the members pooled (the equal-weight mixture of distributions, or
 
 ```python
 from torchregress.conformal import EnsembleBatchCP
+from torchregress.distributions import interval
 
-cp = EnsembleBatchCP(alpha=0.1)
+# y_pred_oob: out-of-bag ensemble predictions of the calibration rows
+cp = EnsembleBatchCP(alpha=0.1).fit(y_pred_oob, y_cal)
 
-# y_pred_oob: out-of-bag ensemble predictions for calibration samples
-cp.calibrate(y_pred_oob, y_cal)
-
-# y_pred_mean: ensemble mean prediction for test samples
-lower, upper = cp.predict_interval(y_pred_mean)
+# y_pred_mean: ensemble mean prediction of the test rows
+lower, upper = interval(cp(y_pred_mean))
 ```
 
 !!! tip "When to use"
@@ -357,16 +368,20 @@ lower, upper = cp.predict_interval(y_pred_mean)
 
 ---
 
-## ConformalLoss (Legacy)
+## ConformalLoss
 
-!!! warning "Deprecated in favour of standalone predictors"
-    `ConformalLoss` mixes training-loss and calibration logic in one object.
-    **Prefer the standalone classes above** for clarity and composability.
+`ConformalLoss` is the training loss of a split, CQR or UACQR model (squared error, or
+the pinball loss at $\alpha/2$ and $1-\alpha/2$) with the matching predictor attached:
+train with it, then fit `loss_fn.predictor` on held-out rows.
 
 ```python
+from torchregress.distributions import interval
 from torchregress.losses import ConformalLoss
 
-loss_fn = ConformalLoss(method="split", alpha=0.1)
+loss_fn = ConformalLoss(method="cqr", alpha=0.1)
+# ... train a [lower, upper] head with loss_fn(pred, y) ...
+cp = loss_fn.predictor.fit(pred_cal, y_cal)
+lower, upper = interval(cp(pred_test))
 ```
 
 → For distributional conformal methods, see [Distributional Conformal](distributional.md).

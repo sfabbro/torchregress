@@ -1,4 +1,4 @@
-"""Chunked (streaming) density-conformal calibration and prediction.
+"""Chunked (streaming) WALDO calibration and prediction.
 
 Each test compares the chunked implementation with a reference copy of the
 pre-chunking code path (one call over the whole split, per-row Python loops).
@@ -21,11 +21,6 @@ from scipy import stats
 from torch import Tensor
 
 import torchregress.inference.waldo as waldo_mod
-from torchregress.conformal import (
-    CTI,
-    ConformalizedDensity,
-    ContrastiveFlowConformal,
-)
 from torchregress.inference import (
     WaldoConformal,
     WaldoDensityConformal,
@@ -58,15 +53,6 @@ def _nld(ctx: Tensor, y: Tensor) -> Tensor:
     return out
 
 
-def _log_prob(ctx: Tensor, y: Tensor) -> Tensor:
-    return -_nld(ctx, y)
-
-
-class _Flow:
-    def log_prob(self, context: Tensor, target: Tensor) -> Tensor:
-        return _log_prob(context, target)
-
-
 def _data(device: str, n: int, d: int, seed: int) -> tuple[Tensor, Tensor]:
     g = torch.Generator().manual_seed(seed)
     ctx = torch.randn(n, 3, generator=g, dtype=torch.float64)
@@ -78,47 +64,6 @@ def _data(device: str, n: int, d: int, seed: int) -> tuple[Tensor, Tensor]:
 # --------------------------------------------------------------------------- #
 # Reference implementations (pre-chunking code paths)
 # --------------------------------------------------------------------------- #
-def _ref_density_threshold(
-    log_prob: Callable[[Tensor, Tensor], Tensor],
-    ctx: Tensor,
-    y: Tensor,
-    alpha: float,
-    groups: Tensor | None = None,
-) -> CTI:
-    cti = CTI(alpha=alpha)
-    cti.calibrate(log_prob(ctx, y).detach().reshape(-1), y.reshape(y.shape[0], -1), groups=groups)
-    return cti
-
-
-def _ref_density_interval(
-    nld: Callable[[Tensor, Tensor], Tensor],
-    cti: CTI,
-    ctx: Tensor,
-    y_min: float,
-    y_max: float,
-    grid_size: int,
-    groups: Tensor | None = None,
-) -> tuple[Tensor, Tensor]:
-    """Per-row grid level search, as the pre-chunking implementation did it."""
-    n = ctx.shape[0]
-    q = cti._per_sample_q(n, groups=groups, device=ctx.device, dtype=ctx.dtype)
-    y_grid = torch.linspace(y_min, y_max, grid_size, device=ctx.device, dtype=ctx.dtype)
-    lower = torch.empty(n, 1, device=ctx.device, dtype=ctx.dtype)
-    upper = torch.empty(n, 1, device=ctx.device, dtype=ctx.dtype)
-    for i in range(n):
-        values = -(-nld(ctx[i : i + 1].expand(grid_size, -1), y_grid.reshape(-1, 1)))
-        if torch.isposinf(q[i]):
-            lower[i, 0], upper[i, 0] = float("-inf"), float("inf")
-            continue
-        in_set = values <= q[i]
-        if bool(in_set.any()):
-            idx = in_set.nonzero(as_tuple=True)[0]
-            lower[i, 0], upper[i, 0] = y_grid[idx[0]], y_grid[idx[-1]]
-        else:
-            lower[i, 0] = upper[i, 0] = y_grid[values.argmin()]
-    return lower, upper
-
-
 def _ref_waldo_interval(
     cp: WaldoConformal, mean: Tensor, std: Tensor, y_min: float, y_max: float, grid_size: int
 ) -> tuple[Tensor, Tensor]:
@@ -175,111 +120,6 @@ def _pair_scores(cp: WaldoConformal, mean: Tensor, cov: Tensor, grid: Tensor) ->
         cov.repeat_interleave(g, dim=0),
     ).reshape(n, g)
     return score, cp.critical_value(grid).reshape(1, g).expand(n, g)
-
-
-# --------------------------------------------------------------------------- #
-# ConformalizedDensity / ContrastiveFlowConformal
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("d", [1, 3])
-@pytest.mark.parametrize("chunk_size", [CHUNK, 131_072])
-def test_conformalized_density_calibrate_and_contains_match_reference(
-    device: str, d: int, chunk_size: int
-) -> None:
-    ctx, y = _data(device, N_CAL, d, seed=0)
-    test_ctx, test_y = _data(device, 61, d, seed=1)
-    ref = _ref_density_threshold(_log_prob, ctx, y, alpha=0.1)
-
-    cp = ConformalizedDensity(alpha=0.1, chunk_size=chunk_size)
-    cp.calibrate(_nld, ctx, y)
-    assert cp.threshold is not None
-    _assert_equal(cp.threshold, ref.q_hat)
-
-    cp_lp = ConformalizedDensity(alpha=0.1, chunk_size=chunk_size)
-    cp_lp.calibrate_log_prob(_log_prob, ctx, y)
-    _assert_equal(cp_lp.threshold, ref.q_hat)
-
-    got = cp.contains(_nld, test_ctx, test_y)
-    want = _nld(test_ctx, test_y) <= ref.q_hat
-    assert got.dtype == torch.bool and got.shape == (61,)
-    _assert_equal(got, want)
-
-
-@pytest.mark.parametrize("chunk_size", [1, 3 * 37 + 5, 131_072])
-def test_conformalized_density_interval_matches_per_row_reference(
-    device: str, chunk_size: int
-) -> None:
-    grid_size = 37
-    ctx, y = _data(device, N_CAL, 1, seed=2)
-    test_ctx, _ = _data(device, 29, 1, seed=3)
-    # Push some contexts far outside the grid so their level set is empty there.
-    test_ctx[:4, 0] = 40.0
-    ref = _ref_density_threshold(_log_prob, ctx, y, alpha=0.1)
-    cp = ConformalizedDensity(alpha=0.1, grid_size=grid_size, chunk_size=chunk_size)
-    cp.calibrate_log_prob(_log_prob, ctx, y)
-    lo, hi = cp.predict_interval(_nld, test_ctx, -3.0, 3.0)
-    ref_lo, ref_hi = _ref_density_interval(_nld, ref, test_ctx, -3.0, 3.0, grid_size)
-    assert lo.shape == hi.shape == (29, 1)
-    _assert_equal(lo, ref_lo)
-    _assert_equal(hi, ref_hi)
-    # Empty level sets collapse to the grid argmin (the upper grid edge here).
-    assert bool((lo[:4] == 3.0).all()) and bool((hi[:4] == 3.0).all())
-
-
-def test_conformalized_density_mondrian_and_infinite_threshold(device: str) -> None:
-    grid_size = 21
-    ctx, y = _data(device, N_CAL, 1, seed=4)
-    # Group 2 has 3 calibration rows: ceil(4 * 0.9) = 4 > 3 -> infinite threshold.
-    groups = (ctx[:, 0] > 0).long()
-    groups[:3] = 2
-    test_ctx, _ = _data(device, 17, 1, seed=5)
-    test_groups = torch.tensor([0, 1, 2] * 5 + [0, 2], device=device)
-    ref = _ref_density_threshold(_log_prob, ctx, y, alpha=0.1, groups=groups)
-    cp = ConformalizedDensity(alpha=0.1, grid_size=grid_size, chunk_size=2 * grid_size + 3)
-    cp.calibrate_log_prob(_log_prob, ctx, y, groups=groups)
-    lo, hi = cp.predict_interval(_nld, test_ctx, -3.0, 3.0, groups=test_groups)
-    ref_lo, ref_hi = _ref_density_interval(
-        _nld, ref, test_ctx, -3.0, 3.0, grid_size, groups=test_groups
-    )
-    _assert_equal(lo, ref_lo)
-    _assert_equal(hi, ref_hi)
-    inf_rows = test_groups == 2
-    assert bool(torch.isneginf(lo[inf_rows]).all()) and bool(torch.isposinf(hi[inf_rows]).all())
-
-
-def test_contrastive_flow_conformal_chunked_matches_unchunked(device: str) -> None:
-    ctx, y = _data(device, N_CAL, 1, seed=6)
-    test_ctx, test_y = _data(device, 23, 1, seed=7)
-    full = ContrastiveFlowConformal(_Flow(), alpha=0.2, grid_size=31)
-    chunked = ContrastiveFlowConformal(_Flow(), alpha=0.2, grid_size=31, chunk_size=CHUNK)
-    for cp in (full, chunked):
-        cp.calibrate(ctx, y)
-    _assert_equal(chunked.threshold, full.threshold)
-    _assert_equal(chunked.contains(test_ctx, test_y), full.contains(test_ctx, test_y))
-    for got, want in zip(
-        chunked.predict_interval(test_ctx, -3.0, 3.0), full.predict_interval(test_ctx, -3.0, 3.0)
-    ):
-        _assert_equal(got, want)
-
-
-def test_conformalized_density_chunks_callable_inputs(device: str) -> None:
-    ctx, y = _data(device, N_CAL, 2, seed=8)
-    sizes: list[int] = []
-
-    def log_prob(c: Tensor, v: Tensor) -> Tensor:
-        sizes.append(c.shape[0])
-        assert c.device == ctx.device and v.device == ctx.device
-        return _log_prob(c, v)
-
-    cp = ConformalizedDensity(alpha=0.1, chunk_size=CHUNK)
-    cp.calibrate_log_prob(log_prob, ctx, y)
-    assert sizes == [CHUNK] * (N_CAL // CHUNK) + [N_CAL % CHUNK]
-    sizes.clear()
-    cp1 = ConformalizedDensity(alpha=0.1, grid_size=10, chunk_size=35)
-    cp1.calibrate_log_prob(_log_prob, ctx, y[:, :1].contiguous())
-    cp1.predict_interval(lambda c, v: -log_prob(c, v), ctx[:8], -2.0, 2.0)
-    assert sizes == [30, 30, 20]  # 3 contexts x 10 grid points per call
-    with pytest.raises(ValueError, match="chunk_size"):
-        ConformalizedDensity(chunk_size=0)
 
 
 # --------------------------------------------------------------------------- #

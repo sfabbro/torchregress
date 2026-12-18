@@ -124,8 +124,9 @@ class DensityEnsemble(nn.Module):
     start equal and can be fitted on held-out data with :meth:`fit_weights`.  ``log_prob`` and
     ``sample`` follow the flow-head convention, so the ensemble works with
     :class:`~torchregress.joint.ConditionalModelJoint` (and its ``hpd_level``), and
-    ``forward(x, y)`` is the per-sample negative log-likelihood, so the ensemble itself is a
-    valid score for :meth:`~torchregress.conformal.ConformalizedDensity.calibrate`.
+    ``forward(x, y)`` is the per-sample negative log-likelihood. :meth:`distribution`
+    returns the mixture as a torch distribution, which
+    :class:`~torchregress.conformal.CTI` calibrates (``CTI().fit(ens.distribution(x), y)``).
 
     Example:
         >>> from torchregress.losses import create_flow_loss

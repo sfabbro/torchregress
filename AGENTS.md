@@ -368,7 +368,7 @@ When adding or changing exported methods, update `src/torchregress/_method_catal
 pixi run python tools/render_method_catalog.py \
   --markdown-out docs/reports/method_catalog_generated.md \
   --json-out reports/method_catalog_latest.json \
-  --update-method-matrix docs/guide/method-selection.md \
+  --update-method-matrix docs/reports/method_selection_matrix.md \
   --comparative-evidence-md-out docs/reports/comparative_evidence_matrix.md \
   --comparative-evidence-json-out reports/comparative_evidence_matrix_latest.json
 pixi run python -m tools.render_realdata_recommendation_guide \

@@ -61,7 +61,7 @@ def _gaussian_region(score, alpha=0.1, n=400, d=3):
     half = n // 2
     cal = GaussianJoint(mean[:half], chol)
     test = GaussianJoint(mean[half:], chol)
-    region = JointConformal(score, alpha=alpha).calibrate(cal, y[:half]).region(test)
+    region = JointConformal(score, alpha=alpha).fit(cal, y[:half]).region(test)
     return pred, test, region, y[half:]
 
 

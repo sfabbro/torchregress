@@ -100,6 +100,21 @@ def test_cti_coverage_on_held_out_rows():
     assert 1 - ALPHA - 0.02 <= coverage <= 1 - ALPHA + 1 / 1001 + 0.02
 
 
+def test_cti_weighted_sets_that_hold_every_value():
+    y, dist = _problem(1500, 3)
+    weights = torch.linspace(0.5, 1.5, 1000, dtype=F64)
+    cp = CTI(alpha=ALPHA).fit(_take(dist, slice(0, 1000)), y[:1000], weights=weights)
+    heavy = torch.ones(500, dtype=F64)
+    heavy[:2] = 1e6  # no calibration mass left: those sets hold every value
+    with pytest.warns(UserWarning, match="2 of 500 prediction sets are unbounded"):
+        out = cp(_take(dist, slice(1000, None)), test_weights=heavy)
+    lower, upper = interval(out)
+    assert lower[:2].eq(-math.inf).all() and upper[:2].eq(math.inf).all()
+    assert torch.isfinite(lower[2:]).all() and torch.isfinite(upper[2:]).all()
+    far = torch.full((500,), 1e6, dtype=F64)
+    assert contains(out, far).tolist() == [True, True] + [False] * 498
+
+
 def test_cti_excludes_the_gap_between_modes():
     g = torch.Generator().manual_seed(1)
     side = torch.randint(0, 2, (1300,), generator=g).to(F64) * 4 - 2
@@ -148,6 +163,100 @@ def test_cti_takes_distributions_with_one_row_axis():
     assert contains(out, y2[400:]).shape == (200,)
     with pytest.raises(TypeError, match="has no interval"):
         interval(out)
+
+
+class _NoCdf(torch.distributions.Distribution):
+    """A density over one-element events with no mean, CDF or quantiles, as a
+    normalizing flow presents itself: log_prob and sample only."""
+
+    arg_constraints: dict = {}
+
+    def __init__(self, loc: Tensor, scale: Tensor) -> None:
+        self.inner = Normal(loc.unsqueeze(-1), scale.unsqueeze(-1))
+        super().__init__(loc.shape, torch.Size([1]), validate_args=False)
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return self.inner.log_prob(value).squeeze(-1)
+
+    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+        return self.inner.sample(sample_shape)
+
+
+def _normal_level_set(dist: Normal, threshold: Tensor) -> tuple[Tensor, Tensor]:
+    """{y : -log N(y | m, s) <= t} = m -+ s sqrt(2 (t - log(s sqrt(2 pi))))."""
+    half = dist.scale * (2 * (threshold - torch.log(dist.scale * math.sqrt(2 * math.pi)))).sqrt()
+    return dist.loc - half, dist.loc + half
+
+
+def test_cti_on_densities_without_a_cdf_matches_the_closed_form(monkeypatch):
+    import torchregress.conformal._outputs as outputs
+
+    y, dist = _problem(1000, 5)
+    cal, test = slice(0, 800), slice(800, None)
+    cp = CTI(alpha=ALPHA).fit(_NoCdf(dist.loc[cal], dist.scale[cal]), y[cal].unsqueeze(-1))
+    ref = CTI(alpha=ALPHA).fit(_take(dist, cal), y[cal])
+    assert torch.equal(cp.q_hat, ref.q_hat)  # the same scores
+    out = cp(_NoCdf(dist.loc[test], dist.scale[test]))
+    lower, upper = interval(out)
+    assert lower.shape == (200, 1)
+    want_lo, want_hi = _normal_level_set(_take(dist, test), cp.q_hat)
+    torch.testing.assert_close(lower.squeeze(-1), want_lo, atol=1e-6, rtol=0)
+    torch.testing.assert_close(upper.squeeze(-1), want_hi, atol=1e-6, rtol=0)
+    inside = contains(out, y[test].unsqueeze(-1))
+    assert torch.equal(inside, (want_lo <= y[test]) & (y[test] <= want_hi))
+    # bounded memory: the grid is scored in slices of rows x candidates
+    monkeypatch.setattr(outputs, "_PAIRS", 7 * 200)
+    sliced = interval(cp(_NoCdf(dist.loc[test], dist.scale[test])))
+    assert torch.equal(sliced[0], lower) and torch.equal(sliced[1], upper)
+
+
+def test_cti_on_a_flow_head_with_groups():
+    from torchregress.losses import ContrastiveFlowLoss, NormalizingFlowLoss, create_flow_model
+
+    torch.manual_seed(0)
+    ctx = torch.randn(900, 1)
+    y = ctx + 0.5 * torch.randn(900, 1)
+    head = NormalizingFlowLoss(
+        flow=create_flow_model(n_features=1, context_dim=1, flow_type="nsf", n_transforms=2)
+    )
+    opt = torch.optim.Adam(head.parameters(), lr=1e-2)
+    for _ in range(100):
+        opt.zero_grad()
+        (-head.log_prob(ctx[:400], y[:400]).mean()).backward()
+        opt.step()
+    groups = (ctx[:, 0] > 0).long()
+    cal, test = slice(400, 700), slice(700, None)
+    with torch.no_grad():
+        cp = CTI(alpha=ALPHA).fit(head.distribution(ctx[cal]), y[cal], groups=groups[cal])
+        out = cp(head.distribution(ctx[test]), groups=groups[test])
+        lower, upper = interval(out)
+        inside = contains(out, y[test])
+    assert lower.shape == upper.shape == (200, 1)
+    assert bool((lower < upper).all())
+    assert 0.8 < float(inside.double().mean()) < 0.98
+    assert bool((inside <= ((lower <= y[test]) & (y[test] <= upper)).squeeze(-1)).all())
+    with pytest.raises(ValueError, match="groups must be provided"):
+        cp(head.distribution(ctx[test]))
+    # a contrastive flow's positive density is a distribution like any other
+    contrastive = ContrastiveFlowLoss(
+        flow=create_flow_model(n_features=1, context_dim=1, flow_type="nsf", n_transforms=2)
+    )
+    with torch.no_grad():
+        cp2 = CTI(alpha=ALPHA).fit(contrastive.distribution(ctx[cal]), y[cal])
+        assert interval(cp2(contrastive.distribution(ctx[test])))[0].shape == (200, 1)
+
+
+def test_cti_empty_sets_collapse_to_the_mode():
+    # calibrated on sharp predictives, a row whose whole density stays below the
+    # level has an empty set, and its interval is the grid point of highest density
+    y, dist = _problem(600, 7)
+    cp = CTI(alpha=ALPHA, grid_size=401).fit(_take(dist, slice(0, 500)), y[:500])
+    wide = Normal(torch.tensor([0.0, 3.0], dtype=F64), torch.tensor([1e3, 1e3], dtype=F64))
+    out = cp(wide)
+    assert not bool(contains(out, wide.mean).any())
+    lower, upper = interval(out)
+    assert torch.equal(lower, upper)
+    assert bool(((lower - wide.mean).abs() < 2e3 * 2 * 4.8 / 400).all())  # one grid step
 
 
 def test_cti_refuses_reused_rows_and_too_few_rows():
@@ -280,8 +389,12 @@ def test_weighted_ellipsoids_and_reused_rows():
     assert 0.86 <= float(contains(out, y[test]).double().mean()) <= 0.94
     heavy = ones.clone()
     heavy[0] = 1e6
-    with pytest.raises(ValueError, match="1 of 2000 prediction sets are unbounded"):
-        cp(MultivariateNormal(mu[test], cov), test_weights=heavy)
+    with pytest.warns(UserWarning, match="1 of 2000 prediction sets are unbounded"):
+        wide = cp(MultivariateNormal(mu[test], cov), test_weights=heavy)
+    lower, upper = interval(wide)
+    assert lower[0].eq(-math.inf).all() and upper[0].eq(math.inf).all()
+    assert torch.isfinite(upper[1:]).all()
+    assert bool(contains(wide, torch.full((2000, 2), 1e100, dtype=F64))[0])
     first = MultivariateScoreConformal(alpha=ALPHA).fit(MultivariateNormal(mu[cal], cov), y[cal])
     with pytest.raises(ValueError, match="already used"):
         MultivariateScoreConformal(alpha=ALPHA).fit(first(MultivariateNormal(mu[cal], cov)), y[cal])
@@ -356,7 +469,9 @@ def test_sls_calls_return_the_region():
     cp = SLSConformal(sls, alpha=ALPHA).fit(x[:300], y[:300])
     region = cp(x[300:])
     assert isinstance(region, SLSRegion)
-    assert region.contains(y[300:]).equal(cp.contains(x[300:], y[300:]))
+    # the set {y : G(x, y) <= r q_tau(x)}
+    inside = cp._frontier_values(x[300:], y[300:]) <= cp._frontier_level(x[300:])
+    assert region.contains(y[300:]).equal(inside)
     with pytest.raises(ValueError, match="features"):
         SLSConformal(sls, alpha=ALPHA).fit(x[:300], y[:300, :1])
     with pytest.raises(ValueError, match="too few for alpha=0.01"):

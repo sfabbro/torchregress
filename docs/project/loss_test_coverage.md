@@ -146,8 +146,7 @@ The matrix above covers the core loss surface; these additional public symbols a
 |---|---|---|---|
 | `balanced_mse_bmc_loss` | `balanced_mse_bmc.py` | `tests/losses/test_balanced_mse_bmc.py::TestHandFormula` | DIRECT-LIGHT |
 | `CVPlus` | `conformal.py` | `tests/losses/test_conformal.py::TestCVPlus` | DEDICATED |
-| `ConformalizedDensity` | `conformal.py` | `tests/losses/test_conformalized_density.py::test_conformalized_density_scalar_coverage` | DEDICATED |
-| `ContrastiveFlowConformal` | `conformal.py` | `tests/losses/test_conformalized_density.py::test_contrastive_flow_conformal_level_set` | DEDICATED |
+| `CTI` | `conformal.py` | `tests/conformal/test_level_sets.py::test_cti_on_a_flow_head_with_groups` | DIRECT-LIGHT |
 | `EnsembleBatchCP` | `conformal.py` | `tests/losses/test_conformal.py::TestEnsembleBatchCP` | DEDICATED |
 | `MultivariateScoreConformal` | `conformal.py` | `tests/test_multivariate_score_cp.py::test_covariance_shape_flexibility_and_errors` | DIRECT-LIGHT |
 | `RankNContrastLoss` | `contrastive.py` | `tests/losses/test_rank_n_contrast.py::test_gradients_and_degenerate_batches` | DIRECT-LIGHT |
