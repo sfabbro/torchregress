@@ -64,6 +64,12 @@ when `S != n`. Moments are properties: closed form where the head has one, other
 | `simulation_based_calibration_ranks(post.sample(S), theta)`, `tarp_coverage(...)` | `post.sample((S,)).movedim(0, 1)` |
 | `RatioPosterior.mean()`, `.covariance()` | `.mean`, `.covariance_matrix` |
 
+### Added
+
+- `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within
+  each cell of the columns before it, so cells hold equal counts when covariates are
+  correlated (e.g. a predictive median and width).
+
 ### Changed (breaking): losses and metrics take distributions
 
 Losses and probabilistic metrics now take a `torch.distributions.Distribution` as the

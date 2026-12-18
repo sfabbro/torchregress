@@ -541,6 +541,25 @@ class TestBinnedPITCalibrator:
         mapped = cal.transform(lv[cell, 0], c_cal)
         torch.testing.assert_close(mapped, torch.full_like(mapped, 0.16), atol=1e-3, rtol=0)
 
+    def test_nested_cells_hold_equal_counts_for_correlated_covariates(self):
+        pit_cal, c_cal = _heteroscedastic_pit(8000, 4)
+        g = torch.Generator().manual_seed(5)
+        # second covariate tracks the first: a product grid leaves off-diagonal cells empty
+        c2 = c_cal + 0.02 * torch.randn(c_cal.shape, generator=g, dtype=torch.float64)
+        cov = torch.stack([c_cal, c2], 1)
+        with pytest.raises(ValueError, match="min_count"):
+            BinnedPITCalibrator(n_bins=(4, 4), min_count=200).fit(pit_cal, cov)
+        cal = BinnedPITCalibrator(n_bins=(4, 4), min_count=200, nested=True).fit(pit_cal, cov)
+        counts = torch.bincount(cal.cells(cov), minlength=16)
+        assert int(counts.min()) >= 490 and int(counts.max()) <= 510
+        pit, c = _heteroscedastic_pit(20000, 6)
+        c2t = c + 0.02 * torch.randn(c.shape, generator=g, dtype=torch.float64)
+        u = cal.transform(pit, torch.stack([c, c2t], 1))
+        for m in (c < 0.25, c > 0.75):
+            assert _cov68(u[m]) == pytest.approx(0.68, abs=0.03)
+        one = BinnedPITCalibrator(n_bins=(3, 1), min_count=50, nested=True).fit(pit_cal, cov)
+        assert int(one.cells(cov).max()) == 2
+
     def test_fails_closed(self):
         pit_cal, c_cal = _heteroscedastic_pit(300, 3)
         with pytest.raises(ValueError, match="min_count"):

@@ -593,8 +593,12 @@ class BinnedPITCalibrator:
 
     ``n_bins`` is the number of quantile bins per covariate column (an int for
     every column, or one per column); cells are the product of the per-column
-    bins, with edges taken from the calibration covariates. ``fit`` fails
-    closed when a cell holds fewer than ``min_count`` calibration rows.
+    bins, with edges taken from the calibration covariates. With
+    ``nested=True`` the bins of each column are quantiles *within* each cell of
+    the columns before it, so every cell holds about the same number of
+    calibration rows even when the covariates are correlated (e.g. predictive
+    median and width), where a product grid leaves cells nearly empty. ``fit``
+    fails closed when a cell holds fewer than ``min_count`` calibration rows.
 
     Example:
         >>> import torch
@@ -609,6 +613,7 @@ class BinnedPITCalibrator:
     n_bins: int | tuple[int, ...] = 5
     min_count: int = 100
     eps: float = 1e-6
+    nested: bool = False
 
     def __post_init__(self) -> None:
         self._edges: list[Tensor] | None = None
@@ -635,9 +640,14 @@ class BinnedPITCalibrator:
             raise ValueError(f"fitted on {len(self._edges)} covariate columns, got {c.shape[1]}")
         cell = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
         for j, edges in enumerate(self._edges):
-            col = torch.bucketize(c[:, j].contiguous(), edges.to(c.device), right=True)
-            cell = cell * self._bins[j] + col
+            cell = cell * self._bins[j] + self._column_bin(c[:, j], edges.to(c.device), cell)
         return cell
+
+    def _column_bin(self, x: Tensor, edges: Tensor, parent: Tensor) -> Tensor:
+        if not self.nested:
+            return torch.bucketize(x.contiguous(), edges, right=True)
+        # nested: edges [parent cells, bins - 1], one row of edges per parent cell
+        return torch.searchsorted(edges[parent], x[:, None].contiguous(), right=True)[:, 0]
 
     def fit(self, pit_values: Tensor, covariates: Tensor) -> "BinnedPITCalibrator":
         pit = pit_values.detach().reshape(-1).double()
@@ -648,12 +658,31 @@ class BinnedPITCalibrator:
         if len(bins) != c.shape[1] or min(bins) < 1:
             raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
         self._bins = bins
-        self._edges = [
-            torch.quantile(
-                c[:, j], torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
-            )
-            for j, b in enumerate(bins)
-        ]
+        if self.nested:
+            self._edges = []
+            parent = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
+            for j, b in enumerate(bins):
+                n_parent = math.prod(bins[:j])
+                levels = torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
+                rows = []
+                for k in range(n_parent):
+                    x = c[parent == k, j]
+                    if x.numel() < max(self.min_count, 1):
+                        raise ValueError(
+                            f"column {j}: parent cell {k} holds {x.numel()} calibration rows "
+                            f"(< min_count={self.min_count}); use fewer bins"
+                        )
+                    rows.append(torch.quantile(x, levels))
+                edges = torch.stack(rows) if b > 1 else c.new_zeros((n_parent, 0))
+                self._edges.append(edges)
+                parent = parent * b + self._column_bin(c[:, j], edges, parent)
+        else:
+            self._edges = [
+                torch.quantile(
+                    c[:, j], torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
+                )
+                for j, b in enumerate(bins)
+            ]
         cell = self.cells(c)
         counts = torch.bincount(cell, minlength=math.prod(bins))
         if int(counts.min()) < self.min_count:
