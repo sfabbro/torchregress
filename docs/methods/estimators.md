@@ -148,7 +148,7 @@ finite-sample fluctuation of the calibration quantile.
 - **Experimental API, may change in 0.4.**
 - CV+ and Jackknife+ refit the base $K$ or $n$ times and guarantee $1-2\alpha$; Jackknife+ is only practical for small $n$ or cheap bases. `test_weights` are not supported for them.
 - `normalized` with `spread_model` fits the spread on in-sample residuals of the training rows, which are optimistic for flexible bases; prefer a base that exposes its own spread, or CQR.
-- `CalibratedRegressor` fits the temperature on the same rows that set the conformal threshold (`conformal=True`), so that guarantee is approximate (one fitted scalar). The same holds for `calibrated_deep_ensemble`.
+- With `conformal=True`, `CalibratedRegressor` and `calibrated_deep_ensemble` score $|y-\mu|/\sigma$ with the base's own $\sigma$. The temperature rescales every $\sigma$ by one factor, so it cancels from the intervals and the split-conformal guarantee is exact, although the temperature is fitted on the same rows.
 - The recipe uses one random calibration carve and equal-weight mixture moments; the temperature is a single scalar, so it cannot fix heteroscedastic miscalibration.
 - Evidence so far is synthetic (and parity against MAPIE on shared bases); no real medium-size tabular suites yet.
 

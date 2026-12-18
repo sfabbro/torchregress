@@ -45,6 +45,27 @@ Level-set predictors (`CTI`, `R2CConformal`, `MultivariateScoreConformal`, [`Joi
 
 Predictions are torch distributions with one row per batch element, or tensors of point predictions. A fit raises when its calibration rows already fitted an object upstream (a recalibrator, say), because reusing them voids the guarantee.
 
+### Sharing rows with a recalibrator: `cv=`
+
+With `cv=K`, `SplitConformal`, `CQR`, `DistributionalConformal` and `MonteCarloConformal` cross-fit the upstream steps instead (CV+), so a recalibrator and the conformal predictor can use the same rows:
+
+```python
+from torchregress.calibration import VarianceTemperatureScaler
+from torchregress.conformal import MonteCarloConformal
+
+vts = VarianceTemperatureScaler().fit(pred_cal, y_cal)
+cp = MonteCarloConformal(alpha=0.1).fit(vts(pred_cal), y_cal, cv=5)
+dist = cp(vts(pred_test))
+```
+
+The fit reads the chain of fitted steps that produced its input and refits each step $K$ times, once without each fold. Each row is scored by the copies that did not see it, and a call takes the CV+ bounds ([C5](../../math/conformal.md#eq-cvplus)) over the predictions of the $K$ copies. `cv=` also takes fold labels, one integer per row (spatial blocks, say).
+
+- A step fitted on all these rows, alone or with other rows, is refit. A step fitted on none of them stays as it is. A step fitted on only some of them raises, because no refit without a fold exists.
+- A call checks that its input went through the same fitted steps.
+- `cv=` does not combine with `groups=` or `weights=`.
+
+For $K$ folds of equal size the guarantee is $1 - 2\alpha$ minus a small term (Theorem 4 of \[5\], extended to nested sets such as CQR's by \[9\]), and coverage is usually close to $1 - \alpha$. With a temperature fitted on the same 300 rows, $K = 5$ and $\alpha = 0.1$, coverage over 100 seeds was 0.9008 to 0.9015 for the four classes, with the same mean coverage and width as fitting the temperature and the conformal predictor on separate halves, which leaves the temperature half the rows. [`CVPlus`][torchregress.conformal.CVPlus] cross-fits the model itself instead.
+
 ---
 
 ## Method Selection Matrix
@@ -102,7 +123,7 @@ where $s$ is the root-mean-square residual and $R$ the empirical CDF of the $2n$
 A level-set predictor returns $G = F$ itself, carrying its set $\hat{C}(x) = \{y : s(x, y) \le \hat{q}\}$, which no increasing map of $F$ can express. `contains(G, y)` is $\mathbb{1}[s(x, y) \le \hat{q}]$ and `interval(G)` the smallest interval, or box for vector targets, that holds $\hat{C}(x)$: a search on a grid then bisection for `CTI` (scalar targets), the first and last bins of the set for `R2CConformal`, and $\mu_j \pm \sqrt{r\,\Sigma_{jj}}$, with $r$ the squared Mahalanobis radius, for the ellipsoids of `MultivariateScoreConformal` and of `JointConformal` with `MahalanobisScore`.
 
 !!! info "Too few calibration points"
-    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; per group with Mondrian groups, so a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and the set is the whole real line. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. `fit` raises instead and names the number of rows needed, and a call raises when a group was unseen in calibration or its test weights leave too little calibration mass. `CVPlus` and `SemiConformalCalibrator` still return $\hat{q} = +\infty$, so their intervals are infinite.
+    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; per group with Mondrian groups, so a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and the set is the whole real line. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. `fit` raises instead and names the number of rows needed, and a call raises when a group was unseen in calibration or its test weights leave too little calibration mass. `SemiConformalCalibrator` still returns $\hat{q} = +\infty$, so its intervals are infinite.
 
 ### Marginal vs. Conditional Coverage
 
@@ -188,6 +209,7 @@ For multi-output regression ($\mathbf{Y} \in \mathbb{R}^D$), calibrating each co
 | 6 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.09107) *ICML*, 2021. |
 | 7 | Lei et al. ["Distribution-Free Predictive Inference for Regression."](https://arxiv.org/abs/1604.04173) *JASA*, 113(523):1094–1111, 2018. |
 | 8 | Prinster et al. ["Conformal Validity Guarantees Exist for Any Data Distribution (and How to Find Them)."](https://arxiv.org/abs/2405.06627) *ICML*, 2024. |
+| 9 | Gupta, Kuchibhotla & Ramdas. ["Nested conformal prediction and quantile out-of-bag ensemble methods."](https://arxiv.org/abs/1910.10562) *Pattern Recognition*, 127:108496, 2022. |
 
 ---
 

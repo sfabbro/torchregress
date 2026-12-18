@@ -49,7 +49,7 @@ from scipy.stats import chi2
 from torch import Tensor
 from torch.types import _size
 
-from .._rows import mark, row_keys
+from .._rows import check_fresh, mark, records_fit, row_keys
 from ..utils.distributions import normal_cdf
 from ._common import (
     f64_device,
@@ -187,6 +187,7 @@ class ScaleRecalibrator:
         self.scale_: Optional[Tensor] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
+    @records_fit
     def fit(
         self,
         predictive: JointPredictive,
@@ -323,7 +324,7 @@ class ScaleRecalibrator:
         with torch.no_grad(), seeded(_MEAN_SEED), fixed_moment_seed(_MEAN_SEED):
             mean = self._location(predictive)
         scale = self.scale_.to(mean)
-        return mark(AffineJoint(predictive, (1.0 - scale) * mean, scale), predictive, *self._rows)
+        return mark(AffineJoint(predictive, (1.0 - scale) * mean, scale), predictive, self)
 
     def __len__(self) -> int:
         return 0 if self.scale_ is None else int(self.scale_.shape[0])
@@ -648,6 +649,7 @@ class LatentRecalibrator:
         self.spline_: Optional[_MonotoneSpline] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
+    @records_fit
     def fit(
         self, predictive: JointPredictive, y: Tensor, *, rows: Optional[Tensor] = None
     ) -> "LatentRecalibrator":
@@ -675,7 +677,7 @@ class LatentRecalibrator:
         if self.spline_ is None:
             raise RuntimeError("call fit first")
         out = LatentRecalibratedJoint(predictive, self.spline_)
-        return mark(out, predictive, *self._rows)
+        return mark(out, predictive, self)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -980,6 +982,7 @@ class MarginalRecalibrator:
         """Marginal PITs ``F_j(y_j | x)``, ``[n, d]`` float64 (see :meth:`scores`)."""
         return normal_cdf(self.scores(predictive, y))
 
+    @records_fit
     def fit(
         self,
         predictive: JointPredictive,
@@ -989,8 +992,14 @@ class MarginalRecalibrator:
         rows: Optional[Tensor] = None,
     ) -> "MarginalRecalibrator":
         """Fit ``G_j`` on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed;
-        ``rows``: optional integer row ids)."""
+        ``rows``: optional integer row ids).
+
+        Raises ``ValueError`` when some of these rows were used to fit an object
+        upstream of ``predictive``: reusing them voids the finite-sample property.
+        """
         y = predictive.as_input(y)
+        keys, ids = row_keys(predictive, y, rows)
+        check_fresh(predictive, keys, ids, "MarginalRecalibrator", cross_fits=False)
         obs = _check_fit_mask(y, mask)
         w = self.scores(predictive, torch.where(obs, y, torch.zeros_like(y)))
         calibrators = []
@@ -1007,7 +1016,7 @@ class MarginalRecalibrator:
             span = round(len(ranks) ** 0.5)
             calibrators.append(_MonotoneSpline(wj[ranks - 1], levels, tail_span=span))
         self.calibrators_ = calibrators
-        self._rows = row_keys(predictive, y, rows)
+        self._rows = (keys, ids)
         return self
 
     def __call__(self, predictive: JointPredictive) -> JointPredictive:
@@ -1020,7 +1029,7 @@ class MarginalRecalibrator:
             )
         if isinstance(predictive, GaussianJoint):
             out = MarginalRecalibratedJoint(predictive, self.calibrators_)
-            return mark(out, predictive, *self._rows)
+            return mark(out, predictive, self)
         with torch.no_grad():
             draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
         n, s, d = draws.shape
@@ -1034,4 +1043,4 @@ class MarginalRecalibrator:
             col = sorted_draws[:, :, j].contiguous()
             value = _draws_quantile(col, spread[:, j], w_new)
             out[:, :, j] = torch.empty_like(col).scatter_(1, order[:, :, j], value).to(draws)
-        return mark(SampleJoint(out.movedim(1, 0).contiguous()), predictive, *self._rows)
+        return mark(SampleJoint(out.movedim(1, 0).contiguous()), predictive, self)

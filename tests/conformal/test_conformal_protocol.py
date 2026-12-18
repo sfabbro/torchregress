@@ -301,9 +301,9 @@ def test_errors_name_the_predictor():
         DistributionalConformal(alpha=ALPHA).fit(coin, (y > 0).double())
     with pytest.raises(ValueError, match="y has shape"):
         SplitConformal(alpha=ALPHA).fit(dist, y[:100])
-    # CV+ takes the protocol in the next part of 0.7
-    with pytest.raises(NotImplementedError):
-        CVPlus(alpha=ALPHA).fit(dist, y)
+    # CV+ needs the fold of each row
+    with pytest.raises(TypeError, match="folds"):
+        CVPlus(alpha=ALPHA).fit(dist, y)  # type: ignore[call-arg]
 
 
 def test_gradients_flow_to_the_test_predictions():

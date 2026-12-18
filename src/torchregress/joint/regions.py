@@ -102,7 +102,7 @@ from scipy.stats import chi2
 from torch import Tensor
 from torch.types import _size
 
-from .._rows import check_fresh, mark, row_keys
+from .._rows import check_fresh, mark, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal.predictors import _weighted_conformal_thresholds, finite_sample_quantile
 from ._common import (
@@ -877,6 +877,7 @@ class JointConformal:
         self._fitted = True
         return self
 
+    @records_fit
     def fit(
         self,
         predictive: JointPredictive,
@@ -905,7 +906,7 @@ class JointConformal:
         """
         target = _check_y(predictive, y)
         keys, ids = row_keys(predictive, target, rows)
-        check_fresh(predictive, keys, ids, "JointConformal")
+        check_fresh(predictive, keys, ids, "JointConformal", cross_fits=False)
         self.calibrate(predictive, target, mask=mask, weights=weights, groups=groups)
         if not bool(torch.isfinite(self.thresholds_).all()):
             alpha = min(self._alphas)
@@ -955,7 +956,9 @@ class JointConformal:
         out = _out.with_set(predictive, _out.RegionSet(region, self._alphas))
         if self._scalar:
             _out.set_level(out, self._alphas[0])
-        return cast(JointPredictive, mark(out, predictive, *self._rows))
+        return cast(
+            JointPredictive, mark(out, predictive, self, groups=groups, test_weights=test_weights)
+        )
 
     def region(
         self,

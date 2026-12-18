@@ -34,17 +34,18 @@ predictors.
 
 import logging
 import math
-from typing import Any, Callable, Dict, List, Optional, Self, Tuple, Union, cast
+from typing import Any, Callable, Dict, List, Optional, Self, Sequence, Tuple, Union, cast
 
 import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress._rows import check_fresh, mark, row_keys
+from torchregress import _crossfit
+from torchregress._rows import check_fresh, mark, provenance, records_fit, row_keys
 from torchregress.distributions.empirical import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions.intervals import interval
-from torchregress.distributions.operators import _cdf
-from torchregress.distributions.pytree import _reference_tensor
+from torchregress.distributions.operators import _cdf, mixture
+from torchregress.distributions.pytree import _reference_tensor, tree_map
 from torchregress.utils.tensor_ops import _median
 
 from . import _outputs as _out
@@ -302,6 +303,30 @@ def _weight_diagnostics(weights: Optional[Tensor], n: int) -> Dict[str, float]:
     }
 
 
+def _member_list(members: Any, dim: Optional[int], who: str) -> List[Prediction]:
+    """The members of an ensemble prediction as a list: a sequence as it is, or one
+    distribution or tensor split along its axis ``dim``."""
+    if isinstance(members, (Distribution, Tensor)) or hasattr(members, "__array__"):
+        if dim is None:
+            raise ValueError(
+                f"{who}: pass dim= to read the members along an axis of one prediction"
+            )
+        if isinstance(members, Distribution):
+            nb = len(members.batch_shape)
+            if not -nb <= dim < nb:
+                raise ValueError(f"{who}: dim={dim} is not a batch axis of {members.batch_shape}")
+            axis = dim % nb
+            k = int(members.batch_shape[axis])
+            return [tree_map(lambda t, j=j: t.select(axis, j), members) for j in range(k)]
+        return list(torch.as_tensor(members).unbind(dim))
+    if dim is not None:
+        raise ValueError(f"{who}: dim= is for one prediction with a member axis")
+    out = list(members)
+    if not out:
+        raise ValueError(f"{who}: no members")
+    return out
+
+
 class MultivariateScoreConformal:
     """Weighted conformal regions for multi-target regression via a scalar score.
 
@@ -479,6 +504,7 @@ class MultivariateScoreConformal:
 
     # -- Post-hoc protocol ---------------------------------------------------
 
+    @records_fit
     def fit(
         self,
         pred: Distribution,
@@ -506,7 +532,7 @@ class MultivariateScoreConformal:
         mean, cov = self._moments(pred)
         target = _out.target_like(y, mean.shape, mean.device, who).to(mean.dtype)
         keys, ids = row_keys(pred, target, rows)
-        check_fresh(pred, keys, ids, who)
+        check_fresh(pred, keys, ids, who, cross_fits=False)
         self.calibrate(mean, cov, target, w_cal=weights)
         _out.require_finite(
             cast(Tensor, self.threshold_), self.alpha, mean.shape[0], who, weights is not None
@@ -538,7 +564,7 @@ class MultivariateScoreConformal:
         _out.require_bounded(radius, self.alpha, who)
         carried = _out.EllipsoidSet(mean, cov, radius, self.alpha, self.score_fn)
         out = _out.set_level(_out.with_set(pred, carried), self.alpha)
-        return mark(out, pred, *self._rows)
+        return mark(out, pred, self, test_weights=test_weights)
 
     @staticmethod
     def _moments(pred: Distribution) -> Tuple[Tensor, Tensor]:
@@ -623,6 +649,9 @@ class ConformalPredictor:
 
     # Why a set can be unbounded, for the error that the call raises.
     _unbounded = _out.UNBOUNDED_HINT
+    # Whether fit takes cv= (cross-fitted CV+ over the upstream steps): the score must
+    # give nested intervals through ``_scores_of`` and ``_bounds_at``.
+    _cross_fits = False
 
     def __init__(
         self,
@@ -647,6 +676,8 @@ class ConformalPredictor:
         self._rows: Tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
         self._law: Optional[_out.ResidualLaw] = None
         self._n_cal = 0
+        # A cross-fitted (cv=) fit: the fold chains and the out-of-fold scores.
+        self._cv: Optional[Tuple[_crossfit.CrossFit, Tensor]] = None
 
     # -- Subclass hooks ------------------------------------------------------
 
@@ -876,6 +907,7 @@ class ConformalPredictor:
 
     # -- Post-hoc protocol ---------------------------------------------------
 
+    @records_fit
     def fit(
         self,
         pred: Prediction,
@@ -885,6 +917,7 @@ class ConformalPredictor:
         groups: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
         x: Optional[Tensor] = None,
+        cv: Union[int, Tensor, None] = None,
     ) -> Self:
         """Calibrate on held-out rows.
 
@@ -901,16 +934,27 @@ class ConformalPredictor:
             weights: Optional ``[n]`` importance weights (covariate shift,
                 Tibshirani et al. 2019).
             x: Optional features, for ``normalize_fn`` and the local methods.
+            cv: Cross-fit (CV+) the post-hoc steps upstream of ``pred`` that were
+                fitted on these same rows, instead of raising: a number of folds
+                ``K``, or one fold label per row (spatial blocks, say). Each such step
+                is refitted ``K`` times without one fold, the fold's scores come from
+                the copies that never saw it, and the call combines the ``K`` chains
+                by the CV+ rule (coverage at least ``1 - 2 alpha``, close to
+                ``1 - alpha`` in practice). Without such steps it changes nothing.
+                Taken by :class:`SplitConformal`, :class:`CQR`,
+                :class:`DistributionalConformal` and :class:`MonteCarloConformal`,
+                without ``groups`` or ``weights``.
 
         Returns:
             ``self``, fitted.
 
         Raises:
             ValueError: when some of these rows were used to fit an object upstream
-                of ``pred`` (reusing them voids the coverage guarantee), or when there
-                are too few rows for ``alpha`` (every set would be unbounded).
+                of ``pred`` and ``cv`` is not given (reusing them voids the coverage
+                guarantee), or when there are too few rows for ``alpha`` (every set
+                would be unbounded).
         """
-        return self._fit(pred, y, rows, groups=groups, weights=weights, x=x)
+        return self._fit(pred, y, rows, cv=cv, groups=groups, weights=weights, x=x)
 
     def __call__(
         self,
@@ -942,17 +986,29 @@ class ConformalPredictor:
         """
         return self._call(pred, groups=groups, x=x, test_weights=test_weights)
 
-    def _fit(self, pred: Prediction, y: Any, rows: Optional[Tensor], **kwargs: Any) -> Self:
+    def _fit(
+        self,
+        pred: Prediction,
+        y: Any,
+        rows: Optional[Tensor],
+        cv: Union[int, Tensor, None] = None,
+        **kwargs: Any,
+    ) -> Self:
         who = type(self).__name__
         shape = self._value_shape(pred)
         target = _out.target_like(y, shape, _out.device_of(pred), who)
         keys, ids = row_keys(self._keyed(pred), target, rows)
-        check_fresh(pred, keys, ids, who)
-        self._calibrate_on(pred, target, **kwargs)
-        self._n_cal = int(shape[0])
-        _out.require_finite(
-            self.q_hat, self.alpha, self._n_cal, who, kwargs.get("weights") is not None
-        )
+        self._cv = None
+        cross = None if cv is None else self._cross_fit(pred, keys, ids, cv, int(shape[0]), kwargs)
+        if cross is None:
+            check_fresh(pred, keys, ids, who, cross_fits=self._cross_fits)
+            self._calibrate_on(pred, target, **kwargs)
+            self._n_cal = int(shape[0])
+            _out.require_finite(
+                self.q_hat, self.alpha, self._n_cal, who, kwargs.get("weights") is not None
+            )
+        else:
+            self._fit_folds(cross, target, kwargs.get("x"))
         self._fit_tensor_base(pred, target)
         self._rows = (keys, ids)
         return self
@@ -961,8 +1017,113 @@ class ConformalPredictor:
         who = type(self).__name__
         if not self._is_calibrated:
             raise RuntimeError(f"{who} must be fitted before use: call fit(pred, y) first")
-        out = self._output(pred, **kwargs)
-        return mark(_out.set_level(out, self.alpha), pred, *self._rows)
+        out = self._output(pred, **kwargs) if self._cv is None else self._output_cv(pred, **kwargs)
+        return mark(_out.set_level(out, self.alpha), pred, self, **kwargs)
+
+    # -- Cross-fitting (cv=) -------------------------------------------------
+
+    def _cross_fit(
+        self,
+        pred: Prediction,
+        keys: Optional[Tensor],
+        ids: Optional[Tensor],
+        cv: Union[int, Tensor],
+        n: int,
+        kwargs: Dict[str, Any],
+    ) -> Optional[_crossfit.CrossFit]:
+        """The fold chains of a ``cv=`` fit, or ``None`` when no upstream step needs a
+        refit (the fit is then split conformal)."""
+        who = type(self).__name__
+        if not self._cross_fits:
+            raise TypeError(
+                f"{who} does not take cv=: cross-fitting (CV+) is available for "
+                "SplitConformal, CQR, DistributionalConformal and MonteCarloConformal"
+            )
+        if kwargs.get("groups") is not None or kwargs.get("weights") is not None:
+            raise ValueError(f"{who}: cv= does not combine with groups= or weights=")
+        folds = _crossfit.fold_ids(cv, n, who)
+        cross = _crossfit.CrossFit(pred, keys, ids, folds, who)
+        return cross if cross.active else None
+
+    def _fit_folds(self, cross: _crossfit.CrossFit, target: Tensor, x: Optional[Tensor]) -> None:
+        """Out-of-fold scores: the rows of each fold through the copies that never saw
+        them."""
+        who = type(self).__name__
+        n = int(target.shape[0])
+        parts = []
+        for k in range(cross.k):
+            idx = (cross.folds == k).nonzero().squeeze(1)
+            assert cross.prov is not None
+            pred_k = cross.apply(cross.prov, k, idx)
+            x_k = None if x is None else torch.as_tensor(x)[idx.to(torch.as_tensor(x).device)]
+            parts.append((idx, self._scores_of(pred_k, target[idx.to(target.device)], x_k)))
+        scores = torch.empty(n, dtype=parts[0][1].dtype, device=parts[0][1].device)
+        for idx, part in parts:
+            scores[idx.to(scores.device)] = part.reshape(-1)
+        finite = math.ceil((1.0 - self.alpha) * (n + 1)) <= n
+        _out.require_finite(torch.tensor(0.0 if finite else math.inf), self.alpha, n, who, False)
+        cross.freeze()
+        self._cv = (cross, scores.detach())
+        self.q_hat = None
+        self._cal_scores = self._cal_weights = self._cal_groups = None
+        self._n_cal = n
+        self._is_calibrated = True
+
+    def _output_cv(self, pred: Prediction, **kwargs: Any) -> Distribution:
+        """The input mapped onto the CV+ interval of each row."""
+        who = type(self).__name__
+        if kwargs.get("groups") is not None or kwargs.get("test_weights") is not None:
+            raise ValueError(
+                f"{who} was cross-fitted (cv=), which takes no groups= or test_weights="
+            )
+        cross, scores = cast(Tuple[_crossfit.CrossFit, Tensor], self._cv)
+        shape = self._value_shape(pred)
+        prov = provenance(pred)
+        cross.check_chain(prov)
+        lower, upper = _crossfit.cv_plus(
+            lambda k, idx: cross.predict(prov, k, idx),
+            int(shape[0]),
+            max(1, math.prod(shape[1:])),
+            scores,
+            cross.folds,
+            self.alpha,
+            self._bounds_at,
+            kwargs.get("x"),
+            _crossfit.splits_by_rows(prov.base),
+        )
+        base = pred if isinstance(pred, Distribution) else self._tensor_base(pred)
+        return _out.pin(
+            base, self.alpha, lower.reshape(shape), upper.reshape(shape), who, self._unbounded
+        )
+
+    def _scores_of(self, pred: Prediction, target: Tensor, x: Optional[Tensor]) -> Tensor:
+        """Scores ``[n]`` of rows ``pred`` with targets ``target`` (value shape)."""
+        inputs = self._inputs(pred)
+        scores = self._compute_scores(inputs, _out.rows2d(target))
+        if self.normalize_fn is not None and x is not None:
+            difficulty = _row_difficulty(self.normalize_fn(inputs, x), scores.shape[0])
+            scores = scores / difficulty.clamp(min=1e-8)
+        return scores
+
+    def _bounds_at(self, pred: Prediction, q: Tensor, x: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
+        """Bounds ``[r, rows, components]`` of the sets of the rows of ``pred`` at each
+        threshold of ``q [r]`` (the CV+ candidates of ``r`` calibration rows)."""
+        inputs = self._inputs(pred)
+        difficulty = None
+        if self.normalize_fn is not None and x is not None:
+            difficulty = _row_difficulty(self.normalize_fn(inputs, x), inputs.shape[0])
+            difficulty = difficulty.clamp(min=1e-8)
+        return self._each_threshold(inputs, q, difficulty)
+
+    def _each_threshold(
+        self, inputs: Tensor, q: Tensor, difficulty: Optional[Tensor]
+    ) -> Tuple[Tensor, Tensor]:
+        """``_build_intervals`` at each threshold of ``q [r]``, stacked first."""
+        q = q.to(inputs.dtype if inputs.is_floating_point() else torch.get_default_dtype())
+        if q.numel() == 1:
+            lower, upper = self._build_intervals(inputs, q.reshape(()), difficulty)
+            return lower.unsqueeze(0), upper.unsqueeze(0)
+        return torch.vmap(lambda qi: self._build_intervals(inputs, qi, difficulty))(q.reshape(-1))
 
     def _output(self, pred: Prediction, **kwargs: Any) -> Distribution:
         """The calibrated distribution: here the input (or the distribution a tensor
@@ -1155,6 +1316,8 @@ class SplitConformal(ConformalPredictor):
        Inference for Regression. In *JASA*, 113(523), 1094-1111. https://arxiv.org/abs/1604.04173
     """
 
+    _cross_fits = True
+
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
         scores = torch.abs(y_pred - target)
         if scores.dim() > 1:
@@ -1175,35 +1338,43 @@ class SplitConformal(ConformalPredictor):
 
 
 class CVPlus(ConformalPredictor):
-    """CV+ Conformal Predictor (Barber et al. 2021).
+    """CV+ and jackknife+ intervals from ``K`` cross-fitted models (Barber et al. 2021).
 
-    Builds prediction intervals from out-of-fold residuals. Coverage
-    guarantee is ``>= 1-2alpha`` (Thm 1), not ``1-alpha``; for
-    ``1-alpha`` use split/CQR. Jackknife+ is the ``K=n`` special case
-    with the same ``1-2alpha`` guarantee.
+    Each calibration row is predicted by the model that did not train on it (its
+    fold's model), and a new row by all ``K`` models::
 
-    During calibration, expects:
-    - y_pred: Out-of-fold predictions on the calibration set, shape [n_samples, output_dim].
-    - target: True values, shape [n_samples, output_dim].
-    - fold_indices: Tensor of shape [n_samples] indicating which model index
-        was held out when predicting each sample.
+        cp = CVPlus(alpha=0.1).fit(oof_pred, y, folds=fold_of_row)
+        calibrated = cp([model(x_new) for model in models])  # model k held out fold k
+        lower, upper = interval(calibrated)
 
-    During prediction, expects:
-    - y_pred_members: Predictions of all K models on the test set,
-        shape [K, n_test_samples, output_dim].
+    With scores ``R_i = |y_i - mu_{-k(i)}(x_i)|`` (the largest over the components of a
+    vector target, divided by ``normalize_fn`` when given), the lower bound is the
+    ``floor(alpha (n+1))``-th smallest of ``mu_{-k(i)}(x) - R_i`` and the upper bound
+    the ``ceil((1-alpha)(n+1))``-th smallest of ``mu_{-k(i)}(x) + R_i`` (eq. 6). The
+    guarantee is ``1 - 2 alpha`` minus a small term for ``K``-fold CV+ (Theorem 4), not
+    ``1 - alpha``; coverage is usually close to ``1 - alpha``. Jackknife+ is ``K = n``.
+
+    The call returns the members pooled (the equal-weight mixture of distributions, or
+    the mean of point predictions with the law of the out-of-fold residuals), mapped
+    onto the CV+ interval of each row.
+
+    To cross-fit post-hoc steps (a calibrator fitted on the calibration rows) rather
+    than the model, pass ``cv=K`` to the ``fit`` of :class:`SplitConformal` and the
+    other interval predictors.
 
     Example:
         >>> import torch
         >>> from torchregress.conformal import CVPlus
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(200, 1)
-        >>> oof = y + 0.3 * torch.randn(200, 1)  # out-of-fold predictions
-        >>> folds = torch.arange(200) % 5  # which of K=5 models held each row out
-        >>> cp = CVPlus(alpha=0.1)
-        >>> cp.calibrate_ensemble(oof, y, folds)
-        >>> lower, upper = cp.predict_interval(torch.zeros(5, 5, 1))  # [K, n_test, d]
+        >>> y = torch.randn(200)
+        >>> oof = y + 0.3 * torch.randn(200)  # out-of-fold predictions
+        >>> folds = torch.arange(200) % 5  # the model (of K = 5) that held each row out
+        >>> cp = CVPlus(alpha=0.1).fit(oof, y, folds=folds)
+        >>> members = torch.zeros(5, 3)  # the 5 models' predictions of 3 new rows
+        >>> lower, upper = interval(cp(members, dim=0))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([3])
 
     References
     ----------
@@ -1219,6 +1390,117 @@ class CVPlus(ConformalPredictor):
         super().__init__(alpha=alpha, normalize_fn=normalize_fn)
         self.residuals: Optional[Tensor] = None
         self.fold_indices: Optional[Tensor] = None
+        self._oof: Optional[Tuple[Tensor, Tensor]] = None
+
+    def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
+        return SplitConformal._compute_scores(cast(SplitConformal, self), y_pred, target)
+
+    def _build_intervals(
+        self,
+        y_pred: Tensor,
+        q: Tensor,
+        difficulty: Optional[Tensor] = None,
+    ) -> Tuple[Tensor, Tensor]:
+        return SplitConformal._build_intervals(cast(SplitConformal, self), y_pred, q, difficulty)
+
+    @records_fit
+    def fit(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        folds: Tensor,
+        rows: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+    ) -> Self:
+        """Calibrate on out-of-fold predictions.
+
+        Args:
+            pred: Predictions of the calibration rows, each by the model that did not
+                train on it: a distribution (its mean is used) or points ``[n, ...]``.
+            y: Targets of those rows.
+            folds: ``[n]`` fold of each row: ``k`` when model ``k`` (of ``K``, counted
+                from 0) did not train on it.
+            rows: Optional integer ids of the rows, compared with the ids that
+                upstream objects were fitted with.
+            x: Optional features, for ``normalize_fn``.
+
+        Returns:
+            ``self``, fitted.
+        """
+        who = type(self).__name__
+        shape = self._value_shape(pred)
+        n = int(shape[0])
+        target = _out.target_like(y, shape, _out.device_of(pred), who)
+        fold = torch.as_tensor(folds)
+        if fold.dim() != 1 or fold.shape[0] != n:
+            raise ValueError(f"{who}: folds needs one entry per row ({n}), got {tuple(fold.shape)}")
+        if fold.is_floating_point() or fold.dtype == torch.bool or bool((fold < 0).any()):
+            raise ValueError(f"{who}: folds must hold integer fold numbers 0, 1, ...")
+        keys, ids = row_keys(pred, target, rows)
+        check_fresh(pred, keys, ids, who, cross_fits=False)
+        scores = self._scores_of(pred, target, x)
+        finite = math.ceil((1.0 - self.alpha) * (n + 1)) <= n
+        _out.require_finite(torch.tensor(0.0 if finite else math.inf), self.alpha, n, who, False)
+        self._oof = (scores.detach(), fold.long().cpu())
+        self._n_cal = n
+        self._is_calibrated = True
+        self._fit_tensor_base(pred, target)
+        self._rows = (keys, ids)
+        return self
+
+    def __call__(  # type: ignore[override]
+        self,
+        members: Union[Prediction, Sequence[Prediction]],
+        *,
+        dim: Optional[int] = None,
+        x: Optional[Tensor] = None,
+    ) -> Distribution:
+        """Calibrated predictive distribution of new rows.
+
+        Args:
+            members: The ``K`` models' predictions of the new rows, member ``k`` the
+                model that held out fold ``k``: a sequence of distributions or tensors,
+                or one distribution or tensor whose axis ``dim`` indexes the members.
+            dim: The member axis when ``members`` is one prediction.
+            x: Features of the new rows, for ``normalize_fn``.
+        """
+        who = type(self).__name__
+        if self._oof is None:
+            raise RuntimeError(f"{who} must be fitted before use: call fit(pred, y, folds=) first")
+        scores, folds = self._oof
+        preds = _member_list(members, dim, who)
+        k = int(folds.max()) + 1
+        if len(preds) != k:
+            raise ValueError(
+                f"{who} was fitted with {k} folds, so it takes {k} members (member k held "
+                f"out fold k); got {len(preds)}"
+            )
+        shape = self._value_shape(preds[0])
+        if any(self._value_shape(p) != shape for p in preds[1:]):
+            raise ValueError(f"{who}: the members predict values of different shapes")
+        lower, upper = _crossfit.cv_plus(
+            lambda j, idx: preds[j] if idx is None else _crossfit.take_rows(preds[j], idx),
+            int(shape[0]),
+            max(1, math.prod(shape[1:])),
+            scores,
+            folds,
+            self.alpha,
+            self._bounds_at,
+            x,
+            all(_crossfit.splits_by_rows(p) for p in preds),
+        )
+        if all(isinstance(p, Distribution) for p in preds):
+            base = mixture(cast(List[Distribution], preds))
+        elif not any(isinstance(p, Distribution) for p in preds):
+            points = torch.stack([torch.as_tensor(p) for p in preds]).mean(0)
+            base = self._tensor_base(points)
+        else:
+            raise TypeError(f"{who}: the members must be all distributions or all tensors")
+        out = _out.pin(
+            base, self.alpha, lower.reshape(shape), upper.reshape(shape), who, self._unbounded
+        )
+        return mark(_out.set_level(out, self.alpha), base, self, x=x)
 
     def calibrate_ensemble(
         self,
@@ -1324,9 +1606,6 @@ class CVPlus(ConformalPredictor):
 
         return lower_bound, upper_bound
 
-    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
-        raise NotImplementedError("CVPlus does not take fit(pred, y) yet; use calibrate_ensemble()")
-
 
 class EnsembleBatchCP(ConformalPredictor):
     """Ensemble Batch Prediction Intervals (EnbPI) / Bootstrap+ Conformal Predictor.
@@ -1419,6 +1698,8 @@ class CQR(ConformalPredictor):
     .. [1] Romano, Y., Patterson, E., & Candès, E. J. (2019). Conformalized Quantile Regression.
        In *NeurIPS 2019*. https://arxiv.org/abs/1905.03222
     """
+
+    _cross_fits = True
 
     def __init__(
         self,
@@ -1925,6 +2206,7 @@ class LocalConformalMAD(LocalConformal):
         width = q * mad_val
         return y_pred - width, y_pred + width
 
+    @records_fit
     def fit(  # type: ignore[override]
         self,
         pred: Prediction,
@@ -2213,6 +2495,8 @@ class DistributionalConformal(LevelSetConformalPredictor):
        In *PNAS*, 118(48). https://arxiv.org/abs/1909.07889
     """
 
+    _cross_fits = True
+
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
         # y_pred here = F(y | x) = CDF values, shape (n,) or (n, 1)
         pit = y_pred.view(-1)
@@ -2335,14 +2619,36 @@ class DistributionalConformal(LevelSetConformalPredictor):
             )
         return shape
 
-    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+    def _pit(self, pred: Prediction, target: Tensor) -> Tensor:
         dist = cast(Distribution, pred)
         _out.continuous(dist, type(self).__name__)
         base = _out.scalar_base(dist)
         ref = _reference_tensor(base)
         with torch.no_grad():
-            pit = _cdf(base, target.to(ref.dtype).reshape(base.batch_shape))
-        self.calibrate(_out.rows2d(pit), _out.rows2d(target), **kwargs)
+            return _out.rows2d(_cdf(base, target.to(ref.dtype).reshape(base.batch_shape)))
+
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        self.calibrate(self._pit(pred, target), _out.rows2d(target), **kwargs)
+
+    def _scores_of(self, pred: Prediction, target: Tensor, x: Optional[Tensor]) -> Tensor:
+        return self._compute_scores(self._pit(pred, target), _out.rows2d(target))
+
+    def _bounds_at(self, pred: Prediction, q: Tensor, x: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
+        dist = cast(Distribution, pred)
+        shape = self._value_shape(dist)
+        q = q.reshape(-1).to(torch.float64)
+        try:  # every threshold at once, on the distribution expanded along them
+            wide = dist.expand(torch.Size((q.numel(),)) + dist.batch_shape)
+            level = q.reshape(-1, *([1] * len(shape))).expand(q.numel(), *shape)
+            lower = _out.quantile_at(wide, ((1 - level) / 2).clamp(0.0, 1.0))
+            upper = _out.quantile_at(wide, ((1 + level) / 2).clamp(0.0, 1.0))
+        except (NotImplementedError, RuntimeError, TypeError, ValueError):
+            lows, highs = [], []
+            for qi in q:
+                lows.append(_out.quantile_at(dist, ((1 - qi) / 2).clamp(0.0, 1.0).expand(shape)))
+                highs.append(_out.quantile_at(dist, ((1 + qi) / 2).clamp(0.0, 1.0).expand(shape)))
+            lower, upper = torch.stack(lows), torch.stack(highs)
+        return lower.reshape(q.numel(), shape[0], -1), upper.reshape(q.numel(), shape[0], -1)
 
     def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
         dist = cast(Distribution, pred)
@@ -2850,6 +3156,7 @@ class DensityConformal(ConformalPredictor):
             )
         return super().predict_interval(y_pred, groups=groups, x=density, test_weights=test_weights)
 
+    @records_fit
     def fit(  # type: ignore[override]
         self,
         pred: Prediction,
@@ -3074,6 +3381,8 @@ class MonteCarloConformal(ConformalPredictor):
        with conditional guarantees. In *JRSSB 2025*. https://arxiv.org/abs/2305.12616
     """
 
+    _cross_fits = True
+
     def __init__(
         self,
         alpha: float = 0.1,
@@ -3152,6 +3461,7 @@ class MonteCarloConformal(ConformalPredictor):
             center, groups=groups, x=uncertainty, test_weights=test_weights
         )
 
+    @records_fit
     def fit(  # type: ignore[override]
         self,
         pred: Prediction,
@@ -3160,13 +3470,18 @@ class MonteCarloConformal(ConformalPredictor):
         rows: Optional[Tensor] = None,
         groups: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
+        cv: Union[int, Tensor, None] = None,
     ) -> Self:
-        """Calibrate on held-out rows (see :meth:`ConformalPredictor.fit`).
+        """Calibrate on held-out rows (see :meth:`ConformalPredictor.fit`, also for
+        ``cv``).
 
         ``pred`` is a distribution (its mean or median, and its standard deviation),
-        or draws ``[S, n, ...]`` with the draw axis first.
+        or draws ``[S, n, ...]`` with the draw axis first. Its scores
+        ``|y - mean| / sd`` read the spread of the distribution itself, so with
+        ``cv`` a recalibrated spread (a variance temperature, say) fitted on the same
+        rows is cross-fitted too.
         """
-        return self._fit(pred, y, rows, groups=groups, weights=weights)
+        return self._fit(pred, y, rows, cv=cv, groups=groups, weights=weights)
 
     def __call__(  # type: ignore[override]
         self,
@@ -3211,6 +3526,21 @@ class MonteCarloConformal(ConformalPredictor):
     def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
         center, uncertainty = self._moments(pred)
         ConformalPredictor.calibrate(self, center, _out.rows2d(target), x=uncertainty, **kwargs)
+
+    def _scores_of(self, pred: Prediction, target: Tensor, x: Optional[Tensor]) -> Tensor:
+        center, uncertainty = self._moments(pred)
+        scores = self._compute_scores(center, _out.rows2d(target))
+        difficulty = _row_difficulty(
+            self._uncertainty_normalizer(center, uncertainty), scores.shape[0]
+        )
+        return scores / difficulty.clamp(min=1e-8)
+
+    def _bounds_at(self, pred: Prediction, q: Tensor, x: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
+        center, uncertainty = self._moments(pred)
+        difficulty = _row_difficulty(
+            self._uncertainty_normalizer(center, uncertainty), center.shape[0]
+        )
+        return self._each_threshold(center, q, difficulty.clamp(min=1e-8))
 
     def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
         center, uncertainty = self._moments(pred)
@@ -3356,7 +3686,7 @@ class SLSConformal(LevelSetConformalPredictor):
                 f"{tuple(context.shape)} and {tuple(target.shape)}"
             )
         keys, ids = row_keys(context, target, rows)
-        check_fresh(context, keys, ids, who)
+        check_fresh(context, keys, ids, who, cross_fits=False)
         self.calibrate(context, target, groups=groups, weights=weights)
         _out.require_finite(self.q_hat, self.alpha, context.shape[0], who, weights is not None)
         self._rows = (keys, ids)

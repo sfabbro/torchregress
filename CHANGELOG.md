@@ -219,9 +219,9 @@ smallest interval, or box, that holds it.
 - As for the interval predictors, a fit refuses calibration rows already used upstream
   and rows too few for `alpha`, and a call raises on unbounded sets. The message for too
   few rows now says the sets would be unbounded rather than the whole line.
-- Not yet on the protocol: `CVPlus` (its `fit` raises `NotImplementedError`),
-  `ConformalizedDensity` and `ContrastiveFlowConformal`. Every predictor keeps its 0.6
-  calls until those are removed later in 0.7.
+- Not yet on the protocol: `ConformalizedDensity` and `ContrastiveFlowConformal`
+  (`CVPlus` follows in the seventh part). Every predictor keeps its 0.6 calls until
+  those are removed later in 0.7.
 
 | Old (0.6) | New (0.7) |
 |-----------|-----------|
@@ -230,6 +230,50 @@ smallest interval, or box, that holds it.
 | `msc.calibrate(mu, cov, y)`; `msc.covers(mu, cov, y_new)` | `msc.fit(MultivariateNormal(mu, cov), y)`; `contains(msc(MultivariateNormal(mu_new, cov_new)), y_new)` |
 | `JointConformal(score).calibrate(pred, y).region(pred_new).contains(y_new)` | `contains(JointConformal(score).fit(pred, y)(pred_new), y_new)` |
 | `sls_cp.calibrate(x_cal, y_cal)`; `sls_cp.contains(x, y)` | `sls_cp.fit(x_cal, y_cal)`; `sls_cp(x).contains(y)` |
+
+### Added: cross-fitted conformal prediction (0.7, seventh part)
+
+`fit(..., cv=K)` on `SplitConformal`, `CQR`, `DistributionalConformal` and
+`MonteCarloConformal` cross-fits the post-hoc steps upstream of the prediction (CV+), so
+a recalibrator and the conformal predictor can fit on the same rows instead of raising:
+`cp = MonteCarloConformal(alpha=0.1).fit(vts(pred_cal), y_cal, cv=5)`, then
+`cp(vts(pred))`.
+
+- The fit reads the chain of fitted steps that made its input, refits each step without
+  each fold, and scores every row with the copies that did not see it. A call takes the
+  CV+ bounds (Barber et al. 2021, eq. 6) over the predictions of the `K` copies; the
+  sets of CQR and of normalized scores are nested intervals, for which the same bounds
+  hold (Gupta, Kuchibhotla and Ramdas 2022). For `K` folds of equal size coverage is at
+  least `1 - 2 alpha` minus a small term (Theorem 4), and usually close to `1 - alpha`:
+  with a temperature fitted on the same 300 rows, `K = 5`, it was 0.9008 to 0.9015
+  over 100 seeds at `alpha = 0.1`, with the mean width of fitting the two on separate halves.
+- `cv=` takes `K` or one integer fold label per row (spatial blocks, say). A step fitted
+  on all these rows, alone or with other rows, is refit; a step fitted on none of them
+  stays; a step fitted on some of them raises. A call raises when its input went
+  through other fitted steps. `cv=` does not combine with `groups=` or `weights=`, and
+  the other predictors raise `TypeError` on it.
+- Calibrators and conformal predictors keep a reference to the arguments of their last
+  fit (no copy), so that `cv=` can refit them. The reference is not pickled, so a saved
+  object carries no calibration data, and a loaded one cannot be refit by `cv=`.
+- `CVPlus` joins the protocol: `CVPlus(alpha=0.1).fit(oof_pred, y, folds=folds)`, then
+  `cp(members)` with the predictions of the `K` models (model `k` held out fold `k`),
+  as a list or as one prediction with `dim=`. Distribution members give their
+  equal-weight mixture, point predictions their mean with the law of the out-of-fold
+  residuals, mapped onto the CV+ interval. `fit` raises when the rows are too few for
+  `alpha`, instead of returning infinite bounds.
+- `joint.MarginalRecalibrator.fit` raises when its rows already fitted an object
+  upstream, as the conformal fits do.
+- `estimators.ConformalRegressor` and `CalibratedRegressor` use the new calls. With
+  `conformal=True`, `CalibratedRegressor` (and `calibrated_deep_ensemble`) scores
+  `|y - mu| / sigma` with the base's own `sigma`: the temperature rescales every `sigma`
+  by one factor and cancels, so the split-conformal guarantee is exact. The intervals
+  are the same as before; the docs called the guarantee approximate.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cp = CVPlus(alpha=0.1)`; `cp.calibrate_ensemble(oof, y, fold_indices)` | `cp = CVPlus(alpha=0.1).fit(oof, y, folds=fold_indices)` |
+| `lower, upper = cp.predict_interval(members)` with `members [K, m]` | `lower, upper = interval(cp(members, dim=0))`, or `cp([model(x) for model in models])` |
+| a recalibrator and a conformal predictor on disjoint halves of the calibration rows | both on all rows: `cp.fit(recal(pred), y, cv=5)` |
 
 ### Fixed: conformal coverage (0.7, fifth part)
 
@@ -241,6 +285,13 @@ smallest interval, or box, that holds it.
   their targets and test rows by their predictions, which voided the group-wise
   guarantee (coverage 0.845 at `alpha=0.1`). Both are now assigned by their predictions,
   with the bin edges still taken from the calibration targets.
+
+### Fixed (0.7, seventh part)
+
+- The distribution that `PITCalibrator` and `BinnedPITCalibrator` return had infinite
+  or NaN moments for a float32 base when a calibration PIT was within float32 rounding
+  of 0 or 1: the base quantile was taken at a level that rounded to 0 or 1. It is now
+  taken at the float64 level.
 
 ### Added
 

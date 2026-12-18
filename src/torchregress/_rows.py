@@ -17,24 +17,42 @@ key: they hold the same calibration information.
 What carries the keys is an attribute of the returned prediction. Functions that build a
 new distribution from it (``tree_map``, the operators, ``to_table``) drop it, and the
 check then sees no upstream fit.
+
+The prediction also carries the chain of steps that made it from its base: each fitted
+object, how it was fitted (:class:`FitRecord`, kept by :func:`records_fit`) and the
+per-row arguments of the call. A conformal fit with ``cv=`` refits copies of those steps
+on folds of its rows (``torchregress._crossfit``).
 """
 
 from __future__ import annotations
 
+import functools
+import inspect
 from dataclasses import dataclass, field
-from typing import Optional, TypeVar, Union
+from typing import Any, Callable, Mapping, Optional, TypeVar, Union, cast
 
 import torch
 import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Distribution
 
-__all__ = ["Provenance", "check_fresh", "mark", "provenance", "row_keys"]
+__all__ = [
+    "FitRecord",
+    "Provenance",
+    "Step",
+    "check_fresh",
+    "mark",
+    "provenance",
+    "records_fit",
+    "row_keys",
+]
 
 Prediction = Union[Distribution, Tensor]
 _Out = TypeVar("_Out", Distribution, Tensor)
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 _ATTR = "_torchregress_provenance"
+_FIT = "_torchregress_fit"
 _MASK64 = (1 << 64) - 1
 
 
@@ -42,13 +60,53 @@ def _empty() -> Tensor:
     return torch.zeros(0, dtype=torch.long)
 
 
-@dataclass(frozen=True)
-class Provenance:
+class _Shared:
+    """Immutable records are shared, never copied, by ``copy.deepcopy`` (a refitted
+    copy of a post-hoc object must not duplicate the calibration data it points to)."""
+
+    def __deepcopy__(self, memo: dict) -> Any:
+        return self
+
+
+def _no_record() -> None:
+    return None
+
+
+@dataclass(frozen=True, eq=False)
+class FitRecord(_Shared):
+    """How a post-hoc object was fitted: enough to refit a copy on fewer rows.
+
+    It refers to the arguments of the fit (no copy). It is not pickled, so that a saved
+    object does not carry its calibration data; a loaded object keeps no record.
+    """
+
+    pred: Any  # the prediction passed to fit; it carries its own provenance
+    y: Any  # the targets passed to fit
+    args: Mapping[str, Any]  # the other arguments of fit, by name
+    keys: Optional[Tensor]  # keys of the rows it was fitted on
+    ids: Optional[Tensor]  # their explicit ids, if any
+
+    def __reduce__(self) -> tuple[Callable[[], None], tuple[()]]:
+        return (_no_record, ())
+
+
+@dataclass(frozen=True, eq=False)
+class Step(_Shared):
+    """A fitted post-hoc object applied to a prediction."""
+
+    obj: Any
+    fit: Optional[FitRecord]  # the object's fit when it made the prediction
+    call: Mapping[str, Any]  # the other arguments of the call (per-row ones included)
+
+
+@dataclass(frozen=True, eq=False)
+class Provenance(_Shared):
     """What a returned prediction carries: its base prediction and the upstream fits."""
 
     base: Prediction  # rows correspond one to one with the carrying prediction's rows
     fitted: Tensor = field(default_factory=_empty)  # keys of rows used by upstream fits
     fitted_ids: Tensor = field(default_factory=_empty)  # explicit ids used upstream
+    steps: tuple[Step, ...] = ()  # the objects that made the prediction from base
 
 
 def _signed(u: int) -> int:
@@ -154,8 +212,17 @@ def row_keys(
     return keys, ids
 
 
-def check_fresh(pred: Prediction, keys: Optional[Tensor], ids: Optional[Tensor], what: str) -> None:
-    """Raise when calibration rows were already used by an object upstream of ``pred``."""
+def check_fresh(
+    pred: Prediction,
+    keys: Optional[Tensor],
+    ids: Optional[Tensor],
+    what: str,
+    cross_fits: bool = True,
+) -> None:
+    """Raise when calibration rows were already used by an object upstream of ``pred``.
+
+    ``cross_fits``: whether the caller takes ``cv=``, which the error then suggests.
+    """
     upstream = provenance(pred)
     reused = 0
     if keys is not None and upstream.fitted.numel():
@@ -164,33 +231,65 @@ def check_fresh(pred: Prediction, keys: Optional[Tensor], ids: Optional[Tensor],
         reused = max(reused, int(torch.isin(ids, upstream.fitted_ids.to(ids.device)).sum()))
     if reused:
         n = _n_rows(pred)
+        fix = (
+            "Fit each post-hoc step on its own rows, or cross-fit them with cv=."
+            if cross_fits
+            else "Fit each post-hoc step on its own rows."
+        )
         raise ValueError(
             f"{what}: {reused} of {n} calibration rows were already used to fit an object "
-            "upstream of this prediction, which voids the coverage guarantee. Fit each "
-            "post-hoc step on its own rows, or cross-fit them with cv=."
+            f"upstream of this prediction, which voids the coverage guarantee. {fix}"
         )
 
 
-def mark(
-    out: _Out,
-    source: Prediction,
-    keys: Optional[Tensor],
-    ids: Optional[Tensor] = None,
-) -> _Out:
-    """Attach to ``out`` the provenance of ``source`` plus one object's fitted rows.
+def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
+    """Attach to ``out`` the provenance of ``source`` plus the step ``obj``: its fitted
+    rows (``obj._rows``), its fit (:func:`records_fit`) and the arguments ``call`` of
+    the call that made ``out`` (``None`` values are left out).
 
     ``out`` keeps the rows of ``source``. Under ``torch.compile`` nothing is attached.
     """
     if torch.compiler.is_compiling():
         return out
     upstream = provenance(source)
+    keys, ids = getattr(obj, "_rows", (None, None))
     fitted, fitted_ids = upstream.fitted, upstream.fitted_ids
     if keys is not None:
         fitted = torch.cat([fitted.to(keys.device), keys])
     if ids is not None:
         fitted_ids = torch.cat([fitted_ids.to(ids.device), ids])
+    step = Step(obj, getattr(obj, _FIT, None), {k: v for k, v in call.items() if v is not None})
     try:
-        setattr(out, _ATTR, Provenance(upstream.base, fitted, fitted_ids))
+        setattr(out, _ATTR, Provenance(upstream.base, fitted, fitted_ids, upstream.steps + (step,)))
     except AttributeError:  # an object that takes no attributes keeps no provenance
         pass
     return out
+
+
+def records_fit(fit: _F) -> _F:
+    """Decorate the ``fit(pred, y, ...)`` of a post-hoc object so that it keeps a
+    :class:`FitRecord` of its arguments, which ``cv=`` needs to refit copies of it.
+
+    The record is taken after a successful fit (whose rows are then in ``obj._rows``).
+    """
+    signature = inspect.signature(fit)
+    names = list(signature.parameters)
+    var_kw = [p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD]
+
+    @functools.wraps(fit)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        out = fit(self, *args, **kwargs)
+        if not torch.compiler.is_compiling():
+            named = dict(signature.bind(self, *args, **kwargs).arguments)
+            named.pop(names[0])
+            pred, y = named.pop(names[1]), named.pop(names[2], None)
+            for name in var_kw:
+                named.update(named.pop(name, {}))
+            keys, ids = getattr(self, "_rows", (None, None))
+            try:
+                setattr(self, _FIT, FitRecord(pred, y, named, keys, ids))
+            except AttributeError:
+                pass
+        return out
+
+    return cast(_F, wrapper)

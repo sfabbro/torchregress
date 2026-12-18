@@ -26,7 +26,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal, StudentT
 
-from torchregress._rows import mark, row_keys
+from torchregress._rows import mark, records_fit, row_keys
 from torchregress.distributions._affine import scale_about, shift
 from torchregress.distributions._recalibrated import Recalibrated, pit_map
 from torchregress.distributions.operators import _cdf
@@ -217,6 +217,7 @@ class VarianceTemperatureScaler:
     def __post_init__(self) -> None:
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
+    @records_fit
     def fit(
         self,
         dist: Distribution,
@@ -510,7 +511,7 @@ class VarianceTemperatureScaler:
         if math.isinf(self.df) and type(base) is not Normal:
             tiny = torch.finfo(var.dtype).tiny
             out = scale_about(dist, mean, (calibrated / var.clamp_min(tiny)).sqrt())
-            return mark(out, dist, *self._rows)
+            return mark(out, dist, self)
         # Built from the calibrated variance itself, which a rescaling cannot reach
         # where the input variance is zero.
         if math.isinf(self.df):
@@ -520,7 +521,7 @@ class VarianceTemperatureScaler:
             out = StudentT(df, mean, calibrated.sqrt(), validate_args=False)
         if dist.event_shape:
             out = Independent(out, len(dist.event_shape), validate_args=False)
-        return mark(out, dist, *self._rows)
+        return mark(out, dist, self)
 
 
 @dataclass
@@ -661,6 +662,7 @@ class IsotonicMeanCalibrator:
 
         return y_left + t * (y_right - y_left)
 
+    @records_fit
     def fit(
         self,
         pred: Union[Distribution, Tensor],
@@ -689,9 +691,9 @@ class IsotonicMeanCalibrator:
         if isinstance(pred, Distribution):
             mean = _point(pred, "IsotonicMeanCalibrator")
             _continuous(pred, "IsotonicMeanCalibrator")
-            return mark(shift(pred, self._map(mean) - mean.detach()), pred, *self._rows)
+            return mark(shift(pred, self._map(mean) - mean.detach()), pred, self)
         point = torch.as_tensor(pred)
-        return mark(self._map(point), point, *self._rows)
+        return mark(self._map(point), point, self)
 
 
 @dataclass
@@ -732,6 +734,7 @@ class PITCalibrator:
         self._map: Optional[tuple[tuple[float, ...], tuple[float, ...]]] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
+    @records_fit
     def fit(
         self, dist: Distribution, y: Tensor, *, rows: Optional[Tensor] = None
     ) -> "PITCalibrator":
@@ -755,7 +758,7 @@ class PITCalibrator:
             )
         else:
             out = Recalibrated(dist, (self._map,))
-        return mark(out, dist, *self._rows)
+        return mark(out, dist, self)
 
 
 @dataclass
@@ -836,6 +839,7 @@ class BinnedPITCalibrator:
         # nested: edges [parent cells, bins - 1], one row of edges per parent cell
         return torch.searchsorted(edges[parent], x[:, None].contiguous(), right=True)[:, 0]
 
+    @records_fit
     def fit(
         self,
         dist: Distribution,
@@ -906,7 +910,7 @@ class BinnedPITCalibrator:
             raise ValueError(f"{n} predictions but {cell.shape[0]} covariate rows")
         device = _reference_tensor(dist).device
         out = Recalibrated(dist, self._maps, cell.reshape(dist.batch_shape).to(device))
-        return mark(out, dist, *self._rows)
+        return mark(out, dist, self, covariates=covariates)
 
 
 @dataclass
@@ -1027,6 +1031,7 @@ class VarianceRestoringCalibrator:
         if not self.eps > 0:
             raise ValueError("eps must be positive")
 
+    @records_fit
     def fit(
         self,
         pred: Tensor,
@@ -1151,7 +1156,7 @@ class VarianceRestoringCalibrator:
             mapped = self._affine_map(x)
         else:
             mapped = self._quantile_map(x)
-        return mark(mapped.reshape(point.shape).to(point.dtype), point, *self._rows)
+        return mark(mapped.reshape(point.shape).to(point.dtype), point, self)
 
     def describe(self, pred_mean: Tensor, target: Tensor) -> dict[str, float]:
         """Diagnostics of the fitted map on the data supplied by the caller.

@@ -123,8 +123,9 @@ class Recalibrated(Distribution):
             )
         return self._tables[device]
 
-    def _interp(self, value: Tensor, forward: bool) -> tuple[Tensor, Tensor]:
-        """``R(value)`` (``forward``) or ``R^{-1}(value)``, and the slope ``dR/du`` there."""
+    def _interp(self, value: Tensor, forward: bool, exact: bool = False) -> tuple[Tensor, Tensor]:
+        """``R(value)`` (``forward``) or ``R^{-1}(value)``, and the slope ``dR/du`` there
+        (float64 with ``exact``, else in the dtype of ``value``)."""
         u_flat, r_flat, starts = self._table(value.device)
         xs, ys = (u_flat, r_flat) if forward else (r_flat, u_flat)
         cell = self.cell.to(value.device).expand(
@@ -139,6 +140,8 @@ class Recalibrated(Distribution):
         t = ((q - x0) / (x1 - x0)).clamp(0.0, 1.0)
         out = y0 + t * (y1 - y0) - offset
         slope = (r_flat[j] - r_flat[j - 1]) / (u_flat[j] - u_flat[j - 1])
+        if exact:
+            return out, slope
         return out.to(value.dtype), slope.to(value.dtype)
 
     def cdf(self, value: Tensor) -> Tensor:
@@ -151,11 +154,15 @@ class Recalibrated(Distribution):
     def icdf(self, value: Tensor) -> Tensor:
         ref = _reference_tensor(self.base)
         value = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-        level = self._interp(value, forward=False)[0]
+        # The base quantile is taken at the float64 level: a level within float32
+        # rounding of 0 or 1 (an extreme calibration PIT) would give an infinite quantile.
+        level = self._interp(value, forward=False, exact=True)[0]
         try:
-            return self.base.icdf(level)
+            out = self.base.icdf(level)
         except NotImplementedError:
+            level = level.to(ref.dtype)
             return _icdf_by_bisection(self.base, level, cdf=lambda x: _cdf(self.base, x))
+        return out.to(ref.dtype)
 
     def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
         shape = torch.Size(sample_shape) + self.batch_shape

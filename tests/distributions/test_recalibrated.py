@@ -85,3 +85,17 @@ def test_table_round_trip() -> None:
         assert type(back) is type(d)
         y = torch.rand(5, generator=_g(3), dtype=F64) + 0.2
         torch.testing.assert_close(back.cdf(y), d.cdf(y))
+
+
+def test_float32_base_with_extreme_calibration_pits_has_finite_moments() -> None:
+    # Calibration PITs within float32 rounding of 0 or 1 put knots at levels that
+    # round to 0 or 1 in float32, where the base quantile is infinite.
+    base = D.Normal(torch.zeros(4), torch.full((4,), 0.05))
+    y = torch.randn(400, generator=_g(2))
+    pit = D.Normal(0.0, 0.05).cdf(y).to(F64)
+    assert bool(((pit < 1e-7) | (pit > 1 - 1e-7)).any())
+    out = Recalibrated(base, (pit_map(pit),))
+    assert out.mean.dtype == torch.float32
+    assert bool(torch.isfinite(out.mean).all()) and bool(torch.isfinite(out.stddev).all())
+    assert out.icdf(torch.zeros(4)).eq(-torch.inf).all()
+    assert out.icdf(torch.ones(4)).eq(torch.inf).all()
