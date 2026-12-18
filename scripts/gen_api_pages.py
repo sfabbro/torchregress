@@ -128,13 +128,14 @@ PAGES = [
         "distributions",
         "lucide/chart-area",
         "Predictive distributions that losses and metrics accept (draws, quantiles, "
-        "histograms, flexible-shape families), operators that compose them, and tables "
-        "that store them.",
+        "histograms, flexible-shape families), operators that compose them, their "
+        "prediction intervals, and tables that store them.",
         [
             "distributions.families",
             "distributions.empirical",
             "distributions.student_t_mixture",
             "distributions.operators",
+            "distributions.intervals",
             "distributions.pytree",
             "distributions.table",
             "distributions.crps",
@@ -166,7 +167,7 @@ PAGES = [
         "Ensembles and Bayesian",
         "ensemble",
         "lucide/layers",
-        "Deep ensembles, MC dropout, SWAG, Laplace, BNN and combiners.",
+        "Deep ensembles, MC dropout, SWAG, Laplace, BNN, combiners and stacking weights.",
     ),
     Page(
         "calibration",
@@ -282,6 +283,8 @@ TITLES = {
     "test_time.ot_conformal_predictive": "Weighted split conformal batches",
     "joint.adapters": "Adapters from the library's heads",
     "distributions.operators": "Operators: mixture, convolve, censor, truncate, marginal",
+    "distributions.intervals": "Prediction intervals",
+    "ensemble.stacking": "Stacking weights of a linear pool",
     "distributions.pytree": "Distributions as pytrees",
     "distributions.table": "Distributions as tables",
 }

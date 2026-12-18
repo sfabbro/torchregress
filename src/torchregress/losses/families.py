@@ -87,6 +87,8 @@ class _FamilyNLLLoss(DistributionLoss):
     ``eps``) when ``unconstrained_inputs=True`` and used as given otherwise.
     """
 
+    proper = True
+
     _name = ""
     _n_params = 0
     _positive_cols: tuple[int, ...] = ()
@@ -530,6 +532,8 @@ class SQRLoss(BaseLoss):
         >>> loss(torch.randn(8, 16), torch.randn(8, 1)).shape  # one quantile per level
         torch.Size([])
     """
+
+    proper = True  # pinball at random levels
 
     def __init__(self, n_levels: int = 32, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)

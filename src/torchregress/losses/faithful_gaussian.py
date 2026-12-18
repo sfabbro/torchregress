@@ -77,6 +77,8 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
     torch.Size([])
     """
 
+    proper = True  # False with mean_loss='huber'
+
     mean_weight: torch.Tensor
 
     def __init__(
@@ -112,6 +114,7 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
             raise ValueError("huber_delta must be positive.")
         self.register_buffer("mean_weight", mean_weight_tensor)
         self.mean_loss = mean_loss
+        self.proper = mean_loss == "mse"
         self.huber_delta = float(huber_delta)
         self.variance_weight = float(variance_weight)
 

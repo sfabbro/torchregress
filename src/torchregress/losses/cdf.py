@@ -65,6 +65,8 @@ class CumulativeCDFLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True  # the ranked probability score
+
     bin_centers: Tensor
 
     def __init__(self, bin_centers: Tensor | list[float], reduction: str = "mean") -> None:

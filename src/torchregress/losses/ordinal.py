@@ -75,6 +75,8 @@ class OrdinalCrossEntropyLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(
         self,
         reduction: str = "mean",
@@ -148,6 +150,8 @@ class CumulativeLinkLoss(BaseLoss):
         >>> loss(logits, torch.randint(0, 4, (8,))).shape
         torch.Size([])
     """
+
+    proper = True
 
     def __init__(
         self,

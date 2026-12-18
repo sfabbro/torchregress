@@ -1,7 +1,8 @@
 r"""Prediction-interval metrics.
 
 ``pred`` is a ``(lower, upper)`` tuple or a :class:`torch.distributions.Distribution`,
-whose central ``1 - alpha`` interval is taken from its ``icdf``. As everywhere in
+whose central ``1 - alpha`` interval is :func:`torchregress.distributions.interval`
+(the calibrated set, for the output of a conformal predictor). As everywhere in
 torchregress, ``alpha`` is the miscoverage rate (``0.1`` is a 90% interval).
 """
 
@@ -13,7 +14,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress.distributions._special import _icdf_by_bisection
+from torchregress.distributions.intervals import interval
 from torchregress.metrics.distribution import _ScoreMetric
 from torchregress.metrics.utils import reduce_scores
 
@@ -28,19 +29,9 @@ __all__ = [
 ]
 
 
-def _quantile(dist: Distribution, q: Tensor) -> Tensor:
-    try:
-        return dist.icdf(q)
-    except NotImplementedError:
-        return _icdf_by_bisection(dist, q)
-
-
 def _bounds(pred: Any, alpha: float) -> Tuple[Tensor, Tensor]:
     if isinstance(pred, Distribution):
-        ref = pred.mean
-        lo = _quantile(pred, torch.full_like(ref, alpha / 2.0))
-        hi = _quantile(pred, torch.full_like(ref, 1.0 - alpha / 2.0))
-        return lo, hi
+        return interval(pred, alpha)
     if isinstance(pred, (tuple, list)) and len(pred) == 2:
         lo = torch.as_tensor(pred[0])
         if not lo.is_floating_point():
@@ -189,6 +180,8 @@ class IntervalScore(_ScoreMetric):
         tensor(6.)
     """
 
+    proper = True
+
     def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         _check_alpha(alpha)
@@ -209,6 +202,8 @@ class Coverage(_ScoreMetric):
         >>> metric.compute()
         tensor(0.5000)
     """
+
+    proper = None  # a summary, not a score
 
     higher_is_better = None  # the target is 1 - alpha, not 1
 
@@ -234,6 +229,8 @@ class IntervalWidth(_ScoreMetric):
         >>> metric.compute()
         tensor(2.)
     """
+
+    proper = None  # a summary, not a score
 
     def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
         super().__init__(**kwargs)

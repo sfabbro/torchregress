@@ -72,6 +72,8 @@ class TweedieLoss(RegressionLoss):
        https://en.wikipedia.org/wiki/Tweedie_distribution
     """
 
+    proper = True
+
     def __init__(
         self,
         p: float = 1.5,

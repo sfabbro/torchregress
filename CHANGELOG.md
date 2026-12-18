@@ -64,6 +64,30 @@ when `S != n`. Moments are properties: closed form where the head has one, other
 | `simulation_based_calibration_ranks(post.sample(S), theta)`, `tarp_coverage(...)` | `post.sample((S,)).movedim(0, 1)` |
 | `RatioPosterior.mean()`, `.covariance()` | `.mean`, `.covariance_matrix` |
 
+### Added: intervals, stacking weights and proper flags (0.7, third part)
+
+- `distributions.interval(dist, alpha)` returns the central `1 - alpha` prediction
+  interval of any univariate predictive distribution, from its `icdf` or by bisection on
+  its CDF, per component for an `Independent` one. Distributions that carry a calibrated
+  prediction set register their own rule, so the same call returns it. The interval
+  metrics use it.
+- Quantiles found by bisection carry the gradient of the implicit function theorem, so
+  `interval` and the `icdf` of mixtures, `Convolved`, `Censored` and `Truncated` are
+  differentiable in the parameters (an interval score can train a mixture head).
+- `ensemble.stacking_weights(members, y, score="log" | "crps")` returns the linear-pool
+  weights that minimise a held-out log score (by EM) or CRPS (an exact QP, with closed
+  forms for Normal members and draws otherwise). Members are a list or one distribution
+  with a member axis (`dim=`), such as a `vmap` ensemble; pass `w.log()` to
+  `mixture(..., logits=)`.
+- Every loss class and score metric has `proper`: `True` when the true predictive
+  distribution (or the targeted mean, median, quantile, expectile or interval) minimises
+  its expected value, `False` when the optimum is biased (target-density weights,
+  smoothed targets, the evidential regulariser), `None` when the loss targets neither
+  (robust M-losses, penalties, representation and errors-in-variables objectives). An
+  instance reports the value for its own arguments, e.g.
+  `BinnedDensityLoss(edges, sigma=0.5).proper` is `False`.
+- `Mixture.support` is the components' support when all of them are discrete.
+
 ### Added
 
 - `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within

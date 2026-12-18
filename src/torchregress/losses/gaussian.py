@@ -92,6 +92,8 @@ class GaussianNLLLoss(DistributionLoss):
         True
     """
 
+    proper = True
+
     accepts = (Normal,)
 
     def __init__(
@@ -168,6 +170,8 @@ class GaussianCRPSLoss(GaussianNLLLoss):
         0.2337
     """
 
+    proper = True
+
     def forward(
         self,
         y_pred: Union[Distribution, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
@@ -206,6 +210,8 @@ class MultivariateGaussianLoss(DistributionLoss):
         >>> loss_fn((mean, cov), torch.zeros(4, 2))  # mean NLL of the batch
         tensor(1.6147)
     """
+
+    proper = True
 
     accepts = (MultivariateNormal,)
 
@@ -345,6 +351,8 @@ class LowRankGaussianLoss(DistributionLoss):
         >>> loss.shape
         torch.Size([])
     """
+
+    proper = True
 
     accepts = (LowRankMultivariateNormal,)
 

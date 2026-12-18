@@ -45,6 +45,8 @@ class PoissonDevianceLoss(DistributionLoss):
         tensor(0.4859)
     """
 
+    proper = True
+
     accepts = (Poisson,)
 
     def __init__(
@@ -138,6 +140,8 @@ class PoissonLikelihoodRatioLoss(DistributionLoss):
        https://doi.org/10.1016/0167-5087(84)90016-4
     """
 
+    proper = True
+
     accepts = (Poisson,)
 
     def __init__(self, log_input: bool = True, eps: float = 1e-8, reduction: str = "mean") -> None:
@@ -213,6 +217,8 @@ class ZeroInflatedPoissonNLLLoss(DistributionLoss):
     .. [1] Lambert, D. (1992). Zero-Inflated Poisson Regression, with an
        Application to Defects in Manufacturing. Technometrics, 34(1), 1-14.
     """
+
+    proper = True
 
     accepts = (ZeroInflatedPoisson,)
 
@@ -292,6 +298,8 @@ class NegativeBinomialNLLLoss(DistributionLoss):
         >>> loss_fn(y_pred, target)
         tensor(1.9443, grad_fn=<MeanBackward0>)
     """
+
+    proper = True
 
     accepts = (NegativeBinomial,)
 

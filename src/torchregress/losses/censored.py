@@ -101,6 +101,8 @@ class CensoredGaussianNLLLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(
         self,
         reduction: str = "mean",
@@ -197,6 +199,8 @@ class CensoredQuantileLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = False  # the one-sided pinball on censored rows misses the latent quantile
+
     def __init__(self, quantile: float = 0.5, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         self.quantile = float(validate_range(quantile, 0.0, 1.0, "quantile"))
@@ -261,6 +265,8 @@ class AFTLoss(BaseLoss):
         >>> loss(pred, torch.ones(4, 1), censoring=torch.tensor([[0], [1], [0], [0]])).shape
         torch.Size([])
     """
+
+    proper = True
 
     def __init__(self, reduction: str = "mean", eps: float = 1e-8) -> None:
         super().__init__(reduction=reduction)

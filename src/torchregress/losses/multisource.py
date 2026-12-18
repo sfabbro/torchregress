@@ -183,6 +183,8 @@ class MarginalizedMultiSourceGaussianNLLLoss(nn.Module):
         True
     """
 
+    proper: bool | None = True
+
     def __init__(
         self,
         reduction: Literal["none", "sum", "mean"] = "mean",

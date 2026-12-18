@@ -99,6 +99,8 @@ class BalancedMSELoss(RegressionLoss):
     torch.Size([])
     """
 
+    proper = False  # fits the label-balanced, not the observed, conditional mean
+
     bin_edges: Tensor
     _bin_weights: Tensor
 
@@ -191,6 +193,8 @@ class BinReweightedMSELoss(RegressionLoss):
     >>> loss(torch.randn(16, 1), torch.randn(16, 1)).shape
     torch.Size([])
     """
+
+    proper = False  # fits the label-balanced, not the observed, conditional mean
 
     def __init__(
         self,

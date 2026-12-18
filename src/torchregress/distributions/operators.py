@@ -173,7 +173,6 @@ class Mixture(Distribution):
     """
 
     arg_constraints: dict = {}
-    support = constraints.real
 
     def __init__(
         self,
@@ -197,6 +196,14 @@ class Mixture(Distribution):
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
         return False
+
+    @property
+    def support(self) -> constraints.Constraint:  # type: ignore[override]
+        """The components' support when all of them are discrete, else the real line."""
+        supports = [c.support for c in self.components]
+        if all(s is not None and s.is_discrete for s in supports):
+            return supports[0]
+        return constraints.real
 
     @property
     def probs(self) -> Tensor:
@@ -646,11 +653,14 @@ class Censored(_Bounded):
         try:
             x = self.base.icdf(q)
         except NotImplementedError:
+            # The base quantile, clamped: the point masses at the bounds have no
+            # density, so bisecting the censored CDF would give them a wrong gradient.
             x = _icdf_by_bisection(
-                self,
+                self.base,
                 q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)),
                 lo=self._bracket(-1),
                 hi=self._bracket(1),
+                cdf=lambda v: _cdf(self.base, v),
             )
         return self._clamp(x)
 

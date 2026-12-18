@@ -78,6 +78,8 @@ class GaussianLatentForwardObservationNLLLoss(nn.Module):
         True
     """
 
+    proper: bool | None = True
+
     nodes: Tensor
     log_weights: Tensor
 

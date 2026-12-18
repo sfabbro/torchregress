@@ -472,6 +472,8 @@ class MarginalizedNuisanceGaussianNLLLoss(DistributionLoss):
         True
     """
 
+    proper = True
+
     def __init__(self, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
 
