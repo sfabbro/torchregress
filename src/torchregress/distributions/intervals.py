@@ -7,14 +7,16 @@ r"""Central prediction intervals of predictive distributions.
     \bigl[F^{-1}(\alpha / 2),\; F^{-1}(1 - \alpha / 2)\bigr]
 
 of any univariate predictive distribution, from its ``icdf`` or, when it has none,
-by bisection on its CDF. Distributions that carry their own prediction set (the
-outputs of the conformal predictors) register a rule, so the same call returns
-their calibrated set.
+by bisection on its CDF. The output of a conformal predictor is a distribution whose
+central interval at its calibrated level is the conformal set, and ``alpha`` defaults to
+that level. Distributions that carry another kind of prediction set register a rule, so
+the same call returns their calibrated set.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Optional
 
 import torch
 from torch import Tensor
@@ -27,6 +29,10 @@ from .pytree import _reference_tensor
 __all__ = ["interval"]
 
 _Rule = Callable[[Distribution, float], tuple[Tensor, Tensor]]
+
+# Attribute that a conformal predictor sets on its outputs: the miscoverage rate it
+# calibrated them for, which ``interval`` then uses by default.
+_LEVEL_ATTR = "_torchregress_alpha"
 
 # Interval rules of distributions that carry a calibrated prediction set, matched
 # with isinstance (a base class covers its subclasses).
@@ -64,7 +70,7 @@ def _quantile(dist: Distribution, level: float) -> Tensor:
         return _icdf_by_bisection(dist, q, cdf=lambda x: _cdf(dist, x))
 
 
-def interval(dist: Distribution, alpha: float = 0.1) -> tuple[Tensor, Tensor]:
+def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor, Tensor]:
     r"""Central ``1 - alpha`` prediction interval of a predictive distribution.
 
     ``alpha`` is the miscoverage rate, as everywhere in torchregress: ``0.1`` gives
@@ -75,15 +81,18 @@ def interval(dist: Distribution, alpha: float = 0.1) -> tuple[Tensor, Tensor]:
     :math:`\partial x / \partial \theta = -(\partial F / \partial \theta) / f(x)`, so an
     interval score can train a mixture head. For ``Independent`` distributions the
     interval is taken per component: marginal intervals, not a joint region (see
-    :mod:`torchregress.joint` for joint regions). The output of a conformal predictor
-    returns its calibrated prediction set, which holds the finite-sample coverage
-    guarantee of that predictor.
+    :mod:`torchregress.joint` for joint regions). For the output of a conformal
+    predictor, ``alpha`` defaults to the level it was calibrated for, and the interval
+    at that level is the conformal set, with the finite-sample coverage guarantee of
+    that predictor; at other levels it is an interval of the calibrated distribution,
+    without a guarantee.
 
     Args:
         dist: A predictive distribution with a scalar event, an ``Independent``
-            distribution over a scalar base, or a calibrated output of
+            distribution over a scalar base, or an output of
             :mod:`torchregress.conformal`.
-        alpha: Miscoverage rate in ``(0, 1)``.
+        alpha: Miscoverage rate in ``(0, 1)``. Default: the calibrated level of a
+            conformal output, else ``0.1``.
 
     Returns:
         ``(lower, upper)``, each of shape ``batch_shape + event_shape``.
@@ -96,6 +105,8 @@ def interval(dist: Distribution, alpha: float = 0.1) -> tuple[Tensor, Tensor]:
         >>> hi
         tensor([1.6449, 1.6449])
     """
+    if alpha is None:
+        alpha = float(getattr(dist, _LEVEL_ATTR, 0.1))
     _check_alpha(alpha)
     rule = _rule(dist)
     if rule is not None:

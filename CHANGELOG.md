@@ -140,6 +140,64 @@ carry. No aliases or shims: replace the old calls with the new ones below.
 | `ScaleRecalibrator().fit(pred, y).transform(pred)` (and `LatentRecalibrator`, `MarginalRecalibrator`) | `ScaleRecalibrator().fit(pred, y)(pred)` |
 | error "must be fitted before transform" | "must be fitted before use" |
 
+### Changed (breaking): conformal predictors take and return distributions (0.7, fifth part)
+
+The interval conformal predictors follow the calibrators' protocol: fit on held-out
+rows, then call on predictions, `cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)`
+and `cp(pred)`. A call returns a distribution whose central `1 - alpha` interval is the
+conformal set, row by row: the input distribution mapped by the increasing affine map
+that sends its own central interval onto the set (location-scale families stay in their
+family, vector targets are mapped per component). `interval(cp(pred))` is the set; it
+uses the calibrated `alpha` by default, and at other levels carries no guarantee. This
+covers `SplitConformal`, `CQR`, `UACQR`, `LocalConformal`, `LocalConformalMAD`,
+`DensityConformal`, `MonteCarloConformal`, `MultiTargetConformal`, `EnsembleBatchCP`,
+`PrevalenceAdjustedCP` and `DistributionalConformal`.
+
+- Predictions are distributions with one row per batch element, or tensors. A tensor of
+  point predictions stands for the point plus the calibration residuals with a random
+  sign (smoothed, at most 512 knots per target component), so a point model gets a
+  distribution with a density and finite moments. CQR's `[n, 2d]` quantile pairs give a
+  `QuantileDistribution`, and `MonteCarloConformal`'s draws `[S, n, ...]` an `Empirical`.
+- A fit raises when its calibration rows were already used to fit an object upstream: a
+  calibrator or conformal step that returned the predictions, or the same `rows=` ids.
+- A fit raises when its threshold would be infinite (too few rows for `alpha`, or a
+  Mondrian group too small) and names the rows needed; a call raises when test weights
+  leave a set unbounded. No output has an infinite bound.
+- `DistributionalConformal` returns the input distribution's central interval at the
+  calibrated PIT levels `(1 - q)/2` and `(1 + q)/2`, mapped the same way. It takes
+  continuous distributions with scalar targets.
+- `distributions.interval(dist, alpha=None)`: `alpha` defaults to the calibrated level of
+  a conformal output, and to `0.1` otherwise.
+- Not yet on the protocol: `CTI`, `R2CConformal`, `SLSConformal` and `CVPlus` (their
+  `fit` raises `NotImplementedError`), and `ConformalizedDensity`,
+  `ContrastiveFlowConformal`, `MultivariateScoreConformal` and `joint.JointConformal`.
+  They keep their 0.6 calls, and every predictor keeps `calibrate` and
+  `predict_interval` until those are removed later in 0.7.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cp = SplitConformal(alpha=0.1)`; `cp.calibrate(y_pred_cal, y_cal)` | `cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)` |
+| `lower, upper = cp.predict_interval(y_pred)` | `lower, upper = interval(cp(pred))` |
+| `calibrate(..., weights=w)`; `predict_interval(..., test_weights=w_test)` | `fit(..., weights=w)`; `cp(pred, test_weights=w_test)` |
+| `calibrate(..., groups=g)`; `predict_interval(..., groups=g_test)` | `fit(..., groups=g)`; `cp(pred, groups=g_test)` |
+| `LocalConformal`: `calibrate(y_pred, y, x=x)`; `predict_interval(y_pred, x=x_test)` | `fit(pred, y, x=x)`; `cp(pred, x=x_test)` (and `mad=` for `LocalConformalMAD`) |
+| `DensityConformal`: `calibrate(y_pred, y, density=p)` | `fit(pred, y, density=p)`; `cp(pred, density=p_test)` |
+| `CQR`: `calibrate(torch.cat([lo, hi], -1), y)` | `fit(torch.cat([lo, hi], -1), y)`, or `fit(dist, y)` with its `alpha/2` and `1 - alpha/2` quantiles |
+| `MonteCarloConformal`: `calibrate(draws, y)`; `predict_interval(draws)` | `fit(draws, y)`; `cp(draws)` (an `Empirical`), or the same with a distribution |
+| `DistributionalConformal`: `calibrate(...)`; `predict_interval(...)` | `fit(dist, y)`; `interval(cp(dist))` |
+| infinite intervals when the calibration rows are too few | `ValueError` from `fit`, naming the rows needed |
+
+### Fixed: conformal coverage (0.7, fifth part)
+
+- `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per
+  component (`[n, 1]`), divided the `[n]` scores by `[n, 1]` difficulties, which
+  broadcast to `[n, n]` and inflated the threshold (coverage 0.995 at `alpha=0.1`).
+  Difficulties are now averaged over components to one per row.
+- `PrevalenceAdjustedCP` without `groups` assigned calibration rows to target bins by
+  their targets and test rows by their predictions, which voided the group-wise
+  guarantee (coverage 0.845 at `alpha=0.1`). Both are now assigned by their predictions,
+  with the bin edges still taken from the calibration targets.
+
 ### Added
 
 - `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within

@@ -3,11 +3,13 @@
 ``shift(dist, delta)`` is the law of ``Y + delta`` and ``scale_about(dist, center, k)``
 the law of ``center + k * (Y - center)``, for ``Y ~ dist`` and ``k > 0``; ``delta``,
 ``center`` and ``k`` broadcast against a value of ``Y`` (batch then event axes), like
-``dist.mean``. Location-scale families stay
+``dist.mean``; ``onto(dist, source, target)`` is the increasing affine map that sends
+the points ``source`` to ``target``. Location-scale families stay
 in their family (``loc`` and ``scale`` move, shape parameters stay), wrappers apply the
 map to what they wrap, and any other distribution becomes an affine
 :class:`~torch.distributions.TransformedDistribution` that keeps ``mean`` and
-``variance``. The post-hoc calibrators build their outputs with these.
+``variance``. The post-hoc calibrators and the conformal predictors build their outputs
+with these.
 """
 
 from __future__ import annotations
@@ -22,12 +24,13 @@ from torch import Tensor
 from torch.distributions import Distribution
 from torch.distributions.transforms import AffineTransform
 
+from ._recalibrated import Recalibrated
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
 from .operators import Censored, Mixture, Truncated
 from .pytree import _expand_transform, _register
 
-__all__ = ["scale_about", "shift"]
+__all__ = ["onto", "scale_about", "shift"]
 
 _Num = Union[Tensor, float]
 
@@ -146,6 +149,12 @@ def _bounded(d: Any, f: _Map) -> Distribution:
     return type(d)(_apply(d.base, f), bound(d.low), bound(d.high))
 
 
+@_rule(Recalibrated)
+def _recalibrated(d: Recalibrated, f: _Map) -> Distribution:
+    # R(F(T^-1(y))) is R applied to the CDF of T(base): map the base, keep the knots.
+    return Recalibrated(_apply(d.base, f), d.maps, d.cell)
+
+
 class AffineTransformed(D.TransformedDistribution):
     """``loc + scale * Y`` for ``Y ~ base_dist`` (``scale > 0``), with ``mean`` and ``variance``.
 
@@ -195,6 +204,20 @@ def shift(dist: Distribution, delta: _Num) -> Distribution:
 def scale_about(dist: Distribution, center: _Num, k: _Num) -> Distribution:
     """The law of ``center + k * (Y - center)`` for ``Y ~ dist``, with ``k > 0``."""
     return _apply(dist, _Map(center=center, k=k))
+
+
+def onto(
+    dist: Distribution, source: tuple[Tensor, Tensor], target: tuple[Tensor, Tensor]
+) -> Distribution:
+    """The law of ``T(Y)`` for ``Y ~ dist``, where ``T`` is the increasing affine map
+    with ``T(source[0]) = target[0]`` and ``T(source[1]) = target[1]``.
+
+    ``source[1] - source[0]`` must be positive and ``target[1] - target[0]``
+    non-negative; all four broadcast against a value of ``Y``.
+    """
+    (s0, s1), (t0, t1) = source, target
+    k = (t1 - t0) / (s1 - s0)
+    return _apply(dist, _Map(center=s0, k=k, delta=t0 - s0))
 
 
 def _register_affine() -> None:

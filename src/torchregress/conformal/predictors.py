@@ -34,12 +34,22 @@ predictors.
 
 import logging
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, List, Optional, Self, Tuple, Union, cast
 
 import torch
 from torch import Tensor
+from torch.distributions import Distribution
 
+from torchregress._rows import check_fresh, mark, row_keys
+from torchregress.distributions.empirical import Empirical, QuantileDistribution
+from torchregress.distributions.intervals import interval
+from torchregress.distributions.operators import _cdf
+from torchregress.distributions.pytree import _reference_tensor
 from torchregress.utils.tensor_ops import _median
+
+from . import _outputs as _out
+
+Prediction = Union[Distribution, Tensor]
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +68,18 @@ def _inf_like(ref: Tensor) -> Tensor:
     """Scalar ``+inf`` with the (floating) dtype and device of ``ref``."""
     dtype = ref.dtype if ref.is_floating_point() else torch.get_default_dtype()
     return torch.full((), float("inf"), dtype=dtype, device=ref.device)
+
+
+def _row_difficulty(difficulty: Tensor, n: int) -> Tensor:
+    """One difficulty per row, ``[n]``: the mean over components when ``normalize_fn``
+    returns one per component (``[n, d]``). Dividing ``[n]`` scores by an ``[n, 1]``
+    difficulty would broadcast to ``[n, n]``."""
+    difficulty = torch.as_tensor(difficulty)
+    if difficulty.dim() == 0:
+        return difficulty.expand(n)
+    if difficulty.shape[0] != n:
+        raise ValueError(f"normalize_fn returned {difficulty.shape[0]} difficulties for {n} rows")
+    return difficulty.reshape(n, -1).mean(-1)
 
 
 # Relative tolerance for comparing an (augmented) cumulative weight mass with
@@ -447,33 +469,53 @@ class MultivariateScoreConformal:
 class ConformalPredictor:
     """Base class for conformal prediction methods.
 
-    Handles score normalization, Mondrian grouping, and weighted quantiles
-    as composable features.  Subclasses implement ``_compute_scores`` and
-    ``_build_intervals``.
+    A conformal predictor is fitted on held-out rows and then called on new
+    predictions::
+
+        cp = SplitConformal(alpha=0.1).fit(model(x_cal), y_cal)
+        calibrated = cp(model(x_test))       # a torch Distribution
+        lower, upper = interval(calibrated)  # the conformal sets
+
+    Predictions are distributions whose first batch axis indexes the rows, or
+    tensors of point predictions. The call returns a distribution whose central
+    ``1 - alpha`` interval is the conformal set of each row (see :meth:`__call__`),
+    so it goes to any loss, metric or operator as well. :meth:`fit` refuses rows
+    that an object upstream of the prediction (a calibrator, another conformal
+    step) was fitted on, because reusing them voids the coverage guarantee.
+
+    Score normalization, Mondrian grouping and weighted quantiles are composable
+    features. Subclasses implement ``_compute_scores`` and ``_build_intervals``.
 
     With too few calibration points for the requested ``alpha`` (``k =
     ceil((n+1)(1-alpha)) > n``, per Mondrian group when ``groups`` are used)
     or, for weighted calibration, when the weighted calibration mass cannot
-    reach ``1 - alpha``, the calibrated threshold is ``+inf`` and the
-    prediction interval is infinite, as the finite-sample guarantee requires.
+    reach ``1 - alpha``, the calibrated threshold is ``+inf``: :meth:`fit` and
+    the call raise, and :meth:`predict_interval` returns an infinite interval.
 
     Args:
         alpha: Desired miscoverage rate (e.g. 0.1 for 90% coverage).
         normalize_fn: Optional callable ``(y_pred, x) -> difficulty`` that
-            returns per-sample difficulty estimates.  Scores are divided by
+            returns per-sample difficulty estimates (one per row, or one per
+            component, then averaged over the row).  Scores are divided by
             difficulty to produce adaptive intervals.
 
     Examples:
         >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.conformal import ConformalPredictor, SplitConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> cp = SplitConformal(alpha=0.1)  # a ConformalPredictor subclass
-        >>> y = torch.randn(200, 1)
-        >>> cp.calibrate(torch.zeros(200, 1), y)
-        >>> lo, hi = cp.predict_interval(torch.zeros(3, 1))
-        >>> isinstance(cp, ConformalPredictor), (hi - lo).shape
-        (True, torch.Size([3, 1]))
+        >>> mu = torch.randn(400)
+        >>> y = mu + 0.5 * torch.randn(400)
+        >>> cp = SplitConformal(alpha=0.1).fit(Normal(mu[:200], 0.3), y[:200])
+        >>> calibrated = cp(Normal(mu[200:], 0.3))  # widened onto the 90% sets
+        >>> lower, upper = interval(calibrated)
+        >>> isinstance(cp, ConformalPredictor), type(calibrated).__name__, lower.shape
+        (True, 'Normal', torch.Size([200]))
     """
+
+    # Why a set can be unbounded, for the error that the call raises.
+    _unbounded = _out.UNBOUNDED_HINT
 
     def __init__(
         self,
@@ -493,6 +535,11 @@ class ConformalPredictor:
         self._cal_scores: Optional[Tensor] = None
         self._cal_weights: Optional[Tensor] = None
         self._cal_groups: Optional[Tensor] = None
+        # Post-hoc protocol: keys of the calibration rows, and the residual law that
+        # stands for tensor point predictions in the outputs.
+        self._rows: Tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
+        self._law: Optional[_out.ResidualLaw] = None
+        self._n_cal = 0
 
     # -- Subclass hooks ------------------------------------------------------
 
@@ -560,9 +607,9 @@ class ConformalPredictor:
 
         scores = self._compute_scores(y_pred, target)
 
-        # Normalize by difficulty
+        # Normalize by difficulty (one per row)
         if self.normalize_fn is not None and x is not None:
-            difficulty = self.normalize_fn(y_pred, x)
+            difficulty = _row_difficulty(self.normalize_fn(y_pred, x), scores.shape[0])
             scores = scores / difficulty.clamp(min=1e-8)
 
         q_level = 1.0 - self.alpha
@@ -702,7 +749,8 @@ class ConformalPredictor:
         if self.normalize_fn is not None and x is not None:
             # Same clamp as in calibrate() (scores / difficulty.clamp(1e-8)),
             # which also keeps ``inf * difficulty`` from becoming NaN.
-            difficulty = self.normalize_fn(y_pred, x).clamp(min=1e-8)
+            difficulty = _row_difficulty(self.normalize_fn(y_pred, x), y_pred.shape[0])
+            difficulty = difficulty.clamp(min=1e-8)
 
         if isinstance(self.q_hat, dict) or test_weights is not None:
             q_per_sample = self._per_sample_q(
@@ -718,6 +766,130 @@ class ConformalPredictor:
             q = self.q_hat.to(y_pred.device)
 
         return self._build_intervals(y_pred, q, difficulty)
+
+    # -- Post-hoc protocol ---------------------------------------------------
+
+    def fit(
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+        groups: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+    ) -> Self:
+        """Calibrate on held-out rows.
+
+        Args:
+            pred: Predictions of the calibration rows: a distribution whose first
+                batch axis indexes the rows, or a tensor of point predictions
+                ``[n, ...]``.
+            y: Targets of those rows, one per prediction (``[n]`` and ``[n, 1]`` both
+                fit a scalar target).
+            rows: Optional integer ids of the rows, compared with the ids that
+                upstream objects were fitted with.
+            groups: Optional ``[n]`` group ids for Mondrian (group-conditional)
+                calibration; pass the test rows' groups when calling.
+            weights: Optional ``[n]`` importance weights (covariate shift,
+                Tibshirani et al. 2019).
+            x: Optional features, for ``normalize_fn`` and the local methods.
+
+        Returns:
+            ``self``, fitted.
+
+        Raises:
+            ValueError: when some of these rows were used to fit an object upstream
+                of ``pred`` (reusing them voids the coverage guarantee), or when there
+                are too few rows for ``alpha`` (every set would be the whole line).
+        """
+        return self._fit(pred, y, rows, groups=groups, weights=weights, x=x)
+
+    def __call__(
+        self,
+        pred: Prediction,
+        *,
+        groups: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+        test_weights: Optional[Tensor] = None,
+    ) -> Distribution:
+        """Calibrated predictive distribution of new rows.
+
+        Its central ``1 - alpha`` interval is the conformal set of each row, which
+        :func:`~torchregress.distributions.interval` returns (``alpha`` defaults to
+        the calibrated level): the input distribution mapped by the increasing affine
+        map that sends its own central interval onto that set (location-scale families
+        stay in their family). A tensor of point predictions stands for the point plus
+        the law of the calibration residuals, with a random sign.
+
+        Args:
+            pred: Predictions of the new rows, of the kind passed to :meth:`fit`.
+            groups: ``[m]`` group ids, required after a Mondrian calibration.
+            x: Features, required by the local methods and ``normalize_fn``.
+            test_weights: Optional ``[m]`` weights ``w(x)`` of the new rows, on the
+                scale of the calibration weights, for per-row weighted thresholds.
+
+        Raises:
+            ValueError: when a set is unbounded (too few calibration rows near a
+                row, in its group, or a test weight too large).
+        """
+        return self._call(pred, groups=groups, x=x, test_weights=test_weights)
+
+    def _fit(self, pred: Prediction, y: Any, rows: Optional[Tensor], **kwargs: Any) -> Self:
+        who = type(self).__name__
+        shape = self._value_shape(pred)
+        target = _out.target_like(y, shape, _out.device_of(pred), who)
+        keys, ids = row_keys(self._keyed(pred), target, rows)
+        check_fresh(pred, keys, ids, who)
+        self._calibrate_on(pred, target, **kwargs)
+        self._n_cal = int(shape[0])
+        _out.require_finite(
+            self.q_hat, self.alpha, self._n_cal, who, kwargs.get("weights") is not None
+        )
+        self._fit_tensor_base(pred, target)
+        self._rows = (keys, ids)
+        return self
+
+    def _call(self, pred: Prediction, **kwargs: Any) -> Distribution:
+        who = type(self).__name__
+        if not self._is_calibrated:
+            raise RuntimeError(f"{who} must be fitted before use: call fit(pred, y) first")
+        shape = self._value_shape(pred)
+        lower, upper = self._interval_of(pred, **kwargs)
+        base = pred if isinstance(pred, Distribution) else self._tensor_base(pred)
+        out = _out.pin(
+            base, self.alpha, lower.reshape(shape), upper.reshape(shape), who, self._unbounded
+        )
+        return mark(_out.set_level(out, self.alpha), pred, *self._rows)
+
+    # Hooks of the protocol. The defaults treat predictions as points: a tensor as it
+    # is, the mean of a distribution.
+
+    def _value_shape(self, pred: Prediction) -> torch.Size:
+        return _out.value_shape(pred, type(self).__name__)
+
+    def _keyed(self, pred: Prediction) -> Prediction:
+        """What the calibration rows' keys are computed from."""
+        return pred
+
+    def _inputs(self, pred: Prediction) -> Tensor:
+        """The predictions as ``calibrate`` and ``predict_interval`` take them."""
+        return _out.rows2d(_out.center(pred, type(self).__name__))
+
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        self.calibrate(self._inputs(pred), _out.rows2d(target), **kwargs)
+
+    def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
+        return self.predict_interval(self._inputs(pred), **kwargs)
+
+    def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
+        self._law = _out.ResidualLaw.fit(_out.center(pred, type(self).__name__), target)
+
+    def _tensor_base(self, pred: Tensor) -> Distribution:
+        """The distribution that a tensor prediction stands for in the output."""
+        if self._law is None:
+            raise RuntimeError(f"{type(self).__name__} must be fitted before use")
+        return self._law.distribution(torch.as_tensor(pred), type(self).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -746,8 +918,7 @@ class LevelSetConformalPredictor(ConformalPredictor):
         ... )
         >>> _ = torch.manual_seed(0)
         >>> dcp = DistributionalConformal(alpha=0.1)  # a LevelSetConformalPredictor subclass
-        >>> y = torch.randn(200, 1)
-        >>> dcp.calibrate(Normal(0.0, 1.0).cdf(y), y)
+        >>> dcp = dcp.fit(Normal(torch.zeros(200), 1.0), torch.randn(200))
         >>> isinstance(dcp, LevelSetConformalPredictor)
         True
     """
@@ -820,6 +991,11 @@ class LevelSetConformalPredictor(ConformalPredictor):
 
         return lower.view(-1, 1), upper.view(-1, 1)
 
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        raise NotImplementedError(
+            f"{type(self).__name__} does not take fit(pred, y) yet; use calibrate()"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Split Conformal Prediction
@@ -829,20 +1005,22 @@ class LevelSetConformalPredictor(ConformalPredictor):
 class SplitConformal(ConformalPredictor):
     """Split conformal prediction using absolute residual scores.
 
-    Score: |y - ŷ| (optionally divided by difficulty).
-    Interval: ŷ ± q_hat (or ŷ ± q_hat * difficulty for normalized CP).
+    Score: |y - ŷ| (optionally divided by difficulty), the largest over the
+    components of a vector target. Interval: ŷ ± q_hat (or ŷ ± q_hat * difficulty
+    for normalized CP). ``ŷ`` is a point prediction, or the mean of a distribution.
 
     Example:
         >>> import torch
         >>> from torchregress.conformal import SplitConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> x = torch.randn(200, 1)
-        >>> y = x + 0.5 * torch.randn(200, 1)
-        >>> cp = SplitConformal(alpha=0.1)
-        >>> cp.calibrate(x, y)  # point predictions on held-out rows, then targets
-        >>> lower, upper = cp.predict_interval(x[:5])
+        >>> x = torch.randn(400)
+        >>> y = x + 0.5 * torch.randn(400)
+        >>> cp = SplitConformal(alpha=0.1).fit(x[:200], y[:200])  # point predictions, targets
+        >>> calibrated = cp(x[200:])  # the points plus the law of the residuals
+        >>> lower, upper = interval(calibrated)
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200])
 
     References
     ----------
@@ -1021,6 +1199,9 @@ class CVPlus(ConformalPredictor):
 
         return lower_bound, upper_bound
 
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        raise NotImplementedError("CVPlus does not take fit(pred, y) yet; use calibrate_ensemble()")
+
 
 class EnsembleBatchCP(ConformalPredictor):
     """Ensemble Batch Prediction Intervals (EnbPI) / Bootstrap+ Conformal Predictor.
@@ -1038,14 +1219,14 @@ class EnsembleBatchCP(ConformalPredictor):
     Example:
         >>> import torch
         >>> from torchregress.conformal import EnsembleBatchCP
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(200, 1)
-        >>> oob = y + 0.3 * torch.randn(200, 1)  # out-of-bag ensemble predictions
-        >>> cp = EnsembleBatchCP(alpha=0.1)
-        >>> cp.calibrate(oob, y)
-        >>> lower, upper = cp.predict_interval(torch.zeros(5, 1))  # ensemble mean
+        >>> y = torch.randn(200)
+        >>> oob = y + 0.3 * torch.randn(200)  # out-of-bag ensemble predictions
+        >>> cp = EnsembleBatchCP(alpha=0.1).fit(oob, y)
+        >>> lower, upper = interval(cp(torch.zeros(5)))  # ensemble means of new rows
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([5])
 
     References
     ----------
@@ -1080,11 +1261,14 @@ class EnsembleBatchCP(ConformalPredictor):
 class CQR(ConformalPredictor):
     """Conformalized Quantile Regression.
 
-    Expects predictions as ``[lower_quantile, upper_quantile]`` concatenated
-    along the last dimension.
+    ``q_lo`` and ``q_hi`` are the central ``1 - alpha`` interval of a
+    distribution, or a tensor ``[n, 2d]`` of lower then upper quantiles.
 
     Score: max(q_lo - y, y - q_hi).
-    Interval: [q_lo - q_hat, q_hi + q_hat].
+    Interval: [q_lo - q_hat, q_hi + q_hat]. Called on a distribution, CQR returns
+    it widened (or narrowed) about the midpoint of that interval; called on
+    quantile pairs, a :class:`~torchregress.distributions.QuantileDistribution`
+    through the two conformal quantiles.
 
     Args:
         alpha: Miscoverage rate.
@@ -1092,16 +1276,18 @@ class CQR(ConformalPredictor):
 
     Example:
         >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.conformal import CQR
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> x = torch.randn(200, 1)
-        >>> y = x + 0.5 * torch.randn(200, 1)
-        >>> quantiles = torch.cat([x - 0.8, x + 0.8], dim=-1)  # [lower, upper]
-        >>> cqr = CQR(alpha=0.1)
-        >>> cqr.calibrate(quantiles, y)
-        >>> lower, upper = cqr.predict_interval(quantiles[:5])
+        >>> x = torch.rand(400) * 3
+        >>> y = x + (0.2 + 0.5 * x) * torch.randn(400)
+        >>> def model(rows):  # any predictive distribution
+        ...     return Normal(x[rows], 0.3 + 0.3 * x[rows])
+        >>> cqr = CQR(alpha=0.1).fit(model(slice(0, 200)), y[:200])
+        >>> lower, upper = interval(cqr(model(slice(200, None))))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200])
 
     References
     ----------
@@ -1145,6 +1331,37 @@ class CQR(ConformalPredictor):
             width = q
         return lower_pred - width, upper_pred + width
 
+    # Post-hoc protocol: a distribution gives its central 1 - alpha interval; a tensor
+    # holds the lower then the upper quantiles, [n, 2d].
+
+    def _value_shape(self, pred: Prediction) -> torch.Size:
+        if isinstance(pred, Distribution):
+            return super()._value_shape(pred)
+        t = torch.as_tensor(pred)
+        if t.dim() != 2 or t.shape[-1] % 2:
+            raise ValueError(
+                f"{type(self).__name__} takes a distribution, or a tensor [n, 2d] of the "
+                f"lower then the upper quantiles; got shape {tuple(t.shape)}"
+            )
+        return torch.Size((t.shape[0], t.shape[1] // 2))
+
+    def _inputs(self, pred: Prediction) -> Tensor:
+        if isinstance(pred, Distribution):
+            lower, upper = interval(pred, self.alpha)
+            return torch.cat([_out.rows2d(lower), _out.rows2d(upper)], dim=-1)
+        return torch.as_tensor(pred)
+
+    def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
+        pass
+
+    def _tensor_base(self, pred: Tensor) -> Distribution:
+        t = torch.as_tensor(pred)
+        d = t.shape[-1] // 2
+        levels = torch.tensor([self.alpha / 2, 1 - self.alpha / 2], dtype=t.dtype, device=t.device)
+        return QuantileDistribution(
+            levels, torch.stack([t[..., :d], t[..., d:]], dim=-1), validate_args=False
+        )
+
 
 class UACQR(CQR):
     """Uncertainty-aware CQR: normalize nonconformity scores by predicted band width.
@@ -1169,15 +1386,15 @@ class UACQR(CQR):
     Example:
         >>> import torch
         >>> from torchregress.conformal import UACQR
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> q = torch.randn(200, 1)
+        >>> q = torch.randn(400, 1)
         >>> pred = torch.cat([q - 1, q + 1], dim=-1)  # [lower, upper] quantiles
-        >>> y = q + 0.5 * torch.randn(200, 1)
-        >>> cp = UACQR(alpha=0.1)
-        >>> cp.calibrate(pred, y)
-        >>> lower, upper = cp.predict_interval(pred[:5])
+        >>> y = q + 0.5 * torch.randn(400, 1)
+        >>> cp = UACQR(alpha=0.1).fit(pred[:200], y[:200])
+        >>> lower, upper = interval(cp(pred[200:]))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200, 1])
 
     References
     ----------
@@ -1255,14 +1472,16 @@ class LocalConformal(ConformalPredictor):
     Example:
         >>> import torch
         >>> from torchregress.conformal import LocalConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> x = torch.randn(200, 2)
-        >>> y = x[:, :1] + 0.3 * torch.randn(200, 1)
-        >>> cp = LocalConformal(alpha=0.1, bandwidth=1.0)
-        >>> cp.calibrate(x[:, :1], y, x=x)  # point predictions, targets, features
-        >>> lower, upper = cp.predict_interval(x[:5, :1], x=x[:5])
-        >>> lower.shape
-        torch.Size([5, 1])
+        >>> x = torch.rand(400, 1)
+        >>> y = x[:, 0] + (0.1 + x[:, 0]) * torch.randn(400)  # noisier at large x
+        >>> cp = LocalConformal(alpha=0.1, bandwidth=0.2)
+        >>> cp = cp.fit(x[:200, 0], y[:200], x=x[:200])  # predictions, targets, features
+        >>> lower, upper = interval(cp(x[200:, 0], x=x[200:]))
+        >>> width, x_test = upper - lower, x[200:, 0]
+        >>> bool(width[x_test > 0.8].mean() > width[x_test < 0.2].mean())
+        True
 
     References
     ----------
@@ -1270,6 +1489,11 @@ class LocalConformal(ConformalPredictor):
        Intervals for Deep Learning Models. In *NeurIPS 2021*.
        https://proceedings.neurips.cc/paper_files/paper/2021/file/46c7cb50b373877fb2f8d5c4517bb969-Paper.pdf
     """
+
+    _unbounded = (
+        "too little kernel weight from calibration rows near these rows; widen the "
+        "bandwidth, raise alpha or calibrate on more rows"
+    )
 
     def __init__(
         self,
@@ -1459,16 +1683,19 @@ class LocalConformalMAD(LocalConformal):
 
     Example:
         >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.conformal import LocalConformalMAD
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> x = torch.randn(200, 2)
-        >>> y = x[:, :1] + 0.3 * torch.randn(200, 1)
-        >>> mad = torch.full((200, 1), 0.3)  # predicted local spread
-        >>> cp = LocalConformalMAD(alpha=0.1)
-        >>> cp.calibrate(x[:, :1], y, x=x, mad=mad)
-        >>> lower, upper = cp.predict_interval(x[:5, :1], x=x[:5], mad=mad[:5])
+        >>> x = torch.rand(400, 1)
+        >>> y = x[:, 0] + (0.1 + x[:, 0]) * torch.randn(400)
+        >>> def model(rows):  # the spread of each row is its standard deviation
+        ...     return Normal(x[rows, 0], 0.1 + x[rows, 0])
+        >>> cp = LocalConformalMAD(alpha=0.1, bandwidth=0.2)
+        >>> cp = cp.fit(model(slice(0, 200)), y[:200], x=x[:200])
+        >>> lower, upper = interval(cp(model(slice(200, None)), x=x[200:]))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200])
 
     References
     ----------
@@ -1572,6 +1799,55 @@ class LocalConformalMAD(LocalConformal):
 
         width = q * mad_val
         return y_pred - width, y_pred + width
+
+    def fit(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+        groups: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+        mad: Optional[Tensor] = None,
+    ) -> Self:
+        """Calibrate on held-out rows (see :meth:`ConformalPredictor.fit`).
+
+        ``x`` (features) is required. ``mad`` is the predicted spread of each row,
+        ``[n]``; by default the standard deviation of a distribution ``pred`` (averaged
+        over the components of a vector target).
+        """
+        return self._fit(pred, y, rows, groups=groups, weights=weights, x=x, mad=mad)
+
+    def __call__(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        *,
+        groups: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+        mad: Optional[Tensor] = None,
+    ) -> Distribution:
+        """Calibrated predictive distribution of new rows (see
+        :meth:`ConformalPredictor.__call__`); ``x`` is required, ``mad`` as in :meth:`fit`.
+        """
+        return self._call(pred, groups=groups, x=x, mad=mad)
+
+    def _spread(self, pred: Prediction, mad: Optional[Tensor]) -> Optional[Tensor]:
+        if mad is None and isinstance(pred, Distribution):
+            return _out.rows2d(_out.spread(pred, type(self).__name__)).mean(-1)
+        return mad
+
+    def _calibrate_on(
+        self, pred: Prediction, target: Tensor, mad: Optional[Tensor] = None, **kwargs: Any
+    ) -> None:
+        self.calibrate(
+            self._inputs(pred), _out.rows2d(target), mad=self._spread(pred, mad), **kwargs
+        )
+
+    def _interval_of(
+        self, pred: Prediction, mad: Optional[Tensor] = None, **kwargs: Any
+    ) -> Tuple[Tensor, Tensor]:
+        return self.predict_interval(self._inputs(pred), mad=self._spread(pred, mad), **kwargs)
 
 
 class CTI(LevelSetConformalPredictor):
@@ -1753,20 +2029,22 @@ class DistributionalConformal(LevelSetConformalPredictor):
     Args:
         alpha: Miscoverage rate.
 
+    Called on a distribution, the set is its central interval at the calibrated
+    PIT level, ``[F^{-1}((1 - q_hat) / 2), F^{-1}((1 + q_hat) / 2)]``.
+
     Example:
         >>> import torch
         >>> from torch.distributions import Normal
         >>> from torchregress.conformal import DistributionalConformal
         >>> _ = torch.manual_seed(0)
-        >>> x = torch.randn(200, 1)
-        >>> y = x + 0.5 * torch.randn(200, 1)
-        >>> dcp = DistributionalConformal(alpha=0.1)
-        >>> dcp.calibrate(Normal(x, 0.5).cdf(y), y)  # PIT values F(y_i | x_i)
-        >>> def icdf(levels, x_batch):  # (2,), (batch, features) -> (batch, 2)
-        ...     return Normal(x_batch, 0.5).icdf(levels)
-        >>> lower, upper = dcp.predict_intervals_from_cdf(icdf, x[:5])
-        >>> lower.shape
-        torch.Size([5, 1])
+        >>> x = torch.randn(400)
+        >>> y = x + 0.5 * torch.randn(400)
+        >>> def model(rows):  # too narrow: the noise has scale 0.5
+        ...     return Normal(x[rows], 0.3)
+        >>> dcp = DistributionalConformal(alpha=0.1).fit(model(slice(0, 200)), y[:200])
+        >>> calibrated = dcp(model(slice(200, None)))
+        >>> bool((calibrated.stddev > 0.4).all())
+        True
 
     References
     ----------
@@ -1880,6 +2158,47 @@ class DistributionalConformal(LevelSetConformalPredictor):
             upper[i, 0] = bounds[1]
 
         return lower, upper
+
+    # Post-hoc protocol: the score is computed from the distribution's CDF, and the
+    # set is its central interval at the calibrated PIT level.
+
+    def _value_shape(self, pred: Prediction) -> torch.Size:
+        who = type(self).__name__
+        if not isinstance(pred, Distribution):
+            raise TypeError(f"{who} takes distributions (it needs their CDF), got a tensor")
+        shape = _out.value_shape(pred, who)
+        if math.prod(shape[1:]) != 1:
+            raise TypeError(
+                f"{who} calibrates one scalar target per row, got targets of shape "
+                f"{tuple(shape)}; take marginal(dist, j) for one component"
+            )
+        return shape
+
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        dist = cast(Distribution, pred)
+        _out.continuous(dist, type(self).__name__)
+        base = _out.scalar_base(dist)
+        ref = _reference_tensor(base)
+        with torch.no_grad():
+            pit = _cdf(base, target.to(ref.dtype).reshape(base.batch_shape))
+        self.calibrate(_out.rows2d(pit), _out.rows2d(target), **kwargs)
+
+    def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
+        dist = cast(Distribution, pred)
+        shape = self._value_shape(dist)
+        q = self._per_sample_q(
+            shape[0],
+            groups=kwargs.get("groups"),
+            device=_out.device_of(dist),
+            dtype=torch.float64,
+            test_weights=kwargs.get("test_weights"),
+        )
+        lower = _out.quantile_at(dist, ((1 - q) / 2).clamp(0.0, 1.0).reshape(shape))
+        upper = _out.quantile_at(dist, ((1 + q) / 2).clamp(0.0, 1.0).reshape(shape))
+        return lower, upper
+
+    def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2043,6 +2362,9 @@ class R2CConformal(ConformalPredictor):
         # R2C uses its own predict_interval implementation
         raise NotImplementedError("Use predict_interval() directly.")
 
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        raise NotImplementedError("R2CConformal does not take fit(pred, y) yet; use calibrate()")
+
 
 # ---------------------------------------------------------------------------
 # Multi-Target Conformal Prediction
@@ -2061,11 +2383,11 @@ class MultiTargetConformal(ConformalPredictor):
     Example:
         >>> import torch
         >>> from torchregress.conformal import MultiTargetConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
         >>> y = torch.randn(200, 3)
-        >>> cp = MultiTargetConformal(alpha=0.1)
-        >>> cp.calibrate(y + 0.3 * torch.randn(200, 3), y)
-        >>> lower, upper = cp.predict_interval(torch.zeros(5, 3))
+        >>> cp = MultiTargetConformal(alpha=0.1).fit(y + 0.3 * torch.randn(200, 3), y)
+        >>> lower, upper = interval(cp(torch.zeros(5, 3)))
         >>> lower.shape
         torch.Size([5, 3])
     """
@@ -2160,14 +2482,14 @@ class DensityConformal(ConformalPredictor):
     Example:
         >>> import torch
         >>> from torchregress.conformal import DensityConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(200, 1)
-        >>> pred = y + 0.3 * torch.randn(200, 1)
-        >>> cp = DensityConformal(alpha=0.1)
-        >>> cp.calibrate(pred, y)
-        >>> lower, upper = cp.predict_interval(pred[:5])
+        >>> y = torch.randn(400)
+        >>> pred = y + 0.3 * torch.randn(400)
+        >>> cp = DensityConformal(alpha=0.1).fit(pred[:200], y[:200])
+        >>> lower, upper = interval(cp(pred[200:]))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200])
     """
 
     def __init__(
@@ -2310,6 +2632,35 @@ class DensityConformal(ConformalPredictor):
             )
         return super().predict_interval(y_pred, groups=groups, x=density, test_weights=test_weights)
 
+    def fit(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+        groups: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+        density: Optional[Tensor] = None,
+    ) -> Self:
+        """Calibrate on held-out rows (see :meth:`ConformalPredictor.fit`).
+
+        ``density`` is the target density at each prediction, ``[n]``; by default a
+        Gaussian KDE over the calibration targets.
+        """
+        return self._fit(pred, y, rows, groups=groups, weights=weights, density=density)
+
+    def __call__(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        *,
+        groups: Optional[Tensor] = None,
+        density: Optional[Tensor] = None,
+        test_weights: Optional[Tensor] = None,
+    ) -> Distribution:
+        """Calibrated predictive distribution of new rows (see
+        :meth:`ConformalPredictor.__call__`); ``density`` as in :meth:`fit`."""
+        return self._call(pred, groups=groups, density=density, test_weights=test_weights)
+
 
 class PrevalenceAdjustedCP(ConformalPredictor):
     """Group-prevalence adjusted split conformal prediction.
@@ -2322,17 +2673,20 @@ class PrevalenceAdjustedCP(ConformalPredictor):
         n_bins: Number of target bins when explicit groups are not provided.
         min_group_size: Minimum per-group sample count.
 
+    Without ``groups``, the rows are grouped by bins of the target's range,
+    assigned by their predictions (at calibration as at prediction time).
+
     Example:
         >>> import torch
         >>> from torchregress.conformal import PrevalenceAdjustedCP
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(200, 1)
-        >>> pred, groups = y + 0.3 * torch.randn(200, 1), torch.randint(0, 2, (200,))
-        >>> cp = PrevalenceAdjustedCP(alpha=0.1)
-        >>> cp.calibrate(pred, y, groups=groups)
-        >>> lower, upper = cp.predict_interval(pred[:5], groups=groups[:5])
+        >>> y = torch.randn(400)
+        >>> pred, groups = y + 0.3 * torch.randn(400), torch.randint(0, 2, (400,))
+        >>> cp = PrevalenceAdjustedCP(alpha=0.1).fit(pred[:200], y[:200], groups=groups[:200])
+        >>> lower, upper = interval(cp(pred[200:], groups=groups[200:]))
         >>> lower.shape
-        torch.Size([5, 1])
+        torch.Size([200])
     """
 
     def __init__(
@@ -2362,7 +2716,13 @@ class PrevalenceAdjustedCP(ConformalPredictor):
     ) -> Tuple[Tensor, Tensor]:
         return y_pred - q, y_pred + q
 
-    def _auto_groups_from_target(self, target: Tensor) -> Tensor:
+    def _auto_groups(self, y_pred: Tensor, target: Tensor) -> Tensor:
+        """Bins of the target's range, with the rows assigned by their predictions.
+
+        Prediction time can only assign rows by their predictions, so calibration does
+        the same: assigning calibration rows by their targets would compare scores of
+        differently selected rows and void the group-wise guarantee.
+        """
         target_1d = _to_1d(target.detach())
         quantiles = torch.linspace(0.0, 1.0, self.n_bins + 1, device=target.device)
         # Linear-interpolation quantile edges, written out to keep this
@@ -2384,7 +2744,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
                 device=target.device,
             )
         self._bin_edges = edges
-        return torch.bucketize(target_1d, edges[1:-1])
+        return torch.bucketize(_to_1d(y_pred.detach()), edges[1:-1])
 
     def calibrate(
         self,
@@ -2406,7 +2766,7 @@ class PrevalenceAdjustedCP(ConformalPredictor):
                 weights = weights[mask_1d]
 
         if groups is None:
-            groups = self._auto_groups_from_target(target)
+            groups = self._auto_groups(y_pred, target)
 
         scores = self._compute_scores(y_pred, target)
         unique_groups = groups.unique()
@@ -2474,20 +2834,21 @@ class PrevalenceAdjustedCP(ConformalPredictor):
 class MonteCarloConformal(ConformalPredictor):
     """Conformal prediction from Monte-Carlo predictive samples.
 
-    Uses MC sample mean/median as the point predictor and MC sample standard
-    deviation as the difficulty normalizer.
+    Uses the mean (or median) as the point predictor and the standard deviation
+    as the difficulty normalizer: of Monte Carlo draws ``[S, n, ...]`` (draw axis
+    first), or of any distribution.
 
     Example:
         >>> import torch
         >>> from torchregress.conformal import MonteCarloConformal
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(200, 1)
-        >>> samples = y + 0.3 * torch.randn(30, 200, 1)  # [S, n, d], e.g. MC dropout
-        >>> cp = MonteCarloConformal(alpha=0.1)
-        >>> cp.calibrate(samples, y)
-        >>> lower, upper = cp.predict_interval(samples[:, :5])
-        >>> lower.shape
-        torch.Size([5, 1])
+        >>> y = torch.randn(400)
+        >>> draws = y + 0.3 * torch.randn(30, 400)  # [S, n], e.g. MC dropout
+        >>> cp = MonteCarloConformal(alpha=0.1).fit(draws[:, :200], y[:200])
+        >>> calibrated = cp(draws[:, 200:])  # the draws, rescaled about each row
+        >>> type(calibrated).__name__, interval(calibrated)[0].shape
+        ('Empirical', torch.Size([200]))
 
     References
     ----------
@@ -2572,6 +2933,76 @@ class MonteCarloConformal(ConformalPredictor):
         return super().predict_interval(
             center, groups=groups, x=uncertainty, test_weights=test_weights
         )
+
+    def fit(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+        groups: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+    ) -> Self:
+        """Calibrate on held-out rows (see :meth:`ConformalPredictor.fit`).
+
+        ``pred`` is a distribution (its mean or median, and its standard deviation),
+        or draws ``[S, n, ...]`` with the draw axis first.
+        """
+        return self._fit(pred, y, rows, groups=groups, weights=weights)
+
+    def __call__(  # type: ignore[override]
+        self,
+        pred: Prediction,
+        *,
+        groups: Optional[Tensor] = None,
+        test_weights: Optional[Tensor] = None,
+    ) -> Distribution:
+        """Calibrated predictive distribution of new rows (see
+        :meth:`ConformalPredictor.__call__`); draws give an
+        :class:`~torchregress.distributions.Empirical` distribution."""
+        return self._call(pred, groups=groups, test_weights=test_weights)
+
+    def _value_shape(self, pred: Prediction) -> torch.Size:
+        if isinstance(pred, Distribution):
+            return super()._value_shape(pred)
+        draws = torch.as_tensor(pred)
+        if draws.dim() < 2:
+            raise ValueError(
+                "MonteCarloConformal takes a distribution, or draws [S, n, ...] with the "
+                f"draw axis first; got shape {tuple(draws.shape)}"
+            )
+        return torch.Size(draws.shape[1:])
+
+    def _keyed(self, pred: Prediction) -> Prediction:
+        return pred if isinstance(pred, Distribution) else Empirical(torch.as_tensor(pred))
+
+    def _moments(self, pred: Prediction) -> Tuple[Tensor, Tensor]:
+        if isinstance(pred, Distribution):
+            who = type(self).__name__
+            if self.center == "median":
+                shape = self._value_shape(pred)
+                level = torch.full(shape, 0.5, device=_out.device_of(pred))
+                center = _out.quantile_at(pred, level)
+            else:
+                center = _out.center(pred, who)
+            uncertainty = _out.spread(pred, who).clamp(min=self.min_uncertainty)
+        else:
+            center, uncertainty = self._extract_center_and_uncertainty(torch.as_tensor(pred))
+        return _out.rows2d(center), _out.rows2d(uncertainty)
+
+    def _calibrate_on(self, pred: Prediction, target: Tensor, **kwargs: Any) -> None:
+        center, uncertainty = self._moments(pred)
+        ConformalPredictor.calibrate(self, center, _out.rows2d(target), x=uncertainty, **kwargs)
+
+    def _interval_of(self, pred: Prediction, **kwargs: Any) -> Tuple[Tensor, Tensor]:
+        center, uncertainty = self._moments(pred)
+        return ConformalPredictor.predict_interval(self, center, x=uncertainty, **kwargs)
+
+    def _fit_tensor_base(self, pred: Prediction, target: Tensor) -> None:
+        pass
+
+    def _tensor_base(self, pred: Tensor) -> Distribution:
+        return Empirical(torch.as_tensor(pred))
 
 
 # ---------------------------------------------------------------------------
