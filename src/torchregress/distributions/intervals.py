@@ -27,16 +27,16 @@ from torch.distributions import Distribution, Independent
 
 from ._special import _icdf_by_bisection
 from .operators import _cdf
-from .pytree import _reference_tensor
+from .pytree import _LEVEL, _SET, _reference_tensor
 
 __all__ = ["contains", "interval"]
 
 # Attribute that a conformal predictor sets on its outputs: the miscoverage rate it
 # calibrated them for, which ``interval`` then uses by default.
-_LEVEL_ATTR = "_torchregress_alpha"
+_LEVEL_ATTR = _LEVEL
 
 # Attribute that a level-set conformal predictor sets on its outputs: the calibrated set.
-_SET_ATTR = "_torchregress_set"
+_SET_ATTR = _SET
 
 
 class _CarriedSet(Protocol):
@@ -47,6 +47,10 @@ class _CarriedSet(Protocol):
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]: ...
 
     def contains(self, y: Tensor, alpha: float) -> Tensor: ...
+
+    def map(self, fn: Any, *others: Any) -> "_CarriedSet":
+        """The set of ``tree_map(fn, carrier, *others' carriers)``."""
+        ...
 
 
 def _carried_set(dist: Any, alpha: Optional[float]) -> Optional[tuple[_CarriedSet, float]]:

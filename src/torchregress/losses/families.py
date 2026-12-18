@@ -46,6 +46,7 @@ from ..distributions.families import (
     SkewT,
 )
 from ..distributions.masking import match_target
+from ..utils.validation import _values_checked
 from .base import BaseLoss, DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
@@ -265,7 +266,7 @@ class BetaRegressionNLLLoss(_FamilyNLLLoss):
         valid = (target > 0.0) & (target < 1.0)
         if mask is not None:
             valid = valid | ~mask.to(torch.bool)
-        if not bool(valid.all()):
+        if _values_checked() and not bool(valid.all()):
             raise ValueError("beta_regression_nll requires targets strictly inside (0, 1)")
         return self._nll(dist, target, mask, weights)
 

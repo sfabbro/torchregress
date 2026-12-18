@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..utils.ordinal import class_probs_to_levels, labels_to_levels, normalize_class_probs
-from ..utils.validation import validate_weights
+from ..utils.validation import _values_checked, validate_weights
 from .base import BaseLoss
 from .loss_registry import register_regression_loss
 
@@ -30,7 +30,7 @@ def _validate_classification_inputs(
         raise ValueError(f"mask shape {tuple(mask.shape)} must match target shape")
 
     target_i = target.long()
-    if torch.any(target_i < 0) or torch.any(target_i >= y_pred.shape[1]):
+    if _values_checked() and (torch.any(target_i < 0) or torch.any(target_i >= y_pred.shape[1])):
         raise ValueError("target contains class indices outside valid range")
     return y_pred, target_i
 

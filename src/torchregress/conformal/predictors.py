@@ -47,6 +47,7 @@ from torchregress.distributions.intervals import interval
 from torchregress.distributions.operators import _cdf, mixture
 from torchregress.distributions.pytree import _reference_tensor, tree_map
 from torchregress.utils.tensor_ops import _median
+from torchregress.utils.validation import _values_checked
 
 from . import _outputs as _out
 
@@ -677,7 +678,7 @@ class ConformalPredictor:
         self._law: Optional[_out.ResidualLaw] = None
         self._n_cal = 0
         # A cross-fitted (cv=) fit: the fold chains and the out-of-fold scores.
-        self._cv: Optional[Tuple[_crossfit.CrossFit, Tensor]] = None
+        self._cv: Optional[Tuple[_crossfit.CrossFit, Tuple[Tensor, ...]]] = None
 
     # -- Subclass hooks ------------------------------------------------------
 
@@ -1063,7 +1064,7 @@ class ConformalPredictor:
         finite = math.ceil((1.0 - self.alpha) * (n + 1)) <= n
         _out.require_finite(torch.tensor(0.0 if finite else math.inf), self.alpha, n, who, False)
         cross.freeze()
-        self._cv = (cross, scores.detach())
+        self._cv = (cross, _crossfit.scores_by_fold(scores.detach(), cross.folds))
         self.q_hat = None
         self._cal_scores = self._cal_weights = self._cal_groups = None
         self._n_cal = n
@@ -1076,7 +1077,7 @@ class ConformalPredictor:
             raise ValueError(
                 f"{who} was cross-fitted (cv=), which takes no groups= or test_weights="
             )
-        cross, scores = cast(Tuple[_crossfit.CrossFit, Tensor], self._cv)
+        cross, by_fold = cast(Tuple[_crossfit.CrossFit, Tuple[Tensor, ...]], self._cv)
         shape = self._value_shape(pred)
         prov = provenance(pred)
         cross.check_chain(prov)
@@ -1084,8 +1085,7 @@ class ConformalPredictor:
             lambda k, idx: cross.predict(prov, k, idx),
             int(shape[0]),
             max(1, math.prod(shape[1:])),
-            scores,
-            cross.folds,
+            by_fold,
             self.alpha,
             self._bounds_at,
             kwargs.get("x"),
@@ -1390,7 +1390,7 @@ class CVPlus(ConformalPredictor):
         super().__init__(alpha=alpha, normalize_fn=normalize_fn)
         self.residuals: Optional[Tensor] = None
         self.fold_indices: Optional[Tensor] = None
-        self._oof: Optional[Tuple[Tensor, Tensor]] = None
+        self._oof: Optional[Tuple[Tensor, ...]] = None  # the scores of each fold
 
     def _compute_scores(self, y_pred: Tensor, target: Tensor) -> Tensor:
         return SplitConformal._compute_scores(cast(SplitConformal, self), y_pred, target)
@@ -1442,7 +1442,7 @@ class CVPlus(ConformalPredictor):
         scores = self._scores_of(pred, target, x)
         finite = math.ceil((1.0 - self.alpha) * (n + 1)) <= n
         _out.require_finite(torch.tensor(0.0 if finite else math.inf), self.alpha, n, who, False)
-        self._oof = (scores.detach(), fold.long().cpu())
+        self._oof = _crossfit.scores_by_fold(scores.detach(), fold.long())
         self._n_cal = n
         self._is_calibrated = True
         self._fit_tensor_base(pred, target)
@@ -1468,9 +1468,9 @@ class CVPlus(ConformalPredictor):
         who = type(self).__name__
         if self._oof is None:
             raise RuntimeError(f"{who} must be fitted before use: call fit(pred, y, folds=) first")
-        scores, folds = self._oof
+        by_fold = self._oof
         preds = _member_list(members, dim, who)
-        k = int(folds.max()) + 1
+        k = len(by_fold)
         if len(preds) != k:
             raise ValueError(
                 f"{who} was fitted with {k} folds, so it takes {k} members (member k held "
@@ -1483,8 +1483,7 @@ class CVPlus(ConformalPredictor):
             lambda j, idx: preds[j] if idx is None else _crossfit.take_rows(preds[j], idx),
             int(shape[0]),
             max(1, math.prod(shape[1:])),
-            scores,
-            folds,
+            by_fold,
             self.alpha,
             self._bounds_at,
             x,
@@ -2880,7 +2879,9 @@ class R2CConformal(ConformalPredictor):
     def _output(self, pred: Prediction, **kwargs: Any) -> Distribution:
         hist = self._histogram(pred)
         edges = cast(Tensor, self.bin_edges)
-        if hist.edges.shape != edges.shape or not torch.allclose(hist.edges, edges.to(hist.edges)):
+        if hist.edges.shape != edges.shape or (
+            _values_checked() and not torch.allclose(hist.edges, edges.to(hist.edges))
+        ):
             raise ValueError(f"{type(self).__name__} was fitted on other bins")
         threshold = self._thresholds(hist.batch_shape[0], hist.probs, **kwargs)
         base = pred if isinstance(pred, Distribution) else hist
@@ -3343,15 +3344,14 @@ class PrevalenceAdjustedCP(ConformalPredictor):
             edges = self._bin_edges.to(y_pred.device)
             groups = torch.bucketize(pred_1d, edges[1:-1])
 
-        q_default = max(q_map.values(), key=lambda x: float(x.item()))
-        q_per_sample = torch.full(
-            (y_pred.shape[0],),
-            fill_value=float(q_default.item()),
-            dtype=y_pred.dtype,
-            device=y_pred.device,
+        # each row the threshold of its group, the largest one for groups not seen at fit
+        values = torch.stack(
+            [v.to(device=y_pred.device, dtype=y_pred.dtype) for v in q_map.values()]
         )
-        for g, q_val in q_map.items():
-            q_per_sample[groups == g] = float(q_val.item())
+        match = groups.reshape(-1, 1) == torch.as_tensor(list(q_map), device=groups.device)
+        q_per_sample = torch.where(
+            match.any(1), (match.to(values.dtype) * values).sum(1), values.max()
+        )
         q = q_per_sample.view(-1, *([1] * (y_pred.dim() - 1)))
         return self._build_intervals(y_pred, q)
 

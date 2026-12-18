@@ -12,6 +12,7 @@ from torch.distributions import Distribution, LowRankMultivariateNormal, Multiva
 from ..distributions.crps import crps_closed_form
 from ..distributions.masking import lower_factor, match_target
 from ..utils.gaussian_output import split_low_rank_gaussian_output, split_mean_log_variance
+from ..utils.validation import _values_checked
 from .base import DistributionLoss, WeightedMSELoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
@@ -259,7 +260,7 @@ class MultivariateGaussianLoss(DistributionLoss):
         else:
             raise ValueError("covariance_matrices must be 2D or 3D tensor")
 
-        if torch.isnan(cov).any() or torch.isinf(cov).any():
+        if _values_checked() and (torch.isnan(cov).any() or torch.isinf(cov).any()):
             raise RuntimeError("covariance_matrices contains NaN or Inf values")
 
         if self.learnable_adjustment:
@@ -300,6 +301,12 @@ class MultivariateGaussianLoss(DistributionLoss):
         if mean.dim() == 1:
             mean = mean.unsqueeze(1)
         cov = self._prepare_covariance(covariance, mean.shape[0], mean.shape[-1])
+        if not _values_checked():
+            # torch.compile cannot branch on the factorization: a covariance that is not
+            # positive definite raises there instead of being projected.
+            return MultivariateNormal(
+                mean, scale_tril=torch.linalg.cholesky(cov), validate_args=False
+            )
         scale_tril, info = torch.linalg.cholesky_ex(cov)
         if bool((info != 0).any()):
             # Project onto the positive definite cone: cov ~ A A^T with
@@ -406,9 +413,9 @@ class LowRankGaussianLoss(DistributionLoss):
         else:
             raise ValueError("cov_diag must be 1D or 2D tensor")
 
-        if torch.isnan(cov_factor).any() or torch.isinf(cov_factor).any():
+        if _values_checked() and (torch.isnan(cov_factor).any() or torch.isinf(cov_factor).any()):
             raise RuntimeError("cov_factor contains NaN or Inf values")
-        if torch.isnan(cov_diag).any() or torch.isinf(cov_diag).any():
+        if _values_checked() and (torch.isnan(cov_diag).any() or torch.isinf(cov_diag).any()):
             raise RuntimeError("cov_diag contains NaN or Inf values")
 
         cov_diag = cov_diag.clamp(min=self.min_variance) + self.jitter

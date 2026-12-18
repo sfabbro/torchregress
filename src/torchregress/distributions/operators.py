@@ -46,7 +46,7 @@ from torch.distributions import (
 from ._special import _icdf_by_bisection, _log1mexp, _student_t_log_cdf_vec
 from .crps import register_crps
 from .empirical import Empirical
-from .pytree import _reference_tensor, _register, tree_map
+from .pytree import _map_params, _reference_tensor, _register
 from .student_t_mixture import StudentTMixture
 
 __all__ = [
@@ -118,7 +118,7 @@ def mixture(
                 f"dim={dim} is not a batch axis of batch shape {components.batch_shape}"
             )
         axis = dim % nb
-        return _same_family(tree_map(lambda t: t.movedim(axis, nb - 1), components), logits)
+        return _same_family(_map_params(lambda t: t.movedim(axis, nb - 1), components), logits)
     if dim is not None:
         raise ValueError("dim= is for one distribution with a component axis")
     comps = list(components)
@@ -134,7 +134,7 @@ def mixture(
         _pytree.tree_structure(c) == first for c in comps[1:]
     ):
         try:
-            stacked = tree_map(lambda *t: torch.stack(t, dim=len(batch)), *comps)
+            stacked = _map_params(lambda *t: torch.stack(t, dim=len(batch)), *comps)
         except RuntimeError:  # same layout, different parameter sizes
             pass
         else:
@@ -329,7 +329,7 @@ def _conv_independent(d: Independent, e: Independent) -> Optional[Distribution]:
 def _conv_mixture(d: MixtureSameFamily, e: Distribution) -> Optional[Distribution]:
     """Mixture + noise: every component convolved with the same noise."""
     nb = len(e.batch_shape)
-    noise = tree_map(lambda t: t.unsqueeze(nb), e)  # a component axis of size 1
+    noise = _map_params(lambda t: t.unsqueeze(nb), e)  # a component axis of size 1
     comp = _closed_convolution(d.component_distribution, noise)
     if comp is None:
         return None
@@ -580,7 +580,12 @@ class _Bounded(Distribution):
         """A finite bisection end: the bound, or 10 base standard deviations out."""
         bound = self.low if side < 0 else self.high
         with torch.no_grad():
-            if bound is not None and bool(torch.isfinite(bound).all()):
+            # torch.compile cannot branch on the bound's values: it takes the general case
+            if (
+                bound is not None
+                and not torch.compiler.is_compiling()
+                and bool(torch.isfinite(bound).all())
+            ):
                 return bound
             mean, std = self.base.mean, self.base.stddev
             far = mean + side * 10.0 * std
@@ -982,9 +987,9 @@ def _marginal_independent(d: Independent, idx: list[int], squeeze: bool) -> Dist
     base = d.base_dist
     axis = len(base.batch_shape) - 1  # the event axis, a batch axis of the base
     if squeeze:
-        return tree_map(lambda t: t.select(axis, idx[0]), base)
+        return _map_params(lambda t: t.select(axis, idx[0]), base)
     i = torch.as_tensor(idx, device=_ref(base).device)
-    return Independent(tree_map(lambda t: t.index_select(axis, i), base), 1, validate_args=False)
+    return Independent(_map_params(lambda t: t.index_select(axis, i), base), 1, validate_args=False)
 
 
 @_register_marginal(MixtureSameFamily)

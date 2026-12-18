@@ -21,6 +21,8 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
+from ..utils.validation import _values_checked
+
 # Pixel x count terms per chunk; peak memory is independent of batch size.
 _CHUNK_TERMS = 1 << 22
 # Bisection brackets the posterior mode to within this many counts. The support
@@ -370,6 +372,17 @@ def poisson_gaussian_nll(
     ]
     tensors = torch.broadcast_tensors(target, *params)
     obs, rate_t, var_t, gain_t, offset_t = tensors
+    if _values_checked():
+        _check_poisson_gaussian(obs, rate_t, var_t, gain_t, offset_t)
+    shape = obs.shape
+    flat = tuple(t.reshape(-1) for t in tensors)
+    nll = _PoissonGaussianNLL.apply(tail, int(max_terms), *flat)
+    return nll.reshape(shape)
+
+
+def _check_poisson_gaussian(
+    obs: Tensor, rate_t: Tensor, var_t: Tensor, gain_t: Tensor, offset_t: Tensor
+) -> None:
     if not bool(torch.isfinite(obs).all()):
         raise ValueError("target must be finite (mask invalid entries)")
     if not bool((torch.isfinite(rate_t) & (rate_t >= 0)).all()):
@@ -380,7 +393,3 @@ def poisson_gaussian_nll(
         raise ValueError("gain must be finite and positive")
     if not bool(torch.isfinite(offset_t).all()):
         raise ValueError("offset must be finite")
-    shape = obs.shape
-    flat = tuple(t.reshape(-1) for t in tensors)
-    nll = _PoissonGaussianNLL.apply(tail, int(max_terms), *flat)
-    return nll.reshape(shape)

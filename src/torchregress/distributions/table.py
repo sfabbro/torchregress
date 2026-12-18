@@ -40,7 +40,7 @@ from torch.distributions import Categorical, Distribution, MixtureSameFamily, No
 from ._special import _icdf_by_bisection
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .operators import _cdf
-from .pytree import _reference_tensor, tree_map
+from .pytree import _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
 
@@ -241,7 +241,7 @@ def _rows(dist: Distribution) -> Distribution:
     if nb == 1 or not _registered(dist):
         return dist
     rows = math.prod(dist.batch_shape)
-    return tree_map(lambda t: t.reshape((rows,) + t.shape[nb:]), dist)
+    return _map_params(lambda t: t.reshape((rows,) + t.shape[nb:]), dist)
 
 
 def _chunks(dist: Distribution, chunk_size: Optional[int]) -> list[Distribution]:
@@ -253,7 +253,9 @@ def _chunks(dist: Distribution, chunk_size: Optional[int]) -> list[Distribution]
             f"{type(dist).__name__}"
         )
     n = dist.batch_shape[0]
-    return [tree_map(lambda t, i=i: t[i : i + chunk_size], dist) for i in range(0, n, chunk_size)]
+    return [
+        _map_params(lambda t, i=i: t[i : i + chunk_size], dist) for i in range(0, n, chunk_size)
+    ]
 
 
 def _univariate(dist: Distribution, kind: str) -> None:

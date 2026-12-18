@@ -19,7 +19,7 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
 from torchregress.constraints.projections import active_set_qp
-from torchregress.distributions.pytree import _reference_tensor, tree_map
+from torchregress.distributions.pytree import _map_params, _reference_tensor
 from torchregress.ensemble.density import _em_mixture_weights
 
 __all__ = ["stacking_weights"]
@@ -133,7 +133,7 @@ def _members(
                 f"dim={dim} is not a batch axis of batch shape {components.batch_shape}"
             )
         axis = dim % nb
-        return tree_map(lambda t: t.movedim(axis, nb - 1), components)
+        return _map_params(lambda t: t.movedim(axis, nb - 1), components)
     if dim is not None:
         raise ValueError("dim= is for one distribution with a member axis")
     members = list(components)

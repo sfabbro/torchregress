@@ -19,6 +19,7 @@ from torch.distributions import Distribution, NegativeBinomial, Poisson
 
 from ..distributions.families import ZeroInflatedPoisson
 from ..distributions.masking import match_target
+from ..utils.validation import _values_checked
 from .base import DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
@@ -89,7 +90,7 @@ class PoissonDevianceLoss(DistributionLoss):
         reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
-        if torch.any(target < 0):
+        if _values_checked() and torch.any(target < 0):
             raise ValueError("Target values must be non-negative for Poisson regression")
         rate = dist.rate
         # Poisson deviance: λ - y + y log(y/λ), with y log(y/λ) = 0 at y = 0.
@@ -178,7 +179,7 @@ class PoissonLikelihoodRatioLoss(DistributionLoss):
         reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
-        if torch.any(target < 0):
+        if _values_checked() and torch.any(target < 0):
             raise ValueError("Observed counts must be non-negative for Poisson statistics")
         expected = dist.rate + self.eps
         # 2 [λ - n + n log(n/λ)], with n log(n/λ) = 0 at n = 0.
@@ -274,7 +275,7 @@ class ZeroInflatedPoissonNLLLoss(DistributionLoss):
         reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
-        if torch.any(target < 0):
+        if _values_checked() and torch.any(target < 0):
             raise ValueError("Target values must be non-negative for Poisson regression")
         return self._nll(dist, target, mask, weights)
 
@@ -371,6 +372,6 @@ class NegativeBinomialNLLLoss(DistributionLoss):
         reject_kwargs(self, kwargs)
         dist = self._resolve(y_pred)
         target = match_target(dist, target)
-        if torch.any(target < 0):
+        if _values_checked() and torch.any(target < 0):
             raise ValueError("Target values must be non-negative for count regression")
         return self._nll(dist, target, mask, weights)

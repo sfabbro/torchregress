@@ -56,10 +56,29 @@ for i, (x, y) in enumerate(dataloader):
 
 ```python
 import torch
+from torch.distributions import Distribution
 
+Distribution.set_default_validate_args(False)  # torch's argument checks break the graph
 model = MyModel()
 model = torch.compile(model, mode="default")  # or "reduce-overhead"
 ```
+
+Losses, the distribution operators and the calls of fitted calibrators and conformal
+predictors compile with `fullgraph=True`, and a test checks each one. Fit post-hoc
+objects eagerly: a fit runs once, on the calibration rows.
+
+While `torch.compile` traces, `torchregress` skips its checks on tensor values, so run
+a batch eagerly first to catch invalid inputs. Where a value would choose the
+algorithm, compiled code takes one path:
+
+- a covariance that is not positive definite raises, where eager code projects it
+  (`MultivariateGaussianLoss`) or adds jitter (joint predictives);
+- bisections, and the outward search of a `CTI` interval, take a fixed number of steps;
+- Monte Carlo moments of joint predictives use the caller's random generators and the
+  default number of draws.
+
+`PoissonGaussianLoss`, the multi-source Gaussian losses and `GaussianCopulaSplineHead`
+do not compile, since their algorithms depend on the values of their inputs.
 
 ### Supported Modes:
 - `default`: Balances compile time and runtime performance.

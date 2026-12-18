@@ -29,7 +29,8 @@ from torchregress.distributions._recalibrated import Knots, Recalibrated, pit_ma
 from torchregress.distributions._special import _icdf_by_bisection
 from torchregress.distributions.intervals import _LEVEL_ATTR, _SET_ATTR, _candidates, interval
 from torchregress.distributions.operators import _cdf
-from torchregress.distributions.pytree import _reference_tensor
+from torchregress.distributions.pytree import _reference_tensor, tree_map
+from torchregress.utils.validation import _values_checked
 
 Prediction = Union[Distribution, Tensor]
 
@@ -202,7 +203,7 @@ UNBOUNDED_HINT = (
 
 
 def _raise_unbounded(unbounded: Tensor, alpha: float, who: str, hint: str) -> None:
-    if bool(unbounded.any()):
+    if _values_checked() and bool(unbounded.any()):
         raise ValueError(
             f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
             f"unbounded at alpha={alpha} ({hint})"
@@ -230,7 +231,7 @@ def pin(
     _raise_unbounded(~(torch.isfinite(lower) & torch.isfinite(upper)), alpha, who, hint)
     q_lo, q_hi = interval(base, alpha)
     width = q_hi - q_lo
-    if not bool((width > 0).all()):
+    if _values_checked() and not bool((width > 0).all()):
         raise ValueError(
             f"{who}: the input distribution's central {1 - alpha:.0%} interval has zero "
             "width on some rows, so it cannot be mapped onto the conformal set"
@@ -247,11 +248,10 @@ def pin(
 
 def set_level(out: Distribution, alpha: float) -> Distribution:
     """Record the calibrated level on ``out``, which ``interval`` uses by default."""
-    if not torch.compiler.is_compiling():
-        try:
-            setattr(out, _LEVEL_ATTR, float(alpha))
-        except AttributeError:
-            pass
+    try:
+        setattr(out, _LEVEL_ATTR, float(alpha))
+    except AttributeError:
+        pass
     return out
 
 
@@ -268,17 +268,23 @@ def level_of(dist: Distribution) -> Optional[float]:
 def with_set(dist: Distribution, carried: Any) -> Distribution:
     """A shallow copy of ``dist`` (the same parameters) that carries ``carried``."""
     out = copy.copy(dist)
-    if not torch.compiler.is_compiling():
-        try:
-            setattr(out, _SET_ATTR, carried)
-        except AttributeError:
-            pass
+    try:
+        setattr(out, _SET_ATTR, carried)
+    except AttributeError:
+        pass
     return out
 
 
 def _anchor(dist: Distribution) -> Tensor:
     """One value in the support of every row: a draw under a fixed seed (the caller's
-    random state is kept)."""
+    random state is kept), or under ``torch.compile``, which cannot fork the random
+    state, the mean where it is finite (inside a convex support)."""
+    if torch.compiler.is_compiling():
+        try:
+            mean = dist.mean
+        except NotImplementedError:
+            return _reference_tensor(dist).new_zeros(dist.batch_shape + dist.event_shape)
+        return torch.where(torch.isfinite(mean), mean, torch.zeros_like(mean))
     ref = _reference_tensor(dist)
     devices = [ref.device] if ref.device.type == "cuda" else []
     with torch.no_grad(), torch.random.fork_rng(devices=devices):
@@ -294,13 +300,25 @@ def log_density(dist: Distribution, y: Tensor, anchor: Optional[Tensor] = None) 
         ok = None if support is None else support.check(y)
     except (NotImplementedError, ValueError):  # no support, or one that cannot be checked
         ok = None
-    if ok is not None and not bool(ok.all()):
+    # torch.compile cannot branch on ``ok``: it always takes the masked path
+    if ok is not None and (torch.compiler.is_compiling() or not bool(ok.all())):
         anchor = _anchor(dist) if anchor is None else anchor
         event = len(dist.event_shape)
         y = torch.where(ok.reshape(ok.shape + (1,) * event), y, anchor.to(y))
         lp = dist.log_prob(y)
         return torch.where(ok, lp, torch.full_like(lp, -math.inf))
     return dist.log_prob(y)
+
+
+def _same_levels(sets: tuple[Any, ...]) -> None:
+    if any(s.alphas != sets[0].alphas for s in sets[1:]):
+        raise ValueError("these predictions carry sets calibrated at different levels")
+
+
+def _by_rows(t: Tensor, batch: tuple[int, ...], event: int = 0) -> Tensor:
+    """``t`` with the batch shape first: a value shared by every row is expanded (no
+    copy), so that a function of each leaf maps it as it maps the rows."""
+    return t.expand(tuple(batch) + tuple(t.shape[t.dim() - event :]) if event else tuple(batch))
 
 
 class DensitySet:
@@ -328,6 +346,13 @@ class DensitySet:
                 "regions with volumes and bounding boxes"
             )
         return density_hull(self.dist, self.threshold, self.grid_size)
+
+    def map(self, fn: Callable[..., Any], *others: DensitySet) -> DensitySet:
+        sets = (self, *others)
+        _same_levels(sets)
+        dist = tree_map(fn, self.dist, *(s.dist for s in others))
+        threshold = fn(*(_by_rows(s.threshold, s.dist.batch_shape) for s in sets))
+        return DensitySet(dist, threshold, self.alphas[0], self.grid_size)
 
 
 _HULL_TAIL = 1e-6  # the search starts on the input's [tail, 1 - tail] quantile range
@@ -381,17 +406,19 @@ def _walk_out(
     outside: Callable[[Tensor], Tensor], start: Tensor, step: Tensor, need: Tensor, given: Tensor
 ) -> Tensor:
     """For rows in ``need``, a point outside the set beyond ``start`` (doubling steps), or
-    an infinite bound when none is found; other rows keep ``given``."""
-    if not bool(need.any()):
+    an infinite bound when none is found; other rows keep ``given``. ``torch.compile``
+    cannot stop on a value: it takes a fixed 24 steps (2**24 spans out)."""
+    compiling = torch.compiler.is_compiling()
+    if not compiling and not bool(need.any()):
         return given
     found = ~need
     point = given.clone()
-    for k in range(64):
+    for k in range(24 if compiling else 64):
         candidate = start + step * 2.0**k
         away = outside(candidate) & ~found
         point = torch.where(away, candidate, point)
         found = found | away
-        if bool(found.all()):
+        if not compiling and bool(found.all()):
             break
     infinite = torch.full_like(point, math.inf) * torch.sign(step)
     return torch.where(found, point, infinite)
@@ -422,6 +449,22 @@ class BinSet:
         lower = torch.where(self.included, self.edges[:-1], inf).amin(-1)
         upper = torch.where(self.included, self.edges[1:], -inf).amax(-1)
         return lower, upper
+
+    def map(self, fn: Callable[..., Any], *others: BinSet) -> BinSet:
+        sets = (self, *others)
+        _same_levels(sets)
+        included = fn(*(s.included for s in sets)).to(torch.bool)
+        if included.dim() != 2:
+            raise TypeError(
+                "the bins of an R2CConformal output follow a selection of rows or a move, "
+                f"not a change of batch shape (got {tuple(included.shape[:-1])})"
+            )
+        # the edges are shared: mapped as every row's copy, then read from one row
+        edges = fn(*(_by_rows(s.edges, s.included.shape[:-1], 1) for s in sets))
+        edges = edges.reshape(-1, edges.shape[-1])[0] if edges.numel() else self.edges.to(edges)
+        out = object.__new__(BinSet)
+        out.included, out.edges, out.alphas = included, edges, self.alphas
+        return out
 
 
 def gaussian_score(mean: Tensor, cov: Tensor, y: Tensor, kind: str) -> Tensor:
@@ -475,6 +518,16 @@ class EllipsoidSet:
         half = (q.clamp(min=0).unsqueeze(-1) * diagonal).sqrt()
         return self.mean - half, self.mean + half
 
+    def map(self, fn: Callable[..., Any], *others: EllipsoidSet) -> EllipsoidSet:
+        sets = (self, *others)
+        _same_levels(sets)
+        mean = fn(*(s.mean for s in sets))
+        cov = fn(
+            *(_by_rows(s.cov, s.mean.shape[:-1], s.cov.dim() - s.mean.dim() + 1) for s in sets)
+        )
+        radius = fn(*(_by_rows(s.radius, s.mean.shape[:-1]) for s in sets))
+        return EllipsoidSet(mean, cov, radius, self.alphas[0], self.kind)
+
 
 class RegionSet:
     """A :class:`~torchregress.joint.JointRegion` as the set of a joint predictive."""
@@ -502,3 +555,9 @@ class RegionSet:
         lower, upper = closed
         level = self.alphas.index(alpha)
         return lower[:, level], upper[:, level]
+
+    def map(self, fn: Callable[..., Any], *others: RegionSet) -> RegionSet:
+        raise TypeError(
+            "the region of a JointConformal output does not follow tree_map; call the "
+            "predictor on the selected or moved predictive instead"
+        )

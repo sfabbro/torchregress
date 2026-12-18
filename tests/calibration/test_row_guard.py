@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+import torch.utils._pytree as pytree
 from torch.distributions import Normal
 
 from torchregress._rows import check_fresh, provenance, row_keys
@@ -13,6 +14,8 @@ from torchregress.calibration import (
     VarianceRestoringCalibrator,
     VarianceTemperatureScaler,
 )
+from torchregress.conformal import SplitConformal
+from torchregress.distributions import tree_map
 
 
 def _rows(n: int, seed: int):
@@ -94,3 +97,31 @@ def test_point_predictions_carry_rows():
     vrc = VarianceRestoringCalibrator().fit(x, y)
     out = vrc(x)
     assert torch.isin(row_keys(x, y)[0], provenance(out).fitted).all()
+
+
+def test_tree_map_carries_the_rows_used_upstream():
+    pred, y = _rows(400, 7)
+    vts = VarianceTemperatureScaler().fit(pred, y)
+    out = vts(pred)
+    idx = torch.arange(0, 400, 3)
+    for fn in (lambda t: t[idx], lambda t: t[idx].float()):
+        rows = tree_map(fn, out)
+        assert provenance(rows).base.loc.equal(fn(pred.loc))  # the base follows the rows
+        with pytest.raises(ValueError, match=f"{len(idx)} of {len(idx)} calibration rows"):
+            SplitConformal(alpha=0.2).fit(rows, fn(y))
+    # torch's own pytree functions drop the record: the check then sees no upstream fit
+    assert provenance(pytree.tree_map(lambda t: t[idx], out)).steps == ()
+    fresh_pred, fresh_y = _rows(400, 8)
+    SplitConformal(alpha=0.2).fit(tree_map(lambda t: t[idx], vts(fresh_pred)), fresh_y[idx])
+
+
+def test_tree_map_keeps_the_dtype_of_integer_call_arguments():
+    pred, y = _rows(600, 9)
+    groups = (pred.loc > 0).long()
+    cp = SplitConformal(alpha=0.2).fit(
+        Normal(pred.loc[:300], pred.scale[:300]), y[:300], groups=groups[:300]
+    )
+    out = cp(Normal(pred.loc[300:], pred.scale[300:]), groups=groups[300:])
+    rows = tree_map(lambda t: t[:50].float(), out)
+    carried = provenance(rows).steps[-1].call["groups"]
+    assert carried.dtype == torch.long and carried.equal(groups[300:350])

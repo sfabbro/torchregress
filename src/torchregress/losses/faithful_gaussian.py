@@ -16,6 +16,7 @@ import torch.nn.functional as F
 from torch.distributions import Distribution, Independent, Normal
 
 from ..distributions.masking import match_target
+from ..utils.validation import _values_checked
 from .base import reject_kwargs
 from .gaussian import GaussianNLLLoss
 from .loss_registry import register_regression_loss
@@ -141,7 +142,8 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         # Avoid `0.0 * term` when a weight is zero — that can still attach `term` to the graph.
         # Read from the buffer on every call (not cached at __init__): the
         # buffer is restored by load_state_dict and may be ramped by curricula.
-        if self._has_mean_term:
+        # torch.compile cannot branch on the buffer's values, so it always adds the term.
+        if not _values_checked() or self._has_mean_term:
             weight = self.mean_weight.to(device=mean.device, dtype=mean.dtype)
             if weight.dim() == 1 and weight.shape[0] != mean.shape[-1]:
                 raise ValueError(

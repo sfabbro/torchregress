@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional, cast
 import torch
 from torch import Tensor
 
+from ..utils.validation import _values_checked
 from .base import RegressionLoss
 from .loss_registry import register_regression_loss
 
@@ -33,7 +34,7 @@ def _bin_indices(y: Tensor, bin_edges: Tensor) -> Tensor:
     """Bin indices in ``[0, n_bins-1]`` for ``bin_edges`` of length ``n_bins+1``."""
     if bin_edges.dim() != 1 or bin_edges.numel() < 2:
         raise ValueError("bin_edges must be a 1-D tensor with at least two values.")
-    if torch.any(bin_edges[1:] <= bin_edges[:-1]):
+    if _values_checked() and torch.any(bin_edges[1:] <= bin_edges[:-1]):
         raise ValueError("bin_edges must be strictly increasing.")
     n_bins = bin_edges.numel() - 1
     idx = torch.searchsorted(bin_edges, y, right=True) - 1

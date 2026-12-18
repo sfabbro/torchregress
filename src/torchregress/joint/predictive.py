@@ -43,6 +43,7 @@ from torch.types import _size
 from ..distributions.operators import _register_marginal
 from ..losses.known_covariance import KnownCovarianceGaussianNLL, _total_covariance
 from ..metrics.distribution import _rank_level
+from ..utils.validation import _values_checked
 from ._common import (
     MOMENT_DRAWS,
     MOMENT_SEED,
@@ -1177,7 +1178,7 @@ class AffineJoint(JointPredictive):
         d = base.event_dim
         if loc.shape[-1] != d or scale.shape[-1] != d:
             raise ValueError(f"loc and scale must end in d = {d}")
-        if not bool((scale > 0).all()):
+        if _values_checked() and not bool((scale > 0).all()):
             raise ValueError("scale must be positive")
         self.base = base
         self.loc = loc.reshape(-1, d)
@@ -1299,8 +1300,13 @@ class MixtureJoint(JointPredictive):
             weights = torch.full((k,), 1.0 / k)
         if weights.shape[-1] != k or weights.dim() not in (1, 2):
             raise ValueError(f"weights must be [K] or [n, K] with K = {k}")
-        if bool((weights < 0).any()) or not torch.allclose(
-            weights.sum(-1), torch.ones((), dtype=weights.dtype, device=weights.device), atol=1e-6
+        if _values_checked() and (
+            bool((weights < 0).any())
+            or not torch.allclose(
+                weights.sum(-1),
+                torch.ones((), dtype=weights.dtype, device=weights.device),
+                atol=1e-6,
+            )
         ):
             raise ValueError("weights must be non-negative and sum to one")
         self.members = list(members)

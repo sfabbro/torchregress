@@ -32,6 +32,7 @@ from torchregress.distributions._recalibrated import Recalibrated, pit_map
 from torchregress.distributions.operators import _cdf
 from torchregress.distributions.pytree import _reference_tensor
 from torchregress.utils.tensor_ops import _MAD_TO_SIGMA, _median
+from torchregress.utils.validation import _values_checked
 
 _NO_ROWS: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
@@ -817,7 +818,7 @@ class BinnedPITCalibrator:
             c = c[:, None]
         if c.ndim != 2:
             raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
-        if not torch.isfinite(c).all():
+        if _values_checked() and not torch.isfinite(c).all():
             raise ValueError("covariates must be finite")
         return c
 

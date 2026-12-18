@@ -302,12 +302,18 @@ class CrossFit:
 BoundsAt = Callable[[Any, Tensor, Optional[Tensor]], tuple[Tensor, Tensor]]
 
 
+def scores_by_fold(scores: Tensor, folds: Tensor) -> tuple[Tensor, ...]:
+    """The scores of the rows of each fold, fold ``k`` at position ``k``: split once at
+    fit, so that a call (which ``torch.compile`` may trace) selects nothing by value."""
+    folds = folds.to(scores.device)
+    return tuple(scores[folds == k] for k in range(int(folds.max()) + 1))
+
+
 def cv_plus(
     fold_pred: Callable[[int, Optional[Tensor]], Any],
     m: int,
     per_row: int,
-    scores: Tensor,
-    folds: Tensor,
+    by_fold: Sequence[Tensor],
     alpha: float,
     bounds_at: BoundsAt,
     x: Optional[Tensor] = None,
@@ -316,16 +322,17 @@ def cv_plus(
     """CV+ bounds of ``m`` new rows, ``[m, per_row]``.
 
     ``fold_pred(k, idx)`` is the prediction of rows ``idx`` (all when ``None``) by the
-    model that never saw fold ``k``; ``bounds_at(pred, q, x)`` gives the bounds
-    ``[r, rows, per_row]`` of the nested sets of each row at the thresholds ``q [r]``.
-    The lower bound is the ``floor(alpha (n+1))``-th smallest of the candidates of the
-    ``n`` calibration rows (each with the model of its fold and its own score), the
-    upper bound the ``ceil((1-alpha)(n+1))``-th smallest (Barber et al. 2021, eq. 6).
+    model that never saw fold ``k``, and ``by_fold[k]`` the scores of the calibration
+    rows of fold ``k`` (:func:`scores_by_fold`); ``bounds_at(pred, q, x)`` gives the
+    bounds ``[r, rows, per_row]`` of the nested sets of each row at the thresholds
+    ``q [r]``. The lower bound is the ``floor(alpha (n+1))``-th smallest of the
+    candidates of the ``n`` calibration rows (each with the model of its fold and its
+    own score), the upper bound the ``ceil((1-alpha)(n+1))``-th smallest (Barber et al.
+    2021, eq. 6).
     """
-    n = int(scores.numel())
+    n = sum(int(q.numel()) for q in by_fold)
     k_lo = math.floor(alpha * (n + 1))
     k_hi = math.ceil((1.0 - alpha) * (n + 1))
-    by_fold = [scores[folds.to(scores.device) == k] for k in range(int(folds.max()) + 1)]
     block = m if not splittable else max(1, _BLOCK_VALUES // max(1, n * per_row))
     lowers, uppers = [], []
     for start in range(0, m, block):

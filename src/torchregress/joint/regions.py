@@ -535,6 +535,8 @@ class MahalanobisScore(ConformalScore):
     def _prepare(self, predictive: JointPredictive) -> _State:
         cov = predictive.covariance_matrix  # first: Monte Carlo moments then draw once for both
         mean = predictive.mean
+        if torch.compiler.is_compiling():  # cannot branch on the factorization: a failure raises
+            return {"mean": mean, "cov": cov, "chol": torch.linalg.cholesky(cov)}
         chol, info = torch.linalg.cholesky_ex(cov)
         singular = info != 0
         if bool(singular.any()):

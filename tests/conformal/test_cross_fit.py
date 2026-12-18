@@ -31,7 +31,7 @@ from torchregress.conformal import (
     MonteCarloConformal,
     SplitConformal,
 )
-from torchregress.distributions import interval
+from torchregress.distributions import interval, tree_map
 from torchregress.joint import GaussianJoint, MarginalRecalibrator, ScaleRecalibrator
 
 ALPHA = 0.1
@@ -186,6 +186,18 @@ def test_per_row_call_arguments_follow_the_rows():
     )
     with pytest.raises(ValueError, match="without fold"):
         CQR(alpha=ALPHA).fit(strict(_model(x[:400]), x[:400, None]), y[:400], cv=4)
+
+
+def test_rows_selected_with_tree_map_keep_their_chain():
+    x, y = _rows(800, 12)
+    binned = BinnedPITCalibrator(n_bins=2, min_count=60).fit(
+        _model(x[:400]), y[:400], x[:400, None]
+    )
+    cp = CQR(alpha=ALPHA).fit(binned(_model(x[:400]), x[:400, None]), y[:400], cv=4)
+    full = binned(_model(x[400:]), x[400:, None])
+    idx = torch.arange(0, 400, 7)
+    for a, b in zip(interval(cp(tree_map(lambda t: t[idx], full))), interval(cp(full))):
+        torch.testing.assert_close(a, b[idx])
 
 
 def test_point_predictions_and_fold_labels():

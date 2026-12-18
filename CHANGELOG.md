@@ -98,8 +98,9 @@ Every post-hoc calibrator is fitted on held-out rows and then called on predicti
 calibration rows (a 64-bit fingerprint of each row's base prediction and target, plus
 optional ids given as `rows=`), and the distributions or tensors it returns carry them,
 so that a conformal step downstream can refuse rows that an upstream step was fitted on.
-`tree_map`, the operators and `to_table` build new distributions and drop what they
-carry. No aliases or shims: replace the old calls with the new ones below.
+`tree_map` carries them (eighth part); the operators and `to_table` build new
+distributions and drop what they carry. No aliases or shims: replace the old calls with
+the new ones below.
 
 - `VarianceTemperatureScaler` fits `T` (and the optional floor, power and Student t
   tails) from the mean and variance of any distribution. Called on a distribution it
@@ -274,6 +275,44 @@ a recalibrator and the conformal predictor can fit on the same rows instead of r
 | `cp = CVPlus(alpha=0.1)`; `cp.calibrate_ensemble(oof, y, fold_indices)` | `cp = CVPlus(alpha=0.1).fit(oof, y, folds=fold_indices)` |
 | `lower, upper = cp.predict_interval(members)` with `members [K, m]` | `lower, upper = interval(cp(members, dim=0))`, or `cp([model(x) for model in models])` |
 | a recalibrator and a conformal predictor on disjoint halves of the calibration rows | both on all rows: `cp.fit(recal(pred), y, cv=5)` |
+
+### Changed: predictions keep their calibration through `tree_map`, and compile (0.7, eighth part)
+
+`tree_map` carries what a prediction carries: the calibrated level of a conformal
+output, the set of a level-set output, and the record of the post-hoc steps that made
+it. Rows that are selected, moved, cast or concatenated keep their calibration:
+`interval` and `contains` give those rows of the original sets, a conformal fit on
+selected rows still refuses rows used upstream, and a `cv=` call takes them.
+
+- The record's base prediction and the per-row arguments of each call (covariates,
+  groups, test weights) are mapped with the rows; integer and boolean tensors keep
+  their dtype.
+- A level that the mapped predictions do not share is dropped. Mixing predictions that
+  carry a set with ones that do not raises `TypeError`, as does a function that changes
+  the batch shape of an `R2CConformal` output (its bins follow selections and moves),
+  or any function of a `JointConformal` output, whose region does not follow: call the
+  predictor on the selected predictive instead.
+- torch's own pytree functions, the operators and `to_table` build new distributions
+  and drop what their inputs carry.
+
+Losses, the distribution operators and the calls of fitted post-hoc objects trace
+under `torch.compile(fullgraph=True)`. A test compiles each one (with the `aot_eager`
+backend, forward and backward) and compares it with eager mode; it passes on torch 2.14
+and 2.16. Fits stay eager. A compiled call returns what an eager one does, with the
+carried level, set and record.
+
+- While `torch.compile` traces, checks on tensor values are skipped, as
+  `torch.distributions` skips its argument checks (turn those off with
+  `Distribution.set_default_validate_args(False)`). Run a batch eagerly first to catch
+  invalid inputs.
+- Where a value chooses the algorithm, compiled code takes one path: a covariance that
+  is not positive definite raises, where eager code projects it
+  (`MultivariateGaussianLoss`) or adds jitter (joint predictives); bisections and the
+  outward search of a `CTI` interval take a fixed number of steps; Monte Carlo moments
+  of joint predictives use the caller's random generators and the default number of
+  draws.
+- `PoissonGaussianLoss`, the multi-source Gaussian losses and `GaussianCopulaSplineHead`
+  do not compile: their algorithms depend on the values of their inputs.
 
 ### Fixed: conformal coverage (0.7, fifth part)
 

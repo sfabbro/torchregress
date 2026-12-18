@@ -329,6 +329,8 @@ def safe_cholesky(cov: Tensor, max_rel_jitter: float = 1e-2) -> Tensor:
     diagonal), is added until they factorise; past ``max_rel_jitter`` a
     ``ValueError`` is raised.  Differentiable (the jitter is a constant).
     """
+    if torch.compiler.is_compiling():  # cannot retry by value: a failure raises there
+        return torch.linalg.cholesky(cov)
     chol, info = torch.linalg.cholesky_ex(cov)
     failed = info != 0
     if not bool(failed.any()):
@@ -353,8 +355,12 @@ def seeded(seed: int) -> Generator[None]:
     """Run a block with the torch RNGs seeded by ``seed``, restoring the caller's state after.
 
     ``torch.manual_seed`` seeds the CPU, CUDA and MPS generators; ``fork_rng`` saves and
-    restores the first two, the MPS state is saved and restored here.
+    restores the first two, the MPS state is saved and restored here. ``torch.compile``
+    cannot fork the random state: there the block draws from the caller's generators.
     """
+    if torch.compiler.is_compiling():
+        yield
+        return
     devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
     mps_state = torch.mps.get_rng_state() if torch.backends.mps.is_available() else None
     try:
@@ -377,8 +383,11 @@ def fixed_moment_seed(seed: int) -> Generator[None]:
 
     They are then a function of the predictive alone (kept apart from the moments drawn
     from the caller's generators), which is what a fitted transform needs to give the
-    same output for the same predictive.
+    same output for the same predictive. Not under ``torch.compile`` (see :func:`seeded`).
     """
+    if torch.compiler.is_compiling():
+        yield
+        return
     token = MOMENT_SEED.set(seed)
     try:
         yield
@@ -393,9 +402,16 @@ MOMENT_DRAWS: ContextVar[int] = ContextVar("torchregress_joint_moment_draws", de
 
 @contextmanager
 def moment_draws(n_samples: int) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws."""
+    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws.
+
+    Not under ``torch.compile``, which cannot set a context variable: moments there use
+    the default number of draws (and the caller's generators, see :func:`seeded`).
+    """
     if n_samples < 1:
         raise ValueError(f"Monte Carlo moments need at least one draw, got {n_samples}")
+    if torch.compiler.is_compiling():
+        yield
+        return
     token = MOMENT_DRAWS.set(int(n_samples))
     try:
         yield

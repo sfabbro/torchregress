@@ -19,9 +19,10 @@ __all__ = ["Empirical", "Histogram", "QuantileDistribution"]
 
 def _validating(validate_args: Optional[bool]) -> bool:
     """Whether to run the argument checks that read tensor values: always, unless
-    ``validate_args=False`` (as ``vmap`` and ``torch.export`` need). They ignore
-    torch's global default, which importing zuko turns off."""
-    return validate_args is not False
+    ``validate_args=False`` (as ``vmap`` and ``torch.export`` need) or while
+    ``torch.compile`` traces, which cannot branch on tensor values. They ignore torch's
+    global default, which importing zuko turns off."""
+    return validate_args is not False and not torch.compiler.is_compiling()
 
 
 class Empirical(Distribution):

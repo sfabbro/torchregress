@@ -14,9 +14,11 @@ that passes the same targets as float64 and another as float32 sees the same row
 rows that agree to single precision (the same prediction and the same target) share a
 key: they hold the same calibration information.
 
-What carries the keys is an attribute of the returned prediction. Functions that build a
-new distribution from it (``tree_map``, the operators, ``to_table``) drop it, and the
-check then sees no upstream fit.
+What carries the keys is an attribute of the returned prediction.
+:func:`torchregress.distributions.tree_map` carries it, mapping the base prediction and
+the per-row call arguments as it maps the prediction (rows selected, moved or cast).
+Other functions that build a new distribution from it (torch's pytree functions, the
+operators, ``to_table``) drop it, and the check then sees no upstream fit.
 
 The prediction also carries the chain of steps that made it from its base: each fitted
 object, how it was fitted (:class:`FitRecord`, kept by :func:`records_fit`) and the
@@ -40,6 +42,7 @@ __all__ = [
     "FitRecord",
     "Provenance",
     "Step",
+    "carry_provenance",
     "check_fresh",
     "mark",
     "provenance",
@@ -247,10 +250,8 @@ def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     rows (``obj._rows``), its fit (:func:`records_fit`) and the arguments ``call`` of
     the call that made ``out`` (``None`` values are left out).
 
-    ``out`` keeps the rows of ``source``. Under ``torch.compile`` nothing is attached.
+    ``out`` keeps the rows of ``source``.
     """
-    if torch.compiler.is_compiling():
-        return out
     upstream = provenance(source)
     keys, ids = getattr(obj, "_rows", (None, None))
     fitted, fitted_ids = upstream.fitted, upstream.fitted_ids
@@ -264,6 +265,47 @@ def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     except AttributeError:  # an object that takes no attributes keeps no provenance
         pass
     return out
+
+
+def _keep_dtype(out: Any, ref: Any) -> Any:
+    """Integer and boolean tensors keep their dtype through a map (group labels, masks)."""
+    if (
+        isinstance(out, Tensor)
+        and isinstance(ref, Tensor)
+        and not (ref.is_floating_point() or ref.is_complex())
+        and out.dtype != ref.dtype
+    ):
+        return out.to(ref.dtype)
+    return out
+
+
+def carry_provenance(fn: Callable[..., Any], src: Prediction) -> Optional[Provenance]:
+    """The provenance of ``src`` for ``tree_map(fn, src)``: ``fn`` maps the base
+    prediction and the per-row arguments of each call (those whose leading axis has
+    one entry per row) as it maps ``src``. ``None`` when ``src`` carries none, or when
+    its base cannot follow (the check then sees no upstream fit, as before)."""
+    prov = getattr(src, _ATTR, None)
+    if not isinstance(prov, Provenance):
+        return None
+    from torchregress.distributions.pytree import tree_map  # the package imports this one
+
+    n = _n_rows(prov.base)
+
+    def per_row(value: Any) -> Any:
+        if isinstance(value, Tensor) and value.dim() and value.shape[0] == n:
+            return _keep_dtype(fn(value), value)
+        if isinstance(value, Distribution) and value.batch_shape and value.batch_shape[0] == n:
+            return tree_map(fn, value)
+        return value
+
+    try:
+        base = _keep_dtype(tree_map(fn, prov.base), prov.base)
+        steps = tuple(
+            Step(s.obj, s.fit, {k: per_row(v) for k, v in s.call.items()}) for s in prov.steps
+        )
+    except (TypeError, ValueError, IndexError, RuntimeError, AttributeError):
+        return None
+    return Provenance(base, prov.fitted, prov.fitted_ids, steps)
 
 
 def records_fit(fit: _F) -> _F:

@@ -55,10 +55,13 @@ def _icdf_by_bisection(
             lo = mean - 10.0 * std if lo is None else lo
             hi = mean + 10.0 * std if hi is None else hi
         lo, hi = torch.broadcast_tensors(lo.to(q.dtype), hi.to(q.dtype), q)[:2]
-        for _ in range(60):
+        # torch.compile cannot stop on a value: it doubles the bracket a fixed 24 times
+        # (2**24 initial widths), which changes nothing once the bracket holds q.
+        compiling = torch.compiler.is_compiling()
+        for _ in range(24 if compiling else 60):
             below = cdf(lo) > q
             above = cdf(hi) < q
-            if not bool(below.any() or above.any()):
+            if not compiling and not bool(below.any() or above.any()):
                 break
             width = hi - lo
             lo = torch.where(below, lo - width, lo)
