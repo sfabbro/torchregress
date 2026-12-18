@@ -126,8 +126,8 @@ def test_two_sources_match_bivariate_normal_and_missing_entries_drop_out():
     obs, sig = {"a": oa, "b": ob}, {"a": sa, "b": sb}
     nll = loss(loss.adaptive_nodes(m, s, obs, noise_std=sig, order=16), obs, noise_std=sig)
     cov = torch.tensor([[1 + 0.25, 1.0], [1.0, 1 + 0.64]])
-    mvn = torch.distributions.MultivariateNormal(torch.zeros(2), cov)
-    both = -mvn.log_prob(torch.stack([oa, ob], -1))
+    mvn = torch.distributions.MultivariateNormal(torch.zeros(2), cov, validate_args=False)
+    both = -mvn.log_prob(torch.stack([oa, ob], -1))  # NaN rows are replaced below
     only_a = -_normal_logpdf(oa, 0.0, torch.tensor(1.25))
     expected = torch.where(torch.isnan(ob), only_a, both)
     torch.testing.assert_close(nll, expected, rtol=1e-6, atol=1e-6)

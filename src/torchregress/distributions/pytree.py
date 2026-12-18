@@ -18,7 +18,11 @@ A function of each leaf therefore acts on rows::
 
 A distribution is rebuilt from its constructor with ``validate_args=False``:
 the original checked its arguments, and checks that branch on tensor values
-cannot run under ``vmap`` or ``torch.export``.
+cannot run under ``vmap`` or ``torch.export``. Code compiled with
+``torch.compile`` that builds distributions should switch torch's checks off
+(``Distribution.set_default_validate_args(False)``): dynamo does not trace
+them, and families such as ``StudentT`` build an inner distribution with the
+default setting whatever ``validate_args`` they are given.
 
 ``torch.utils._pytree`` is private, but ``torch.export`` and Hugging Face rely
 on it. A class that torch (or another library) has registered already is left
@@ -98,11 +102,12 @@ def _is_built(child: Any) -> bool:
 
 @contextlib.contextmanager
 def _validation_off() -> Generator[None]:
+    previous = Distribution._validate_args  # restored as found: zuko, for one, turns it off
     Distribution.set_default_validate_args(False)
     try:
         yield
     finally:
-        Distribution.set_default_validate_args(True)
+        Distribution.set_default_validate_args(previous)
 
 
 def _no_default_validation() -> contextlib.AbstractContextManager[None]:

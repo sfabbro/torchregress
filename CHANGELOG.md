@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   families) and every torchregress distribution is a pytree node whose leaves are its
   parameters, each with the batch shape in front. So
   `torch.func.vmap`, `torch.export` and `torch.compile(fullgraph=True)` take and return
-  distributions, and `distributions.tree_map(fn, dist)` maps a function over the
+  distributions (compiled code that builds distributions needs torch's argument checks
+  off, `Distribution.set_default_validate_args(False)`, as dynamo does not trace them),
+  and `distributions.tree_map(fn, dist)` maps a function over the
   parameters (index rows, stack, cast, move) and returns the same family.
 - Five operators in `torchregress.distributions`, each taking and returning a
   `Distribution`: `mixture` (any families, weighted), `convolve` (add independent noise:

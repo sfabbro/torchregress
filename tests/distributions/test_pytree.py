@@ -20,10 +20,29 @@ from torchregress.distributions import (
     tree_map,
 )
 
+
+def _masked_assignment_vmaps() -> bool:
+    """Whether vmap batches ``x[mask] = 0``: torch 2.14 cannot, torch 2.16 can."""
+
+    def zero_positive(t: torch.Tensor) -> torch.Tensor:
+        t = t.clone()
+        t[t > 0] = 0
+        return t
+
+    try:
+        vmap(zero_positive)(torch.ones(2, 3))
+    except RuntimeError:
+        return False
+    return True
+
+
 # torch's own code branches on tensor values here, which vmap forbids: the
-# Wishart constructor, and log_prob of Multinomial and LKJCholesky.
+# Wishart constructor, and log_prob of Multinomial and LKJCholesky. Geometric's
+# log_prob assigns through a boolean mask, which older torch cannot batch.
 _NO_VMAP_BUILD = {"Wishart"}
 _NO_VMAP_LOG_PROB = {"Multinomial", "Wishart", "LKJCholesky"}
+if not _masked_assignment_vmaps():
+    _NO_VMAP_LOG_PROB |= {name for name in CASES if name.startswith("Geometric")}
 
 
 def _score(d: D.Distribution, y: torch.Tensor) -> torch.Tensor:
@@ -193,7 +212,10 @@ def test_registration_is_idempotent() -> None:
     tr_pytree._register_torchregress()
 
 
-def test_tree_map_compiles_without_graph_breaks() -> None:
+def test_tree_map_compiles_without_graph_breaks(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Dynamo does not trace torch's argument checks, and StudentT builds its Chi2 with the
+    # default setting: compiled code that builds distributions runs with the checks off.
+    monkeypatch.setattr(D.Distribution, "_validate_args", False)
     x = torch.randn(16)
 
     def nll_of_rows(x: torch.Tensor) -> torch.Tensor:
