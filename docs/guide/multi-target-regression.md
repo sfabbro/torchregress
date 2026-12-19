@@ -489,7 +489,7 @@ candidates = (
 )
 regions = {"SLS": sls_region}
 for name, score, cal, test in candidates:
-    regions[name] = JointConformal(score, alpha=0.1).calibrate(cal, y_cal).region(test)
+    regions[name] = JointConformal(score, alpha=0.1).fit(cal, y_cal).region(test)
 for name, region in regions.items():
     print(
         f"{name:<25} joint coverage {region.contains(y_test).float().mean():.3f}, "

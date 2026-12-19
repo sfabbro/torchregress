@@ -54,7 +54,25 @@ class BaseLoss(nn.Module):
         >>> target = torch.tensor([1.5, 1.5, 2.5])
         >>> loss_fn(y_pred, target)
         tensor(0.5000)
+
+    Attributes:
+        proper: Whether the loss is a proper scoring rule for what it predicts: ``True``
+            when its expected value is minimised by the true predictive distribution
+            (log score, CRPS) or, for a point or interval prediction, by the functional
+            it targets (squared error for the mean, absolute error for the median,
+            pinball loss for a quantile, interval score for a central interval); for a
+            loss that detaches part of itself (:class:`BetaNLLLoss`), when the true
+            distribution is where its gradient vanishes. ``False`` when that optimum is
+            biased away from the target (weights that depend on the target value,
+            smoothed targets, penalties on the predicted parameters); ``None`` when the
+            loss targets no distribution or named functional (robust M-losses,
+            penalties, representation and errors-in-variables objectives). A
+            non-negative sum of proper losses is proper (Gneiting and Raftery 2007).
+            The class attribute is the value at the default arguments; an instance
+            reports its own.
     """
+
+    proper: Optional[bool] = None
 
     def __init__(self, reduction: str = "mean") -> None:
         super().__init__()
@@ -387,6 +405,8 @@ class DistributionNLLLoss(DistributionLoss):
         tensor(1.4189)
     """
 
+    proper = True
+
     def distribution(self, y_pred: Any) -> Distribution:
         raise TypeError(
             f"DistributionNLLLoss needs a torch Distribution, got {type(y_pred).__name__}"
@@ -416,6 +436,8 @@ class CRPSLoss(DistributionLoss):
         >>> CRPSLoss()(Normal(torch.zeros(2), torch.ones(2)), torch.zeros(2))
         tensor(0.2337)
     """
+
+    proper = True
 
     def __init__(self, n_samples: Optional[int] = None, reduction: str = "mean") -> None:
         super().__init__(reduction)
@@ -473,6 +495,8 @@ class WeightedLossWrapper(BaseLoss):
         >>> mse_loss(y_pred, target)
         tensor(0.6667)
     """
+
+    proper = None  # wraps any loss
 
     def __init__(
         self,
@@ -563,6 +587,8 @@ class WeightedCrossEntropyLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
         super().__init__(reduction="none")
         base_kwargs = dict(kwargs)
@@ -628,6 +654,8 @@ class WeightedNLLLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
         super().__init__(reduction="none")
         base_kwargs = dict(kwargs)
@@ -680,6 +708,8 @@ class WeightedNLLLoss(BaseLoss):
 # ponytail: thin wrappers kept for backward compat.
 @register_regression_loss("mse")
 class WeightedMSELoss(WeightedLossWrapper):
+    proper = True
+
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
         super().__init__(nn.MSELoss, reduction=reduction, **kwargs)
 
@@ -687,11 +717,15 @@ class WeightedMSELoss(WeightedLossWrapper):
 @register_regression_loss("l1")
 @register_regression_loss("mae")
 class WeightedL1Loss(WeightedLossWrapper):
+    proper = True
+
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
         super().__init__(nn.L1Loss, reduction=reduction, **kwargs)
 
 
 @register_regression_loss("huber")
 class WeightedHuberLoss(WeightedLossWrapper):
+    proper = None  # a robust M-loss
+
     def __init__(self, reduction: str = "mean", **kwargs: Any) -> None:
         super().__init__(nn.HuberLoss, reduction=reduction, **kwargs)

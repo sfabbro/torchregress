@@ -64,6 +64,9 @@ def _collect_transform_cycles() -> Generator[None]:
     on exit: the cost scales with the block's own objects, not the heap.
     Results are unchanged; only the lifetime of unreachable tensors is.
     """
+    if torch.compiler.is_compiling():  # a compiled graph builds no Python objects per call
+        yield
+        return
     was_enabled = gc.isenabled()
     gc.disable()
     try:

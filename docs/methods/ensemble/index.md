@@ -144,6 +144,87 @@ Train the softmax weights with your usual regression loss on a validation set (t
 
 ---
 
+## Pooling member distributions: stacking weights
+
+When every member returns a predictive distribution, the ensemble is their linear pool
+$p(y \mid x) = \sum_k w_k\, p_k(y \mid x)$, built by
+[`mixture`][torchregress.distributions.mixture]. Equal weights are the deep-ensemble
+default; [`stacking_weights`][torchregress.ensemble.stacking_weights] fits them on
+held-out rows by minimising a proper score $S$ of the pool \[5\]:
+
+$$
+\hat w = \arg\min_{w \in \Delta_K} \frac1n \sum_{i=1}^n S\Bigl(\sum_{k=1}^K w_k P_{k i},\; y_i\Bigr).
+$$
+
+With the log score this is the EM of `DensityEnsemble.fit_weights`. The CRPS of a pool
+is a quadratic in $w$ \[6\],
+
+$$
+\mathrm{CRPS}\Bigl(\sum_k w_k P_k,\, y\Bigr) = \sum_k w_k\, \mathbb E\,|X_k - y| - \tfrac12 \sum_{k,l} w_k w_l\, \mathbb E\,|X_k - X_l'|,
+$$
+
+convex on the simplex, so the weights are an exact QP: closed forms for Normal members,
+draws for the others.
+
+```python
+import copy
+
+import torch
+from torch import nn
+from torch.distributions import Normal
+from torch.func import functional_call, stack_module_state, vmap
+
+from torchregress.distributions import mixture
+from torchregress.ensemble import stacking_weights
+from torchregress.metrics import crps, nll
+
+torch.manual_seed(0)
+x = torch.rand(900, 1) * 6 - 3
+y = torch.sin(x[:, 0]) + 0.3 * torch.randn(900)
+train, val, test = slice(0, 300), slice(300, 600), slice(600, 900)
+
+
+class Head(nn.Module):
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(1, width), nn.Tanh(), nn.Linear(width, 2))
+
+    def forward(self, x: torch.Tensor) -> Normal:
+        loc, log_scale = self.net(x).unbind(-1)
+        return Normal(loc, log_scale.exp())
+
+
+members = [Head(width=32) for _ in range(4)]
+for member in members:  # each member on its own bootstrap of the training rows
+    rows = torch.randint(0, 300, (300,))
+    opt = torch.optim.Adam(member.parameters(), lr=1e-2)
+    for _ in range(300):
+        opt.zero_grad()
+        member(x[train][rows]).log_prob(y[train][rows]).mean().neg().backward()
+        opt.step()
+
+# vmap returns one Normal with batch [members, rows]
+params, buffers = stack_module_state(members)
+skeleton = copy.deepcopy(members[0]).to("meta")
+predict = vmap(lambda p, b, x: functional_call(skeleton, (p, b), (x,)), in_dims=(0, 0, None))
+
+w = stacking_weights(predict(params, buffers, x[val]), y[val], dim=0)  # score="crps" also
+pooled = mixture(predict(params, buffers, x[test]), logits=w.log(), dim=0)
+print(w, nll(pooled, y[test]), crps(pooled, y[test]))
+```
+
+| Score | Needs | Rewards | Use when |
+|:------|:------|:--------|:---------|
+| `"log"` (default) | `log_prob` | density at the observed $y$; punishes a member that misses a tail | members are densities and tails matter |
+| `"crps"` | `sample` (Normal members in closed form) | closeness in units of $y$; robust to outliers | members only sample, or the held-out rows have outliers |
+
+!!! warning "Check the pool, not only the members"
+
+    Pooling calibrated members gives an over-dispersed pool \[7\]. Check the PIT or
+    coverage of the pooled distribution on held-out rows, and recalibrate it if needed.
+
+---
+
 ## References
 
 | # | Reference |
@@ -152,6 +233,9 @@ Train the softmax weights with your usual regression loss on a validation set (t
 | 2 | Maddox et al. ["A Simple Baseline for Bayesian Deep Learning."](https://arxiv.org/abs/1902.02476) *NeurIPS*, 2019. |
 | 3 | Gal & Ghahramani. ["Dropout as a Bayesian Approximation."](https://arxiv.org/abs/1506.02142) *ICML*, 2016. |
 | 4 | Wen et al. ["BatchEnsemble: An Alternative Approach to Efficient Ensemble."](https://arxiv.org/abs/2002.06715) *ICLR*, 2020. |
+| 5 | Yao, Vehtari, Simpson & Gelman. ["Using Stacking to Average Bayesian Predictive Distributions."](https://doi.org/10.1214/17-BA1091) *Bayesian Analysis* 13, 2018. |
+| 6 | Gneiting & Raftery. ["Strictly Proper Scoring Rules, Prediction, and Estimation."](https://doi.org/10.1198/016214506000001437) *JASA* 102, 2007. |
+| 7 | Gneiting & Ranjan. ["Combining Predictive Distributions."](https://doi.org/10.1214/13-EJS823) *Electronic Journal of Statistics* 7, 2013. |
 
 ---
 

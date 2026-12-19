@@ -10,7 +10,9 @@ $$
 \mathcal{L}(\theta) = -\,\mathbb{E}_{(x,y)\sim\mathcal{D}}\big[\log p_\theta(y \mid x)\big].
 $$
 
-The choice of $p_\theta$ is the choice of loss: a fixed-variance Gaussian gives squared error, a Laplace gives absolute error, a Gaussian whose variance is also predicted gives `GaussianNLLLoss`, a mixture gives `MixtureDensityLoss`, and so on. Several losses are instead **scoring rules**: pinball is a consistent score for a quantile, while CRPS, the energy score and the Gaussian Wasserstein bound are proper scores for the whole predictive distribution even when no parametric likelihood is assumed. That distinction matters when reading the tables below: likelihood losses are tied to a distributional family, scoring rules are not.
+The choice of $p_\theta$ is the choice of loss: a fixed-variance Gaussian gives squared error, a Laplace gives absolute error, a Gaussian whose variance is also predicted gives `GaussianNLLLoss`, a mixture gives `MixtureDensityLoss`, and so on. Several losses are instead **scoring rules**: pinball is a consistent score for a quantile, while CRPS and the energy score are proper scores for the whole predictive distribution even when no parametric likelihood is assumed. That distinction matters when reading the tables below: likelihood losses are tied to a distributional family, scoring rules are not.
+
+Every loss class says whether it is proper: `loss.proper` is `True` when the true predictive distribution (or the mean, median, quantile or interval the loss targets) minimises its expected value, `False` when reweighting, smoothed targets or a penalty move that optimum, and `None` for robust M-losses, penalties and errors-in-variables objectives, which target neither. A non-negative sum of proper losses is proper.
 
 All losses share the same call contract and the same reduction semantics:
 

@@ -331,6 +331,8 @@ class StudentTLoss(DistributionLoss):
        Journal of the American Statistical Association, 84(408), 881-896.
     """
 
+    proper = True
+
     def __init__(
         self,
         nu: float = 1.0,

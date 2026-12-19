@@ -39,7 +39,7 @@ $$
 \text{Cov}(L, U; y) = \frac{1}{\sum_{i=1}^N m_i} \sum_{i=1}^N m_i \mathbb{I}(L_i \le y_i \le U_i)
 $$
 
-where $m_i \in \{0, 1\}$ is an optional boolean mask when samples are pre-filtered. Ideally, $\text{Cov} \approx 1 - \alpha$.
+where $m_i \in \{0, 1\}$ is an optional boolean mask when samples are pre-filtered. Ideally, $\text{Cov} \approx 1 - \alpha$. For a distribution, membership is [`contains`][torchregress.distributions.contains]: the central $1 - \alpha$ interval, or the calibrated set itself for the output of a level-set conformal predictor (a union of intervals, a set of bins, an ellipsoid). For any conformal output, `alpha` defaults to the calibrated level.
 
 ```python
 from torchregress.metrics import coverage

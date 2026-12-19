@@ -74,8 +74,8 @@ def _all_predictives() -> dict:
         "mixture": MixtureJoint([g, g]),
         "sklar": sklar,
         "template": template,
-        "latent_recal": LatentRecalibrator().fit(g, y).transform(g),
-        "marginal_recal": MarginalRecalibrator().fit(g, y).transform(g),
+        "latent_recal": LatentRecalibrator().fit(g, y)(g),
+        "marginal_recal": MarginalRecalibrator().fit(g, y)(g),
         "copula": GaussianCopula().fit(z).predictive(20),
     }
 
@@ -268,12 +268,10 @@ def test_recalibrators_accept_numpy_targets() -> None:
     narrow = GaussianJoint(mean, 0.6 * torch.eye(2).to(dtype=torch.float32))
     y = torch.randn(400, 2).double().numpy()  # float64 NumPy, as a user would have it
     for recal in (ScaleRecalibrator(), LatentRecalibrator(), MarginalRecalibrator()):
-        out = recal.fit(narrow, y).transform(narrow)
+        out = recal.fit(narrow, y)(narrow)
         assert out.sample((3,)).shape == (3, 400, 2)
     before = float(latent_calibration_error(narrow, y))
-    after = float(
-        latent_calibration_error(LatentRecalibrator().fit(narrow, y).transform(narrow), y)
-    )
+    after = float(latent_calibration_error(LatentRecalibrator().fit(narrow, y)(narrow), y))
     assert after < before
     mask = (torch.rand(400, 2) > 0.2).numpy()
     assert ScaleRecalibrator().fit(narrow, y, mask=mask).scale_ is not None

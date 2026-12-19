@@ -220,6 +220,8 @@ class BalancedMSEBMC(RegressionLoss):
     torch.Size([])
     """
 
+    proper = False  # fits the label-balanced, not the observed, conditional mean
+
     _sigma_init: Optional[float]
     _warned_no_fit: bool
     _fitted_flag: Tensor

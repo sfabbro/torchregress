@@ -406,6 +406,8 @@ class StructuralSimilarity1dLoss(RegressionLoss):
         0.0
     """
 
+    proper = None  # a structural similarity, not a score
+
     def __init__(
         self,
         kernel_size: int = 11,

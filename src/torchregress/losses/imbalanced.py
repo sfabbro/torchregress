@@ -126,6 +126,8 @@ class DensityWeightedLoss(RegressionLoss):
        https://link.springer.com/article/10.1007/s10994-021-06024-2
     """
 
+    proper = False  # target-density weights move the optimum
+
     def __init__(
         self,
         kernel_width: float = 0.5,
@@ -293,6 +295,8 @@ class PropensityWeightedLoss(RegressionLoss):
         torch.Size([])
     """
 
+    proper = True  # None with base_loss='huber'
+
     def __init__(
         self,
         base_loss: str = "mse",
@@ -303,6 +307,7 @@ class PropensityWeightedLoss(RegressionLoss):
     ) -> None:
         super().__init__(reduction=reduction)
         self.base_loss = base_loss.lower()
+        self.proper = True if self.base_loss in ("mse", "mae") else None
         self.clip_min = clip_min
         self.clip_max = clip_max
         self.normalize_weights = normalize_weights
@@ -399,6 +404,8 @@ class LDSLoss(RegressionLoss):
        Delving into Deep Imbalanced Regression. In *ICML 2021*.
        https://arxiv.org/abs/2102.09554
     """
+
+    proper = False  # target-density weights move the optimum
 
     def __init__(
         self,
@@ -581,6 +588,8 @@ class FocalRLoss(RegressionLoss):
     Reference:
         Yang et al. "Delving into Deep Imbalanced Regression" (ICML 2021)
     """
+
+    proper = False  # error-dependent weights move the optimum
 
     def __init__(
         self,

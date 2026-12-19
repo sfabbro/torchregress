@@ -99,6 +99,8 @@ class BaseEIVLoss(RegressionLoss):
         True
     """
 
+    proper = None  # scores the model under input noise, not a prediction
+
     def __init__(
         self,
         model: Callable,
@@ -326,6 +328,8 @@ class InputNoiseAugmentationLoss(RegressionLoss):
         >>> loss(torch.randn(16, 2), torch.randn(16, 1)).shape
         torch.Size([])
     """
+
+    proper = None  # scores the model under input noise, not a prediction
 
     def __init__(
         self,

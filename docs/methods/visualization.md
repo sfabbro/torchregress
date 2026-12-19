@@ -244,7 +244,7 @@ chol = torch.linalg.cholesky(torch.eye(d, dtype=torch.float64) + 0.5)
 mean = torch.randn(n, d, dtype=torch.float64)
 y = mean + torch.randn(n, d, dtype=torch.float64) @ chol.T
 cal, test = GaussianJoint(mean[:300], chol), GaussianJoint(mean[300:], chol)
-region = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(cal, y[:300]).region(test)
+region = JointConformal(MahalanobisScore(), alpha=0.1).fit(cal, y[:300]).region(test)
 
 fig, axes = plot_corner_plot(
     test,                     # a JointPredictive, or draws [S, d]

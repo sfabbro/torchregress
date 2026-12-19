@@ -139,6 +139,8 @@ class PseudoHuberLoss(RegressionLoss):
         tensor(0.2761)
     """
 
+    proper = None  # a robust M-loss
+
     def __init__(self, delta: float = 1.0, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         self.delta = validate_positive(delta, "delta")
@@ -206,6 +208,8 @@ class BarronLoss(RegressionLoss):
     tensor(1.0811)
     """
 
+    proper = None  # a robust M-loss
+
     def __init__(self, alpha: float = 1.0, scale: float = 1.0, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         if not math.isfinite(alpha):
@@ -268,6 +272,8 @@ class AdaptiveRobustLoss(RegressionLoss):
     >>> value.shape, len(list(loss.parameters()))  # learns alpha and scale
     (torch.Size([]), 2)
     """
+
+    proper = None  # a robust M-loss
 
     def __init__(
         self,
@@ -361,6 +367,8 @@ class LogCoshLoss(RegressionLoss):
         tensor(0.2892)
     """
 
+    proper = None  # a robust M-loss
+
     def __init__(self, scale: float = 1.0, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         self.scale = validate_positive(scale, "scale")
@@ -416,6 +424,8 @@ class CharbonnierLoss(RegressionLoss):
         >>> loss_fn(y_pred, target)  # Similar to L1 but differentiable at zero
         tensor(0.6670)
     """
+
+    proper = None  # a robust M-loss
 
     def __init__(self, eps: float = 1e-3, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
@@ -482,6 +492,8 @@ class TukeyBiweightLoss(RegressionLoss):
        In *Technometrics*, 16(2), 147-185.
        https://doi.org/10.1080/00401706.1974.10489171
     """
+
+    proper = None  # a robust M-loss
 
     def __init__(self, c: float = 4.685, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
@@ -550,6 +562,8 @@ class CauchyLoss(RegressionLoss):
         >>> loss_fn(y_pred, target)  # Large outliers have limited impact
         tensor(1.7694)
     """
+
+    proper = None  # a robust M-loss
 
     def __init__(
         self,
@@ -632,6 +646,8 @@ class CVaRLoss(RegressionLoss):
     >>> loss(torch.tensor([0.0, 0.0, 0.0, 2.0]), torch.zeros(4))
     tensor(4.)
     """
+
+    proper = None  # averages the worst rows, not a per-row score
 
     def __init__(
         self,

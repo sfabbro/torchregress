@@ -1,19 +1,24 @@
 r"""Prediction-interval metrics.
 
 ``pred`` is a ``(lower, upper)`` tuple or a :class:`torch.distributions.Distribution`,
-whose central ``1 - alpha`` interval is taken from its ``icdf``. As everywhere in
-torchregress, ``alpha`` is the miscoverage rate (``0.1`` is a 90% interval).
+whose central ``1 - alpha`` interval is :func:`torchregress.distributions.interval`
+(the calibrated set, for the output of a conformal predictor). :func:`coverage` of a
+distribution is :func:`torchregress.distributions.contains`, so for the output of a
+level-set conformal predictor it counts membership in the set itself. As everywhere in
+torchregress, ``alpha`` is the miscoverage rate (``0.1`` is a 90% interval); it
+defaults to the calibrated level of a conformal output, and to ``0.1`` otherwise.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress.distributions._special import _icdf_by_bisection
+from torchregress.distributions.intervals import _level, contains, interval
+from torchregress.distributions.pytree import _reference_tensor
 from torchregress.metrics.distribution import _ScoreMetric
 from torchregress.metrics.utils import reduce_scores
 
@@ -28,19 +33,9 @@ __all__ = [
 ]
 
 
-def _quantile(dist: Distribution, q: Tensor) -> Tensor:
-    try:
-        return dist.icdf(q)
-    except NotImplementedError:
-        return _icdf_by_bisection(dist, q)
-
-
-def _bounds(pred: Any, alpha: float) -> Tuple[Tensor, Tensor]:
+def _bounds(pred: Any, alpha: Optional[float]) -> Tuple[Tensor, Tensor]:
     if isinstance(pred, Distribution):
-        ref = pred.mean
-        lo = _quantile(pred, torch.full_like(ref, alpha / 2.0))
-        hi = _quantile(pred, torch.full_like(ref, 1.0 - alpha / 2.0))
-        return lo, hi
+        return interval(pred, alpha)
     if isinstance(pred, (tuple, list)) and len(pred) == 2:
         lo = torch.as_tensor(pred[0])
         if not lo.is_floating_point():
@@ -55,8 +50,8 @@ def _bounds(pred: Any, alpha: float) -> Tuple[Tensor, Tensor]:
     )
 
 
-def _check_alpha(alpha: float) -> None:
-    if not 0.0 < alpha < 1.0:
+def _check_alpha(alpha: Optional[float]) -> None:
+    if alpha is not None and not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
 
 
@@ -76,7 +71,7 @@ def interval_score(
     pred: Any,
     y_true: Any,
     *,
-    alpha: float = 0.1,
+    alpha: Optional[float] = None,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
@@ -84,6 +79,8 @@ def interval_score(
     r"""Interval (Winkler) score of a central ``1 - alpha`` interval.
 
     .. math:: (u - l) + \tfrac{2}{\alpha}\big[(l - y)_+ + (y - u)_+\big]
+
+    ``alpha`` defaults to the calibrated level of a conformal output, else ``0.1``.
 
     Example:
         >>> import torch
@@ -93,8 +90,9 @@ def interval_score(
     """
     _check_alpha(alpha)
     lo, hi = _bounds(pred, alpha)
+    level = _level(pred, alpha)
     y = _y_like(y_true, lo)
-    score = (hi - lo) + (2.0 / alpha) * ((lo - y).clamp(min=0) + (y - hi).clamp(min=0))
+    score = (hi - lo) + (2.0 / level) * ((lo - y).clamp(min=0) + (y - hi).clamp(min=0))
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
@@ -102,14 +100,18 @@ def coverage(
     pred: Any,
     y_true: Any,
     *,
-    alpha: float = 0.1,
+    alpha: Optional[float] = None,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Fraction of targets inside the interval (closed at both ends).
+    r"""Fraction of targets inside the prediction set (closed at both ends).
 
-    ``alpha`` only matters for a distribution; a tuple is used as given.
+    For a distribution, membership is :func:`~torchregress.distributions.contains`: in
+    the calibrated set of a level-set conformal output (one answer per row), else in
+    the central ``1 - alpha`` interval, per component. ``alpha`` only matters for a
+    distribution, and defaults to the calibrated level of a conformal output, else
+    ``0.1``; a tuple is used as given.
 
     Example:
         >>> import torch
@@ -119,6 +121,11 @@ def coverage(
         tensor(0.7500)
     """
     _check_alpha(alpha)
+    if isinstance(pred, Distribution):
+        ref = _reference_tensor(pred)
+        dtype = ref.dtype if ref.is_floating_point() else torch.get_default_dtype()
+        inside = contains(pred, y_true, alpha).to(dtype)
+        return reduce_scores(inside, mask=mask, weights=weights, reduction=reduction)
     lo, hi = _bounds(pred, alpha)
     y = _y_like(y_true, lo)
     inside = ((y >= lo) & (y <= hi)).to(lo.dtype)
@@ -128,12 +135,15 @@ def coverage(
 def interval_width(
     pred: Any,
     *,
-    alpha: float = 0.1,
+    alpha: Optional[float] = None,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
     """Interval width ``upper - lower`` (sharpness; lower is sharper).
+
+    For the output of a level-set conformal predictor, the width of the smallest interval
+    that holds its set. ``alpha`` defaults as in :func:`coverage`.
 
     Examples:
         >>> import torch
@@ -153,7 +163,7 @@ def interval_metrics_report(
     predictions: Dict[str, Any],
     y_true: Any,
     *,
-    alpha: float = 0.1,
+    alpha: Optional[float] = None,
 ) -> Dict[str, Dict[str, float]]:
     """Interval score, coverage and width for several models, as JSON-ready floats.
 
@@ -189,7 +199,9 @@ class IntervalScore(_ScoreMetric):
         tensor(6.)
     """
 
-    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
+    proper = True
+
+    def __init__(self, alpha: Optional[float] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         _check_alpha(alpha)
         self.alpha = alpha
@@ -210,9 +222,11 @@ class Coverage(_ScoreMetric):
         tensor(0.5000)
     """
 
+    proper = None  # a summary, not a score
+
     higher_is_better = None  # the target is 1 - alpha, not 1
 
-    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
+    def __init__(self, alpha: Optional[float] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         _check_alpha(alpha)
         self.alpha = alpha
@@ -235,7 +249,9 @@ class IntervalWidth(_ScoreMetric):
         tensor(2.)
     """
 
-    def __init__(self, alpha: float = 0.1, **kwargs: Any) -> None:
+    proper = None  # a summary, not a score
+
+    def __init__(self, alpha: Optional[float] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         _check_alpha(alpha)
         self.alpha = alpha

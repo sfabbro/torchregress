@@ -17,9 +17,14 @@ what :mod:`torch.distributions` lacks:
 - five operators that take and return distributions: :func:`mixture`,
   :func:`convolve`, :func:`censor`, :func:`truncate` and :func:`marginal`;
 - :func:`to_table` and :func:`from_table`, which store predictions as tensor
-  columns plus string metadata (a FITS or Parquet table as it is).
+  columns plus string metadata (a FITS or Parquet table as it is);
+- :func:`interval`, the central prediction interval of any of them, and
+  :func:`contains`, membership in it (or in a calibrated conformal set).
 """
 
+# _affine and _recalibrated register the classes calibrators return as pytree nodes, so
+# that tables of calibrated predictions read back.
+from . import _affine, _recalibrated  # noqa: F401
 from .crps import crps_closed_form, crps_from_draws, register_crps
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
@@ -31,6 +36,7 @@ from .families import (
     SkewT,
     ZeroInflatedPoisson,
 )
+from .intervals import contains, interval
 from .operators import censor, convolve, marginal, mixture, truncate
 from .pytree import tree_map
 from .student_t_mixture import StudentTMixture
@@ -49,10 +55,12 @@ __all__ = [
     "StudentTMixture",
     "ZeroInflatedPoisson",
     "censor",
+    "contains",
     "convolve",
     "crps_closed_form",
     "crps_from_draws",
     "from_table",
+    "interval",
     "marginal",
     "mixture",
     "register_crps",

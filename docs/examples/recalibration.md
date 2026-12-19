@@ -4,7 +4,7 @@ icon: lucide/gauge
 
 # Recalibrate an over-confident model
 
-A network trained too long predicts spreads that are too small; a monotone remap of its PIT values, fitted on held-out rows, restores the coverage.
+A network trained too long predicts spreads that are too small; a monotone remap of its CDF, fitted on the PIT values of held-out rows, restores the coverage.
 
 **Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
@@ -14,6 +14,7 @@ import torch
 from sklearn.datasets import load_diabetes
 
 from torchregress.calibration import PITCalibrator
+from torchregress.distributions import interval
 from torchregress.losses import GaussianNLLLoss
 
 X, y = load_diabetes(return_X_y=True)
@@ -33,23 +34,26 @@ for _ in range(600):  # no early stopping: the spread shrinks too far
     GaussianNLLLoss()(net(X[train]), y[train, None]).backward()
     opt.step()
 
-with torch.no_grad():
-    out = net(X)
-mean, std = out[:, 0], out[:, 1].exp().sqrt()
-pit = torch.distributions.Normal(mean, std).cdf(y)  # PIT values of every row
+def predict(rows):  # the predictive distribution of some rows
+    with torch.no_grad():
+        out = net(X[rows])
+    return torch.distributions.Normal(out[:, 0], out[:, 1].exp().sqrt())
 
-remap = PITCalibrator().fit(pit[cal])  # monotone map fitted on held-out rows
+
+remap = PITCalibrator().fit(predict(cal), y[cal])  # monotone map fitted on held-out rows
 
 levels = torch.linspace(0.05, 0.95, 19)
-a = (1 - levels) / 2
 curves = {
-    "over-fitted head": (pit, a, 1 - a),
-    "after PIT recalibration": (pit, remap.inverse(a), remap.inverse(1 - a)),
+    "over-fitted head": predict(test),
+    "after PIT recalibration": remap(predict(test)),  # a distribution with CDF R(F(y))
 }
 fig, ax = plt.subplots(figsize=(5, 4))
 ax.plot([0, 1], [0, 1], "k:", lw=1, label="perfect")
-for name, (u, lo, hi) in curves.items():
-    hit = ((u[test, None] >= lo) & (u[test, None] <= hi)).float().mean(0)
+for name, dist in curves.items():
+    hit = []
+    for level in levels.tolist():
+        lo, hi = interval(dist, alpha=1 - level)
+        hit.append(((y[test] >= lo) & (y[test] <= hi)).float().mean())
     ax.plot(levels, hit, "o-", ms=4, label=name)
 ax.set(xlabel="nominal central-interval level", ylabel="observed coverage")
 ax.legend()

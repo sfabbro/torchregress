@@ -619,6 +619,8 @@ class SLSLoss(RegressionLoss):
        In *NeurIPS 2026 Submission*. https://arxiv.org/abs/2605.06210
     """
 
+    proper = None  # fits a level-set region with a volume penalty
+
     frontier: Union[MahalanobisFrontier, UnionFrontier]
 
     def __init__(

@@ -68,6 +68,8 @@ class QuantileLoss(RegressionLoss):
         tensor(0.3333)
     """
 
+    proper = True
+
     def __init__(self, quantile: float = 0.5, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         self.quantile = validate_range(quantile, 0.0, 1.0, "quantile")
@@ -129,6 +131,8 @@ class MultiQuantileLoss(RegressionLoss):
         >>> loss_fn(y_pred, target)
         tensor(0.0667)
     """
+
+    proper = True
 
     def __init__(
         self,
@@ -292,6 +296,8 @@ class QuantileCrossoverLoss(RegressionLoss):
         tensor(5.3333)
     """
 
+    proper = None  # a crossing penalty
+
     def __init__(
         self,
         quantiles: Union[List[float], torch.Tensor],
@@ -441,6 +447,8 @@ class AdaptiveQuantileLoss(RegressionLoss):
     Reference:
         Rudenko et al. (2026), arXiv:2610.13909.
     """
+
+    proper = False  # fits the quantiles of a smoothed target
 
     def __init__(
         self,

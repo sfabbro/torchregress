@@ -369,6 +369,8 @@ class VIRLoss(DistributionLoss):
           need one NIG head per output.
     """
 
+    proper = False  # label-density weights and the evidence regulariser
+
     bin_edges: Tensor
     bin_weights: Tensor
     bin_density: Tensor

@@ -23,7 +23,7 @@ inputs (base predictions, spreads, folds) and converts between NumPy and tensors
 from __future__ import annotations
 
 import copy
-from typing import Any, Callable, Literal, Optional, Union
+from typing import Any, Callable, Literal, Optional, Union, cast
 
 import numpy as np
 import torch
@@ -31,6 +31,7 @@ from torch import nn
 
 from .calibration.posthoc import IsotonicMeanCalibrator, VarianceTemperatureScaler
 from .conformal.predictors import CQR, ConformalPredictor, CVPlus, SplitConformal
+from .distributions.intervals import interval
 
 __all__ = [
     "ConformalRegressor",
@@ -89,6 +90,11 @@ def _finite_y(y: Any, name: str = "y") -> np.ndarray:
 
 def _t64(a: Any) -> torch.Tensor:
     return torch.as_tensor(np.asarray(a, dtype=np.float64))
+
+
+def _gaussian(mean: Any, var: Any) -> torch.distributions.Normal:
+    """Float64 ``Normal`` from NumPy means and variances, for the calibrators."""
+    return torch.distributions.Normal(_t64(mean), _t64(var).sqrt(), validate_args=False)
 
 
 def _cast_out(ref: Any, arr: Any) -> Any:
@@ -544,9 +550,7 @@ class ConformalRegressor:
             q_t = _t64(adapter.quantiles(Xc))
 
             def make(a: float) -> ConformalPredictor:
-                cp = CQR(alpha=a)
-                cp.calibrate(q_t, y_t, weights=w_t)
-                return cp
+                return CQR(alpha=a).fit(q_t, y_t, weights=w_t)
 
         elif method == "normalized":
             if self.spread_model is not None and Xtr is not None and ytr is not None:
@@ -560,16 +564,13 @@ class ConformalRegressor:
 
             def make(a: float) -> ConformalPredictor:
                 cp = SplitConformal(alpha=a, normalize_fn=lambda _pred, spread: spread)
-                cp.calibrate(pred_t, y_t, weights=w_t, x=spread_t)
-                return cp
+                return cp.fit(pred_t, y_t, weights=w_t, x=spread_t)
 
         else:
             pred_split_t = _t64(adapter.point(Xc))
 
             def make(a: float) -> ConformalPredictor:
-                cp = SplitConformal(alpha=a)
-                cp.calibrate(pred_split_t, y_t, weights=w_t)
-                return cp
+                return SplitConformal(alpha=a).fit(pred_split_t, y_t, weights=w_t)
 
         self._cache = _CPCache(make)
         self._cache.get(self.alpha)  # fail early on bad calibration data
@@ -591,14 +592,12 @@ class ConformalRegressor:
         self._members = members
         self.base_ = [m.base for m in members]
         self.n_calibration_ = n
-        oof_t = _t64(oof)[:, None]
-        y_t = _t64(y)[:, None]
+        oof_t = _t64(oof)
+        y_t = _t64(y)
         fold_t = torch.as_tensor(fold)
 
         def make(a: float) -> ConformalPredictor:
-            cp = CVPlus(alpha=a)
-            cp.calibrate_ensemble(oof_t, y_t, fold_t)
-            return cp
+            return CVPlus(alpha=a).fit(oof_t, y_t, folds=fold_t)
 
         self._cache = _CPCache(make)
         self._cache.get(self.alpha)
@@ -646,16 +645,19 @@ class ConformalRegressor:
         Xd = _as_data(X)
         tw = _weights_t(test_weights)
         if self._members:
+            if tw is not None:
+                raise ValueError(f"method {self.method!r} does not take test_weights")
             members = np.stack([m.point(Xd) for m in self._members])  # (K, n)
-            lo, hi = cp.predict_interval(_t64(members)[:, :, None], test_weights=tw)
+            calibrated = cast(CVPlus, cp)(_t64(members), dim=0)
         elif self.method == "cqr":
-            lo, hi = cp.predict_interval(_t64(self._active.quantiles(Xd)), test_weights=tw)
+            calibrated = cp(_t64(self._active.quantiles(Xd)), test_weights=tw)
         elif self.method == "normalized":
             pred = _t64(self._active.point(Xd))
             spread = _t64(self._spread(self._active, Xd))
-            lo, hi = cp.predict_interval(pred, x=spread, test_weights=tw)
+            calibrated = cp(pred, x=spread, test_weights=tw)
         else:
-            lo, hi = cp.predict_interval(_t64(self._active.point(Xd)), test_weights=tw)
+            calibrated = cp(_t64(self._active.point(Xd)), test_weights=tw)
+        lo, hi = interval(calibrated)
         return _cast_out(X, _np1(lo)), _cast_out(X, _np1(hi))
 
 
@@ -690,9 +692,10 @@ class CalibratedRegressor:
     conformal : bool, default False
         Use split-conformal intervals (scores :math:`|y-\\mu|/\\sigma` on the
         calibration set, :class:`~torchregress.conformal.predictors.SplitConformal` with
-        normalisation) instead of Gaussian quantiles. The temperature and the
-        conformal threshold are fitted on the same rows, so the finite-sample
-        guarantee is approximate (one fitted scalar).
+        normalisation) instead of Gaussian quantiles. The scores use the base's own
+        :math:`\\sigma`: the temperature rescales every :math:`\\sigma` by one factor,
+        so the intervals do not depend on it, nothing fitted on these rows enters the
+        scores, and the split-conformal guarantee is exact.
     prefit : bool, default True
         The base is already trained and :meth:`fit` only calibrates. With ``False``
         the base is trained (deep copy) on the rows left after the calibration carve.
@@ -810,34 +813,39 @@ class CalibratedRegressor:
             self.isotonic_ = IsotonicMeanCalibrator().fit(
                 _t64(mean_cal[idx_iso]), _t64(yc[idx_iso])
             )
-            mean_cal = _np1(self.isotonic_.transform(_t64(mean_cal)))
+            mean_cal = _np1(self.isotonic_(_t64(mean_cal)))
         scaler = VarianceTemperatureScaler().fit(
-            _t64(mean_cal[idx_vts]), _t64(var_cal[idx_vts]), _t64(yc[idx_vts])
+            _gaussian(mean_cal[idx_vts], var_cal[idx_vts]), _t64(yc[idx_vts])
         )
         self._scaler = scaler
         self.temperature_ = float(scaler.temperature)
         self.n_calibration_ = len(idx_vts)
 
         if self.conformal:
-            std_cal = np.sqrt(_np1(scaler.transform(_t64(var_cal[idx_vts]))))
-            pred_t, y_t, std_t = _t64(mean_cal[idx_vts]), _t64(yc[idx_vts]), _t64(std_cal)
+            pred_t, y_t = _t64(mean_cal[idx_vts]), _t64(yc[idx_vts])
+            std_t = _t64(np.sqrt(var_cal[idx_vts]))
 
             def make(a: float) -> ConformalPredictor:
                 cp = SplitConformal(alpha=a, normalize_fn=lambda _pred, spread: spread)
-                cp.calibrate(pred_t, y_t, x=std_t)
-                return cp
+                return cp.fit(pred_t, y_t, x=std_t)
 
             self._cache = _CPCache(make)
             self._cache.get(self.alpha)
         return self
 
-    def _dist(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
+    def _moments(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Calibrated mean and the base's variance."""
         if self._scaler is None:
             raise RuntimeError("call fit() before predicting")
         mean, var = self._active.gauss(_as_data(X))
         if self.isotonic_ is not None:
-            mean = _np1(self.isotonic_.transform(_t64(mean)))
-        std = np.sqrt(_np1(self._scaler.transform(_t64(var))))
+            mean = _np1(self.isotonic_(_t64(mean)))
+        return mean, var
+
+    def _dist(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
+        mean, var = self._moments(X)
+        assert self._scaler is not None
+        std = _np1(self._scaler(_gaussian(mean, var)).stddev)
         return mean, std
 
     def predict(self, X: ArrayLike) -> ArrayLike:
@@ -864,21 +872,16 @@ class CalibratedRegressor:
         a = self.alpha if alpha is None else float(alpha)
         if not 0.0 < a < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {a}")
-        mean, std = self._dist(X)
         if self.conformal:
             assert self._cache is not None
             cp = self._cache.get(a)
-            lo, hi = cp.predict_interval(
-                _t64(mean), x=_t64(std), test_weights=_weights_t(test_weights)
-            )
+            mean, var = self._moments(X)
+            calibrated = cp(_t64(mean), x=_t64(np.sqrt(var)), test_weights=_weights_t(test_weights))
+            lo, hi = interval(calibrated)
             return _cast_out(X, _np1(lo)), _cast_out(X, _np1(hi))
         if test_weights is not None:
             raise ValueError("test_weights need conformal=True")
+        mean, std = self._dist(X)
         level = torch.tensor(1.0 - a / 2.0, dtype=torch.float64)
         z = float(torch.distributions.Normal(0.0, 1.0).icdf(level))
         return _cast_out(X, mean - z * std), _cast_out(X, mean + z * std)
-
-
-# ---------------------------------------------------------------------------
-# Calibrated deep ensemble recipe
-# ---------------------------------------------------------------------------

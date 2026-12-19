@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from torchregress.distributions import contains
 from torchregress.joint import GaussianJoint, JointConformal, MahalanobisScore, as_joint
 from torchregress.losses import MultivariateGaussianLoss
 
@@ -115,8 +116,8 @@ def train(epochs=25):
     print(f"held-out log score {log_score:.3f} (true model {oracle_log_score:.3f})")
 
     # A 90% ellipsoid for both targets together, calibrated on held-out rows.
-    region = JointConformal(MahalanobisScore(), alpha=0.1).calibrate(predictive(x_cal), y_cal)
-    coverage = region.region(test).contains(y_test).float().mean().item()
+    cp = JointConformal(MahalanobisScore(), alpha=0.1).fit(predictive(x_cal), y_cal)
+    coverage = contains(cp(test), y_test).float().mean().item()
     print(f"90% conformal ellipsoid: joint coverage on test rows {coverage:.3f}")
     return {
         "log_score": log_score,

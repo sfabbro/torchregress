@@ -50,6 +50,8 @@ class TransformedTargetLoss(RegressionLoss):
         0.0
     """
 
+    proper = True  # for the transformed target; None with base_loss='huber'
+
     def __init__(
         self,
         transform: str | TargetTransform = "identity",
@@ -67,6 +69,7 @@ class TransformedTargetLoss(RegressionLoss):
             self.transform_name = type(transform).__name__
             self.transform = transform
         self.base_loss = base_loss
+        self.proper = True if base_loss in ("mse", "mae") else None
         self.delta = delta
 
     def forward(

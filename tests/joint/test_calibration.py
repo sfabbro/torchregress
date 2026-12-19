@@ -72,7 +72,7 @@ class TestScaleRecalibrator:
         target = torch.tensor([2.0, 1.0, 0.5], dtype=F64)
         assert rec.scale_ is not None
         assert float((rec.scale_.square() / target.square() - 1).abs().max()) < 4 * se
-        out = rec.transform(test)
+        out = rec(test)
         assert isinstance(out, AffineJoint)
         assert out.has_density and out.has_latent and out.exact_marginals
         z2 = ((y_t - out.mean).square() / out.variance).mean(0)
@@ -86,8 +86,8 @@ class TestScaleRecalibrator:
         nll = ScaleRecalibrator("nll").fit(cal, y_c)
         assert var.scale_ is not None and nll.scale_ is not None
         assert float((nll.scale_ / var.scale_ - 1).abs().max()) < 0.05
-        assert _nll(nll.transform(cal), y_c) <= _nll(var.transform(cal), y_c) + 1e-9
-        assert _nll(nll.transform(test), y_t) < _nll(test, y_t) - 0.1
+        assert _nll(nll(cal), y_c) <= _nll(var(cal), y_c) + 1e-9
+        assert _nll(nll(test), y_t) < _nll(test, y_t) - 0.1
 
     @pytest.mark.parametrize("objective", ["variance", "nll"])
     def test_identity_on_a_calibrated_predictive(self, objective: str) -> None:
@@ -106,7 +106,7 @@ class TestScaleRecalibrator:
         part = ScaleRecalibrator("nll").fit(cal, y_nan, mask)
         assert full.scale_ is not None and part.scale_ is not None
         assert float((part.scale_ / full.scale_ - 1).abs().max()) < 0.1
-        out = part.transform(test)
+        out = part(test)
         sub = out.marginal([0, 2])
         m = torch.tensor([[True, False, True]]).expand(self.N, D)
         torch.testing.assert_close(out.log_prob(y_t, m), sub.log_prob(y_t[:, [0, 2]]))
@@ -126,7 +126,7 @@ class TestLatentRecalibrator:
     def test_fixes_miscalibrated_gaussians(self, case: str) -> None:
         torch.manual_seed(0)
         cal, y_c, test, y_t = self._pair(FACTORS[case])
-        out = LatentRecalibrator().fit(cal, y_c).transform(test)
+        out = LatentRecalibrator().fit(cal, y_c)(test)
         before, after = latent_calibration_error(test, y_t), latent_calibration_error(out, y_t)
         # A calibrated predictive has E[L-ECE] ~ 0.31 sqrt(1/n_test + 1/n_cal) ~ 0.01 here.
         assert float(before) > 0.15
@@ -139,7 +139,7 @@ class TestLatentRecalibrator:
 
     def test_identity_on_a_calibrated_predictive(self) -> None:
         cal, y_c, test, y_t = self._pair(1.0)
-        out = LatentRecalibrator().fit(cal, y_c).transform(test)
+        out = LatentRecalibrator().fit(cal, y_c)(test)
         # The fitted r' has relative noise ~ sqrt(K / n) = sqrt(6 / 2000) ~ 0.055.
         assert float((out.log_prob(y_t) - test.log_prob(y_t)).abs().mean()) < 0.1
         assert abs(_nll(out, y_t) - _nll(test, y_t)) < 0.02
@@ -151,7 +151,7 @@ class TestLatentRecalibrator:
         torch.manual_seed(1)
         cal, y_c, _, _ = self._pair(0.6)
         rows = GaussianJoint(cal.loc[:4], cal.scale_tril[:4])
-        out = LatentRecalibrator().fit(cal, y_c).transform(rows)
+        out = LatentRecalibrator().fit(cal, y_c)(rows)
         proposal = GaussianJoint(rows.loc, 3.0 * rows.scale_tril)
         draws = proposal.sample((100_000,))
         w = (out.log_prob(draws) - proposal.log_prob(draws)).exp()  # [S, n]
@@ -161,7 +161,7 @@ class TestLatentRecalibrator:
     def test_log_prob_matches_autograd_change_of_variables(self) -> None:
         cal, y_c, _, _ = self._pair(1.6)
         rows = GaussianJoint(cal.loc[:3], cal.scale_tril[:3])
-        out = LatentRecalibrator(n_knots=8).fit(cal, y_c).transform(rows)
+        out = LatentRecalibrator(n_knots=8).fit(cal, y_c)(rows)
         z = torch.randn(3, D, generator=torch.Generator().manual_seed(4), dtype=F64)
         z[0] *= 3.0  # one point in the linear tail of the spline
         z[1] *= 0.05  # and one near the origin
@@ -175,7 +175,7 @@ class TestLatentRecalibrator:
 
     def test_latent_round_trip_and_flags(self) -> None:
         cal, y_c, test, _ = self._pair(0.6)
-        out = LatentRecalibrator().fit(cal, y_c).transform(test)
+        out = LatentRecalibrator().fit(cal, y_c)(test)
         assert isinstance(out, LatentRecalibratedJoint)
         assert out.has_density and out.has_latent and not out.exact_marginals
         z = torch.randn(5, self.N, D, dtype=F64)
@@ -186,7 +186,7 @@ class TestLatentRecalibrator:
         with pytest.raises(NotImplementedError):
             out.log_prob(z[0], torch.ones(self.N, D, dtype=torch.bool))
         # A recalibrated predictive can be recalibrated again.
-        again = LatentRecalibrator().fit(out, y_c[: self.N]).transform(out)
+        again = LatentRecalibrator().fit(out, y_c[: self.N])(out)
         assert again.has_latent and again.has_density
 
     def test_flow(self) -> None:
@@ -200,7 +200,7 @@ class TestLatentRecalibrator:
         y_c = 1.0 + 3.0 * torch.randn(n, 2, generator=gen)
         y_t = 1.0 + 3.0 * torch.randn(n, 2, generator=gen)
         cal, test = FlowJoint(loss, ctx_c), FlowJoint(loss, ctx_t)
-        out = LatentRecalibrator().fit(cal, y_c).transform(test)
+        out = LatentRecalibrator().fit(cal, y_c)(test)
         assert out.has_density and out.has_latent
         before, after = latent_calibration_error(test, y_t), latent_calibration_error(out, y_t)
         assert float(before) > 0.1
@@ -227,7 +227,7 @@ class TestMarginalRecalibrator:
         cal, y_c = self._mis_scaled(self.N, 20)
         test, y_t = self._mis_scaled(self.N, 21)
         rec = MarginalRecalibrator(n_knots=n_knots).fit(cal, y_c)
-        out = rec.transform(test)
+        out = rec(test)
         assert isinstance(out, MarginalRecalibratedJoint)
         assert out.has_density and out.has_latent and out.exact_marginals
         before, after = rec.pit(test, y_t), out.marginal_cdf(y_t)
@@ -237,7 +237,7 @@ class TestMarginalRecalibrator:
 
     def test_gaussian_copula_is_kept(self) -> None:
         cal, y_c = self._mis_scaled(self.N, 20)
-        out = MarginalRecalibrator().fit(cal, y_c).transform(cal)
+        out = MarginalRecalibrator().fit(cal, y_c)(cal)
         z = torch.randn(50, self.N, D, dtype=F64)
         base, new = cal.from_latent(z), out.from_latent(z)
         assert torch.equal(base.argsort(0), new.argsort(0))  # identical ranks per target
@@ -245,7 +245,7 @@ class TestMarginalRecalibrator:
 
     def test_gaussian_density_masks_and_marginals(self) -> None:
         cal, y_c = self._mis_scaled(self.N, 20)
-        out = MarginalRecalibrator().fit(cal, y_c).transform(cal)
+        out = MarginalRecalibrator().fit(cal, y_c)(cal)
         m = torch.tensor([[True, False, True]]).expand(self.N, D)
         sub = out.marginal([0, 2])
         torch.testing.assert_close(out.log_prob(y_c, m), sub.log_prob(y_c[:, [0, 2]]))
@@ -265,7 +265,7 @@ class TestMarginalRecalibrator:
     def test_default_held_out_nll_improves(self) -> None:
         cal, y_c = self._mis_scaled(self.N, 20)
         test, y_t = self._mis_scaled(self.N, 21)
-        out = MarginalRecalibrator().fit(cal, y_c).transform(test)
+        out = MarginalRecalibrator().fit(cal, y_c)(test)
         assert _nll(out, y_t) < _nll(test, y_t) - 0.2
 
     def test_default_density_stays_close_to_the_truth(self) -> None:
@@ -276,9 +276,9 @@ class TestMarginalRecalibrator:
         mean_c, y_c = _data(self.N, 22)
         mean_t, y_t = _data(self.N, 23)
         cal, test = GaussianJoint(mean_c, _chol()), GaussianJoint(mean_t, _chol())
-        out = MarginalRecalibrator().fit(cal, y_c).transform(test)
+        out = MarginalRecalibrator().fit(cal, y_c)(test)
         assert abs(_nll(out, y_t) - _nll(test, y_t)) < 0.06
-        rough = MarginalRecalibrator(n_knots="all").fit(cal, y_c).transform(test)
+        rough = MarginalRecalibrator(n_knots="all").fit(cal, y_c)(test)
         assert _nll(rough, y_t) > _nll(test, y_t) + 0.6
 
     @pytest.mark.parametrize("n_knots", [None, "all"])
@@ -286,7 +286,7 @@ class TestMarginalRecalibrator:
         # G_j(u_(k)) = k / (m + 1) exactly at the knot ranks k (every rank for "all").
         cal, y_c = self._mis_scaled(self.N, 20)
         rec = MarginalRecalibrator(n_knots=n_knots).fit(cal, y_c)
-        out = rec.transform(cal)
+        out = rec(cal)
         assert isinstance(out, MarginalRecalibratedJoint) and rec.calibrators_ is not None
         v = out.marginal_cdf(y_c).sort(0).values  # [m, d]: V of the k-th calibration PIT
         levels = torch.arange(1, self.N + 1, dtype=F64) / (self.N + 1)
@@ -307,7 +307,7 @@ class TestMarginalRecalibrator:
         for r in range(reps):
             pred = GaussianJoint(torch.zeros(m, 1, dtype=F64), one)
             rec = MarginalRecalibrator(n_knots="all").fit(pred, y[r, :m])
-            test = rec.transform(GaussianJoint(torch.zeros(1, 1, dtype=F64), one))
+            test = rec(GaussianJoint(torch.zeros(1, 1, dtype=F64), one))
             assert isinstance(test, MarginalRecalibratedJoint)
             v[r] = test.marginal_cdf(y[r, m:])[0, 0]
         level = torch.arange(1, m + 1, dtype=F64) / (m + 1)
@@ -336,7 +336,7 @@ class TestMarginalRecalibrator:
             return DistributionJoint(MultivariateNormal(g.loc, scale_tril=g.scale_tril))
 
         rec = MarginalRecalibrator(n_samples=500).fit(as_distribution(cal_g), y_c)
-        out = rec.transform(as_distribution(test_g))
+        out = rec(as_distribution(test_g))
         assert isinstance(out, SampleJoint)
         draws = out.sample((500,))
         # Randomised PIT of y among the recalibrated draws; uniform within Bonferroni.
@@ -349,7 +349,7 @@ class TestMarginalRecalibrator:
     def test_draws_only_path_keeps_ranks(self) -> None:
         cal_g, y_c = self._mis_scaled(500, 32)
         fixed = SampleJoint(cal_g.sample((300,)))
-        out = MarginalRecalibrator(n_samples=300).fit(fixed, y_c).transform(fixed)
+        out = MarginalRecalibrator(n_samples=300).fit(fixed, y_c)(fixed)
         new = out.sample((300,))
         assert torch.equal(fixed.samples.argsort(0), new.argsort(0))
 
@@ -401,7 +401,7 @@ class TestCenter:
         exact = (y - loc).square().mean(0).sqrt()
         torch.testing.assert_close(by_mean.scale_, exact, rtol=2e-2, atol=0)
         torch.testing.assert_close(by_center.scale_, exact, rtol=2e-2, atol=0)
-        out = by_center.transform(base)
+        out = by_center(base)
         torch.testing.assert_close(out.mean, loc)
 
     def test_rejects_unknown_about(self) -> None:
@@ -414,7 +414,7 @@ def test_latent_transform_leaves_the_global_rng_alone() -> None:
     pred = GaussianJoint(m_c, 0.6 * _chol())
     recal = LatentRecalibrator().fit(pred, y_c)
     torch.manual_seed(5)
-    recal.transform(pred)
+    recal(pred)
     after = torch.rand(3)
     torch.manual_seed(5)
     torch.testing.assert_close(after, torch.rand(3))
@@ -429,8 +429,8 @@ def test_recalibrators_on_mps_match_the_cpu() -> None:
     for dev in ("cpu", "mps"):
         pred = GaussianJoint(mean.to(dev), chol.to(dev))
         yd = y.to(dev)
-        marg = MarginalRecalibrator().fit(pred, yd).transform(pred)
-        lat = LatentRecalibrator().fit(pred, yd).transform(pred)
+        marg = MarginalRecalibrator().fit(pred, yd)(pred)
+        lat = LatentRecalibrator().fit(pred, yd)(pred)
         out[dev] = [marg.log_prob(yd), marg.marginal_cdf(yd), lat.log_prob(yd)]
         out[dev].append(latent_calibration_error(pred, yd))
     for a, b in zip(out["cpu"], out["mps"]):

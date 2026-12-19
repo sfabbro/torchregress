@@ -4,7 +4,7 @@ icon: lucide/layers
 
 # Ensembles and Bayesian
 
-Deep ensembles, MC dropout, SWAG, Laplace, BNN and combiners.
+Deep ensembles, MC dropout, SWAG, Laplace, BNN, combiners and stacking weights.
 
 ```python
 import torchregress.ensemble
@@ -93,6 +93,14 @@ import torchregress.ensemble
 <small>`torchregress.ensemble.density`</small>
 
 ::: torchregress.ensemble.DensityEnsemble
+    options:
+      heading_level: 3
+
+## Stacking weights of a linear pool
+
+<small>`torchregress.ensemble.stacking`</small>
+
+::: torchregress.ensemble.stacking_weights
     options:
       heading_level: 3
 

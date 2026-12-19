@@ -7,10 +7,12 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from .validation import _values_checked
+
 
 def _require_positive_support(x: Tensor, *, eps: float, name: str) -> Tensor:
     min_allowed = -float(eps)
-    if torch.any(x < min_allowed):
+    if _values_checked() and torch.any(x < min_allowed):
         raise ValueError(f"{name} requires inputs >= {-eps:g}; received values below support")
     return x
 

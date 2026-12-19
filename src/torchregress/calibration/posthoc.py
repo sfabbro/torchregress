@@ -1,36 +1,146 @@
-"""Post-hoc calibration transforms for regression outputs."""
+r"""Post-hoc calibration of predictive distributions.
+
+Every calibrator is fitted on held-out calibration rows and then called on
+predictions::
+
+    cal = PITCalibrator().fit(model(x_cal), y_cal)
+    calibrated = cal(model(x_test))  # a torch Distribution
+
+:class:`VarianceTemperatureScaler` and :class:`PITCalibrator` (and
+:class:`BinnedPITCalibrator`) take and return distributions;
+:class:`IsotonicMeanCalibrator` takes a distribution or a tensor of point
+predictions and returns the same kind; :class:`VarianceRestoringCalibrator` maps
+point predictions. Calls chain as ordinary Python, ``pit(scaler(model(x)))``. Each
+fitted object remembers its calibration rows, and the predictions it returns carry
+them, so that a conformal predictor downstream can refuse to reuse them.
+"""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional, Union
 
 import numpy as np
 import torch
-from scipy.stats import norm
-from scipy.stats import t as student_t
 from torch import Tensor
+from torch.distributions import Distribution, Independent, Normal, StudentT
 
-from torchregress.utils.distributions import normal_cdf
+from torchregress._rows import mark, records_fit, row_keys
+from torchregress.distributions._affine import scale_about, shift
+from torchregress.distributions._recalibrated import Recalibrated, pit_map
+from torchregress.distributions.operators import _cdf
+from torchregress.distributions.pytree import _reference_tensor
 from torchregress.utils.tensor_ops import _MAD_TO_SIGMA, _median
+from torchregress.utils.validation import _values_checked
+
+_NO_ROWS: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
+
+
+def _distribution(dist: Any, who: str) -> Distribution:
+    if not isinstance(dist, Distribution):
+        raise TypeError(
+            f"{who} takes a torch.distributions.Distribution, got {type(dist).__name__}"
+        )
+    return dist
+
+
+def _mean_var(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
+    """``dist.mean`` and ``dist.variance``, with an error that names the calibrator."""
+    _distribution(dist, who)
+    try:
+        return dist.mean, dist.variance
+    except NotImplementedError as err:
+        raise TypeError(
+            f"{who} needs the mean and variance of {type(dist).__name__}, which has none"
+        ) from err
+
+
+def _continuous(dist: Distribution, who: str) -> None:
+    """Refuse a discrete distribution, which an affine map would take off its support."""
+    base = dist.base_dist if isinstance(dist, Independent) else dist
+    try:
+        discrete = bool(getattr(base.support, "is_discrete", False))
+    except NotImplementedError:
+        discrete = False
+    if discrete:
+        raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
+
+
+def _target(y: Any, like: Tensor, who: str) -> Tensor:
+    target = torch.as_tensor(y, device=like.device)
+    if target.shape != like.shape:
+        raise ValueError(
+            f"{who}: y has shape {tuple(target.shape)}, the predictions "
+            f"{tuple(like.shape)} (batch then event axes)"
+        )
+    return target
+
+
+def _pit_values(dist: Any, y: Any, who: str) -> Tensor:
+    """PIT values ``F(y)`` of a continuous scalar-event distribution (per component of
+    an ``Independent`` one)."""
+    _distribution(dist, who)
+    base = dist.base_dist if isinstance(dist, Independent) else dist
+    if base.event_shape:
+        raise TypeError(
+            f"{who} recalibrates scalar targets; take marginal(dist, j) of a joint "
+            "distribution first"
+        )
+    _continuous(dist, who)
+    ref = _reference_tensor(base)
+    target = torch.as_tensor(y, device=ref.device)
+    if target.shape != dist.batch_shape + dist.event_shape:
+        raise ValueError(
+            f"{who}: y has shape {tuple(target.shape)}, the predictions "
+            f"{tuple(dist.batch_shape + dist.event_shape)}"
+        )
+    with torch.no_grad():
+        return _cdf(base, target.to(ref.dtype))
+
+
+def _point(pred: Any, who: str) -> Tensor:
+    """Point predictions: a tensor as it is, or the mean of a distribution."""
+    if isinstance(pred, Distribution):
+        try:
+            return pred.mean
+        except NotImplementedError as err:
+            raise TypeError(
+                f"{who} needs the mean of {type(pred).__name__}, which has none"
+            ) from err
+    return torch.as_tensor(pred)
+
+
+def _points_only(pred: Any) -> Tensor:
+    if isinstance(pred, Distribution):
+        raise TypeError(
+            "VarianceRestoringCalibrator maps point predictions (tensors). A calibrated "
+            "predictive distribution already has the targets' marginal as its average "
+            "over rows; use VarianceTemperatureScaler or PITCalibrator on it, or pass "
+            "dist.mean."
+        )
+    return torch.as_tensor(pred)
 
 
 @dataclass
 class VarianceTemperatureScaler:
-    """Scalar variance-temperature calibration for Gaussian predictive variance.
+    """Scalar variance-temperature calibration of a predictive distribution.
 
-    Fits ``T`` (and optionally an additive variance floor ``f``) by Gaussian
-    negative log-likelihood on a held-out calibration split, so that the
-    calibrated predictive variance is ``T * pred_var + f``.
+    ``fit(dist, y)`` fits ``T`` (and optionally an additive variance floor ``f``) by
+    the Gaussian negative log-likelihood of the predictive mean and variance on a
+    held-out calibration split, so that the calibrated predictive variance is
+    ``T * var + f``. Calling the fitted scaler on a distribution returns a ``Normal``
+    with that variance for a ``Normal`` input, and otherwise the input family rescaled
+    about its mean to that variance (any family with a mean and a variance works, and
+    ``Independent`` ones are rescaled per component).
 
     Two optional extensions of the scalar temperature, both off by default:
 
     * ``target_var``: per-sample variance of a *noisy* target (labels with their
       own uncertainty). The likelihood then uses ``T * pred_var + f + target_var``
       (as in :func:`torchregress.metrics.uncertain.noisy_target_gaussian_nll`),
-      so label noise is not attributed to the model. :meth:`transform` returns
-      the model's variance only.
+      so label noise is not attributed to the model. The calibrated
+      distribution describes the noise-free target.
     * ``fit_floor``: also fit ``f >= 0``. A temperature alone cannot represent an
       error budget with a floor (e.g. template or systematics error added to
       a photon-noise error), which shows up as under-coverage for the
@@ -51,11 +161,12 @@ class VarianceTemperatureScaler:
       variance of the calibration split (stored as ``power_unit``). ``c < 0``
       widens the sharpest predictions relative to the broadest, which a floor
       alone does only at the very small end.
-    * ``tails="student_t"``: the calibrated predictive is a Student t with scale
-      ``sqrt(transform(pred_var))`` and ``df`` degrees of freedom fitted with
-      the rest, for residuals with heavier tails than a Gaussian (a Gaussian
-      that matches the 68 % interval then under-covers the 95 % one).
-      :meth:`interval` gives central intervals from either family.
+    * ``tails="student_t"``: the calibrated predictive is a Student t centred on
+      the mean, with scale ``sqrt(T * var + f)`` and ``df`` degrees of freedom
+      fitted with the rest, for residuals with heavier tails than a Gaussian (a
+      Gaussian that matches the 68 % interval then under-covers the 95 % one).
+      :func:`~torchregress.distributions.interval` gives central intervals of
+      either.
 
     ``clip`` drops calibration samples whose residual lies more than ``clip``
     robust standard deviations (1.482602218505602 MAD) from the median before fitting, so
@@ -78,12 +189,14 @@ class VarianceTemperatureScaler:
 
     Example:
         >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.calibration import VarianceTemperatureScaler
         >>> _ = torch.manual_seed(0)
         >>> mean = torch.randn(500)
         >>> y = mean + 2.0 * torch.randn(500)  # true variance 4, model says 1
-        >>> scaler = VarianceTemperatureScaler().fit(mean, torch.ones(500), y)
-        >>> bool(scaler.transform(torch.ones(3)).mean() > 2.0)
+        >>> scaler = VarianceTemperatureScaler().fit(Normal(mean, 1.0), y)
+        >>> calibrated = scaler(Normal(torch.zeros(3), 1.0))  # a Normal again
+        >>> bool(calibrated.variance.mean() > 2.0)
         True
 
     References
@@ -102,12 +215,16 @@ class VarianceTemperatureScaler:
     power_unit: float = 1.0
     df: float = math.inf
 
+    def __post_init__(self) -> None:
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
+
+    @records_fit
     def fit(
         self,
-        pred_mean: Tensor,
-        pred_var: Tensor,
-        target: Tensor,
+        dist: Distribution,
+        y: Tensor,
         *,
+        rows: Optional[Tensor] = None,
         max_iter: int | None = None,
         lr: float = 0.05,
         target_var: Tensor | None = None,
@@ -123,8 +240,14 @@ class VarianceTemperatureScaler:
 
         Parameters
         ----------
-        pred_mean, pred_var, target : Tensor
-            Predicted mean, predicted variance and targets (same shape).
+        dist : Distribution
+            Predictions on the calibration rows; only their ``mean`` and
+            ``variance`` enter the fit.
+        y : Tensor
+            Targets, shaped like ``dist.mean``.
+        rows : Tensor, optional
+            Integer ids of the calibration rows, checked by conformal predictors
+            downstream as well as the fingerprint of the rows themselves.
         max_iter : int, optional
             Adam iterations when no closed form applies (default 200, or 2000
             with ``fit_power`` or Student t tails, which add slow directions).
@@ -155,8 +278,44 @@ class VarianceTemperatureScaler:
         VarianceTemperatureScaler
             ``self``, fitted.
         """
-        if pred_mean.shape != pred_var.shape or pred_mean.shape != target.shape:
-            raise ValueError("pred_mean, pred_var, and target must share shape")
+        who = "VarianceTemperatureScaler.fit"
+        pred_mean, pred_var = _mean_var(dist, who)
+        target = _target(y, pred_mean, who)
+        self._fit_moments(
+            pred_mean,
+            pred_var,
+            target,
+            max_iter=max_iter,
+            lr=lr,
+            target_var=target_var,
+            fit_floor=fit_floor,
+            clip=clip,
+            temperature_bounds=temperature_bounds,
+            inlier_prob=inlier_prob,
+            outlier_density=outlier_density,
+            fit_power=fit_power,
+            tails=tails,
+        )
+        self._rows = row_keys(dist, target, rows)
+        return self
+
+    def _fit_moments(
+        self,
+        pred_mean: Tensor,
+        pred_var: Tensor,
+        target: Tensor,
+        *,
+        max_iter: int | None,
+        lr: float,
+        target_var: Tensor | None,
+        fit_floor: bool,
+        clip: float | None,
+        temperature_bounds: tuple[float, float] | None,
+        inlier_prob: Tensor | None,
+        outlier_density: float | Tensor | None,
+        fit_power: bool,
+        tails: str,
+    ) -> None:
         if target_var is not None and target_var.shape != pred_var.shape:
             raise ValueError("target_var must share shape with pred_var")
         if clip is not None and not clip > 0:
@@ -271,14 +430,14 @@ class VarianceTemperatureScaler:
                 if done:
                     break
             self.temperature = t_em
-            return self
+            return
         if prior is not None:
             t_closed = float((prior * excess).sum() / prior.sum().clamp_min(1e-300))
         if exact and t_closed > 0.0:
             # The NLL is convex in log T, so projecting the optimum onto the
             # bounds gives the constrained optimum.
             self.temperature = math.exp(project(math.log(t_closed)))
-            return self
+            return
         log_t0 = math.log(t_closed) if t_closed > 0.0 else math.log(self.temperature)
 
         log_t = torch.nn.Parameter(torch.tensor(project(log_t0), dtype=torch.float64))
@@ -326,17 +485,10 @@ class VarianceTemperatureScaler:
             self.power, self.power_unit = float(c.item()), float(unit)
         if log_df is not None:
             self.df = float(torch.exp(log_df).item())
-        return self
 
-    def transform(self, pred_var: Tensor) -> Tensor:
-        """Calibrated variance ``T * pred_var + f``, clamped below at ``eps``.
-
-        With a fitted ``power`` it is ``T * v0 * (pred_var / v0) ** (1 + c) + f``;
-        with ``tails="student_t"`` it is the squared scale of the t predictive
-        (its variance is ``df / (df - 2)`` times larger for ``df > 2``).
-        ``eps`` is in the caller's variance units: set it below the smallest
-        meaningful variance when targets live on tiny scales.
-        """
+    def _variance(self, pred_var: Tensor) -> Tensor:
+        """Calibrated variance ``T * var + f`` (``T * v0 * (var / v0) ** (1 + c) + f``
+        with a fitted power), clamped below at ``eps``, in the caller's variance units."""
         if self.power == 0.0:
             scaled = pred_var * self.temperature
         else:
@@ -344,37 +496,55 @@ class VarianceTemperatureScaler:
             scaled = self.temperature * v0 * (pred_var / v0) ** (1.0 + self.power)
         return (scaled + self.variance_floor).clamp_min(self.eps)
 
-    def interval(
-        self, pred_mean: Tensor, pred_var: Tensor, level: float = 0.6826894921370859
-    ) -> tuple[Tensor, Tensor]:
-        """Central ``level`` interval of the calibrated predictive (Gaussian or t).
+    def __call__(self, dist: Distribution) -> Distribution:
+        """The calibrated predictive distribution.
 
-        The default level is the Gaussian one-sigma probability.
+        A ``Normal`` with variance ``T * var + f`` for a ``Normal`` input, otherwise the
+        input family rescaled about its mean to that variance; with
+        ``tails="student_t"`` a Student t centred on the mean with squared scale
+        ``T * var + f`` (its variance is ``df / (df - 2)`` times larger for ``df > 2``).
+        An unfitted scaler (``T = 1``, no floor) returns the input's law unchanged.
         """
-        if not 0.0 < level < 1.0:
-            raise ValueError("level must lie in (0, 1)")
-        p = 0.5 + level / 2.0
-        z = float(norm.ppf(p) if math.isinf(self.df) else student_t.ppf(p, self.df))
-        half = z * self.transform(pred_var).sqrt()
-        return pred_mean - half, pred_mean + half
+        mean, var = _mean_var(dist, "VarianceTemperatureScaler")
+        _continuous(dist, "VarianceTemperatureScaler")
+        calibrated = self._variance(var)
+        base = dist.base_dist if isinstance(dist, Independent) else dist
+        if math.isinf(self.df) and type(base) is not Normal:
+            tiny = torch.finfo(var.dtype).tiny
+            out = scale_about(dist, mean, (calibrated / var.clamp_min(tiny)).sqrt())
+            return mark(out, dist, self)
+        # Built from the calibrated variance itself, which a rescaling cannot reach
+        # where the input variance is zero.
+        if math.isinf(self.df):
+            out = Normal(mean, calibrated.sqrt(), validate_args=False)
+        else:
+            df = torch.full_like(mean, self.df)
+            out = StudentT(df, mean, calibrated.sqrt(), validate_args=False)
+        if dist.event_shape:
+            out = Independent(out, len(dist.event_shape), validate_args=False)
+        return mark(out, dist, self)
 
 
 @dataclass
 class IsotonicMeanCalibrator:
-    """Isotonic regression calibrator for point predictions.
+    """Isotonic regression calibrator of the predictive mean.
 
-    Fits the least-squares non-decreasing map ``g`` from predictions to targets
-    with the Pool Adjacent Violators Algorithm (PAVA), directly on PyTorch
-    tensors so no scikit-learn dependency is required. The fit reproduces
+    ``fit(pred, y)`` fits the least-squares non-decreasing map ``g`` from point
+    predictions (a tensor, or the ``mean`` of a distribution) to targets. Calling
+    the fitted calibrator on a tensor returns ``g(pred)``; on a distribution it
+    returns the distribution shifted so that its mean is ``g(mean)``, its shape
+    unchanged (the same family for location-scale families).
+
+    ``g`` comes from the Pool Adjacent Violators Algorithm (PAVA), run directly on
+    PyTorch tensors so no scikit-learn dependency is required. The fit reproduces
     ``sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")``:
 
     1. targets sharing the same prediction are averaged (ties are pooled, with
        the tie counts as weights);
     2. weighted PAVA merges adjacent blocks that violate monotonicity;
     3. each block is stored by its first and last prediction (the
-       ``X_thresholds_`` of scikit-learn), so :meth:`transform` returns the
-       block value on the whole block and interpolates linearly *between*
-       blocks.
+       ``X_thresholds_`` of scikit-learn), so the map returns the block value
+       on the whole block and interpolates linearly *between* blocks.
 
     ``out_of_bounds="clip"`` (default) holds the end values outside the
     training range; any other value extrapolates the end segments linearly.
@@ -386,7 +556,7 @@ class IsotonicMeanCalibrator:
         >>> pred = torch.rand(300)
         >>> y = pred**2 + 0.05 * torch.randn(300)  # monotone but biased predictions
         >>> cal = IsotonicMeanCalibrator().fit(pred, y)
-        >>> cal.transform(torch.tensor([0.1, 0.5, 0.9])).shape
+        >>> cal(torch.tensor([0.1, 0.5, 0.9])).shape
         torch.Size([3])
 
     References
@@ -402,6 +572,7 @@ class IsotonicMeanCalibrator:
     def __post_init__(self) -> None:
         self._x: Tensor | None = None
         self._y: Tensor | None = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
     @staticmethod
     def _pava(x: Tensor | np.ndarray, y: Tensor | np.ndarray) -> tuple[Any, Any]:
@@ -463,7 +634,7 @@ class IsotonicMeanCalibrator:
     def _interpolate(self, x_query: Tensor) -> Tensor:
         xq = torch.as_tensor(x_query)
         if self._x is None or self._y is None:
-            raise ValueError("IsotonicMeanCalibrator must be fitted before transform")
+            raise ValueError("IsotonicMeanCalibrator must be fitted before use")
 
         if self._x.numel() == 0:
             return torch.zeros_like(xq)
@@ -492,89 +663,103 @@ class IsotonicMeanCalibrator:
 
         return y_left + t * (y_right - y_left)
 
-    def fit(self, pred_mean: Tensor, target: Tensor) -> "IsotonicMeanCalibrator":
-        x = pred_mean.detach().reshape(-1).double()
-        y = target.detach().reshape(-1).double()
-        if x.shape[0] != y.shape[0]:
-            raise ValueError("pred_mean and target must share sample dimension")
-
-        self._x, self._y = self._pava(x, y)
+    @records_fit
+    def fit(
+        self,
+        pred: Union[Distribution, Tensor],
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+    ) -> "IsotonicMeanCalibrator":
+        """Fit ``g`` on calibration rows: point predictions or distributions (their
+        ``mean``) and targets of the same shape. ``rows`` are optional integer row ids
+        (see :class:`VarianceTemperatureScaler`)."""
+        point = _point(pred, "IsotonicMeanCalibrator.fit")
+        target = _target(y, point, "IsotonicMeanCalibrator.fit")
+        self._x, self._y = self._pava(
+            point.detach().reshape(-1).double(), target.reshape(-1).double()
+        )
+        self._rows = row_keys(pred, target, rows)
         return self
 
-    def transform(self, pred_mean: Tensor) -> Tensor:
-        x = pred_mean.detach().reshape(-1).double()
-        y_hat = self._interpolate(x)
-        return y_hat.reshape(pred_mean.shape).to(pred_mean.dtype)
+    def _map(self, point: Tensor) -> Tensor:
+        x = point.detach().reshape(-1).double()
+        return self._interpolate(x).reshape(point.shape).to(point.dtype)
+
+    def __call__(self, pred: Union[Distribution, Tensor]) -> Union[Distribution, Tensor]:
+        """``g(pred)`` for a tensor; for a distribution, the distribution shifted by
+        ``g(mean) - mean``."""
+        if isinstance(pred, Distribution):
+            mean = _point(pred, "IsotonicMeanCalibrator")
+            _continuous(pred, "IsotonicMeanCalibrator")
+            return mark(shift(pred, self._map(mean) - mean.detach()), pred, self)
+        point = torch.as_tensor(pred)
+        return mark(self._map(point), point, self)
 
 
 @dataclass
 class PITCalibrator:
-    """Monotonic PIT-value calibrator using empirical CDF mapping.
+    r"""Recalibrates a predictive distribution through its PIT values (Kuleshov et al. 2018).
+
+    ``fit(dist, y)`` takes the probability integral transform :math:`u = F(y)` of
+    held-out rows and builds :math:`R`, the empirical CDF of those values (linear
+    between them, with :math:`R(0) = 0` and :math:`R(1) = 1`). Calling the fitted
+    calibrator on a distribution returns the distribution with CDF :math:`R(F(y))`,
+    whose PIT values are uniform on rows like the calibration rows, so its central
+    intervals have their nominal coverage on average. ``Independent`` distributions
+    are recalibrated per component with one map. PIT values are clamped to
+    ``[eps, 1 - eps]`` before fitting.
 
     Example:
         >>> import torch
         >>> from torch.distributions import Normal
         >>> from torchregress.calibration import PITCalibrator
+        >>> from torchregress.distributions import interval
         >>> _ = torch.manual_seed(0)
-        >>> y = 2.0 * torch.randn(500)
-        >>> pit = Normal(0.0, 1.0).cdf(y)  # an overconfident model's PIT values
-        >>> cal = PITCalibrator().fit(pit)
-        >>> cal.inverse(torch.tensor([0.05, 0.95])).shape  # model levels for a 90% band
-        torch.Size([2])
+        >>> y = 2.0 * torch.randn(2000)  # the model below is too narrow by half
+        >>> cal = PITCalibrator().fit(Normal(torch.zeros(2000), 1.0), y)
+        >>> lo, hi = interval(cal(Normal(torch.zeros(1), 1.0)), alpha=0.1)
+        >>> bool(abs(hi.item() - 1.645 * 2.0) < 0.3)  # the true 95 % quantile
+        True
+
+    References
+    ----------
+    .. [1] Kuleshov, V., Fenner, N., & Ermon, S. (2018). Accurate Uncertainties for
+       Deep Learning Using Calibrated Regression. In *ICML 2018*.
+       https://arxiv.org/abs/1807.00263
     """
 
     eps: float = 1e-6
 
     def __post_init__(self) -> None:
-        self._x: Tensor | None = None
-        self._y: Tensor | None = None
+        self._map: Optional[tuple[tuple[float, ...], tuple[float, ...]]] = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
-    @staticmethod
-    def pit_from_gaussian(pred_mean: Tensor, pred_std: Tensor, target: Tensor) -> Tensor:
-        std = pred_std.clamp_min(1e-8)
-        z = (target - pred_mean) / std
-        return normal_cdf(z).clamp(min=1e-6, max=1.0 - 1e-6)
-
-    def fit(self, pit_values: Tensor) -> "PITCalibrator":
-        pit = pit_values.detach().reshape(-1).clamp(self.eps, 1.0 - self.eps)
-        pit_sorted = pit.sort().values
-        n = pit_sorted.shape[0]
-        targets = (torch.arange(n, dtype=torch.float64) + 0.5) / n
-        self._x = pit_sorted
-        self._y = targets
+    @records_fit
+    def fit(
+        self, dist: Distribution, y: Tensor, *, rows: Optional[Tensor] = None
+    ) -> "PITCalibrator":
+        """Fit the map on calibration rows: predictions ``dist`` (continuous, scalar
+        event or ``Independent``) and targets ``y`` of shape ``batch + event``.
+        ``rows`` are optional integer row ids (see :class:`VarianceTemperatureScaler`)."""
+        pit = _pit_values(dist, y, "PITCalibrator.fit")
+        self._map = pit_map(pit.clamp(self.eps, 1.0 - self.eps))
+        self._rows = row_keys(dist, y, rows)
         return self
 
-    def transform(self, pit_values: Tensor) -> Tensor:
-        if self._x is None or self._y is None:
-            raise ValueError("PITCalibrator must be fitted before transform")
-        pit = pit_values.detach().reshape(-1)
-        idx = torch.searchsorted(self._x, pit).clamp(1, len(self._x) - 1)
-        x_left = self._x[idx - 1]
-        x_right = self._x[idx]
-        y_left = self._y[idx - 1]
-        y_right = self._y[idx]
-        denom = x_right - x_left
-        t = torch.where(denom.abs() < 1e-12, 0.0, (pit - x_left) / denom)
-        mapped = y_left + t.clamp(0.0, 1.0) * (y_right - y_left)
-        mapped = torch.where(pit <= self._x[0], self._y[0], mapped)
-        mapped = torch.where(pit >= self._x[-1], self._y[-1], mapped)
-        return mapped.clamp(self.eps, 1.0 - self.eps).reshape(pit_values.shape).to(pit_values.dtype)
-
-    def inverse(self, probs: Tensor) -> Tensor:
-        """Model PIT levels that :meth:`transform` maps to ``probs`` (piecewise-linear inverse).
-
-        ``inverse([0.16, 0.84])`` gives the model CDF levels whose interval is the
-        recalibrated 68 % interval.
-        """
-        if self._x is None or self._y is None:
-            raise ValueError("PITCalibrator must be fitted before inverse")
-        x, y = self._x.double(), self._y.to(self._x.device)
-        p = probs.detach().reshape(-1).double().to(x.device)
-        idx = torch.searchsorted(y, p).clamp(1, len(y) - 1)
-        t = ((p - y[idx - 1]) / (y[idx] - y[idx - 1])).clamp(0.0, 1.0)
-        out = x[idx - 1] + t * (x[idx] - x[idx - 1])
-        out = torch.where(p <= y[0], x[0], torch.where(p >= y[-1], x[-1], out))
-        return out.reshape(probs.shape)
+    def __call__(self, dist: Distribution) -> Distribution:
+        """The recalibrated distribution, with CDF ``R(F(y))``."""
+        if self._map is None:
+            raise ValueError("PITCalibrator must be fitted before use")
+        _distribution(dist, "PITCalibrator")
+        if isinstance(dist, Independent):
+            inner = Recalibrated(dist.base_dist, (self._map,))
+            out: Distribution = Independent(
+                inner, dist.reinterpreted_batch_ndims, validate_args=False
+            )
+        else:
+            out = Recalibrated(dist, (self._map,))
+        return mark(out, dist, self)
 
 
 @dataclass
@@ -585,11 +770,13 @@ class BinnedPITCalibrator:
     values, but a predictor can be too wide in one part of covariate space and
     too narrow in another, and one global map then trades one against the
     other. This calibrator bins the calibration rows on a grid of covariate
-    quantiles and fits one :class:`PITCalibrator` per cell, so that PIT values
-    are uniform conditionally on the cell (the Mondrian taxonomy of Vovk et al.
-    2005, applied to the PIT map of Kuleshov et al. 2018). Covariates should be
-    functions of the inputs or of the prediction (e.g. the predictive width or
-    median), never of the target.
+    quantiles and fits one PIT map per cell, so that PIT values are uniform
+    conditionally on the cell (the Mondrian taxonomy of Vovk et al. 2005,
+    applied to the PIT map of Kuleshov et al. 2018). ``fit(dist, y, covariates)``
+    and ``cal(dist, covariates)`` take one covariate row (``[n]`` or ``[n, d]``)
+    per row of a scalar-event ``dist``; the result has CDF ``R_c(F(y))`` with the
+    map of each row's cell. Covariates should be functions of the inputs or of
+    the prediction (e.g. the predictive width or median), never of the target.
 
     ``n_bins`` is the number of quantile bins per covariate column (an int for
     every column, or one per column); cells are the product of the per-column
@@ -602,12 +789,15 @@ class BinnedPITCalibrator:
 
     Example:
         >>> import torch
+        >>> from torch.distributions import Normal
         >>> from torchregress.calibration import BinnedPITCalibrator
         >>> _ = torch.manual_seed(0)
-        >>> pit, covariate = torch.rand(1000), torch.rand(1000)
-        >>> cal = BinnedPITCalibrator(n_bins=4, min_count=50).fit(pit, covariate)
-        >>> cal.transform(pit[:5], covariate[:5]).shape
-        torch.Size([5])
+        >>> width = torch.rand(1000) + 0.5  # the true scale; the model says 1
+        >>> y = width * torch.randn(1000)
+        >>> model = Normal(torch.zeros(1000), torch.ones(1000))
+        >>> cal = BinnedPITCalibrator(n_bins=4, min_count=50).fit(model, y, width)
+        >>> cal(model, width).batch_shape
+        torch.Size([1000])
     """
 
     n_bins: int | tuple[int, ...] = 5
@@ -618,7 +808,8 @@ class BinnedPITCalibrator:
     def __post_init__(self) -> None:
         self._edges: list[Tensor] | None = None
         self._bins: tuple[int, ...] = ()
-        self._calibrators: list[PITCalibrator] = []
+        self._maps: tuple[tuple[tuple[float, ...], tuple[float, ...]], ...] = ()
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
     @staticmethod
     def _columns(covariates: Tensor) -> Tensor:
@@ -627,7 +818,7 @@ class BinnedPITCalibrator:
             c = c[:, None]
         if c.ndim != 2:
             raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
-        if not torch.isfinite(c).all():
+        if _values_checked() and not torch.isfinite(c).all():
             raise ValueError("covariates must be finite")
         return c
 
@@ -649,11 +840,24 @@ class BinnedPITCalibrator:
         # nested: edges [parent cells, bins - 1], one row of edges per parent cell
         return torch.searchsorted(edges[parent], x[:, None].contiguous(), right=True)[:, 0]
 
-    def fit(self, pit_values: Tensor, covariates: Tensor) -> "BinnedPITCalibrator":
-        pit = pit_values.detach().reshape(-1).double()
-        c = self._columns(covariates)
+    @records_fit
+    def fit(
+        self,
+        dist: Distribution,
+        y: Tensor,
+        covariates: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+    ) -> "BinnedPITCalibrator":
+        """Fit the cells and one PIT map per cell on calibration rows. ``rows`` are
+        optional integer row ids (see :class:`VarianceTemperatureScaler`)."""
+        if isinstance(dist, Independent):
+            raise TypeError("BinnedPITCalibrator takes a scalar-event distribution")
+        pit = _pit_values(dist, y, "BinnedPITCalibrator.fit").reshape(-1).double()
+        pit = pit.clamp(self.eps, 1.0 - self.eps)
+        c = self._columns(covariates).to(pit.device)
         if c.shape[0] != pit.shape[0]:
-            raise ValueError(f"{pit.shape[0]} PIT values but {c.shape[0]} covariate rows")
+            raise ValueError(f"{pit.shape[0]} predictions but {c.shape[0]} covariate rows")
         bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
         if len(bins) != c.shape[1] or min(bins) < 1:
             raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
@@ -664,7 +868,7 @@ class BinnedPITCalibrator:
             for j, b in enumerate(bins):
                 n_parent = math.prod(bins[:j])
                 levels = torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
-                rows = []
+                edge_rows = []
                 for k in range(n_parent):
                     x = c[parent == k, j]
                     if x.numel() < max(self.min_count, 1):
@@ -672,14 +876,15 @@ class BinnedPITCalibrator:
                             f"column {j}: parent cell {k} holds {x.numel()} calibration rows "
                             f"(< min_count={self.min_count}); use fewer bins"
                         )
-                    rows.append(torch.quantile(x, levels))
-                edges = torch.stack(rows) if b > 1 else c.new_zeros((n_parent, 0))
+                    edge_rows.append(torch.quantile(x, levels))
+                edges = torch.stack(edge_rows) if b > 1 else c.new_zeros((n_parent, 0))
                 self._edges.append(edges)
                 parent = parent * b + self._column_bin(c[:, j], edges, parent)
         else:
             self._edges = [
                 torch.quantile(
-                    c[:, j], torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
+                    c[:, j],
+                    torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1],
                 )
                 for j, b in enumerate(bins)
             ]
@@ -691,32 +896,22 @@ class BinnedPITCalibrator:
                 f"cell {k} holds {int(counts[k])} calibration rows (< min_count={self.min_count}); "
                 "use fewer bins"
             )
-        self._calibrators = [
-            PITCalibrator(eps=self.eps).fit(pit[cell == k]) for k in range(counts.numel())
-        ]
+        self._maps = tuple(pit_map(pit[cell == k]) for k in range(counts.numel()))
+        self._rows = row_keys(dist, y, rows)
         return self
 
-    def transform(self, pit_values: Tensor, covariates: Tensor) -> Tensor:
+    def __call__(self, dist: Distribution, covariates: Tensor) -> Distribution:
+        """The recalibrated distribution: CDF ``R_c(F(y))`` with each row's cell ``c``."""
+        _distribution(dist, "BinnedPITCalibrator")
+        if dist.event_shape or isinstance(dist, Independent):
+            raise TypeError("BinnedPITCalibrator takes a scalar-event distribution")
         cell = self.cells(covariates)
-        pit = pit_values.detach().reshape(-1).double()
-        if cell.shape[0] != pit.shape[0]:
-            raise ValueError(f"{pit.shape[0]} PIT values but {cell.shape[0]} covariate rows")
-        out = torch.empty_like(pit)
-        for k in torch.unique(cell).tolist():
-            m = cell == k
-            out[m] = self._calibrators[k].transform(pit[m]).to(out.dtype)
-        return out.reshape(pit_values.shape).to(pit_values.dtype)
-
-    def levels(self, probs: Tensor) -> Tensor:
-        """Model CDF levels giving the calibrated ``probs`` in each cell, ``[cells, k]``.
-
-        ``probs`` of ``[0.16, 0.84]`` gives, per cell, the model quantile levels
-        whose interval is the recalibrated 68 % interval.
-        """
-        if self._edges is None:
-            raise ValueError("BinnedPITCalibrator must be fitted before use")
-        p = probs.detach().reshape(-1).double()
-        return torch.stack([c.inverse(p) for c in self._calibrators])
+        n = int(torch.Size(dist.batch_shape).numel())
+        if cell.shape[0] != n:
+            raise ValueError(f"{n} predictions but {cell.shape[0]} covariate rows")
+        device = _reference_tensor(dist).device
+        out = Recalibrated(dist, self._maps, cell.reshape(dist.batch_shape).to(device))
+        return mark(out, dist, self, covariates=covariates)
 
 
 @dataclass
@@ -767,6 +962,11 @@ class VarianceRestoringCalibrator:
        (e.g. population-level metallicity studies), not as a free fix for
        conditional bias.
 
+    It maps point predictions only (``fit(pred, y)`` and ``cal(pred)`` on
+    tensors). A calibrated predictive distribution already has the marginal of
+    the targets as its average over rows: sample it, or calibrate it with
+    :class:`VarianceTemperatureScaler` or :class:`PITCalibrator`.
+
     A per-sample heteroscedastic rescaling, ``sigma * sqrt(1 + sigma**2 /
     Var(mu))``, was considered for the original audit but is intentionally not
     implemented: it is an ad hoc rule rather than the solution of a transport or
@@ -795,7 +995,7 @@ class VarianceRestoringCalibrator:
         >>> y = torch.randn(500)
         >>> pred = 0.5 * y + 0.1 * torch.randn(500)  # shrunk toward the mean
         >>> cal = VarianceRestoringCalibrator().fit(pred, y)
-        >>> bool(cal.transform(pred).std() > pred.std())
+        >>> bool(cal(pred).std() > pred.std())
         True
 
     References
@@ -820,6 +1020,7 @@ class VarianceRestoringCalibrator:
         self.scale_: float | None = None
         self._x: Tensor | None = None
         self._y: Tensor | None = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = _NO_ROWS
 
     def _validate_hyperparameters(self) -> None:
         if self.method not in ("affine", "quantile"):
@@ -831,21 +1032,26 @@ class VarianceRestoringCalibrator:
         if not self.eps > 0:
             raise ValueError("eps must be positive")
 
+    @records_fit
     def fit(
         self,
-        pred_mean: Tensor,
-        target: Tensor,
+        pred: Tensor,
+        y: Tensor,
         *,
+        rows: Optional[Tensor] = None,
         prior_mean: float | Tensor | None = None,
     ) -> "VarianceRestoringCalibrator":
         """Fit the marginal map on a held-out calibration split.
 
         Parameters
         ----------
-        pred_mean : Tensor
+        pred : Tensor
             Point predictions on the calibration set (any shape; flattened).
-        target : Tensor
+        y : Tensor
             Targets on the calibration set (same number of elements).
+        rows : Tensor, optional
+            Integer ids of the calibration rows (see
+            :class:`VarianceTemperatureScaler`).
         prior_mean : float or Tensor, optional
             Centre ``mu0`` of the affine map. Defaults to ``mean(target)``.
             Must be a finite scalar and is only accepted by
@@ -862,8 +1068,9 @@ class VarianceRestoringCalibrator:
         samples and a non-zero prediction variance are required.
         """
         self._validate_hyperparameters()
+        pred_mean, target = _points_only(pred), torch.as_tensor(y)
         if pred_mean.numel() != target.numel():
-            raise ValueError("pred_mean and target must contain the same number of elements")
+            raise ValueError("pred and y must contain the same number of elements")
         if prior_mean is not None:
             if self.method != "affine":
                 raise ValueError("prior_mean is only used by method='affine'")
@@ -901,20 +1108,21 @@ class VarianceRestoringCalibrator:
         else:
             self._x = x.sort().values.contiguous()
             self._y = y.sort().values.contiguous()
+        self._rows = row_keys(pred_mean, target, rows)
         return self
 
     def _affine_map(self, x: Tensor) -> Tensor:
         prior = self.prior_mean_
         scale = self.scale_
         if prior is None or scale is None:
-            raise ValueError("VarianceRestoringCalibrator must be fitted before transform")
+            raise ValueError("VarianceRestoringCalibrator must be fitted before use")
         return prior + scale * (x - prior)
 
     def _quantile_map(self, x: Tensor) -> Tensor:
         grid_x = self._x
         grid_y = self._y
         if grid_x is None or grid_y is None:
-            raise ValueError("VarianceRestoringCalibrator must be fitted before transform")
+            raise ValueError("VarianceRestoringCalibrator must be fitted before use")
         n = grid_x.numel()
         if n < 2:  # defensive; fit() requires at least two finite samples
             return torch.full_like(x, float(grid_y[0]))
@@ -939,19 +1147,17 @@ class VarianceRestoringCalibrator:
             return torch.where(x >= grid_x[-1], grid_y[-1], mapped)
         return y_left + t * (y_right - y_left)
 
-    def transform(self, pred_mean: Tensor) -> Tensor:
-        """Apply the fitted marginal map, preserving shape and dtype.
-
-        ``transform`` raises a ``ValueError`` if the calibrator has not been
-        fitted yet.
-        """
+    def __call__(self, pred: Tensor) -> Tensor:
+        """Apply the fitted marginal map to point predictions, preserving shape and
+        dtype. Raises a ``ValueError`` if the calibrator has not been fitted yet."""
         self._validate_hyperparameters()
-        x = pred_mean.detach().reshape(-1).double()
+        point = _points_only(pred)
+        x = point.detach().reshape(-1).double()
         if self.method == "affine":
             mapped = self._affine_map(x)
         else:
             mapped = self._quantile_map(x)
-        return mapped.reshape(pred_mean.shape).to(pred_mean.dtype)
+        return mark(mapped.reshape(point.shape).to(point.dtype), point, self)
 
     def describe(self, pred_mean: Tensor, target: Tensor) -> dict[str, float]:
         """Diagnostics of the fitted map on the data supplied by the caller.
@@ -981,7 +1187,7 @@ class VarianceRestoringCalibrator:
             raise ValueError("need at least two finite samples to describe")
         raw = raw[keep].double()
         y = y[keep].double()
-        after = self.transform(raw).double()
+        after = self(raw).double()
 
         mse_before = float(torch.mean((raw - y) ** 2))
         mse_after = float(torch.mean((after - y) ** 2))

@@ -96,7 +96,7 @@ p_i(x) = \frac{w(x_i)}{\sum_{j=1}^n w(x_j) + w(x)},
 $$
 
 with \(p_{n+1}(x)\) the test point's own weight. Pass `weights=` to
-`calibrate` and `test_weights=` to `predict_interval`. The weights must be
+`fit` and `test_weights=` to the call. The weights must be
 known or estimated well; estimating them adds error that (C4) does not
 account for.
 
@@ -117,8 +117,28 @@ $$
 
 where \(\hat q^{-}_\alpha\) is the \(\lfloor \alpha(n+1) \rfloor\)-th smallest and
 \(\hat q^{+}_{1-\alpha}\) the \(\lceil (1-\alpha)(n+1) \rceil\)-th smallest value.
-The guarantee is \(1 - 2\alpha\), not \(1 - \alpha\), though in practice
-coverage is usually close to \(1 - \alpha\). Jackknife+ is \(K = n\).
+Jackknife+ is \(K = n\) and guarantees \(1 - 2\alpha\), not \(1 - \alpha\). With
+\(K\) folds of equal size (Barber et al. 2021, Theorem 4),
+
+<a id="eq-cvplus-bound"></a>
+
+$$
+P\{Y_{n+1} \in C(X_{n+1})\} \ge 1 - 2\alpha
+- \min\Big\{ \frac{2(1 - 1/K)}{n/K + 1},\ \frac{1 - K/n}{K + 1} \Big\}
+\ge 1 - 2\alpha - \sqrt{2/n}.
+\tag{C6}
+$$
+
+In practice coverage is usually close to \(1 - \alpha\).
+
+The same holds for any score whose sets \(\{y : s(x, y) \le t\}\) are nested
+intervals \([\ell_t(x), u_t(x)]\) (Gupta et al. 2022): take the order statistics of
+\(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where \(R_i\) is the score of row
+\(i\) under the fit without its fold. The CQR score and the normalized residual
+\(|y - \mu|/\sigma\) are of this kind. `fit(..., cv=K)` uses this to cross-fit the
+post-hoc steps upstream of a conformal predictor (a recalibrator, say) instead of the
+model: each step is refit without each fold, and a test row is predicted by the
+\(K\) chains of refitted steps.
 
 ## References
 
@@ -132,6 +152,9 @@ coverage is usually close to \(1 - \alpha\). Jackknife+ is \(K = n\).
   *NeurIPS*. [arXiv:1904.06019](https://arxiv.org/abs/1904.06019)
 - Barber, R. F. et al. (2021). Predictive inference with the jackknife+.
   *Annals of Statistics* 49, 486-507. [arXiv:1905.02928](https://arxiv.org/abs/1905.02928)
+- Gupta, C., Kuchibhotla, A. K. and Ramdas, A. (2022). Nested conformal prediction
+  and quantile out-of-bag ensemble methods. *Pattern Recognition* 127, 108496.
+  [arXiv:1910.10562](https://arxiv.org/abs/1910.10562)
 - Angelopoulos, A. N. and Bates, S. (2023). Conformal prediction: a gentle
   introduction. *Foundations and Trends in ML* 16, 494-591.
   [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)

@@ -46,6 +46,7 @@ from ..distributions.families import (
     SkewT,
 )
 from ..distributions.masking import match_target
+from ..utils.validation import _values_checked
 from .base import BaseLoss, DistributionLoss, reject_kwargs
 from .loss_registry import register_regression_loss
 
@@ -86,6 +87,8 @@ class _FamilyNLLLoss(DistributionLoss):
     Packed columns listed in ``_positive_cols`` are softplus-mapped (plus
     ``eps``) when ``unconstrained_inputs=True`` and used as given otherwise.
     """
+
+    proper = True
 
     _name = ""
     _n_params = 0
@@ -263,7 +266,7 @@ class BetaRegressionNLLLoss(_FamilyNLLLoss):
         valid = (target > 0.0) & (target < 1.0)
         if mask is not None:
             valid = valid | ~mask.to(torch.bool)
-        if not bool(valid.all()):
+        if _values_checked() and not bool(valid.all()):
             raise ValueError("beta_regression_nll requires targets strictly inside (0, 1)")
         return self._nll(dist, target, mask, weights)
 
@@ -530,6 +533,8 @@ class SQRLoss(BaseLoss):
         >>> loss(torch.randn(8, 16), torch.randn(8, 1)).shape  # one quantile per level
         torch.Size([])
     """
+
+    proper = True  # pinball at random levels
 
     def __init__(self, n_levels: int = 32, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)

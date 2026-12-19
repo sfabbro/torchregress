@@ -45,7 +45,7 @@ of the repository.
 
     :lucide-gauge: **[Recalibrate an over-confident model](recalibration.md)**
 
-    A network trained too long predicts spreads that are too small; a monotone remap of its PIT values, fitted on held-out rows, restores the coverage.
+    A network trained too long predicts spreads that are too small; a monotone remap of its CDF, fitted on the PIT values of held-out rows, restores the coverage.
 
 -   [![Know when the model is guessing](../assets/gallery/deep-ensemble.png)](deep-ensemble.md)
 

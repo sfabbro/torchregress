@@ -112,6 +112,8 @@ class MixtureDensityLoss(DistributionLoss):
         torch.Size([])
     """
 
+    proper = True
+
     accepts = (StudentTMixture, MixtureSameFamily)
 
     def __init__(

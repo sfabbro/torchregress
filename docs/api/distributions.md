@@ -4,12 +4,12 @@ icon: lucide/chart-area
 
 # Distributions
 
-Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, and tables that store them.
+Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, their prediction intervals, and tables that store them.
 
 ```python
 import torch
 from torch.distributions import Normal
-from torchregress.distributions import censor, convolve, from_table, to_table, tree_map
+from torchregress.distributions import censor, convolve, from_table, interval, to_table, tree_map
 from torchregress.metrics import nll
 
 pred = Normal(torch.zeros(4), torch.ones(4))            # what a model returns
@@ -18,6 +18,7 @@ y = torch.tensor([-1.0, 0.3, 0.5, -0.2])                # rows 0 and 2: upper li
 noisy = convolve(pred, Normal(0.0, 0.5))                # known label noise
 loss = nll(censor(noisy, low=limit), y)                 # Tobit with deconvolution
 
+lo, hi = interval(noisy, alpha=0.1)                     # 90% prediction interval
 first_two = tree_map(lambda t: t[:2], pred)             # any distribution is a pytree
 columns, meta = to_table(pred, "quantiles", levels=[0.16, 0.5, 0.84])
 back = from_table(columns, meta)                        # a QuantileDistribution
@@ -105,6 +106,18 @@ convolution) and [Scoring rules](../math/scores.md#eq-crps-censored).
       heading_level: 3
 
 ::: torchregress.distributions.truncate
+    options:
+      heading_level: 3
+
+## Prediction intervals
+
+<small>`torchregress.distributions.intervals`</small>
+
+::: torchregress.distributions.contains
+    options:
+      heading_level: 3
+
+::: torchregress.distributions.interval
     options:
       heading_level: 3
 

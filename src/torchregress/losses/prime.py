@@ -257,6 +257,8 @@ class PrimeLoss(BaseLoss):
         https://proceedings.mlr.press/v267/lim25a.html
     """
 
+    proper = None  # a feature-space regulariser
+
     proxies: Tensor
     proxy_targets: Tensor
     proxy_weights: Tensor
@@ -751,6 +753,8 @@ class ConR(BaseLoss):
         Deep Imbalanced Regression."  ICLR 2024.
         https://arxiv.org/abs/2309.06651
     """
+
+    proper = None  # a feature-space regulariser
 
     bin_edges: Tensor
     density_bin_weights: Tensor

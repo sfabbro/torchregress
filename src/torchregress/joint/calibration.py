@@ -1,9 +1,12 @@
 r"""Post-hoc recalibration of joint predictive distributions.
 
 Each recalibrator is fitted on held-out pairs :math:`(x_i, y_i)` through the
-predictive of those rows, ``fit(predictive_cal, y_cal)``, and then wraps any
-predictive of the same head, ``transform(predictive)``, into another
-:class:`~torchregress.joint.predictive.JointPredictive`:
+predictive of those rows, ``fit(predictive_cal, y_cal)``, and then called on any
+predictive of the same head, ``recal(predictive)``, which it wraps into another
+:class:`~torchregress.joint.predictive.JointPredictive`. Like the post-hoc
+calibrators of :mod:`torchregress.calibration`, a fitted recalibrator remembers
+its calibration rows (``rows=`` adds explicit row ids) and the predictives it
+returns carry them, so that a conformal step downstream can refuse to reuse them:
 
 * :class:`ScaleRecalibrator`: one scale factor per target about the predictive
   mean.  The cheapest correction and, in forecasting competitions, the one that
@@ -46,6 +49,7 @@ from scipy.stats import chi2
 from torch import Tensor
 from torch.types import _size
 
+from .._rows import check_fresh, mark, records_fit, row_keys
 from ..utils.distributions import normal_cdf
 from ._common import (
     f64_device,
@@ -112,7 +116,7 @@ class ScaleRecalibrator:
     :meth:`~torchregress.joint.JointPredictive.center` instead: the same point
     for Gaussian and mixture predictives, the image of the latent origin for a
     flow, where the mean would cost ``n_samples`` draws per row at every
-    :meth:`transform`.  Any fixed :math:`m(x)` gives a valid change of
+    call.  Any fixed :math:`m(x)` gives a valid change of
     variables; the two choices differ by a shift of
     :math:`(1 - s)\,(m_{\text{center}} - m_{\text{mean}})`, second order when
     :math:`s` is near one.  Its density is
@@ -161,7 +165,7 @@ class ScaleRecalibrator:
         >>> recal = ScaleRecalibrator().fit(too_narrow, y)
         >>> recal.scale_.round(decimals=1)  # about 2 per target
         tensor([1.9000, 2.2000])
-        >>> recal.transform(too_narrow).center.shape
+        >>> recal(too_narrow).center.shape
         torch.Size([400, 2])
     """
 
@@ -181,11 +185,19 @@ class ScaleRecalibrator:
         self.n_samples = int(n_samples)
         self.max_iter = int(max_iter)
         self.scale_: Optional[Tensor] = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
+    @records_fit
     def fit(
-        self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor] = None
+        self,
+        predictive: JointPredictive,
+        y: Tensor,
+        mask: Optional[Tensor] = None,
+        *,
+        rows: Optional[Tensor] = None,
     ) -> "ScaleRecalibrator":
-        """Fit the factors on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed)."""
+        """Fit the factors on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed;
+        ``rows``: optional integer row ids)."""
         y = _check_pair(predictive, y)
         obs = _check_fit_mask(y, mask)
         # The variance solution (and the draws it may cost) is the answer of
@@ -215,6 +227,7 @@ class ScaleRecalibrator:
         if self.objective == "nll" and bool(free.any()):
             scale = self._fit_nll(predictive, mean, resid, obs, scale, mask is not None, free)
         self.scale_ = scale.detach()
+        self._rows = row_keys(predictive, y, rows)
         return self
 
     def _location(self, predictive: JointPredictive) -> Tensor:
@@ -291,7 +304,7 @@ class ScaleRecalibrator:
                 step *= 0.5
         return full(best).exp()
 
-    def transform(self, predictive: JointPredictive) -> AffineJoint:
+    def __call__(self, predictive: JointPredictive) -> AffineJoint:
         r"""Wrap ``predictive`` as the law of :math:`m + s \odot (Y - m)`.
 
         Returns an :class:`~torchregress.joint.predictive.AffineJoint` with
@@ -311,7 +324,7 @@ class ScaleRecalibrator:
         with torch.no_grad(), seeded(_MEAN_SEED), fixed_moment_seed(_MEAN_SEED):
             mean = self._location(predictive)
         scale = self.scale_.to(mean)
-        return AffineJoint(predictive, (1.0 - scale) * mean, scale)
+        return mark(AffineJoint(predictive, (1.0 - scale) * mean, scale), predictive, self)
 
     def __len__(self) -> int:
         return 0 if self.scale_ is None else int(self.scale_.shape[0])
@@ -503,7 +516,7 @@ class LatentRecalibratedJoint(JointPredictive):
         >>> _ = torch.manual_seed(0)
         >>> eye = torch.eye(2).expand(300, 2, 2)
         >>> pred = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
-        >>> fixed = LatentRecalibrator().fit(pred, 1.5 * torch.randn(300, 2)).transform(pred)
+        >>> fixed = LatentRecalibrator().fit(pred, 1.5 * torch.randn(300, 2))(pred)
         >>> type(fixed).__name__, fixed.log_prob(torch.zeros(300, 2)).shape
         ('LatentRecalibratedJoint', torch.Size([300]))
     """
@@ -624,7 +637,7 @@ class LatentRecalibrator:
         >>> pred = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
         >>> recal = LatentRecalibrator().fit(pred, y)
         >>> before = latent_calibration_error(pred, y)
-        >>> after = latent_calibration_error(recal.transform(pred), y)
+        >>> after = latent_calibration_error(recal(pred), y)
         >>> bool(after < before)
         True
     """
@@ -634,9 +647,13 @@ class LatentRecalibrator:
             raise ValueError("n_knots must be at least 2")
         self.n_knots = n_knots
         self.spline_: Optional[_MonotoneSpline] = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
-    def fit(self, predictive: JointPredictive, y: Tensor) -> "LatentRecalibrator":
-        """Fit ``r`` on calibration rows ``y [n, d]``."""
+    @records_fit
+    def fit(
+        self, predictive: JointPredictive, y: Tensor, *, rows: Optional[Tensor] = None
+    ) -> "LatentRecalibrator":
+        """Fit ``r`` on calibration rows ``y [n, d]`` (``rows``: optional integer row ids)."""
         if not predictive.has_latent:
             raise ValueError(f"{type(predictive).__name__} has no latent map")
         y = _check_pair(predictive, y)
@@ -652,13 +669,15 @@ class LatentRecalibrator:
         step = 1e-9 * torch.arange(k, dtype=_F64)
         emp_q = torch.cummax(emp_q - step, dim=0).values + step
         self.spline_ = _MonotoneSpline(chi_q, emp_q)
+        self._rows = row_keys(predictive, y, rows)
         return self
 
-    def transform(self, predictive: JointPredictive) -> LatentRecalibratedJoint:
+    def __call__(self, predictive: JointPredictive) -> LatentRecalibratedJoint:
         """Wrap ``predictive`` with the fitted radial latent map."""
         if self.spline_ is None:
             raise RuntimeError("call fit first")
-        return LatentRecalibratedJoint(predictive, self.spline_)
+        out = LatentRecalibratedJoint(predictive, self.spline_)
+        return mark(out, predictive, self)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -738,7 +757,7 @@ class MarginalRecalibratedJoint(JointPredictive):
         >>> _ = torch.manual_seed(0)
         >>> eye = torch.eye(2).expand(300, 2, 2)
         >>> pred = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
-        >>> fixed = MarginalRecalibrator().fit(pred, 2.0 * torch.randn(300, 2)).transform(pred)
+        >>> fixed = MarginalRecalibrator().fit(pred, 2.0 * torch.randn(300, 2))(pred)
         >>> type(fixed).__name__, fixed.marginal_cdf(torch.zeros(300, 2)).shape
         ('MarginalRecalibratedJoint', torch.Size([300, 2]))
     """
@@ -866,15 +885,15 @@ class MarginalRecalibrator:
     the base.
 
     Marginal CDFs.  For a :class:`~torchregress.joint.predictive.GaussianJoint`
-    they are closed form and :meth:`transform` returns a
+    they are closed form and the fitted recalibrator returns a
     :class:`MarginalRecalibratedJoint` (density, latent map and exact marginals
     kept).  For any other predictive, :math:`F_j` is the smoothed marginal CDF of
     ``n_samples`` draws of the row, :math:`\hat F_j(x_{(k)}) = (k + \tfrac12)/S`
     at the order statistics, linear in between and with Gaussian tails (scaled
     by the draws' standard deviation) beyond the extremes; it is continuous and
     strictly increasing, so the finite-sample property above holds for it
-    (fresh draws per row keep the rows exchangeable).  :meth:`transform` then
-    returns a draws-only :class:`~torchregress.joint.predictive.SampleJoint`:
+    (fresh draws per row keep the rows exchangeable).  The fitted recalibrator
+    then returns a draws-only :class:`~torchregress.joint.predictive.SampleJoint`:
     each draw :math:`x` of target ``j`` is moved to
     :math:`\hat F_j^{-1}(G_j^{-1}(\hat F_j(x)))`, computed on the same draws.
     The map is strictly increasing, so ranks within each target, hence the
@@ -897,7 +916,7 @@ class MarginalRecalibrator:
             :math:`\min(m, \mathrm{clip}(\mathrm{round}(\sqrt m / 2), 10, 100))`,
             ``"all"`` for every rank (exact :math:`1/(m+1)` bound, rough density).
         n_samples: Draws per row for predictives without closed-form marginals
-            (used both in ``fit`` and in ``transform``).
+            (used both in ``fit`` and in the call).
 
     Attributes:
         calibrators_: One fitted :math:`\tilde G_j` per target.
@@ -910,7 +929,7 @@ class MarginalRecalibrator:
         >>> eye = torch.eye(2).expand(400, 2, 2)
         >>> pred = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
         >>> recal = MarginalRecalibrator().fit(pred, y)
-        >>> fixed = recal.transform(pred)
+        >>> fixed = recal(pred)
         >>> fixed.sample((2000,)).mean(dim=(0, 1)).round(decimals=1)  # the bias is learned
         tensor([1.1000, 0.1000])
     """
@@ -928,6 +947,7 @@ class MarginalRecalibrator:
         self.n_knots = n_knots
         self.n_samples = int(n_samples)
         self.calibrators_: Optional[list[_MonotoneSpline]] = None
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     def _knot_count(self, m: int) -> int:
         if self.n_knots == "all":
@@ -962,11 +982,24 @@ class MarginalRecalibrator:
         """Marginal PITs ``F_j(y_j | x)``, ``[n, d]`` float64 (see :meth:`scores`)."""
         return normal_cdf(self.scores(predictive, y))
 
+    @records_fit
     def fit(
-        self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor] = None
+        self,
+        predictive: JointPredictive,
+        y: Tensor,
+        mask: Optional[Tensor] = None,
+        *,
+        rows: Optional[Tensor] = None,
     ) -> "MarginalRecalibrator":
-        """Fit ``G_j`` on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed)."""
+        """Fit ``G_j`` on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed;
+        ``rows``: optional integer row ids).
+
+        Raises ``ValueError`` when some of these rows were used to fit an object
+        upstream of ``predictive``: reusing them voids the finite-sample property.
+        """
         y = predictive.as_input(y)
+        keys, ids = row_keys(predictive, y, rows)
+        check_fresh(predictive, keys, ids, "MarginalRecalibrator", cross_fits=False)
         obs = _check_fit_mask(y, mask)
         w = self.scores(predictive, torch.where(obs, y, torch.zeros_like(y)))
         calibrators = []
@@ -983,9 +1016,10 @@ class MarginalRecalibrator:
             span = round(len(ranks) ** 0.5)
             calibrators.append(_MonotoneSpline(wj[ranks - 1], levels, tail_span=span))
         self.calibrators_ = calibrators
+        self._rows = (keys, ids)
         return self
 
-    def transform(self, predictive: JointPredictive) -> JointPredictive:
+    def __call__(self, predictive: JointPredictive) -> JointPredictive:
         """Recalibrated predictive (with a density for a Gaussian, draws-only otherwise)."""
         if self.calibrators_ is None:
             raise RuntimeError("call fit first")
@@ -994,7 +1028,8 @@ class MarginalRecalibrator:
                 f"predictive has d = {predictive.event_dim}, fitted d = {len(self.calibrators_)}"
             )
         if isinstance(predictive, GaussianJoint):
-            return MarginalRecalibratedJoint(predictive, self.calibrators_)
+            out = MarginalRecalibratedJoint(predictive, self.calibrators_)
+            return mark(out, predictive, self)
         with torch.no_grad():
             draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
         n, s, d = draws.shape
@@ -1008,4 +1043,4 @@ class MarginalRecalibrator:
             col = sorted_draws[:, :, j].contiguous()
             value = _draws_quantile(col, spread[:, j], w_new)
             out[:, :, j] = torch.empty_like(col).scatter_(1, order[:, :, j], value).to(draws)
-        return SampleJoint(out.movedim(1, 0).contiguous())
+        return mark(SampleJoint(out.movedim(1, 0).contiguous()), predictive, self)

@@ -71,6 +71,8 @@ class NoisyTargetGaussianNLL(RegressionLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(
         self,
         reduction: str = "mean",
@@ -134,6 +136,8 @@ class ConsistencyRegLoss(RegressionLoss):
         >>> loss(student, torch.randn(8, 1), teacher_pred=teacher).shape
         torch.Size([])
     """
+
+    proper = None  # a consistency regulariser
 
     def __init__(
         self,
@@ -206,6 +210,8 @@ class PseudoLabelNLL(RegressionLoss):
         ... ).shape
         torch.Size([])
     """
+
+    proper = True
 
     def __init__(
         self,
@@ -318,6 +324,8 @@ class PseudoLabelConsistencyLoss(RegressionLoss):
         ... ).shape
         torch.Size([])
     """
+
+    proper = None  # a consistency regulariser
 
     def __init__(
         self,

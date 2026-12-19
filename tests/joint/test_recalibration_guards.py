@@ -38,7 +38,7 @@ def test_nll_objective_works_on_piecewise_constant_densities() -> None:
     )
     base_test = _quantile_predictive(4000, spread=0.6)
     before = base_test.log_prob(y_test).mean()
-    after = recal.transform(base_test).log_prob(y_test).mean()
+    after = recal(base_test).log_prob(y_test).mean()
     assert float(after) > float(before) + 0.3
 
 
@@ -49,7 +49,7 @@ def test_nll_objective_never_scores_worse_than_identity_in_sample() -> None:
         predictive = _quantile_predictive(800, spread)
         recal = ScaleRecalibrator(objective="nll").fit(predictive, y_cal)
         before = predictive.log_prob(y_cal).mean()
-        after = recal.transform(predictive).log_prob(y_cal).mean()
+        after = recal(predictive).log_prob(y_cal).mean()
         assert float(after) >= float(before) - 1e-9, spread
     calibrated = ScaleRecalibrator(objective="nll").fit(_quantile_predictive(800, 1.0), y_cal)
     assert calibrated.scale_ is not None

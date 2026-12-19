@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from torch.distributions import Categorical
 
 import torchregress.experimental.transport as transport_mod
 from torchregress.calibration import RepresentationShiftInflator
@@ -100,12 +101,12 @@ def test_label_shift_adapter_estimates_and_corrects_target_prior() -> None:
         dtype=float,
     )
     adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
-    estimate = adapter.estimate(probs)
-    corrected = adapter.transform(probs)
-    assert estimate.target_prior.shape == (2,)
-    assert np.isclose(estimate.target_prior.sum(), 1.0)
+    dist = Categorical(probs=torch.as_tensor(probs))
+    corrected = adapter.update(dist)(dist).probs
+    assert adapter.target_prior is not None and adapter.target_prior.shape == (2,)
+    assert np.isclose(float(adapter.target_prior.sum()), 1.0)
     assert corrected.shape == probs.shape
-    assert np.allclose(corrected.sum(axis=1), 1.0)
+    assert torch.allclose(corrected.sum(-1), torch.ones(4, dtype=corrected.dtype))
 
 
 def test_label_shift_adapter_supports_weighted_subsampled_estimation() -> None:
@@ -126,12 +127,12 @@ def test_label_shift_adapter_supports_weighted_subsampled_estimation() -> None:
         sample_size=4,
         random_state=0,
     )
-    estimate = adapter.estimate(probs, sample_weights=weights)
-    corrected = adapter.transform(probs)
-    assert estimate.target_prior.shape == (2,)
-    assert np.isclose(estimate.target_prior.sum(), 1.0)
+    dist = Categorical(probs=torch.as_tensor(probs))
+    corrected = adapter.update(dist, weights=weights)(dist).probs
+    assert adapter.target_prior is not None and adapter.target_prior.shape == (2,)
+    assert np.isclose(float(adapter.target_prior.sum()), 1.0)
     assert corrected.shape == probs.shape
-    assert np.allclose(corrected.sum(axis=1), 1.0)
+    assert torch.allclose(corrected.sum(-1), torch.ones(6, dtype=corrected.dtype))
 
 
 def test_gaussian_label_shift_correction_returns_finite_moments() -> None:
