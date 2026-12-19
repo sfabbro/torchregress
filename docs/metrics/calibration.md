@@ -176,7 +176,8 @@ are known by construction, and posterior calibration can be tested directly. SBC
 and TARP are the standard diagnostics for that setting.
 
 Both diagnostics take posterior draws of shape `[N, S, D]`: `N` simulated
-observations, `S` posterior draws per observation, `D` parameter dimensions. They
+observations, `S` posterior draws per observation, `D` parameter dimensions (a
+joint predictive draws first, so pass `posterior.sample((S,)).movedim(0, 1)`). They
 do not test whether the assumed prior/likelihood model matches reality — that is a
 modelling question. They test whether the inference algorithm is calibrated for the
 model you gave it.

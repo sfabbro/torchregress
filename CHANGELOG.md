@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: compose and store distributions (0.7, first part)
+
+- Every `torch.distributions` family and transform (except the two relaxed Gumbel-softmax
+  families) and every torchregress distribution is a pytree node whose leaves are its
+  parameters, each with the batch shape in front. So
+  `torch.func.vmap`, `torch.export` and `torch.compile(fullgraph=True)` take and return
+  distributions (compiled code that builds distributions needs torch's argument checks
+  off, `Distribution.set_default_validate_args(False)`, as dynamo does not trace them),
+  and `distributions.tree_map(fn, dist)` maps a function over the
+  parameters (index rows, stack, cast, move) and returns the same family.
+- Five operators in `torchregress.distributions`, each taking and returning a
+  `Distribution`: `mixture` (any families, weighted), `convolve` (add independent noise:
+  closed forms for Gaussians and Gaussian mixtures, else Gauss-Hermite or Monte Carlo),
+  `censor` (mass at the bounds: Tobit and upper-limit likelihoods), `truncate`
+  (renormalised to the bounds) and `marginal` (a subset of the event components).
+  Losses, metrics and `crps` accept their results; `crps` has closed forms for a censored
+  or truncated Normal.
+- `to_table(dist, kind)` and `from_table(columns, meta)` store predictions as tensor
+  columns plus string metadata (`TRKIND`, `TRVERS`, `TRMETA`) that a FITS header or Parquet
+  schema metadata takes as is. Kinds: `params` (exact), `quantiles`, `samples`, `histogram`
+  and `mixture`. Reading back runs no pickle.
+- `QuantileDistribution` takes per-row levels `[..., Q]`; it and `Histogram` skip their
+  value checks with `validate_args=False`, as `vmap` and `torch.export` need.
+
+### Changed (breaking): joint predictives are torch distributions (0.7, second part)
+
+Every `JointPredictive` (each head of `torchregress.joint`, `RatioPosterior` included) is
+now a `torch.distributions.Distribution` with batch shape `[n]` and event shape `[d]`, and
+every `Marginals` one with batch shape `[n, d]` and event shape `[]`. The losses, metrics
+and the five operators take them as they are: `energy_score(dist, y)`, `mixture([a, b])`,
+`marginal(dist, [0, 2])`, `to_table(dist, kind="samples")`. Draws come first, as in torch:
+`sample((S,))` returns `[S, n, d]`, and everything that takes draws or candidate points
+takes them first. `sample(S)` with an int raises a `TypeError`, so old calls fail loudly;
+a tensor built by hand in the old `[n, S, d]` layout is only caught by the shape checks
+when `S != n`. Moments are properties: closed form where the head has one, otherwise from
+512 draws, cached per predictive. Conditional-model protocols stay batch first
+(`model.sample(context, n) -> [n, S, d]` behind `ConditionalModelJoint`,
+`log_ratio(theta [n, S, d], x)` behind `RatioPosterior`), as do the SBI metrics
+(`simulation_based_calibration_ranks`, `tarp_coverage`) and WALDO (`[N, S, D]`).
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `dist.sample(S)` -> `[n, S, d]` | `dist.sample((S,))` -> `[S, n, d]`; `dist.sample()` -> `[n, d]` |
+| `dist.log_prob(y [n, S, d])` -> `[n, S]`; the same for `hpd_level`, `to_latent`, `from_latent` | `dist.log_prob(y [S, n, d])` -> `[S, n]` (any leading shape `[*S, n, d]`) |
+| `dist.log_prob(y=..., mask=...)` | `dist.log_prob(value=..., mask=...)` |
+| `dist.mean()`, `dist.center()`, `dist.covariance()` | `dist.mean`, `dist.center`, `dist.covariance_matrix` (and `dist.variance`, `dist.stddev`) |
+| `dist.mean(n_samples=k)`, `dist.covariance(n_samples=k)` | the properties (512 draws), or moments of your own draws `dist.sample((k,))` |
+| `SampleJoint(draws [n, S, d])`, `SampleMarginals(draws [n, S, d])` | `SampleJoint(draws [S, n, d])`, `SampleMarginals(draws [S, n, d])` |
+| `marginals.cdf(y [n, S, d])`, `icdf`, `log_prob`, `normal_scores` | the same on `[*S, n, d]`; new `marginals.sample((S,))` |
+| `region.sample(S, level=l)` -> `[n, S, d]` (also `SLSRegion`) | `region.sample((S,), level=l)` -> `[S, n, d]` |
+| `region.contains(y [n, S, d])` -> `[n, S]`; `SLSConformal.contains(x, y [n, S, d])`; `score.score(dist, y [n, S, d])` | candidates first: `[S, n, d]` -> `[S, n]` |
+| `prerank_histograms(draws [n, S, d], y)`, `dependence_error(draws [n, S, d], y)` | draws `[S, n, d]`, as `sample` returns them |
+| `Empirical(dist.sample(S), sample_dim=1, event_dims=1)` | `Empirical(dist.sample((S,)), event_dims=1)`, or pass `dist` to the metric |
+| `plot_corner_plot(draws [n, S, d], row=i)` | `plot_corner_plot(draws [S, n, d], row=i)` |
+| `simulation_based_calibration_ranks(post.sample(S), theta)`, `tarp_coverage(...)` | `post.sample((S,)).movedim(0, 1)` |
+| `RatioPosterior.mean()`, `.covariance()` | `.mean`, `.covariance_matrix` |
+
 ### Added
 
 - `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within

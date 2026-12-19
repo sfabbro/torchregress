@@ -187,7 +187,7 @@ def full_nll(output, y):
 full_net = fit(mlp(K + len(rows)), full_nll)
 with torch.no_grad():
     full = as_joint(full_loss, mean_and_covariance(full_net(x_test)))
-cov = full.covariance()[0]
+cov = full.covariance_matrix[0]
 print("predicted noise correlation, first row:")
 print((cov / torch.outer(cov.diagonal().sqrt(), cov.diagonal().sqrt())).round(decimals=2))
 ```
@@ -417,8 +417,8 @@ with torch.no_grad():
     full_cal = as_joint(full_loss, mean_and_covariance(full_net(x_cal)))
 
 cp = MultiTargetConformal(alpha=0.1)
-cp.calibrate(full_cal.mean(), y_cal)
-lower, upper = cp.predict_interval(full.mean())
+cp.calibrate(full_cal.mean, y_cal)
+lower, upper = cp.predict_interval(full.mean)
 inside = (y_test >= lower) & (y_test <= upper)
 print("per-target coverage:", inside.float().mean(0))
 print("all targets covered:", inside.all(1).float().mean())
@@ -461,7 +461,7 @@ print("joint coverage:", sls_region.contains(y_test).float().mean())
 ```
 
 ```text
-joint coverage: tensor(0.8865)
+joint coverage: tensor(0.8835)
 ```
 
 ### 4.3 Joint regions from any predictive: `JointConformal`
@@ -498,19 +498,19 @@ for name, region in regions.items():
 ```
 
 ```text
-SLS                       joint coverage 0.887, median log volume 0.08
+SLS                       joint coverage 0.883, median log volume 0.06
 box, full Gaussian        joint coverage 0.891, median log volume 0.77
 ellipsoid, full Gaussian  joint coverage 0.887, median log volume 0.06
 HPD set, MDN              joint coverage 0.898, median log volume 0.16
-latent ball, flow         joint coverage 0.900, median log volume 0.16
+latent ball, flow         joint coverage 0.900, median log volume 0.17
 ```
 
 Every region covers all three targets together close to 90% of the time (the
 guarantee holds on average over calibration sets; with 2,000 test rows the
 estimate moves by about one point). Compare regions by size at equal coverage:
 the ellipsoid follows the correlation and is half the size of the box
-($e^{0.77 - 0.06} \approx 2$). The SLS region needs no density and is nearly as
-small as the ellipsoid of the correct Gaussian model. `log_volume` is exact for
+($e^{0.77 - 0.06} \approx 2$). The SLS region needs no density and is as small as
+the ellipsoid of the correct Gaussian model. `log_volume` is exact for
 the box and the ellipsoid and importance-sampled for the others (`n_samples`
 draws per row).
 
@@ -567,7 +567,7 @@ grows away from the training data, which is what makes it useful.
 Each member here is a diagonal Gaussian, so the aleatoric term is diagonal.
 For members with a full covariance, train $M$ `MultivariateGaussianLoss` heads
 and combine their joint predictives with `MixtureJoint([...])`; its
-`covariance()` is the total above. For **MDN ensembles**
+`covariance_matrix` is the total above. For **MDN ensembles**
 (`MDNEnsembleModel`), the ensemble disagreement is computed on the mixture
 weights and per-component means, and the within-mixture spread contributes to
 the aleatoric component.
@@ -589,8 +589,8 @@ dependence between targets. Score joint predictions with:
   distances of a calibrated Gaussian predictive follow a $\chi^2_K$
   distribution; too large means over-confident.
 
-Sample-based scores take draws sample first, `[S, n, K]`; `sample(S)` returns
-`[n, S, K]`, so move the axis.
+Sample-based scores take draws first, `[S, n, K]`, which is what `sample((S,))`
+returns; wrapping them in `Empirical` scores every predictive on the same draws.
 
 ```python
 from torchregress.joint import nees_consistency
@@ -599,17 +599,17 @@ from torchregress.metrics import MultivariateRMSE, energy_score, variogram_score
 
 _ = torch.manual_seed(1)
 rmse = MultivariateRMSE()
-rmse.update(full.mean(), y_test)
+rmse.update(full.mean, y_test)
 print(f"full Gaussian RMSE of the error vector {rmse.compute():.3f}")
 for name, dist in (("diagonal", diagonal), ("full", full), ("flow", flow)):
-    draws = Empirical(dist.sample(500), sample_dim=1, event_dims=1)  # sample() is [n, S, K]
+    draws = Empirical(dist.sample((500,)), event_dims=1)  # draws [S, n, K]
     print(
         f"{name:<9} energy {energy_score(draws, y_test):.4f}, "
         f"variogram {variogram_score(draws, y_test):.4f}, "
         f"log score {dist.log_prob(y_test).mean():.3f}"
     )
 for name, dist in (("diagonal", diagonal), ("full", full)):
-    nees = nees_consistency(dist.mean(), dist.covariance(), y_test)
+    nees = nees_consistency(dist.mean, dist.covariance_matrix, y_test)
     print(
         f"{name:<9} mean NEES {nees.statistic:.2f}, "
         f"band [{nees.lower:.2f}, {nees.upper:.2f}]: {nees.verdict}"
@@ -618,8 +618,8 @@ for name, dist in (("diagonal", diagonal), ("full", full)):
 
 ```text
 full Gaussian RMSE of the error vector 0.539
-diagonal  energy 0.3528, variogram 0.1396, log score -0.841
-full      energy 0.3424, variogram 0.1301, log score -0.206
+diagonal  energy 0.3525, variogram 0.1400, log score -0.841
+full      energy 0.3418, variogram 0.1298, log score -0.206
 flow      energy 0.3472, variogram 0.1337, log score -0.305
 diagonal  mean NEES 3.28, band [2.89, 3.11]: over-confident
 full      mean NEES 3.36, band [2.89, 3.11]: over-confident

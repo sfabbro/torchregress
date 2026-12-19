@@ -107,6 +107,7 @@ _Generated date_: `2026-12-18`
 | `conformal` (19) | yes | yes | yes | partial | no | no | yes | partial | yes | no |
 | `constraints` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `density_loss` (3) | yes | yes | yes | no | yes | no | partial | partial | no | no |
+| `distribution_operator` (3) | yes | partial | yes | no | yes | no | partial | partial | no | no |
 | `eiv` (16) | yes | yes | partial | no | no | no | yes | partial | no | yes |
 | `ensemble` (8) | yes | yes | yes | yes | yes | yes | partial | yes | no | no |
 | `evidential` (1) | yes | no | partial | yes | yes | yes | partial | partial | no | no |
@@ -213,6 +214,9 @@ _Generated date_: `2026-12-18`
 | `BinnedDensityLoss` | `density_loss` | `Available` | no | yes | no | yes | no | partial | partial |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | yes | yes | no | yes | no | partial | partial |
 | `NoiseAwareDensityLoss` | `density_loss` | `Available` | yes | partial | no | yes | no | partial | partial |
+| `censor` | `distribution_operator` | `Available` | partial | no | no | yes | no | partial | partial |
+| `convolve` | `distribution_operator` | `Available` | yes | partial | no | yes | no | partial | partial |
+| `truncate` | `distribution_operator` | `Available` | partial | no | no | yes | no | partial | partial |
 | `CorrectedScoreEIVLoss` | `eiv` | `Available` | yes | no | no | no | no | partial | partial |
 | `ErrorAwareFeatureEncoder` | `eiv` | `Available` | yes | no | no | no | no | partial | partial |
 | `ForwardInversionRegressor` | `eiv` | `Available` | yes | no | no | no | no | partial | partial |
@@ -354,6 +358,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `conformal` | 19 | yes | yes | yes | partial | no | no | yes | partial | yes | no |
 | `constraints` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `density_loss` | 3 | yes | yes | yes | no | yes | no | partial | partial | no | no |
+| `distribution_operator` | 3 | yes | partial | yes | no | yes | no | partial | partial | no | no |
 | `eiv` | 16 | yes | yes | partial | no | no | no | yes | partial | no | yes |
 | `ensemble` | 8 | yes | yes | yes | yes | yes | yes | partial | yes | no | no |
 | `evidential` | 1 | yes | no | partial | yes | yes | yes | partial | partial | no | no |

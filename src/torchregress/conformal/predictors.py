@@ -2697,13 +2697,16 @@ class SLSConformal(LevelSetConformalPredictor):
         return r * q_tau.clamp(min=1e-8)
 
     def _frontier_values(self, x: Tensor, y: Tensor) -> Tensor:
-        """Frontier ``G(x_i, y)``: ``y [n, d] -> [n]``, ``y [n, S, d] -> [n, S]``."""
+        """Frontier ``G(x_i, y)``: ``y [n, d] -> [n]``, ``y [*S, n, d] -> [*S, n]``."""
         with torch.no_grad():
             if y.dim() == 2:
                 return self._eval_frontier(y, x)[0].reshape(-1)
-            n, s, d = y.shape
-            context = x.unsqueeze(1).expand(n, s, x.shape[-1]).reshape(n * s, x.shape[-1])
-            return self._eval_frontier(y.reshape(n * s, d), context)[0].reshape(n, s)
+            n, d = y.shape[-2:]
+            flat = y.reshape(-1, n, d)  # candidate-major, so the contexts are tiled
+            s = flat.shape[0]
+            context = x.unsqueeze(0).expand(s, n, x.shape[-1]).reshape(s * n, x.shape[-1])
+            values = self._eval_frontier(flat.reshape(s * n, d), context)[0]
+            return values.reshape(y.shape[:-1])
 
     def contains(
         self,
@@ -2713,7 +2716,7 @@ class SLSConformal(LevelSetConformalPredictor):
         groups: Optional[Tensor] = None,
         test_weights: Optional[Tensor] = None,
     ) -> Tensor:
-        """Membership ``G(x, y) <= r(x) q_tau(x)``: ``y [n, d] -> [n]``, ``[n, S, d] -> [n, S]``.
+        """Membership ``G(x, y) <= r(x) q_tau(x)``: ``y [n, d] -> [n]``, ``[*S, n, d] -> [*S, n]``.
 
         The set that :meth:`predict_interval_from_grid` bounds.  For volumes,
         uniform draws, bounding boxes and corner plots wrap it as a
@@ -2721,14 +2724,13 @@ class SLSConformal(LevelSetConformalPredictor):
 
         Args:
             x: Test features ``[n, context_dim]``.
-            y: Candidate targets ``[n, d]`` or ``[n, S, d]``.
+            y: Candidate targets ``[n, d]`` or ``[*S, n, d]`` (candidates first).
             groups: Mondrian group ids (required when calibrated with ``groups``).
             test_weights: Optional ``[n]`` test-point weights (per-point weighted
                 thresholds, as in :meth:`predict_interval`).
         """
         level = self._frontier_level(x, groups=groups, test_weights=test_weights)
-        values = self._frontier_values(x, y)
-        return values <= (level if y.dim() == 2 else level.unsqueeze(1))
+        return self._frontier_values(x, y) <= level
 
     def predict_interval_from_grid(
         self,

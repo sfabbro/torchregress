@@ -322,15 +322,13 @@ def test_regions_levels_interest_and_candidate_draws() -> None:
     inside = region.contains(y_test)
     assert inside.shape == (40, 2)
     assert bool((inside[:, 0] <= inside[:, 1]).all())  # nested levels
-    cand = y_test[:, None, :] + 0.5 * torch.randn(
-        40, 6, 2, generator=torch.Generator().manual_seed(0)
-    )
-    assert region.contains(cand).shape == (40, 6, 2)
+    cand = y_test + 0.5 * torch.randn(6, 40, 2, generator=torch.Generator().manual_seed(0))
+    assert region.contains(cand).shape == (6, 40, 2)  # [S, n, levels]
     lo, hi = region.bounding_box(256)
     assert lo.shape == hi.shape == (40, 2, 2)
-    draws = region.sample(16, level=1)
-    assert draws.shape == (40, 16, 2)
-    assert bool(region.contains(draws[:, :, :])[..., 1][torch.isfinite(draws).all(-1)].all())
+    draws = region.sample((16,), level=1)
+    assert draws.shape == (16, 40, 2)
+    assert bool(region.contains(draws)[..., 1][torch.isfinite(draws).all(-1)].all())
     lv, se = region.log_volume(512)
     assert lv.shape == (40, 2) and bool((lv[:, 0] <= lv[:, 1] + 3 * (se[:, 0] + se[:, 1])).all())
     # One target of interest: the other is integrated out before calibration.
@@ -412,7 +410,7 @@ def test_recalibration_is_shared_and_reported() -> None:
     for b, f in zip(base, folds):
         # Each fold scaled about its own center by the same factors:
         # p'(y) = p(m + (y - m) / s) / prod(s).
-        center = b.center()
+        center = b.center
         s = model.scale_
         expected = b.log_prob(center + (y[:4] - center) / s) - s.log().sum()
         torch.testing.assert_close(f.log_prob(y[:4]), expected, rtol=1e-5, atol=1e-5)

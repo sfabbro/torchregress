@@ -17,15 +17,22 @@ from torch.distributions import Distribution, constraints
 __all__ = ["Empirical", "Histogram", "QuantileDistribution"]
 
 
+def _validating(validate_args: Optional[bool]) -> bool:
+    """Whether to run the argument checks that read tensor values: always, unless
+    ``validate_args=False`` (as ``vmap`` and ``torch.export`` need). They ignore
+    torch's global default, which importing zuko turns off."""
+    return validate_args is not False
+
+
 class Empirical(Distribution):
     """Equal-weight distribution of predictive draws.
 
     Args:
         samples: Draws, with the draw axis at ``sample_dim``.
         sample_dim: Axis of ``samples`` that indexes the draws. Default 0, so
-            ``[S, N]`` or ``[S, N, D]``. Draws of a
-            :class:`~torchregress.joint.JointPredictive` (``sample(S)`` is
-            ``[N, S, D]``) use ``sample_dim=1``.
+            ``[S, N]`` or ``[S, N, D]``, the layout of ``sample((S,))`` of any
+            torch distribution, :class:`~torchregress.joint.JointPredictive`
+            included.
         event_dims: Number of trailing axes that form one joint outcome
             (``1`` for ``[S, N, D]`` draws scored jointly, e.g. by the energy
             score). Default 0: every trailing axis is a batch axis.
@@ -142,7 +149,7 @@ class QuantileDistribution(Distribution):
 
     Args:
         levels: Strictly increasing quantile levels in ``(0, 1)``, shape ``[Q]``
-            with ``Q >= 2``.
+            (shared by every row) or ``[..., Q]``, with ``Q >= 2``.
         values: Quantiles, shape ``[..., Q]`` (the level axis last). They are
             sorted along that axis, so crossed quantiles become valid.
         min_width: Smallest gap between neighbouring quantiles, which keeps the
@@ -177,36 +184,52 @@ class QuantileDistribution(Distribution):
         if not values.is_floating_point():
             values = values.to(torch.get_default_dtype())
         levels = torch.as_tensor(levels, dtype=values.dtype, device=values.device)
-        if levels.dim() != 1 or levels.numel() < 2:
-            raise ValueError("levels must be a 1-D tensor with at least two entries")
-        if values.shape[-1] != levels.numel():
+        if levels.dim() < 1 or levels.shape[-1] < 2:
+            raise ValueError("levels needs at least two entries on its last axis")
+        if values.shape[-1] != levels.shape[-1]:
             raise ValueError(
                 f"values has {values.shape[-1]} quantiles on its last axis, "
-                f"but {levels.numel()} levels were given"
+                f"but {levels.shape[-1]} levels were given"
             )
-        if not bool(((levels > 0) & (levels < 1)).all()) or not bool((levels.diff() > 0).all()):
-            raise ValueError("levels must be strictly increasing inside (0, 1)")
+        if _validating(validate_args):
+            inside = ((levels > 0) & (levels < 1)).all()
+            if not bool(inside & (levels.diff(dim=-1) > 0).all()):
+                raise ValueError("levels must be strictly increasing inside (0, 1)")
+        batch_shape = torch.broadcast_shapes(values.shape[:-1], levels.shape[:-1])
         self.levels = levels
-        self.values = values.sort(dim=-1).values
+        self.min_width = min_width
+        self.values = values.expand(batch_shape + values.shape[-1:]).sort(dim=-1).values
         gaps = self.values.diff(dim=-1).clamp_min(min_width)
         q = torch.cat([self.values[..., :1], self.values[..., :1] + gaps.cumsum(-1)], dim=-1)
-        dl = levels.diff()
-        left = q[..., :1] - levels[0] * gaps[..., :1] / dl[0]
-        right = q[..., -1:] + (1.0 - levels[-1]) * gaps[..., -1:] / dl[-1]
+        dl = levels.diff(dim=-1)
+        left = q[..., :1] - levels[..., :1] * gaps[..., :1] / dl[..., :1]
+        right = q[..., -1:] + (1.0 - levels[..., -1:]) * gaps[..., -1:] / dl[..., -1:]
         self.knots = torch.cat([left, q, right], dim=-1)  # [..., Q + 2]
-        zero = levels.new_zeros(1)
-        self.knot_levels = torch.cat([zero, levels, zero + 1.0])  # [Q + 2]
-        super().__init__(batch_shape=values.shape[:-1], validate_args=validate_args)
+        zero = levels.new_zeros(levels.shape[:-1] + (1,))
+        self.knot_levels = torch.cat([zero, levels, zero + 1.0], dim=-1)  # [Q + 2] or [..., Q + 2]
+        super().__init__(batch_shape=batch_shape, validate_args=validate_args)
 
     def expand(
         self, batch_shape: torch.Size, _instance: Optional[Distribution] = None
     ) -> "QuantileDistribution":
         batch_shape = torch.Size(batch_shape)
+        levels = self.levels
+        if levels.dim() > 1:
+            levels = levels.expand(batch_shape + levels.shape[-1:])
         return QuantileDistribution(
-            self.levels,
+            levels,
             self.values.expand(batch_shape + self.values.shape[-1:]),
+            self.min_width,
             validate_args=False,
         )
+
+    def _levels_at(self, idx: Tensor) -> Tensor:
+        """Knot levels at knot indices ``idx``."""
+        kl = self.knot_levels
+        if kl.dim() == 1:
+            return kl[idx]
+        kl = kl.expand(idx.shape + kl.shape[-1:])
+        return torch.gather(kl, -1, idx.unsqueeze(-1)).squeeze(-1)
 
     @property
     def mean(self) -> Tensor:
@@ -232,7 +255,7 @@ class QuantileDistribution(Distribution):
         value = torch.as_tensor(value, dtype=knots.dtype).expand(knots.shape[:-1])
         a = torch.gather(knots, -1, (idx - 1).unsqueeze(-1)).squeeze(-1)
         b = torch.gather(knots, -1, idx.unsqueeze(-1)).squeeze(-1)
-        fa, fb = self.knot_levels[idx - 1], self.knot_levels[idx]
+        fa, fb = self._levels_at(idx - 1), self._levels_at(idx)
         t = ((value - a) / (b - a)).clamp(0.0, 1.0)
         return fa + t * (fb - fa)
 
@@ -241,7 +264,7 @@ class QuantileDistribution(Distribution):
         value = torch.as_tensor(value, dtype=knots.dtype).expand(knots.shape[:-1])
         a = torch.gather(knots, -1, (idx - 1).unsqueeze(-1)).squeeze(-1)
         b = torch.gather(knots, -1, idx.unsqueeze(-1)).squeeze(-1)
-        dens = (self.knot_levels[idx] - self.knot_levels[idx - 1]) / (b - a)
+        dens = (self._levels_at(idx) - self._levels_at(idx - 1)) / (b - a)
         inside = (value >= knots[..., 0]) & (value <= knots[..., -1])
         return torch.where(inside, torch.log(dens), torch.full_like(dens, float("-inf")))
 
@@ -249,12 +272,18 @@ class QuantileDistribution(Distribution):
         value = torch.as_tensor(value, dtype=self.knots.dtype, device=self.knots.device)
         shape = torch.broadcast_shapes(value.shape, self.batch_shape)
         value = value.expand(shape)
-        idx = torch.searchsorted(self.knot_levels, value.contiguous(), right=True)
-        idx = idx.clamp(1, self.knot_levels.numel() - 1)
+        kl = self.knot_levels
+        if kl.dim() == 1:
+            idx = torch.searchsorted(kl, value.contiguous(), right=True)
+        else:
+            kl = kl.expand(shape + kl.shape[-1:]).contiguous()
+            idx = torch.searchsorted(kl, value.unsqueeze(-1).contiguous(), right=True)
+            idx = idx.squeeze(-1)
+        idx = idx.clamp(1, kl.shape[-1] - 1)
         knots = self.knots.expand(shape + self.knots.shape[-1:])
         a = torch.gather(knots, -1, (idx - 1).unsqueeze(-1)).squeeze(-1)
         b = torch.gather(knots, -1, idx.unsqueeze(-1)).squeeze(-1)
-        fa, fb = self.knot_levels[idx - 1], self.knot_levels[idx]
+        fa, fb = self._levels_at(idx - 1), self._levels_at(idx)
         return a + (value - fa) / (fb - fa) * (b - a)
 
     def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
@@ -304,13 +333,14 @@ class Histogram(Distribution):
                 f"edges must have one more entry than probs on the last axis, got "
                 f"{tuple(edges.shape)} and {tuple(probs.shape)}"
             )
-        if not bool((edges.diff(dim=-1) > 0).all()):
-            raise ValueError("edges must be strictly increasing")
-        if bool((probs < 0).any()):
-            raise ValueError("probs must be non-negative")
         total = probs.sum(-1, keepdim=True)
-        if bool((total <= 0).any()):
-            raise ValueError("every row of probs needs positive mass")
+        if _validating(validate_args):
+            if not bool((edges.diff(dim=-1) > 0).all()):
+                raise ValueError("edges must be strictly increasing")
+            if bool((probs < 0).any()):
+                raise ValueError("probs must be non-negative")
+            if bool((total <= 0).any()):
+                raise ValueError("every row of probs needs positive mass")
         self.edges = edges
         self.probs = probs / total
         zero = self.probs.new_zeros(self.probs.shape[:-1] + (1,))

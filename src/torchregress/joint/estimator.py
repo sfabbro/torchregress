@@ -4,7 +4,7 @@ r"""`JointRegressor`: arrays in, calibrated joint predictive distributions out.
 
     model = JointRegressor().fit(X, Y)          # Y [n, d]; NaN marks a missing target
     dist = model.predict(X_new)                 # JointPredictive, one distribution per row
-    dist.sample(256); dist.log_prob(Y_new); dist.marginal([0, 2])
+    dist.sample((256,)); dist.log_prob(Y_new); dist.marginal([0, 2])
     region = model.region(X_new, alpha=0.1)     # conformal region, finite-sample coverage
     region.contains(Y_new); region.log_volume()
 
@@ -43,6 +43,7 @@ from typing import Any, Literal, Optional, Union, cast
 
 import torch
 from torch import Tensor, nn
+from torch.types import _size
 
 from ..distributions import Empirical
 from ..distributions.student_t_mixture import StudentTMixture
@@ -1049,8 +1050,8 @@ class JointRegressor:
         >>> model = JointRegressor("gaussian", hidden=(32,), max_epochs=20, device="cpu")
         >>> model = model.fit(x, y)
         >>> dist = model.predict(x[:5])  # a joint predictive per row
-        >>> dist.sample(100).shape
-        torch.Size([5, 100, 2])
+        >>> dist.sample((100,)).shape  # draws first: [S, n, d]
+        torch.Size([100, 5, 2])
         >>> region = model.region(x[:5], alpha=0.1)  # a 90% region per row
         >>> region.contains(y[:5]).shape
         torch.Size([5])
@@ -1418,7 +1419,7 @@ class JointRegressor:
                     scores = []
                     for pred in (held, recalibrator.transform(held)):
                         with torch.no_grad(), seeded(self.seed):
-                            draws = pred.sample(_ENERGY_VAL_DRAWS)
+                            draws = pred.sample((_ENERGY_VAL_DRAWS,)).movedim(0, 1)
                         scores.append(float(_masked_energy_score(draws, y_held, None).mean()))
                     keep = scores[1] < scores[0]
                 if keep:
@@ -2409,6 +2410,7 @@ class _RowBlockJoint(JointPredictive):
         self._sizes = [b.batch_size for b in blocks]
         self.has_density = all(b.has_density for b in blocks)
         self.has_latent = all(b.has_latent for b in blocks)
+        self.has_rsample = all(b.has_rsample for b in blocks)
         self.exact_marginals = all(b.exact_marginals for b in blocks)
 
     @property
@@ -2428,39 +2430,49 @@ class _RowBlockJoint(JointPredictive):
         return self.blocks[0].device
 
     def _split(self, t: Tensor) -> tuple[Tensor, ...]:
-        return torch.split(t, self._sizes, dim=0)
+        """Blocks of ``t [*S, n, d]`` (or a mask ``[n, d]``) along the row axis."""
+        return torch.split(t, self._sizes, dim=-2)
 
-    def sample(self, n_samples: int) -> Tensor:
-        return torch.cat([b.sample(n_samples) for b in self.blocks], dim=0)
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        return torch.cat([b.sample(sample_shape) for b in self.blocks], dim=-2)
 
-    def log_prob(self, y: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        y = self._check(y)
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        return torch.cat([b.rsample(sample_shape) for b in self.blocks], dim=-2)
+
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        y = self._check(value)
         masks: Sequence[Optional[Tensor]] = (
             [None] * len(self.blocks) if mask is None else self._split(self._check_mask(y, mask))
         )
-        return torch.cat(
-            [b.log_prob(part, m) for b, part, m in zip(self.blocks, self._split(y), masks)], dim=0
-        )
+        parts = [b.log_prob(part, m) for b, part, m in zip(self.blocks, self._split(y), masks)]
+        return torch.cat(parts, dim=-1)
 
     def to_latent(self, y: Tensor) -> Tensor:
         y = self._check(y)
-        return torch.cat([b.to_latent(p) for b, p in zip(self.blocks, self._split(y))], dim=0)
+        return torch.cat([b.to_latent(p) for b, p in zip(self.blocks, self._split(y))], dim=-2)
 
     def from_latent(self, z: Tensor) -> Tensor:
         z = self._check(z)
-        return torch.cat([b.from_latent(p) for b, p in zip(self.blocks, self._split(z))], dim=0)
+        return torch.cat([b.from_latent(p) for b, p in zip(self.blocks, self._split(z))], dim=-2)
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> "_RowBlockJoint":
         return _RowBlockJoint([b.marginal(dims) for b in self.blocks])
 
-    def mean(self, n_samples: int = 512) -> Tensor:
-        return torch.cat([b.mean(n_samples) for b in self.blocks], dim=0)
+    @property
+    def mean(self) -> Tensor:
+        return torch.cat([b.mean for b in self.blocks], dim=0)
 
-    def center(self, n_samples: int = 512) -> Tensor:
-        return torch.cat([b.center(n_samples) for b in self.blocks], dim=0)
+    @property
+    def center(self) -> Tensor:
+        return torch.cat([b.center for b in self.blocks], dim=0)
 
-    def covariance(self, n_samples: int = 512) -> Tensor:
-        return torch.cat([b.covariance(n_samples) for b in self.blocks], dim=0)
+    @property
+    def covariance_matrix(self) -> Tensor:
+        return torch.cat([b.covariance_matrix for b in self.blocks], dim=0)
+
+    @property
+    def variance(self) -> Tensor:
+        return torch.cat([b.variance for b in self.blocks], dim=0)
 
 
 def _robust_location_scale(y: Tensor, observed: Tensor) -> tuple[Tensor, Tensor]:

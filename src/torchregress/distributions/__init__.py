@@ -11,7 +11,13 @@ what :mod:`torch.distributions` lacks:
   :class:`JohnsonSU`, :class:`SinhArcsinh`, :class:`GEV`,
   :class:`AsymmetricLaplace`, :class:`ZeroInflatedPoisson`) and
   :class:`StudentTMixture`;
-- the closed-form CRPS registry (:func:`register_crps`, :func:`crps_closed_form`).
+- the closed-form CRPS registry (:func:`register_crps`, :func:`crps_closed_form`);
+- pytree registration of every torch and torchregress distribution, so ``vmap``,
+  ``torch.export`` and :func:`tree_map` treat a distribution as a tree of tensors;
+- five operators that take and return distributions: :func:`mixture`,
+  :func:`convolve`, :func:`censor`, :func:`truncate` and :func:`marginal`;
+- :func:`to_table` and :func:`from_table`, which store predictions as tensor
+  columns plus string metadata (a FITS or Parquet table as it is).
 """
 
 from .crps import crps_closed_form, crps_from_draws, register_crps
@@ -25,7 +31,10 @@ from .families import (
     SkewT,
     ZeroInflatedPoisson,
 )
+from .operators import censor, convolve, marginal, mixture, truncate
+from .pytree import tree_map
 from .student_t_mixture import StudentTMixture
+from .table import from_table, to_table
 
 __all__ = [
     "GEV",
@@ -39,7 +48,15 @@ __all__ = [
     "SkewT",
     "StudentTMixture",
     "ZeroInflatedPoisson",
+    "censor",
+    "convolve",
     "crps_closed_form",
     "crps_from_draws",
+    "from_table",
+    "marginal",
+    "mixture",
     "register_crps",
+    "to_table",
+    "tree_map",
+    "truncate",
 ]

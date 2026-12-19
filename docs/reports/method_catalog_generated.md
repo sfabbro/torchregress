@@ -8,7 +8,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `177`
+- Total methods: `180`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -22,6 +22,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `conformal` | 19 |
 | `constraints` | 2 |
 | `density_loss` | 3 |
+| `distribution_operator` | 3 |
 | `eiv` | 16 |
 | `ensemble` | 8 |
 | `evidential` | 1 |
@@ -62,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 20 |
-| `Available` | 150 |
+| `Available` | 153 |
 
 ## Method Rows
 
@@ -120,6 +121,9 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `BinnedDensityLoss` | `density_loss` | `Available` | `scalar_targets`, `conditional_density`, `soft_targets` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.BinnedDensityLoss` |
 | `JointBinnedDensityLoss` | `density_loss` | `Available` | `multi_target`, `conditional_density`, `soft_targets`, `low_dimensional` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.JointBinnedDensityLoss` |
 | `NoiseAwareDensityLoss` | `density_loss` | `Available` | `noisy_labels`, `conditional_density`, `measurement_model` | `aleatoric`, `calibration*`, `ood*` | `torchregress.losses.NoiseAwareDensityLoss` |
+| `censor` | `distribution_operator` | `Available` | `censored`, `interval_censored`, `non_gaussian` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.censor` |
+| `convolve` | `distribution_operator` | `Available` | `noisy_labels`, `known_noise`, `measurement_error`, `multi_target` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.convolve` |
+| `truncate` | `distribution_operator` | `Available` | `selection_bias`, `non_gaussian` | `aleatoric`, `calibration*`, `ood*` | `torchregress.distributions.truncate` |
 | `CorrectedScoreEIVLoss` | `eiv` | `Available` | `noisy_features`, `measurement_error`, `attenuation_bias`, `corrected_score` | `calibration*`, `ood*` | `torchregress.losses.CorrectedScoreEIVLoss` |
 | `ErrorAwareFeatureEncoder` | `eiv` | `Available` | `noisy_features`, `measurement_error`, `feature_encoding` | `calibration*`, `ood*` | `torchregress.algorithms.ErrorAwareFeatureEncoder` |
 | `ForwardInversionRegressor` | `eiv` | `Available` | `noisy_features`, `measurement_error`, `attenuation_bias`, `generative_model` | `calibration*`, `ood*` | `torchregress.algorithms.ForwardInversionRegressor` |

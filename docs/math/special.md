@@ -28,6 +28,19 @@ Dropping censored rows, or treating \(c\) as the value, biases the fit towards
 short survival times or high detection limits. The accelerated failure time
 model ([`AFTLoss`][torchregress.losses.AFTLoss]) applies (T1) to \(\log y\).
 
+For any family, [`censor`][torchregress.distributions.censor] builds the
+censored distribution: values below `low` are reported at `low` and values
+above `high` at `high`, which puts the masses \(F(c_l \given x)\) and
+\(1 - F(c_u \given x)\) on the bounds. Its log-density is (T1); with a
+Gaussian it is the Tobit likelihood
+([Tobin 1958](https://doi.org/10.2307/1907382)). For upper limits
+(non-detections), set `low` to the limit on those rows and to \(-\infty\) on
+the others, and pass `y = low` on them:
+
+```python
+nll(censor(model(x), low=limit), y)
+```
+
 ## Ordinal targets
 
 For \(K\) ordered classes the head predicts \(K - 1\) cumulative logits
@@ -94,6 +107,54 @@ Regression calibration (replace \(x\) by \(\E[x^\ast \given x]\)) and SIMEX
 (add more noise, extrapolate back to none) are the classical alternatives
 ([Algorithms](../api/algorithms.md)).
 
+## Truncated targets
+
+A sample is truncated when rows outside \([l, u]\) never enter the data, as in
+a flux-limited catalogue. What is seen has the renormalised density
+([`truncate`][torchregress.distributions.truncate])
+
+<a id="eq-truncated"></a>
+
+$$
+f_{[l, u]}(y \given x) = \frac{f(y \given x)}{F(u \given x) - F(l \given x)},
+\qquad l \le y \le u .
+\tag{T5}
+$$
+
+A censored row is in the data with a bound; a truncated row is missing, and
+the denominator accounts for it. The mass \(F(u) - F(l)\) is computed from
+whichever tail keeps its precision, so bounds far in a tail stay finite.
+
+## Errors in the targets
+
+If each label is \(y = y^\ast + e\) with known noise \(e \sim g\), independent
+of \(y^\ast\), the density of \(y\) is a convolution
+([`convolve`][torchregress.distributions.convolve]):
+
+<a id="eq-convolution"></a>
+
+$$
+f_y(y \given x) = \int f(y - e \given x)\, g(e)\, de .
+\tag{T6}
+$$
+
+Fitting (T6) to the noisy labels fits \(f\) to the noise-free target. For
+Gaussians it is exact, \(\N(\mu, \Sigma) * \N(m, S) = \N(\mu + m, \Sigma + S)\),
+also per component of a Gaussian mixture: this is extreme deconvolution
+([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). For other
+families and Gaussian noise \(\N(m, s^2)\) on a scalar target, `n_points`
+Gauss-Hermite nodes \(t_j\) with weights \(w_j\) give
+
+<a id="eq-gauss-hermite"></a>
+
+$$
+f_y(y \given x) \approx \frac{1}{\sqrt\pi} \sum_{j=1}^{n} w_j\, f\big(y - m - \sqrt2\, s\, t_j \given x\big),
+\tag{T7}
+$$
+
+accurate while \(f\) changes little over the width \(s\); otherwise the
+average over `n_samples` draws of the noise estimates (T6).
+
 ## References
 
 - McCullagh, P. (1980). Regression models for ordinal data. *JRSS B* 42,
@@ -102,3 +163,9 @@ Regression calibration (replace \(x\) by \(\E[x^\ast \given x]\)) and SIMEX
   [arXiv:2102.09554](https://arxiv.org/abs/2102.09554)
 - Carroll, R. J. et al. (2006). *Measurement Error in Nonlinear Models*, 2nd ed.
   Chapman and Hall. [doi:10.1201/9781420010138](https://doi.org/10.1201/9781420010138)
+- Tobin, J. (1958). Estimation of relationships for limited dependent
+  variables. *Econometrica* 26, 24-36. [doi:10.2307/1907382](https://doi.org/10.2307/1907382)
+- Bovy, J., Hogg, D. W. and Roweis, S. T. (2011). Extreme deconvolution:
+  inferring complete distribution functions from noisy, heterogeneous and
+  incomplete observations. *Annals of Applied Statistics* 5, 1657-1677.
+  [doi:10.1214/10-AOAS439](https://doi.org/10.1214/10-AOAS439)

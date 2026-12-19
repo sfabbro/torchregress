@@ -1,15 +1,73 @@
 """Special functions shared by the distributions and losses (private).
 
 Regularised incomplete beta by continued fraction and the Student-t log CDF
-with tensor-valued degrees of freedom, all evaluated in float64.
+with tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
+quantiles by bisection on a CDF.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import torch
 from torch import Tensor
+from torch.distributions import Distribution
+
+
+def _log1mexp(x: Tensor) -> Tensor:
+    """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
+    log(1 - exp(-|a|))")."""
+    return torch.where(
+        x > -0.6931471805599453, torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x))
+    )
+
+
+def _icdf_by_bisection(
+    dist: Distribution,
+    q: Tensor,
+    n_iter: int = 80,
+    lo: Tensor | None = None,
+    hi: Tensor | None = None,
+    cdf: Callable[[Tensor], Tensor] | None = None,
+) -> Tensor:
+    """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
+
+    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
+    starts at ``lo`` and ``hi`` when given, else at ``mean +/- 10 stddev`` (0 and 1
+    where those are undefined or infinite, as for heavy tails), and doubles until it
+    holds ``q``. ``cdf`` replaces ``dist.cdf`` when given.
+    """
+    if len(dist.event_shape) != 0:
+        raise NotImplementedError(
+            f"{type(dist).__name__} has no icdf, and bisection needs a scalar event"
+        )
+    cdf = dist.cdf if cdf is None else cdf
+    with torch.no_grad():
+        if lo is None or hi is None:
+            try:
+                mean, std = dist.mean, dist.stddev
+            except NotImplementedError:
+                mean, std = q.new_zeros(()), q.new_ones(())
+            mean = torch.where(torch.isfinite(mean), mean, 0.0)
+            std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
+            lo = mean - 10.0 * std if lo is None else lo
+            hi = mean + 10.0 * std if hi is None else hi
+        lo, hi = torch.broadcast_tensors(lo.to(q.dtype), hi.to(q.dtype), q)[:2]
+        for _ in range(60):
+            below = cdf(lo) > q
+            above = cdf(hi) < q
+            if not bool(below.any() or above.any()):
+                break
+            width = hi - lo
+            lo = torch.where(below, lo - width, lo)
+            hi = torch.where(above, hi + width, hi)
+        for _ in range(n_iter):
+            mid = 0.5 * (lo + hi)
+            left = cdf(mid) < q
+            lo = torch.where(left, mid, lo)
+            hi = torch.where(left, hi, mid)
+    return 0.5 * (lo + hi)
 
 
 def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-14) -> Tensor:
@@ -127,14 +185,17 @@ def _betacf_fixed(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
 
 
 def _cf_fixed_depth(device: torch.device) -> bool:
-    """Use ``_betacf_fixed`` off the CPU.
+    """Use ``_betacf_fixed`` off the CPU, under ``vmap`` and while compiling.
 
     On the CPU ``bool(tensor)`` is a plain memory read, and the early-exit
     Lentz loop stops after ~10 terms for typical dof, so it stays faster there
     than the fixed 64-pair tree. On accelerators every convergence test is a
     device-to-host sync (and blocks CUDA-graph capture), so the fixed depth wins.
+    ``vmap`` and ``torch.compile(fullgraph=True)`` cannot branch on tensor values.
     """
-    return device.type != "cpu"
+    if device.type != "cpu" or torch.compiler.is_compiling():
+        return True
+    return torch._C._are_functorch_transforms_active()
 
 
 def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:

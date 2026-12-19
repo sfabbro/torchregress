@@ -7,19 +7,12 @@ from typing import Any
 import torch
 from torch import Tensor
 
+from ..distributions._special import _log1mexp
 from ..utils.validation import validate_range, validate_weights
 from .base import BaseLoss
 from .loss_registry import register_regression_loss
 
 _LOG_SQRT_2PI = 0.5 * torch.log(torch.tensor(2.0 * torch.pi))
-
-
-def _log1mexp(x: Tensor) -> Tensor:
-    """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
-    log(1 - exp(-|a|))")."""
-    return torch.where(
-        x > -0.6931471805599453, torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x))
-    )
 
 
 def _log_normal_interval_prob(z_low: Tensor, z_up: Tensor) -> Tensor:

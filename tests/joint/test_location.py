@@ -78,7 +78,7 @@ def test_predict_is_the_point_model_plus_the_residual_predictive() -> None:
     )
     # mean: the point model plus the head's (small) mean residual, in data units
     torch.testing.assert_close(
-        pred.mean(), mu + sd * (model._location_at(xs) + head.mean()), rtol=1e-4, atol=1e-4
+        pred.mean, mu + sd * (model._location_at(xs) + head.mean), rtol=1e-4, atol=1e-4
     )
     assert (
         model.n_parameters_ > JointRegressor("gaussian", seed=0, **BUDGET).fit(x, y).n_parameters_
@@ -99,7 +99,7 @@ def test_centres_and_density_improve_on_a_problem_with_a_hard_mean() -> None:
             pred = model.predict(x_new)
             torch.manual_seed(0)
             with torch.no_grad():
-                rmse = float((pred.sample(256).mean(1) - mean_new).square().mean().sqrt())
+                rmse = float((pred.sample((256,)).mean(0) - mean_new).square().mean().sqrt())
                 nll = float(-pred.log_prob(y_new).mean())
             scores[location] = (rmse, nll)
         gains_rmse.append(scores[None][0] - scores["mse"][0])
@@ -121,8 +121,8 @@ def test_regions_keep_their_coverage(method: str) -> None:
     assert abs(cover - (1 - alpha)) < 3.5 * se + 1 / (n_cal + 1), cover
     # and so are the per-target 90% intervals of the predictive itself, within a few points
     torch.manual_seed(0)
-    draws = model.predict(x_new).sample(400)
-    lo, hi = draws.quantile(0.05, dim=1), draws.quantile(0.95, dim=1)
+    draws = model.predict(x_new).sample((400,))
+    lo, hi = draws.quantile(0.05, dim=0), draws.quantile(0.95, dim=0)
     inside = float(((y_new >= lo) & (y_new <= hi)).float().mean())
     assert 0.84 < inside < 0.96, inside
 
@@ -134,7 +134,7 @@ def test_every_method_runs_with_a_location_model(method: str) -> None:
     model = JointRegressor(method, location="mse", seed=0, **tiny).fit(x, y)
     pred = model.predict(x[:7])
     assert (pred.batch_size, pred.event_dim) == (7, 3)
-    assert pred.sample(5).shape == (7, 5, 3)
+    assert pred.sample((5,)).shape == (5, 7, 3)
     if method != "energy":
         assert bool(torch.isfinite(pred.log_prob(y[:7])).all())
     region = model.region(x[:7], alpha=0.2)
@@ -189,7 +189,7 @@ def test_fit_passes_the_observed_pattern_to_the_point_model() -> None:
     mask = torch.ones_like(y_new, dtype=torch.bool)
     mask[:, 1] = False
     assert bool(torch.isfinite(pred.log_prob(y_new, mask)).all())
-    assert bool(torch.isfinite(pred.mean()).all())
+    assert bool(torch.isfinite(pred.mean).all())
 
 
 def test_cross_fitting_passes_the_location_model_to_every_fold() -> None:

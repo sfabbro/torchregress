@@ -276,7 +276,7 @@ def test_sample_ball_volume_without_density_agrees_with_importance_sampling() ->
     combined = (is_se.square() + box_se.square()).sqrt()
     assert bool(((is_est - box_est).abs() <= 4 * combined).all())
 
-    sample_pred = SampleJoint(GaussianJoint(mean, tril).sample(200))
+    sample_pred = SampleJoint(GaussianJoint(mean, tril).sample((200,)))
     cp_s = JointConformal(SampleBallScore(n_samples=32), alpha=0.2).calibrate(sample_pred, y)
     log_v, se = cp_s.region(sample_pred).log_volume(2048)
     assert bool(torch.isfinite(log_v).all() & torch.isfinite(se).all())
@@ -346,13 +346,13 @@ def test_sample_is_inside_and_in_the_box(name: str) -> None:
     cp = JointConformal(SCORES[name](), alpha=0.2).calibrate(GaussianJoint(mean, tril), y)
     m2, l2, _ = _problem(5, seed=25)
     region = cp.region(GaussianJoint(m2, l2))
-    draws = region.sample(300)
-    assert draws.shape == (5, 300, D)
+    draws = region.sample((300,))
+    assert draws.shape == (300, 5, D)
     assert bool(region.contains(draws).all())
     lower, upper = region.bounding_box(n_samples=1024)
     assert lower.shape == upper.shape == (5, D)
     if name in ("mahalanobis", "max_residual"):  # exact box
-        assert bool(((draws >= lower.unsqueeze(1)) & (draws <= upper.unsqueeze(1))).all())
+        assert bool(((draws >= lower) & (draws <= upper)).all())
     if name in ("density", "latent", "mahalanobis"):
         # each is the ellipsoid Q <= r^2 for a Gaussian: compare with its exact box
         t = cp.thresholds_.item()
@@ -377,7 +377,7 @@ def test_sample_ball_region_is_deterministic() -> None:
     cp.calibrate(GaussianJoint(mean, tril), y)
     m2, l2, y2 = _problem(50, seed=27)
     region = cp.region(GaussianJoint(m2, l2))
-    probe = y2.unsqueeze(1) + torch.randn(50, 40, D, dtype=F64)
+    probe = y2 + torch.randn(40, 50, D, dtype=F64)  # candidates first, [S, n, d]
     assert torch.equal(region.contains(probe), region.contains(probe))
     assert torch.equal(region.contains(y2), region.contains(y2))
 
@@ -389,22 +389,23 @@ def test_shapes_for_scalar_and_multi_level_alpha() -> None:
     test_pred = GaussianJoint(m2, l2)
     single = JointConformal(DensityScore(), alpha=0.1).calibrate(pred, y).region(test_pred)
     multi = JointConformal(DensityScore(), alpha=(0.1, 0.2)).calibrate(pred, y).region(test_pred)
-    probe = test_pred.sample(11)
+    probe = test_pred.sample((11,))
     assert single.threshold.shape == (7, 1) and multi.threshold.shape == (7, 2)
     assert single.contains(y2).shape == (7,) and multi.contains(y2).shape == (7, 2)
-    assert single.contains(probe).shape == (7, 11) and multi.contains(probe).shape == (7, 11, 2)
+    assert single.contains(probe).shape == (11, 7) and multi.contains(probe).shape == (11, 7, 2)
     assert single.log_volume(256)[0].shape == (7,) and multi.log_volume(256)[1].shape == (7, 2)
-    assert single.sample(5).shape == (7, 5, D)
-    assert multi.sample(5, level=1).shape == (7, 5, D)
+    assert single.sample((5,)).shape == (5, 7, D)
+    assert multi.sample((5,), level=1).shape == (5, 7, D)
+    assert multi.sample(level=0).shape == (7, D)
     with pytest.raises(ValueError, match="level"):
-        multi.sample(5)
+        multi.sample((5,))
     assert multi.bounding_box(256)[0].shape == (7, 2, D)
     assert single.bounding_box(256)[1].shape == (7, D)
 
 
 def test_capability_errors() -> None:
     mean, tril, y = _problem(30, seed=30)
-    draws = SampleJoint(GaussianJoint(mean, tril).sample(50))
+    draws = SampleJoint(GaussianJoint(mean, tril).sample((50,)))
     for score in [LatentScore(), DensityScore(), HPDScore()]:
         with pytest.raises(ValueError, match="needs a predictive"):
             JointConformal(score).calibrate(draws, y)
@@ -566,7 +567,7 @@ def test_a_mask_calibrated_threshold_is_not_used_for_complete_rows(
     for call in (
         lambda: region.contains(y_test),
         lambda: region.log_volume(),
-        lambda: region.sample(4),
+        lambda: region.sample((4,)),
         lambda: region.bounding_box(),
     ):
         with pytest.raises(ValueError, match="calibrated on rows with missing targets"):
@@ -596,8 +597,8 @@ def test_mahalanobis_keeps_one_scale_across_missingness_patterns() -> None:
 def _constant_target() -> tuple[SampleJoint, torch.Tensor, torch.Tensor]:
     """Draws whose third target is the same in every draw: a singular covariance."""
     gen = torch.Generator().manual_seed(34)
-    draws = torch.randn(50, 40, 3, generator=gen)
-    draws[:, :, 2] = 1.0
+    draws = torch.randn(40, 50, 3, generator=gen)  # [S, n, d]
+    draws[..., 2] = 1.0
     y = torch.randn(50, 3, generator=gen)
     y[:, 2] = 1.0
     mask = torch.ones(50, 3, dtype=torch.bool)

@@ -87,13 +87,14 @@ from torchregress.metrics import energy_score
 score = energy_score(Empirical(y_samples, event_dims=1), y_true)
 ```
 
-!!! warning "Where the draw axis is"
-    `Empirical` expects the draws on axis 0 (`[S, N, D]`). A
-    `torchregress.joint.JointPredictive` returns `[N, S, D]` from `sample(S)`:
-    pass `Empirical(samples, sample_dim=1, event_dims=1)`. With `S == N` a wrong
-    layout is not caught by the shape checks. For joint calibration diagnostics beyond scores
-    (pre-rank histograms, NEES, HPD calibration) see
-    [Joint Multi-Target Regression](../guide/joint-regression.md).
+!!! note "Where the draw axis is"
+    `Empirical` expects the draws on axis 0 (`[S, N, D]`), as every torch
+    distribution returns them from `sample((S,))`, a
+    `torchregress.joint.JointPredictive` included; a joint predictive can also be
+    passed to `energy_score` directly. Draws stored rows first, `[N, S, D]`, need
+    `sample_dim=1`: with `S == N` a wrong layout is not caught by the shape checks.
+    For joint calibration diagnostics beyond scores (pre-rank histograms, NEES,
+    HPD calibration) see [Joint Multi-Target Regression](../guide/joint-regression.md).
 
 API Reference: [energy_score][torchregress.metrics.energy_score].
 

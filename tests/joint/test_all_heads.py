@@ -410,7 +410,7 @@ def _flow_matching() -> Case:
     return Case(
         model,
         _ctx,
-        lambda c: SampleJoint(sample_cfm(model, c, n_samples=64, steps=4)),
+        lambda c: SampleJoint(sample_cfm(model, c, n_samples=64, steps=4).movedim(1, 0)),
         kwargs={"n_samples": 64, "steps": 4},
         stochastic=True,
         fresh_targets=True,
@@ -600,18 +600,20 @@ def test_layouts_and_densities(name: str) -> None:
     assert isinstance(pred, JointPredictive) and type(pred) is type(ref)
     assert (pred.batch_size, pred.event_dim) == (n, D)
     assert (pred.has_density, pred.has_latent, pred.exact_marginals) == case.flags
-    draws = pred.sample(5)
-    assert draws.shape == (n, 5, D)
-    assert pred.marginal([1]).sample(3).shape == (n, 3, 1)
+    draws = pred.sample((5,))
+    assert draws.shape == (5, n, D)  # draws first
+    assert pred.marginal([1]).sample((3,)).shape == (3, n, 1)
+    assert isinstance(pred, torch.distributions.Distribution)
+    assert pred.batch_shape == (n,) and pred.event_shape == (D,)
     if not pred.has_density:
         with pytest.raises(NotImplementedError):
-            pred.log_prob(draws[:, 0])
+            pred.log_prob(draws[0])
         if case.stochastic:  # same seed: the very draws of the head
             torch.manual_seed(1234)
             again = _route(case, name, inputs)
-            torch.testing.assert_close(again.sample(64), ref.sample(64))
+            torch.testing.assert_close(again.sample((64,)), ref.sample((64,)))
         return
-    y = draws[:, 0].detach()
+    y = draws[0].detach()
     with torch.no_grad():
         lp = pred.log_prob(y)
         assert lp.shape == (n,)
@@ -619,8 +621,8 @@ def test_layouts_and_densities(name: str) -> None:
         if case.own is not None:
             torch.testing.assert_close(lp, case.own(inputs, y), rtol=1e-5, atol=1e-5)
         lp3 = pred.log_prob(draws)
-        assert lp3.shape == (n, 5)
-        torch.testing.assert_close(lp3[:, 2], pred.log_prob(draws[:, 2]), rtol=1e-5, atol=1e-5)
+        assert lp3.shape == (5, n)
+        torch.testing.assert_close(lp3[2], pred.log_prob(draws[2]), rtol=1e-5, atol=1e-5)
         if pred.exact_marginals:
             mask = torch.rand(n, D, generator=_gen(1)) < 0.6
             mask[0] = False  # a row with nothing observed has log density zero
@@ -638,7 +640,7 @@ def test_layouts_and_densities(name: str) -> None:
             )
     if pred.has_latent:
         z = pred.to_latent(draws)
-        assert z.shape == (n, 5, D)
+        assert z.shape == (5, n, D)
         torch.testing.assert_close(pred.from_latent(z), draws, rtol=1e-4, atol=1e-4)
 
 
@@ -651,8 +653,8 @@ def test_conformal_region_covers_and_plots(name: str) -> None:
 
     def targets(pred: JointPredictive, n: int, seed: int) -> Tensor:
         if case.fresh_targets:  # a new draw, not one of the stored draws
-            return _route(case, name, case.inputs(n, seed)).sample(1)[:, 0]
-        return pred.sample(1)[:, 0]
+            return _route(case, name, case.inputs(n, seed)).sample()
+        return pred.sample()
 
     with torch.no_grad():
         y_cal = targets(pred_cal, N_CAL, 1).detach()
@@ -694,7 +696,7 @@ def test_known_covariance_route_without_learned_terms() -> None:
         mean, known_covariance=known, model_scale=model_scale
     )
     eye = torch.eye(D, dtype=torch.float32)
-    torch.testing.assert_close(pred.covariance(), (known + 0.09 * eye).expand(5, D, D))
+    torch.testing.assert_close(pred.covariance_matrix, (known + 0.09 * eye).expand(5, D, D))
 
 
 def test_ensemble_mixtures_match_the_ensembles_own_moments() -> None:
@@ -702,26 +704,22 @@ def test_ensemble_mixtures_match_the_ensembles_own_moments() -> None:
     for case in (_hetero_ensemble(), _batch_ensemble()):
         pred = as_joint(case.obj, x)
         moments = case.obj.predict(x)
-        torch.testing.assert_close(pred.mean(), moments["mean"])
-        torch.testing.assert_close(
-            pred.covariance().diagonal(dim1=-2, dim2=-1), moments["variance"], rtol=1e-5, atol=1e-6
-        )
+        torch.testing.assert_close(pred.mean, moments["mean"])
+        torch.testing.assert_close(pred.variance, moments["variance"], rtol=1e-5, atol=1e-6)
     ens = _mdn_ensemble().obj
     pred = as_joint(ens, x)
     moments = ens.predict(x)
-    torch.testing.assert_close(pred.mean(), moments["mean"], rtol=1e-5, atol=1e-6)
-    torch.testing.assert_close(
-        pred.covariance().diagonal(dim1=-2, dim2=-1), moments["variance"], rtol=1e-4, atol=1e-6
-    )
+    torch.testing.assert_close(pred.mean, moments["mean"], rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(pred.variance, moments["variance"], rtol=1e-4, atol=1e-6)
 
 
 def test_copula_spline_latent_is_standard_normal() -> None:
     case = _copula_spline()
     pred = as_joint(case.obj, _ctx(4, 6))
     torch.manual_seed(0)
-    z = pred.to_latent(pred.sample(4000))
-    torch.testing.assert_close(z.mean(1), torch.zeros(4, D), atol=0.08, rtol=0)
-    cov = (z.mT @ z) / z.shape[1]
+    z = pred.to_latent(pred.sample((4000,)))  # [S, n, d]
+    torch.testing.assert_close(z.mean(0), torch.zeros(4, D), atol=0.08, rtol=0)
+    cov = torch.einsum("sni,snj->nij", z, z) / z.shape[0]
     eye = torch.eye(D, dtype=torch.float32).expand(4, D, D)
     torch.testing.assert_close(cov, eye, atol=0.1, rtol=0)
 
@@ -754,12 +752,12 @@ def test_sls_region_reproduces_conformal_membership(k: int, mode: str) -> None:
     x, _ = _xy(20, 7)
     region = as_joint(conformal, x)
     assert isinstance(region, SLSRegion) and isinstance(region, JointRegion)
-    y = 1.5 * torch.randn(20, 30, D, generator=_gen(8))
+    y = 1.5 * torch.randn(30, 20, D, generator=_gen(8))  # 30 candidates for each of 20 rows
     inside = region.contains(y)
-    assert inside.shape == (20, 30) and 0 < float(inside.float().mean()) < 1
+    assert inside.shape == (30, 20) and 0 < float(inside.float().mean()) < 1
     assert torch.equal(inside, conformal.contains(x, y))
-    assert torch.equal(region.contains(y[:, 0]), conformal.contains(x, y[:, 0]))
-    assert region.contains(y[:, 0]).shape == (20,)
+    assert torch.equal(region.contains(y[0]), conformal.contains(x, y[0]))
+    assert region.contains(y[0]).shape == (20,)
     # the explicit adapter is the same region
     assert torch.equal(SLSRegion(conformal, x).contains(y), inside)
 
@@ -772,7 +770,7 @@ def test_sls_region_follows_mondrian_groups() -> None:
     conformal.calibrate(x_cal, y_cal, groups=(x_cal[:, 0] > 0).long())
     x, _ = _xy(15, 2)
     groups = (x[:, 0] > 0).long()
-    y = torch.randn(15, 10, D, generator=_gen(3))
+    y = torch.randn(10, 15, D, generator=_gen(3))
     region = as_joint(conformal, x, groups=groups)
     assert torch.equal(region.contains(y), conformal.contains(x, y, groups=groups))
 
@@ -793,15 +791,15 @@ def test_sls_region_volume_draws_and_box(k: int) -> None:
     region = SLSRegion(conformal, x)
     torch.manual_seed(13)
     log_vol, se = region.log_volume(n_samples=4000)
-    draws = region.sample(400)
-    assert draws.shape == (4, 400, D) and bool(region.contains(draws).all())
+    draws = region.sample((400,))
+    assert draws.shape == (400, 4, D) and bool(region.contains(draws).all())
     lower, upper = region.bounding_box(n_samples=400)
     assert lower.shape == (4, D) and bool((lower <= upper).all())
     # independent estimate: uniform points in a box around the region
-    lo = draws.amin(1) - 0.3 * (draws.amax(1) - draws.amin(1))
-    hi = draws.amax(1) + 0.3 * (draws.amax(1) - draws.amin(1))
-    u = lo.unsqueeze(1) + (hi - lo).unsqueeze(1) * torch.rand(4, 40000, D, generator=_gen(14))
-    frac = region.contains(u).float().mean(1)
+    lo = draws.amin(0) - 0.3 * (draws.amax(0) - draws.amin(0))
+    hi = draws.amax(0) + 0.3 * (draws.amax(0) - draws.amin(0))
+    u = lo + (hi - lo) * torch.rand(40000, 4, D, generator=_gen(14))
+    frac = region.contains(u).float().mean(0)
     box = (hi - lo).log().sum(-1) + frac.log()
     box_se = ((1 - frac) / (40000 * frac)).sqrt()
     if k == 1:
@@ -811,8 +809,8 @@ def test_sls_region_volume_draws_and_box(k: int) -> None:
     # uniform draws: the fraction in the lower half-space of the box agrees with the box points
     mid = 0.5 * (lower + upper)
     in_region = region.contains(u)
-    left_u = ((u[..., 0] < mid[:, :1]) & in_region).float().sum(1) / in_region.float().sum(1)
-    left_d = (draws[..., 0] < mid[:, :1]).float().mean(1)
+    left_u = ((u[..., 0] < mid[:, 0]) & in_region).float().sum(0) / in_region.float().sum(0)
+    left_d = (draws[..., 0] < mid[:, 0]).float().mean(0)
     torch.testing.assert_close(left_d, left_u, atol=0.1, rtol=0)
 
 
@@ -849,4 +847,4 @@ def test_sls_region_without_masks_and_unbounded() -> None:
         lower, upper = region.bounding_box(n_samples=10)
     assert bool(torch.isneginf(lower).all() and torch.isposinf(upper).all())
     with pytest.raises(NotImplementedError, match="no predictive distribution"):
-        region.predictive.sample(2)
+        region.predictive.sample((2,))

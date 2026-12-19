@@ -184,9 +184,14 @@ torchregress/
 ### Joint predictive distributions
 
 `torchregress.joint` represents a batch of `n` joint predictives over `d` targets
-(`JointPredictive`). Layouts: draws are `[n, S, d]` (batch first); `log_prob` maps
-`[n, d] -> [n]` and `[n, S, d] -> [n, S]`. The `metrics` sample scores take
-`[S, n, d]`, so pass `samples.movedim(1, 0)`. A boolean `[n, d]` mask (`True` =
+(`JointPredictive`), a `torch.distributions.Distribution` with batch shape `[n]` and
+event shape `[d]` (`Marginals`: batch `[n, d]`, event `[]`). Layouts follow torch:
+`sample((S,))` returns draws first, `[S, n, d]` (an int `sample(S)` raises);
+`log_prob` maps `[n, d] -> [n]` and `[*S, n, d] -> [*S, n]`; moments are the
+properties `mean`, `covariance_matrix`, `variance`, `center`. Conditional-model
+protocols stay batch first (`model.sample(context, n) -> [n, S, d]`, the
+`log_ratio(theta [n, S, d], x)` of `RatioPosterior`), and so do the SBI metrics and
+WALDO (`[N, S, D]`): pass `draws.movedim(0, 1)` there. A boolean `[n, d]` mask (`True` =
 observed) integrates missing targets out; this differs from the reduction masks
 of `MultivariateGaussianLoss` / `LowRankGaussianLoss`. New joint functionality
 reuses the library primitives: conformal thresholds from the `conformal.predictors`

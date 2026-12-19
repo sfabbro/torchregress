@@ -13,12 +13,12 @@ number.
 | Page | What it covers |
 |:--|:--|
 | [Likelihood losses](likelihood.md) | Negative log-likelihoods: Gaussian (diagonal, full, low-rank), Student-t, mixtures, flows, counts |
-| [Scoring rules](scores.md) | Proper scores: log score, CRPS and its closed forms, energy, variogram, Dawid-Sebastiani, interval score, PIT |
+| [Scoring rules](scores.md) | Proper scores: log score, CRPS and its closed forms (also censored and truncated Gaussians), energy, variogram, Dawid-Sebastiani, interval score, PIT |
 | [Quantiles and expectiles](quantiles.md) | Pinball and expectile losses, what they estimate |
 | [Robust estimation](robust.md) | M-estimators, influence functions, IRLS |
 | [Uncertainty](uncertainty.md) | Aleatoric and epistemic uncertainty, ensembles, Laplace, evidential |
 | [Conformal prediction](conformal.md) | Exchangeability, the split conformal quantile, CQR, Mondrian, weighted conformal, jackknife+ |
-| [Special targets](special.md) | Censored, ordinal and imbalanced targets, errors in the inputs |
+| [Special targets](special.md) | Censored, ordinal, imbalanced and truncated targets, errors in the inputs and in the targets |
 
 ## Notation
 
@@ -69,7 +69,7 @@ observed.
 | targets | `[n]` or `[n, d]` |
 | packed Gaussian head | `[n, 2d]`: means then log-variances along the last dimension |
 | quantile head | `[n, Q, d]` for \(Q\) levels |
-| samples (joint predictives) | `[n, S, d]`, batch first |
+| draws (`sample((S,))` of any distribution, joint predictives included) | `[S, n, d]`, draws first |
 | interval bounds | two tensors shaped like the target |
 
 ## Conventions

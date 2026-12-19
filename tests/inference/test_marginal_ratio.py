@@ -189,7 +189,7 @@ def test_shapes_with_several_marginals() -> None:
         post = est.posterior(x, torch.randn(50, p), marginal=(0, 1), min_ess=0)
     assert post.event_dim == 2 and post.batch_size == n
     assert post.prior_samples.shape == (50, 2)
-    assert post.sample(5).shape == (n, 5, 2)
+    assert post.sample((5,)).shape == (5, n, 2)
 
 
 def test_loss_is_the_sum_of_neural_ratio_losses_on_shared_pairs() -> None:
@@ -280,19 +280,19 @@ def test_exact_ratio_posterior_moments_and_normalisation_within_monte_carlo_erro
     assert float(((z - 1.0) / rel_se).abs().max()) < 4.5
 
     # Weighted moments: standard error of a self-normalised mean ~ sd / sqrt(ESS).
-    z_mean = (post.mean() - mean) / (sd / ess.unsqueeze(1).sqrt())
+    z_mean = (post.mean - mean) / (sd / ess.unsqueeze(1).sqrt())
     assert float(z_mean.abs().max()) < 4.5
     assert float(z_mean.pow(2).mean()) < 2.0
 
     # SIR draws: Var(mean of S draws) ~ sd^2 (1 / S + 1 / ESS).
     torch.manual_seed(0)
-    draws = post.sample(s)
-    assert draws.shape == (n, s, 2) and draws.dtype == F64
+    draws = post.sample((s,))
+    assert draws.shape == (s, n, 2) and draws.dtype == F64
     se = sd * (1.0 / s + 1.0 / ess.unsqueeze(1)).sqrt()
-    z_draws = (draws.mean(1) - mean) / se
+    z_draws = (draws.mean(0) - mean) / se
     assert float(z_draws.abs().max()) < 4.5
-    centred = draws - draws.mean(1, keepdim=True)
-    sample_cov = centred.mT @ centred / (s - 1)
+    centred = draws - draws.mean(0, keepdim=True)
+    sample_cov = torch.einsum("sni,snj->nij", centred, centred) / (s - 1)
     # Relative error of a variance from ~ESS effective draws: sqrt(2 / ESS).
     var_ratio = sample_cov.diagonal(dim1=-2, dim2=-1) / cov.diagonal()
     assert float(((var_ratio - 1.0) / (2.0 / ess.unsqueeze(1)).sqrt()).abs().max()) < 4.5
@@ -302,9 +302,9 @@ def test_exact_ratio_posterior_moments_and_normalisation_within_monte_carlo_erro
     exact_lp = torch.distributions.MultivariateNormal(mean, cov).log_prob(theta_eval)
     torch.testing.assert_close(post.log_prob(theta_eval), exact_lp - z.log())
     assert float((post.log_prob(theta_eval) - exact_lp).abs().max()) < 4.5 * float(rel_se.max())
-    lp3 = post.log_prob(draws[:, :5])
-    assert lp3.shape == (n, 5)
-    torch.testing.assert_close(lp3[:, 2], post.log_prob(draws[:, 2]))
+    lp3 = post.log_prob(draws[:5])
+    assert lp3.shape == (5, n)
+    torch.testing.assert_close(lp3[2], post.log_prob(draws[2]))
 
 
 def test_ratio_posterior_low_ess_warning_and_sampler_prior() -> None:
@@ -317,11 +317,11 @@ def test_ratio_posterior_low_ess_warning_and_sampler_prior() -> None:
     assert post.n_proposals == 500
     assert float(post.effective_sample_size().max()) < 50
     with pytest.warns(RuntimeWarning, match="effective sample size below 50"):
-        post.sample(10)
+        post.sample((10,))
     quiet = RatioPosterior(peaked, x, torch.randn(500, 2), min_ess=0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        quiet.sample(10)
+        quiet.sample((10,))
 
 
 def test_ratio_posterior_without_prior_density() -> None:
@@ -331,11 +331,11 @@ def test_ratio_posterior_without_prior_density() -> None:
     assert post.event_dim == 1 and not post.has_density
     with pytest.raises(NotImplementedError, match="prior_log_prob"):
         post.log_prob(torch.zeros(2, 1))
-    assert post.marginal(0).sample(4).shape == (2, 4, 1)
+    assert post.marginal(0).sample((4,)).shape == (4, 2, 1)
     with pytest.raises(ValueError, match="log_ratio returned"):
         RatioPosterior(
             lambda th, obs: th.sum(-1).sum(-1), torch.zeros(2, 3), torch.randn(10)
-        ).sample(1)
+        ).sample((1,))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -377,10 +377,10 @@ def test_ratio_posterior_moments_and_normalisation(p: int) -> None:
     mean, cov = _exact_marginal(p, x)
     sd = cov.diagonal().sqrt()
     torch.manual_seed(1)
-    draws = post.sample(2000).to(F64)
-    centred = draws - draws.mean(1, keepdim=True)
-    sample_cov = centred.mT @ centred / 1999
-    mean_err = (draws.mean(1) - mean) / sd
+    draws = post.sample((2000,)).to(F64)
+    centred = draws - draws.mean(0, keepdim=True)
+    sample_cov = torch.einsum("sni,snj->nij", centred, centred) / 1999
+    mean_err = (draws.mean(0) - mean) / sd
     sd_ratio = sample_cov.diagonal(dim1=-2, dim2=-1).sqrt() / sd
     corr = sample_cov[:, 0, 1] / sample_cov.diagonal(dim1=-2, dim2=-1).sqrt().prod(-1)
     exact_corr = float(cov[0, 1] / sd.prod())
@@ -455,7 +455,7 @@ def test_sbc_and_expected_coverage_are_uniform_for_p4() -> None:
     with torch.no_grad():
         post = est.posterior(x, _prior_bank(16_384, 32), prior_log_prob=_prior_log_prob, min_ess=0)
     torch.manual_seed(2)
-    draws = post.sample(s)
+    draws = post.sample((s,)).movedim(0, 1)  # [n, S, d], the layout of the SBC metrics
     ranks = simulation_based_calibration_ranks(draws, truth)
     sbc = sbc_uniformity_pvalue(ranks, n_bins=10, n_posterior_samples=s)
     reference = torch.randn(n, 2, generator=torch.Generator().manual_seed(33))

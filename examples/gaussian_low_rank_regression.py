@@ -115,9 +115,9 @@ def train(epochs=40):
     oracle_log_score = oracle.log_prob(y_test).mean().item()
     print(f"{low_rank_output_dim(n_features, rank)} outputs per row (d = {n_features}, r = {rank})")
     print("predicted covariance, first test row:")
-    print(test.covariance()[0])
+    print(test.covariance_matrix[0])
     print("true noise covariance:")
-    print(oracle.covariance()[0])
+    print(oracle.covariance_matrix[0])
     print(f"held-out log score {log_score:.3f} (true model {oracle_log_score:.3f})")
 
     # A 90% ellipsoid for all targets together, calibrated on held-out rows.

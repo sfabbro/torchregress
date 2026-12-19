@@ -75,8 +75,7 @@ class TestScaleRecalibrator:
         out = rec.transform(test)
         assert isinstance(out, AffineJoint)
         assert out.has_density and out.has_latent and out.exact_marginals
-        var = out.covariance().diagonal(dim1=-2, dim2=-1)
-        z2 = ((y_t - out.mean()).square() / var).mean(0)
+        z2 = ((y_t - out.mean).square() / out.variance).mean(0)
         # Test-set mean of chi^2_1 has se sqrt(2/n); calibration adds the same again.
         assert float((z2 - 1).abs().max()) < 4 * math.sqrt(2 * 2 / self.N), z2
         assert _nll(out, y_t) < _nll(test, y_t) - 0.1
@@ -154,9 +153,9 @@ class TestLatentRecalibrator:
         rows = GaussianJoint(cal.loc[:4], cal.scale_tril[:4])
         out = LatentRecalibrator().fit(cal, y_c).transform(rows)
         proposal = GaussianJoint(rows.loc, 3.0 * rows.scale_tril)
-        draws = proposal.sample(100_000)
-        w = (out.log_prob(draws) - proposal.log_prob(draws)).exp()
-        mass, se = w.mean(1), w.std(1) / math.sqrt(w.shape[1])
+        draws = proposal.sample((100_000,))
+        w = (out.log_prob(draws) - proposal.log_prob(draws)).exp()  # [S, n]
+        mass, se = w.mean(0), w.std(0) / math.sqrt(w.shape[0])
         assert bool(((mass - 1).abs() < 4 * se).all()), (mass, se)
 
     def test_log_prob_matches_autograd_change_of_variables(self) -> None:
@@ -179,13 +178,13 @@ class TestLatentRecalibrator:
         out = LatentRecalibrator().fit(cal, y_c).transform(test)
         assert isinstance(out, LatentRecalibratedJoint)
         assert out.has_density and out.has_latent and not out.exact_marginals
-        z = torch.randn(self.N, 5, D, dtype=F64)
+        z = torch.randn(5, self.N, D, dtype=F64)
         torch.testing.assert_close(out.to_latent(out.from_latent(z)), z)
-        torch.testing.assert_close(out.to_latent(out.from_latent(z[:, 0])), z[:, 0])
-        assert out.sample(7).shape == (self.N, 7, D)
-        assert out.log_prob(out.sample(4)).shape == (self.N, 4)
+        torch.testing.assert_close(out.to_latent(out.from_latent(z[0])), z[0])
+        assert out.sample((7,)).shape == (7, self.N, D)
+        assert out.log_prob(out.sample((4,))).shape == (4, self.N)
         with pytest.raises(NotImplementedError):
-            out.log_prob(z[:, 0], torch.ones(self.N, D, dtype=torch.bool))
+            out.log_prob(z[0], torch.ones(self.N, D, dtype=torch.bool))
         # A recalibrated predictive can be recalibrated again.
         again = LatentRecalibrator().fit(out, y_c[: self.N]).transform(out)
         assert again.has_latent and again.has_density
@@ -210,7 +209,7 @@ class TestLatentRecalibrator:
             lp = out.log_prob(y_t)
         assert lp.dtype == torch.float32 and bool(lp.isfinite().all())
         assert float(lp.mean()) > float(test.log_prob(y_t).detach().mean())
-        assert out.sample(3).shape == (n, 3, 2)
+        assert out.sample((3,)).shape == (3, n, 2)
 
 
 class TestMarginalRecalibrator:
@@ -239,9 +238,9 @@ class TestMarginalRecalibrator:
     def test_gaussian_copula_is_kept(self) -> None:
         cal, y_c = self._mis_scaled(self.N, 20)
         out = MarginalRecalibrator().fit(cal, y_c).transform(cal)
-        z = torch.randn(self.N, 50, D, dtype=F64)
+        z = torch.randn(50, self.N, D, dtype=F64)
         base, new = cal.from_latent(z), out.from_latent(z)
-        assert torch.equal(base.argsort(1), new.argsort(1))  # identical ranks per target
+        assert torch.equal(base.argsort(0), new.argsort(0))  # identical ranks per target
         torch.testing.assert_close(out.to_latent(new), z)
 
     def test_gaussian_density_masks_and_marginals(self) -> None:
@@ -256,11 +255,11 @@ class TestMarginalRecalibrator:
         rows = MarginalRecalibratedJoint(
             GaussianJoint(one.base.loc[:5], one.base.scale_tril[:5]), one.calibrators
         )
-        grid = (one.base.loc[:5, 0] - 40.0).unsqueeze(1) + torch.linspace(
+        grid = (one.base.loc[:5, 0] - 40.0) + torch.linspace(
             0.0, 80.0, 40_001, dtype=F64
-        )
+        ).unsqueeze(1)  # [S, n]: candidate points first
         dens = rows.log_prob(grid.unsqueeze(-1)).exp()
-        mass = torch.trapezoid(dens, grid, dim=1)
+        mass = torch.trapezoid(dens, grid, dim=0)
         torch.testing.assert_close(mass, torch.ones(5, dtype=F64), atol=1e-4, rtol=0)
 
     def test_default_held_out_nll_improves(self) -> None:
@@ -339,20 +338,20 @@ class TestMarginalRecalibrator:
         rec = MarginalRecalibrator(n_samples=500).fit(as_distribution(cal_g), y_c)
         out = rec.transform(as_distribution(test_g))
         assert isinstance(out, SampleJoint)
-        draws = out.sample(500)
+        draws = out.sample((500,))
         # Randomised PIT of y among the recalibrated draws; uniform within Bonferroni.
         gen = torch.Generator().manual_seed(1)
-        below = (draws < y_t.unsqueeze(1)).sum(1).to(F64)
+        below = (draws < y_t).sum(0).to(F64)
         pit = (below + torch.rand(below.shape, generator=gen, dtype=F64)) / 501
         for j in range(D):
             assert kstest(pit[:, j].numpy(), "uniform").pvalue > 0.01 / D
 
     def test_draws_only_path_keeps_ranks(self) -> None:
         cal_g, y_c = self._mis_scaled(500, 32)
-        fixed = SampleJoint(cal_g.sample(300))
+        fixed = SampleJoint(cal_g.sample((300,)))
         out = MarginalRecalibrator(n_samples=300).fit(fixed, y_c).transform(fixed)
-        new = out.sample(300)
-        assert torch.equal(fixed.samples.argsort(1), new.argsort(1))
+        new = out.sample((300,))
+        assert torch.equal(fixed.samples.argsort(0), new.argsort(0))
 
     def test_mask_in_fit(self) -> None:
         cal, y_c = self._mis_scaled(self.N, 20)
@@ -377,15 +376,15 @@ class TestCenter:
         base = GaussianJoint.from_covariance(
             loc, raw @ raw.mT + torch.eye(3).to(device=raw.device, dtype=raw.dtype)
         )
-        torch.testing.assert_close(base.center(), loc)
+        torch.testing.assert_close(base.center, loc)
         shift = torch.tensor([1.0, -2.0, 0.5], dtype=torch.float64)
         scale = torch.tensor([2.0, 0.5, 3.0], dtype=torch.float64)
         wrapped = AffineJoint(base, shift, scale)
-        torch.testing.assert_close(wrapped.center(), wrapped.mean())
-        torch.testing.assert_close(wrapped.marginal([2, 0]).center(), wrapped.mean()[:, [2, 0]])
+        torch.testing.assert_close(wrapped.center, wrapped.mean)
+        torch.testing.assert_close(wrapped.marginal([2, 0]).center, wrapped.mean[:, [2, 0]])
         other = GaussianJoint(loc + 1.0, base.scale_tril)
         mix = MixtureJoint([base, other], torch.tensor([0.25, 0.75], dtype=torch.float64))
-        torch.testing.assert_close(mix.center(), mix.mean())
+        torch.testing.assert_close(mix.center, mix.mean)
 
     def test_about_center_equals_about_mean_for_a_gaussian(self) -> None:
         gen = torch.Generator().manual_seed(1)
@@ -403,7 +402,7 @@ class TestCenter:
         torch.testing.assert_close(by_mean.scale_, exact, rtol=2e-2, atol=0)
         torch.testing.assert_close(by_center.scale_, exact, rtol=2e-2, atol=0)
         out = by_center.transform(base)
-        torch.testing.assert_close(out.mean(), loc)
+        torch.testing.assert_close(out.mean, loc)
 
     def test_rejects_unknown_about(self) -> None:
         with pytest.raises(ValueError, match="about"):

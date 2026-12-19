@@ -144,7 +144,7 @@ def _tarp(samples: torch.Tensor, y: torch.Tensor, seed: int) -> Dict[str, Any]:
     perm[fixed] = (perm[fixed] + 1) % n  # no row is its own reference
     y64 = y.cpu().double()  # on the CPU: MPS has no float64
     scale = y64.std(0).clamp_min(1e-12)
-    s = samples.cpu().double() / scale
+    s = samples.movedim(0, 1).cpu().double() / scale  # tarp_coverage takes [n, S, d]
     t = y64 / scale
     out = tarp_coverage(s, t, t[perm], alphas=torch.linspace(0, 1, 201))
     # TARP ranks are uniform under calibration: the coverage curve is their ECDF.
@@ -529,7 +529,7 @@ def plot_joint_diagnostics(
     # region volumes) comes from torch RNGs seeded by ``seed``; the caller's RNG
     # state is restored afterwards.
     with seeded(seed), torch.no_grad():
-        samples = predictive.sample(n_samples)
+        samples = predictive.sample((n_samples,))  # [S, n, d]
     y_t = torch.as_tensor(y).to(device=samples.device, dtype=samples.dtype)
     if y_t.shape != (n, d):
         raise ValueError(f"y must be [n, d] = [{n}, {d}], got {tuple(y_t.shape)}")

@@ -44,11 +44,11 @@ def _gaussian(n: int, d: int, seed: int) -> GaussianJoint:
 
 def test_hpd_level_is_the_metrics_estimator() -> None:
     pred = _gaussian(40, 3, seed=0)
-    y = pred.sample(1)[:, 0]
+    y = pred.sample()
     torch.manual_seed(1)
     level = pred.hpd_level(y, n_samples=128)
     torch.manual_seed(1)
-    expected = _rank_level(pred.log_prob(y), pred.log_prob(pred.sample(128)).T)
+    expected = _rank_level(pred.log_prob(y), pred.log_prob(pred.sample((128,))))
     assert torch.equal(level, expected)
 
 
@@ -58,14 +58,14 @@ def test_masked_gaussian_density_is_known_covariance_gaussian_nll() -> None:
     mask = torch.rand(60, 4, generator=gen) > 0.4
     mask[0] = False  # nothing observed: density 0
     y = torch.randn(60, 4, generator=gen, dtype=F64)
-    ref = -known_covariance_gaussian_nll(y - pred.loc, pred.covariance(), mask=mask).nll
+    ref = -known_covariance_gaussian_nll(y - pred.loc, pred.covariance_matrix, mask=mask).nll
     torch.testing.assert_close(pred.log_prob(y, mask), ref, rtol=0, atol=1e-10)
     assert float(pred.log_prob(y, mask)[0]) == 0.0
-    # [n, S, d] candidates: each one equals the [n, d] evaluation
-    y3 = torch.randn(60, 5, 4, generator=gen, dtype=F64)
+    # [S, n, d] candidates: each one equals the [n, d] evaluation
+    y3 = torch.randn(5, 60, 4, generator=gen, dtype=F64)
     lp3 = pred.log_prob(y3, mask)
     for s in range(5):
-        torch.testing.assert_close(lp3[:, s], pred.log_prob(y3[:, s], mask), rtol=0, atol=1e-10)
+        torch.testing.assert_close(lp3[s], pred.log_prob(y3[s], mask), rtol=0, atol=1e-10)
     # gradients reach the mean and the factor (the estimator trains through this path)
     loc = pred.loc.clone().requires_grad_(True)
     tril = pred.scale_tril.clone().requires_grad_(True)
@@ -80,8 +80,8 @@ def test_masked_mahalanobis_and_nees_share_the_quadratic_form() -> None:
     gen = torch.Generator().manual_seed(5)
     mask = torch.rand(50, 3, generator=gen) > 0.3
     y = torch.randn(50, 3, generator=gen, dtype=F64)
-    quad, _, dof = masked_gaussian_quadratic(y - pred.loc, pred.covariance(), mask)
-    nees = nees_consistency(pred.loc, pred.covariance(), y, mask=mask)
+    quad, _, dof = masked_gaussian_quadratic(y - pred.loc, pred.covariance_matrix, mask)
+    nees = nees_consistency(pred.loc, pred.covariance_matrix, y, mask=mask)
     torch.testing.assert_close(nees.nees, quad, rtol=0, atol=1e-10)
     score = MahalanobisScore().score(pred, y, mask)
     expected = -torch.log(torch.special.gammaincc((0.5 * dof).clamp(min=0.5), 0.5 * quad))
@@ -184,17 +184,17 @@ def test_conditional_model_joint_layouts_and_densities(kind: str) -> None:
     pred = ConditionalModelJoint(model, context)
     assert (pred.batch_size, pred.event_dim) == (9, 2)
     assert pred.has_density and not pred.has_latent and not pred.exact_marginals
-    draws = pred.sample(6)
-    assert draws.shape == (9, 6, 2)
-    assert pred.sample(1).shape == (9, 1, 2)
+    draws = pred.sample((6,))
+    assert draws.shape == (6, 9, 2)
+    assert pred.sample((1,)).shape == (1, 9, 2) and pred.sample().shape == (9, 2)
     y = torch.randn(9, 2)
     with torch.no_grad():
         torch.testing.assert_close(pred.log_prob(y), model.log_prob(context, y))
         lp3 = pred.log_prob(draws)
-        assert lp3.shape == (9, 6)
+        assert lp3.shape == (6, 9)
         for s in range(6):
-            torch.testing.assert_close(lp3[:, s], model.log_prob(context, draws[:, s]))
-    assert pred.marginal(1).sample(4).shape == (9, 4, 1)
+            torch.testing.assert_close(lp3[s], model.log_prob(context, draws[s]))
+    assert pred.marginal(1).sample((4,)).shape == (4, 9, 1)
     with pytest.raises(NotImplementedError):
         pred.log_prob(y, torch.ones(9, 2, dtype=torch.bool))
 
@@ -206,7 +206,7 @@ def test_conformal_region_on_a_wrapped_density_head(kind: str) -> None:
     gen = torch.Generator().manual_seed(9)
     c_cal, c_test = torch.randn(300, 3, generator=gen), torch.randn(40, 3, generator=gen)
     with torch.no_grad():
-        y_cal = ConditionalModelJoint(model, c_cal).sample(1)[:, 0]
+        y_cal = ConditionalModelJoint(model, c_cal).sample()
     for score in (DensityScore(), HPDScore(n_samples=32), SampleBallScore(n_samples=16)):
         conformal = JointConformal(score, alpha=0.2).calibrate(
             ConditionalModelJoint(model, c_cal), y_cal

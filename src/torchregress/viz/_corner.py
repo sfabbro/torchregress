@@ -52,8 +52,9 @@ def draws_of(obj: Any, *, row: int, n_samples: int, name: str) -> np.ndarray:
     """Draws ``[S, d]`` (float64) from an array, a tensor or a ``JointPredictive``.
 
     A ``JointPredictive`` is sampled for its row ``row`` only when it can select
-    rows (``select``), otherwise all rows are sampled and ``row`` is kept.  A
-    ``[n, S, d]`` array of draws is indexed by ``row``.
+    rows (``select``), otherwise all rows are sampled and ``row`` is kept.  An
+    ``[S, n, d]`` array of draws (draws first, as ``sample`` returns them) is
+    indexed by ``row``.
     """
     if isinstance(obj, JointPredictive):
         if not 0 <= row < obj.batch_size:
@@ -63,16 +64,16 @@ def draws_of(obj: Any, *, row: int, n_samples: int, name: str) -> np.ndarray:
         with torch.no_grad():
             select = getattr(obj, "select", None)
             if callable(select):
-                draws = select(torch.tensor([row])).sample(n_samples)[0]
+                draws = select(torch.tensor([row])).sample((n_samples,))[:, 0]
             else:
-                draws = obj.sample(n_samples)[row]
+                draws = obj.sample((n_samples,))[:, row]
         out = as_numpy(draws)
     else:
         out = as_numpy(obj)
-        if out.ndim == 3:
-            if not 0 <= row < out.shape[0]:
-                raise ValueError(f"row must be in [0, {out.shape[0]}), got {row}")
-            out = out[row]
+        if out.ndim == 3:  # [S, n, d]
+            if not 0 <= row < out.shape[1]:
+                raise ValueError(f"row must be in [0, {out.shape[1]}), got {row}")
+            out = out[:, row]
         if out.ndim == 1:
             out = out[:, None]
     if out.ndim != 2:
@@ -473,8 +474,8 @@ def region_levels(region: JointRegion, *, row: int, n_draws: int) -> list[Region
             sub_row = 0 if single is not region else row
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
-                acc = single.sample(n_draws, level=lvl if single.n_levels > 1 else None)
-            draws = as_numpy(acc[sub_row])
+                acc = single.sample((n_draws,), level=lvl if single.n_levels > 1 else None)
+            draws = as_numpy(acc[:, sub_row])
             draws = draws[np.isfinite(draws).all(axis=1)]
             if draws.shape[0] < 10:
                 out.append(RegionLevel(label, "unbounded"))

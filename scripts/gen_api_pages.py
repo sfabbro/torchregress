@@ -127,8 +127,18 @@ PAGES = [
         "Distributions",
         "distributions",
         "lucide/chart-area",
-        "Predictive distributions that losses and metrics accept: draws, quantiles, "
-        "histograms and flexible-shape families.",
+        "Predictive distributions that losses and metrics accept (draws, quantiles, "
+        "histograms, flexible-shape families), operators that compose them, and tables "
+        "that store them.",
+        [
+            "distributions.families",
+            "distributions.empirical",
+            "distributions.student_t_mixture",
+            "distributions.operators",
+            "distributions.pytree",
+            "distributions.table",
+            "distributions.crps",
+        ],
     ),
     Page(
         "metrics",
@@ -271,6 +281,9 @@ TITLES = {
     "test_time.ot_conformal": "Score-CDF matching conformal",
     "test_time.ot_conformal_predictive": "Weighted split conformal batches",
     "joint.adapters": "Adapters from the library's heads",
+    "distributions.operators": "Operators: mixture, convolve, censor, truncate, marginal",
+    "distributions.pytree": "Distributions as pytrees",
+    "distributions.table": "Distributions as tables",
 }
 
 # Options for every entry; mkdocstrings' global options live in zensical.toml.

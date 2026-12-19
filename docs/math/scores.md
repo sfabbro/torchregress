@@ -89,6 +89,8 @@ $$
 \tag{S7}
 $$
 
+Censored and truncated Gaussians have closed forms too: (S15) and (S16) below.
+
 ### From samples
 
 From \(S\) draws \(x_1, \dots, x_S\) of \(F\), the fair (unbiased) estimator
@@ -193,6 +195,42 @@ about \(\sqrt{\alpha(1-\alpha)/n}\). Calibration is necessary, not sufficient:
 the climatological forecast is calibrated and useless. A proper score checks
 both.
 
+## Censored and truncated Gaussians
+
+For \(F = \N(\mu, \sigma^2)\) restricted to \([l, u]\), write
+\(a = (l - \mu)/\sigma\), \(b = (u - \mu)/\sigma\), \(z = (y - \mu)/\sigma\) and
+\(z_c = \min(\max(z, a), b)\). With
+
+$$
+K(t) = t\,\Phi(t)^2 + 2\Phi(t)\varphi(t) - \frac{\Phi(\sqrt2\, t)}{\sqrt\pi}
+= \int_{-\infty}^{t} \Phi(s)^2\, ds ,
+$$
+
+the CRPS of the censored Gaussian ([`censor`][torchregress.distributions.censor],
+masses \(\Phi(a)\) at \(l\) and \(1 - \Phi(b)\) at \(u\)) is
+
+<a id="eq-crps-censored"></a>
+
+$$
+\CRPS = \sigma \big[ K(z_c) - K(a) + K(-z_c) - K(-b) + |z - z_c| \big],
+\tag{S15}
+$$
+
+and that of the truncated Gaussian
+([`truncate`][torchregress.distributions.truncate]), with
+\(Z = \Phi(b) - \Phi(a)\) and \(J(l', u', c) = \int_{l'}^{u'} (\Phi(s) - c)^2\, ds\)
+(closed form through \(K\) and \(\int \Phi = t\Phi(t) + \varphi(t)\)), is
+
+<a id="eq-crps-truncated"></a>
+
+$$
+\CRPS = \sigma \left[ \frac{J\big(a, z_c, \Phi(a)\big) + J\big(-b, -z_c, \Phi(-b)\big)}{Z^2} + |z - z_c| \right].
+\tag{S16}
+$$
+
+Both match the censored and truncated normal scores of
+[Jordan, Krüger and Lerch (2019)](https://doi.org/10.18637/jss.v090.i12).
+
 ## References
 
 - Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
@@ -213,3 +251,6 @@ both.
 - Gneiting, T. and Katzfuss, M. (2014). Probabilistic forecasting. *Annual
   Review of Statistics and Its Application* 1, 125-151.
   [doi:10.1146/annurev-statistics-062713-085831](https://doi.org/10.1146/annurev-statistics-062713-085831)
+- Jordan, A., Krüger, F. and Lerch, S. (2019). Evaluating probabilistic
+  forecasts with scoringRules. *Journal of Statistical Software* 90(12), 1-37.
+  [doi:10.18637/jss.v090.i12](https://doi.org/10.18637/jss.v090.i12)

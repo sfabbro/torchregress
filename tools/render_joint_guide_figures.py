@@ -79,12 +79,12 @@ def example(save: Saver) -> None:
 
     model = JointRegressor("gaussian", device="cpu").fit(x, y)  # 1. fit
     dist = model.predict(x_new)  # 2. one joint distribution per new row
-    draws = dist.sample(1000)  # 3. [2000, 1000, 3] plausible target vectors
+    draws = dist.sample((1000,))  # 3. [1000, 2000, 3] plausible target vectors
     region = model.region(x_new, alpha=0.1)  # 4. a 90% region per row
     inside = region.contains(y_new)  # 5. [2000] booleans: is the truth inside?
     n_held = model.n_val_ + model.n_recal_ + model.n_conformal_
     print(f"rows: {model.n_train_} train, {n_held} held out")
-    print(f"corr(y1, y2) in row 0: {torch.corrcoef(draws[0].T)[0, 1]:.2f}")
+    print(f"corr(y1, y2) in row 0: {torch.corrcoef(draws[:, 0].T)[0, 1]:.2f}")
     print(f"joint region covers:   {inside.float().mean():.3f} of the new rows")
 
     fig = plot_corner_plot(
@@ -109,15 +109,15 @@ def example(save: Saver) -> None:
     fig = plot_joint_diagnostics(dist, y_new, x=x_new, region=region, return_figure=True)
     save(fig, "example_diagnostics.png")
 
-    variances = dist.covariance().diagonal(dim1=-2, dim2=-1)
-    independent = GaussianJoint.from_covariance(dist.mean(), torch.diag_embed(variances))
+    variances = dist.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+    independent = GaussianJoint.from_covariance(dist.mean, torch.diag_embed(variances))
     fig = plot_joint_diagnostics(independent, y_new, return_figure=True)
     save(fig, "example_diagnostics_independent.png")
 
     x_cal, y_cal = simulate(2000, seed=3)
     cal = model.predict(x_cal)
     cal_independent = GaussianJoint.from_covariance(
-        cal.mean(), torch.diag_embed(cal.covariance().diagonal(dim1=-2, dim2=-1))
+        cal.mean, torch.diag_embed(cal.covariance_matrix.diagonal(dim1=-2, dim2=-1))
     )
     for name, p_cal, p_new in (("full", cal, dist), ("independent", cal_independent, independent)):
         r = JointConformal(LatentScore(), alpha=0.1).calibrate(p_cal, y_cal).region(p_new)
