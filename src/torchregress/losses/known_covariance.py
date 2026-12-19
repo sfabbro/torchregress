@@ -551,6 +551,8 @@ class KnownCovarianceGaussianNLL(DistributionLoss):
         (torch.Size([]), 2)
     """
 
+    proper = True
+
     def __init__(
         self,
         n_features: Optional[int] = None,

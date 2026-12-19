@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 import torch
 
+from ..utils.validation import _values_checked
 from .base import RegressionLoss
 from .loss_registry import register_regression_loss
 
@@ -72,6 +73,8 @@ class TweedieLoss(RegressionLoss):
        https://en.wikipedia.org/wiki/Tweedie_distribution
     """
 
+    proper = True
+
     def __init__(
         self,
         p: float = 1.5,
@@ -112,6 +115,8 @@ class TweedieLoss(RegressionLoss):
         targets into a large finite penalty, so they are rejected instead.
         Entries with ``mask == False`` are not validated.
         """
+        if not _values_checked():
+            return
         bad = target <= 0
         if mask is not None:
             bad = bad & mask.to(torch.bool)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import torch
+from torch.distributions import Normal
 
 from torchregress.calibration import (
     IsotonicMeanCalibrator,
@@ -46,16 +47,16 @@ def test_spectral_norm_wrapper_forward() -> None:
     assert out.shape == (8, 1)
 
 
-def test_variance_temperature_scaler_fit_transform() -> None:
+def test_variance_temperature_scaler_fit_call() -> None:
     torch.manual_seed(0)
     mean = torch.randn(128)
     target = mean + 0.2 * torch.randn(128)
-    var = torch.full_like(mean, 0.01)
+    pred = Normal(mean, torch.full_like(mean, 0.1))
 
-    scaler = VarianceTemperatureScaler()
-    scaler.fit(mean, var, target, max_iter=50)
-    var_scaled = scaler.transform(var)
-    assert torch.all(var_scaled > 0)
+    scaler = VarianceTemperatureScaler().fit(pred, target, max_iter=50)
+    calibrated = scaler(pred)
+    assert isinstance(calibrated, Normal)
+    assert torch.all(calibrated.variance > 0)
 
 
 def test_isotonic_and_pit_calibrators() -> None:
@@ -64,11 +65,11 @@ def test_isotonic_and_pit_calibrators() -> None:
     target = pred + 0.3 * torch.randn(128)
 
     iso = IsotonicMeanCalibrator().fit(pred, target)
-    pred_iso = iso.transform(pred)
+    pred_iso = iso(pred)
     assert pred_iso.shape == pred.shape
 
-    pit_raw = PITCalibrator.pit_from_gaussian(pred, torch.ones_like(pred) * 0.5, target)
-    pit_cal = PITCalibrator().fit(pit_raw)
-    pit_adj = pit_cal.transform(pit_raw)
+    dist = Normal(pred, torch.full_like(pred, 0.5))
+    pit_cal = PITCalibrator().fit(dist, target)
+    pit_adj = pit_cal(dist).cdf(target)
     assert torch.all(pit_adj > 0.0)
     assert torch.all(pit_adj < 1.0)

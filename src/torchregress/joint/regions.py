@@ -93,7 +93,7 @@ import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Any, Optional, Union
+from typing import Any, Optional, Union, cast
 
 import numpy as np
 import torch
@@ -102,6 +102,8 @@ from scipy.stats import chi2
 from torch import Tensor
 from torch.types import _size
 
+from .._rows import check_fresh, mark, records_fit, row_keys
+from ..conformal import _outputs as _out
 from ..conformal.predictors import _weighted_conformal_thresholds, finite_sample_quantile
 from ._common import (
     flat_draws,
@@ -533,6 +535,8 @@ class MahalanobisScore(ConformalScore):
     def _prepare(self, predictive: JointPredictive) -> _State:
         cov = predictive.covariance_matrix  # first: Monte Carlo moments then draw once for both
         mean = predictive.mean
+        if torch.compiler.is_compiling():  # cannot branch on the factorization: a failure raises
+            return {"mean": mean, "cov": cov, "chol": torch.linalg.cholesky(cov)}
         chol, info = torch.linalg.cholesky_ex(cov)
         singular = info != 0
         if bool(singular.any()):
@@ -719,9 +723,15 @@ class SampleBallScore(ConformalScore):
 class JointConformal:
     r"""Split conformal calibration of a :class:`ConformalScore`.
 
-    ``calibrate`` stores the thresholds; ``region`` turns them into a
-    :class:`JointRegion` for new rows.  See the module docstring for the
-    guarantee, its assumptions and the weighted and Mondrian variants.
+    ``fit(predictive, y)`` calibrates the thresholds on held-out rows, and a call
+    on the predictive of new rows returns it carrying their regions:
+    :func:`~torchregress.distributions.contains` tests joint membership, and
+    :func:`~torchregress.distributions.interval` returns the bounding boxes where
+    they have a closed form (:class:`MahalanobisScore`, :class:`MaxResidualScore`).
+    :meth:`region` returns the :class:`JointRegion` itself, for volumes and draws.
+    ``fit`` refuses rows that an object upstream of the predictive was fitted on.
+    See the module docstring for the guarantee, its assumptions and the weighted
+    and Mondrian variants.
 
     The thresholds are those of the shipped helpers of
     :mod:`torchregress.conformal.predictors`
@@ -747,6 +757,7 @@ class JointConformal:
 
     Example:
         >>> import torch
+        >>> from torchregress.distributions import contains, interval
         >>> from torchregress.joint import GaussianJoint, JointConformal, MahalanobisScore
         >>> _ = torch.manual_seed(0)
         >>> cov = torch.tensor([[1.0, 0.9], [0.9, 1.0]])
@@ -754,12 +765,14 @@ class JointConformal:
         ...     return GaussianJoint.from_covariance(torch.zeros(n, 2), cov.expand(n, 2, 2))
         ...
         >>> y_cal = predictive(500).sample()  # held-out targets [500, 2]
-        >>> cp = JointConformal(MahalanobisScore(), alpha=0.1)
-        >>> cp = cp.calibrate(predictive(500), y_cal)
-        >>> region = cp.region(predictive(2000))
+        >>> cp = JointConformal(MahalanobisScore(), alpha=0.1).fit(predictive(500), y_cal)
+        >>> out = cp(predictive(2000))  # the predictive, carrying its ellipses
         >>> y_new = predictive(2000).sample()
-        >>> round(region.contains(y_new).float().mean().item(), 2)  # joint coverage, about 0.90
+        >>> round(contains(out, y_new).float().mean().item(), 2)  # joint coverage, about 0.90
         0.91
+        >>> lower, upper = interval(out)  # bounding boxes [n, d]
+        >>> lower.shape
+        torch.Size([2000, 2])
     """
 
     def __init__(self, score: ConformalScore, alpha: Union[float, Sequence[float]] = 0.1) -> None:
@@ -775,6 +788,7 @@ class JointConformal:
         self.alpha = alpha
         self._alphas = alphas
         self._fitted = False
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     def calibrate(
         self,
@@ -864,6 +878,89 @@ class JointConformal:
         self._event_dim = predictive.event_dim
         self._fitted = True
         return self
+
+    @records_fit
+    def fit(
+        self,
+        predictive: JointPredictive,
+        y: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+        mask: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+        groups: Optional[Tensor] = None,
+    ) -> "JointConformal":
+        """Calibrate the thresholds on held-out rows (see :meth:`calibrate`).
+
+        Args:
+            predictive: Predictive of the calibration rows.
+            y: Observed targets ``[n, d]``.
+            rows: Optional integer ids of the rows, compared with the ids that
+                upstream objects were fitted with.
+            mask: Boolean ``[n, d]`` (``True`` = observed), as in :meth:`calibrate`.
+            weights: Non-negative ``[n]`` for weighted split conformal.
+            groups: Integer ``[n]`` group ids for Mondrian calibration.
+
+        Raises:
+            ValueError: when some of these rows were used to fit an object upstream
+                of ``predictive``, or when they are too few for ``alpha`` (a region
+                would be all of the target space).
+        """
+        target = _check_y(predictive, y)
+        keys, ids = row_keys(predictive, target, rows)
+        check_fresh(predictive, keys, ids, "JointConformal", cross_fits=False)
+        self.calibrate(predictive, target, mask=mask, weights=weights, groups=groups)
+        if not bool(torch.isfinite(self.thresholds_).all()):
+            alpha = min(self._alphas)
+            need = _out.rows_needed(alpha)
+            where = " per group" if self._grouped else ""
+            reason = (
+                "or calibration weights that leave too little mass below the test point"
+                if self._weighted
+                else f"it needs at least {need} rows{where}"
+            )
+            raise ValueError(
+                f"JointConformal: {self.n_calibration_} calibration rows are too few for "
+                f"alpha={alpha}, so some regions would be the whole target space ({reason}); "
+                "raise alpha or calibrate on more rows"
+            )
+        self._rows = (keys, ids)
+        return self
+
+    def __call__(
+        self,
+        predictive: JointPredictive,
+        *,
+        groups: Optional[Tensor] = None,
+        test_weights: Optional[Tensor] = None,
+    ) -> JointPredictive:
+        """The predictive of new rows, carrying their calibrated regions.
+
+        Args:
+            predictive: Predictive of the new rows.
+            groups: Integer ``[m]`` group ids (required after a Mondrian calibration).
+            test_weights: Non-negative ``[m]`` test weights (required after a
+                weighted calibration).
+
+        Raises:
+            ValueError: when a region is the whole target space (a group unseen in
+                calibration, or a test weight too large).
+        """
+        if not self._fitted:
+            raise RuntimeError("JointConformal must be fitted before use: call fit(pred, y) first")
+        region = self.region(predictive, test_weights=test_weights, groups=groups)
+        _out.require_bounded(
+            region.threshold.amax(-1),
+            min(self._alphas),
+            "JointConformal",
+            "a group unseen in calibration, or a test weight too large",
+        )
+        out = _out.with_set(predictive, _out.RegionSet(region, self._alphas))
+        if self._scalar:
+            _out.set_level(out, self._alphas[0])
+        return cast(
+            JointPredictive, mark(out, predictive, self, groups=groups, test_weights=test_weights)
+        )
 
     def region(
         self,
@@ -987,7 +1084,7 @@ class JointRegion:
         >>> eye = torch.eye(2).expand(300, 2, 2)
         >>> dist = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
         >>> y_cal = dist.sample()  # [n, d]
-        >>> cp = JointConformal(LatentScore(), alpha=[0.5, 0.1]).calibrate(dist, y_cal)
+        >>> cp = JointConformal(LatentScore(), alpha=[0.5, 0.1]).fit(dist, y_cal)
         >>> region = cp.region(dist.select(torch.arange(3)))  # nested 50% and 90% regions, 3 rows
         >>> region.n_levels
         2

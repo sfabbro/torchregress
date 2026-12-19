@@ -194,6 +194,8 @@ class NoiseAwareDensityLoss(BaseLoss):
     torch.Size([])
     """
 
+    proper = True
+
     def __init__(
         self,
         base_loss: Module | Any,
@@ -398,6 +400,8 @@ class BinnedDensityLoss(BaseLoss):
     torch.Size([])
     """
 
+    proper = True  # False with sigma or label smoothing (smoothed targets)
+
     bin_edges: Tensor
 
     def __init__(
@@ -426,6 +430,7 @@ class BinnedDensityLoss(BaseLoss):
         if not 0.0 <= float(label_smoothing) < 1.0:
             raise ValueError("label_smoothing must be in [0, 1)")
         self.label_smoothing = float(label_smoothing)
+        self.proper = self.sigma is None and self.label_smoothing == 0.0
 
     @property
     def n_bins(self) -> int:
@@ -598,6 +603,8 @@ class JointBinnedDensityLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True  # False with label smoothing
+
     bin_edges: list[Tensor]
 
     def __init__(
@@ -645,6 +652,7 @@ class JointBinnedDensityLoss(BaseLoss):
         if not 0.0 <= float(label_smoothing) < 1.0:
             raise ValueError("label_smoothing must be in [0, 1)")
         self.label_smoothing = float(label_smoothing)
+        self.proper = self.label_smoothing == 0.0
         # Strides for C-order flattening; target d contributes stride_d.
         strides: list[int] = []
         running = 1

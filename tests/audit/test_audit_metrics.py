@@ -254,28 +254,29 @@ def _vts_data(t_true: float, n: int = 4000, seed: int = 0):
 def test_M_CAL_001_002_vts_reaches_closed_form_mle_unclamped(t_true):
     mean, var, y = _vts_data(t_true)
     mle = float(((y.double() - mean.double()) ** 2 / var.double()).mean())
-    s = VarianceTemperatureScaler().fit(mean, var, y)
+    s = VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y)
     assert s.temperature == pytest.approx(mle, rel=1e-6)
     mt, vt, yt = _vts_data(t_true, seed=1)
-    cover = ((yt - mt).abs() <= 1.6448536 * s.transform(vt).sqrt()).float().mean()
+    cover = ((yt - mt).abs() <= 1.6448536 * s(Normal(mt, vt.sqrt())).stddev).float().mean()
     assert float(cover) == pytest.approx(0.90, abs=0.02)
 
 
 def test_M_CAL_001_vts_optional_bounds():
     mean, var, y = _vts_data(50.0)
-    s = VarianceTemperatureScaler().fit(mean, var, y, temperature_bounds=(0.05, 20.0))
+    pred = Normal(mean, var.sqrt())
+    s = VarianceTemperatureScaler().fit(pred, y, temperature_bounds=(0.05, 20.0))
     assert s.temperature == pytest.approx(20.0)
     s = VarianceTemperatureScaler().fit(
-        mean, var, y, fit_floor=True, temperature_bounds=(0.05, 20.0), max_iter=50
+        pred, y, fit_floor=True, temperature_bounds=(0.05, 20.0), max_iter=50
     )
     assert s.temperature <= 20.0 + 1e-9
     with pytest.raises(ValueError, match="temperature_bounds"):
-        VarianceTemperatureScaler().fit(mean, var, y, temperature_bounds=(2.0, 1.0))
+        VarianceTemperatureScaler().fit(pred, y, temperature_bounds=(2.0, 1.0))
 
 
 def test_M_CAL_002_vts_floor_path_starts_from_closed_form():
     mean, var, y = _vts_data(15.0)
-    s = VarianceTemperatureScaler().fit(mean, var, y, fit_floor=True, max_iter=500)
+    s = VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y, fit_floor=True, max_iter=500)
     assert s.temperature > 1.0
 
 
@@ -284,10 +285,10 @@ def test_M_CAL_002_vts_floor_path_starts_from_closed_form():
 
 def test_M_CAL_003_isotonic_ties_and_training_points():
     got = IsotonicMeanCalibrator().fit(torch.tensor([0.0, 0.0, 1.0]), torch.tensor([0.0, 2.0, 1.0]))
-    np.testing.assert_allclose(got.transform(torch.tensor([0.0, 1.0])).numpy(), [1.0, 1.0])
+    np.testing.assert_allclose(got(torch.tensor([0.0, 1.0])).numpy(), [1.0, 1.0])
     x = torch.tensor([0.0, 1.0, 2.0], dtype=torch.float64)
     cal = IsotonicMeanCalibrator().fit(x, torch.tensor([1.0, 0.0, 2.0], dtype=torch.float64))
-    np.testing.assert_allclose(cal.transform(x).numpy(), [0.5, 0.5, 2.0], atol=1e-12)
+    np.testing.assert_allclose(cal(x).numpy(), [0.5, 0.5, 2.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("ties", [False, True])
@@ -298,6 +299,6 @@ def test_M_CAL_003_isotonic_matches_sklearn(ties):
         x = np.round(x, 1)
     y = x + rng.normal(size=300)
     xt = rng.normal(size=1000) * 1.5
-    got = IsotonicMeanCalibrator().fit(torch.tensor(x), torch.tensor(y)).transform(torch.tensor(xt))
+    got = IsotonicMeanCalibrator().fit(torch.tensor(x), torch.tensor(y))(torch.tensor(xt))
     ref = IsotonicRegression(out_of_bounds="clip").fit(x, y).predict(xt)
     np.testing.assert_allclose(got.numpy(), ref, atol=1e-10)

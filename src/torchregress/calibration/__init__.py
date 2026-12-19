@@ -2,7 +2,8 @@
 
 This package groups three related concerns:
 
-- **posthoc** — validation-set transforms for means, variances, and PIT values
+- **posthoc** — calibrators fitted on held-out rows, ``cal.fit(dist, y)``, then
+  called on predictions, ``cal(dist)``, which return calibrated distributions
 - **metrics** — calibration scoring rules (ECE, marginal error, reports)
 - **shift** — representation-shift temperature scaling at test time
 
@@ -39,7 +40,7 @@ __all__ = [
     "ConditionBiasHead",
     "RelativeSurveySplineHead",
     "bspline_basis_with_derivative",
-    # posthoc transforms
+    # posthoc calibrators
     "VarianceTemperatureScaler",
     "IsotonicMeanCalibrator",
     "PITCalibrator",

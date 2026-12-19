@@ -49,6 +49,8 @@ class ConformalLoss(RegressionLoss):
         (torch.Size([100, 1]), True)
     """
 
+    proper = True  # trains with squared error or the pinball loss
+
     def __init__(
         self,
         method: str = "cqr",

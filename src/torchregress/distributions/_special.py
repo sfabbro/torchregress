@@ -36,7 +36,8 @@ def _icdf_by_bisection(
     Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
     starts at ``lo`` and ``hi`` when given, else at ``mean +/- 10 stddev`` (0 and 1
     where those are undefined or infinite, as for heavy tails), and doubles until it
-    holds ``q``. ``cdf`` replaces ``dist.cdf`` when given.
+    holds ``q``. ``cdf`` replaces ``dist.cdf`` when given. With autograd on, the
+    result carries the implicit-function gradient (see :func:`_implicit_gradient`).
     """
     if len(dist.event_shape) != 0:
         raise NotImplementedError(
@@ -54,10 +55,13 @@ def _icdf_by_bisection(
             lo = mean - 10.0 * std if lo is None else lo
             hi = mean + 10.0 * std if hi is None else hi
         lo, hi = torch.broadcast_tensors(lo.to(q.dtype), hi.to(q.dtype), q)[:2]
-        for _ in range(60):
+        # torch.compile cannot stop on a value: it doubles the bracket a fixed 24 times
+        # (2**24 initial widths), which changes nothing once the bracket holds q.
+        compiling = torch.compiler.is_compiling()
+        for _ in range(24 if compiling else 60):
             below = cdf(lo) > q
             above = cdf(hi) < q
-            if not bool(below.any() or above.any()):
+            if not compiling and not bool(below.any() or above.any()):
                 break
             width = hi - lo
             lo = torch.where(below, lo - width, lo)
@@ -67,7 +71,36 @@ def _icdf_by_bisection(
             left = cdf(mid) < q
             lo = torch.where(left, mid, lo)
             hi = torch.where(left, hi, mid)
-    return 0.5 * (lo + hi)
+    x = 0.5 * (lo + hi)
+    if torch.is_grad_enabled():
+        x = _implicit_gradient(dist, x, q, cdf)
+    return x
+
+
+def _implicit_gradient(
+    dist: Distribution, x: Tensor, q: Tensor, cdf: Callable[[Tensor], Tensor]
+) -> Tensor:
+    r"""``x``, the root of ``cdf(x) = q``, with the implicit-function gradient attached.
+
+    The value stays ``x``; the gradient is that of one Newton step from the root,
+    :math:`\partial x / \partial \theta = -(\partial F / \partial \theta) / f(x)` and
+    :math:`\partial x / \partial q = 1 / f(x)`. Rows where the density vanishes (``q``
+    falls in a gap between mixture components) get no gradient, and neither do
+    discrete distributions, whose quantiles are piecewise constant.
+    """
+    try:
+        if dist.support.is_discrete:
+            return x
+    except NotImplementedError:
+        pass
+    level = cdf(x)
+    if not (level.requires_grad or q.requires_grad):
+        return x
+    density = dist.log_prob(x).exp()
+    positive = density > torch.finfo(density.dtype).tiny
+    safe = torch.where(positive, density, torch.ones_like(density))
+    step = torch.where(positive, (q - level) / safe, torch.zeros_like(density))
+    return x + (step - step.detach())
 
 
 def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-14) -> Tensor:

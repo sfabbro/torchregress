@@ -13,6 +13,13 @@ from typing import Optional, Union
 import torch
 
 
+def _values_checked() -> bool:
+    """Whether checks on tensor values run: not while ``torch.compile`` traces, since it
+    cannot branch on the values of a tensor (``torch.distributions`` skips its argument
+    checks there too). Checks on shapes and options always run."""
+    return not torch.compiler.is_compiling()
+
+
 def validate_reduction(reduction: str, valid_reductions: Optional[list] = None) -> str:
     """
     Validate reduction method.
@@ -79,6 +86,8 @@ def validate_positive(
         tensor([1., 2.])
     """
     if isinstance(value, torch.Tensor):
+        if not _values_checked():
+            return value
         if torch.isnan(value).any():
             raise ValueError(f"{param_name} must not contain NaN")
         if allow_zero:
@@ -134,6 +143,8 @@ def validate_range(
         ValueError: probability must be between 0.0 and 1.0, got 1.5
     """
     if isinstance(value, torch.Tensor):
+        if not _values_checked():
+            return value
         if torch.isnan(value).any():
             raise ValueError(f"{param_name} must not contain NaN")
         if torch.any(value < min_value) or torch.any(value > max_value):
@@ -154,6 +165,8 @@ def validate_quantile(q: Union[float, torch.Tensor]) -> torch.Tensor:
     Validate quantile level(s) and convert to tensor.
     """
     q = torch.as_tensor(q)
+    if not _values_checked():
+        return q
     if torch.isnan(q).any():
         raise ValueError("Quantile(s) must not be NaN")
     q_min = q.min().item()
@@ -245,6 +258,8 @@ def validate_metric_inputs(y_pred: torch.Tensor, y_true: torch.Tensor) -> None:
                 f"y_pred shape {y_pred.shape} and y_true shape {y_true.shape} are not compatible"
             ) from None
 
+    if not _values_checked():
+        return
     if torch.isnan(y_pred).any() or torch.isinf(y_pred).any():
         raise ValueError("y_pred contains NaN or infinite values")
 
@@ -300,6 +315,8 @@ def check_tensor(
             f"which exceeds the maximum allowed limit of {max_elements}."
         )
 
+    if not _values_checked():
+        return tensor
     if torch.isnan(tensor).any():
         raise ValueError(f"{name} contains NaN values")
 

@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from torchregress.utils.tensor_ops import float_dtype
+from torchregress.utils.validation import _values_checked
 
 
 def _validate_num_classes(num_classes: int) -> None:
@@ -26,7 +27,7 @@ def labels_to_levels(target: Tensor, num_classes: int) -> Tensor:
     """
     _validate_num_classes(num_classes)
     target_i = target.long()
-    if torch.any(target_i < 0) or torch.any(target_i >= num_classes):
+    if _values_checked() and (torch.any(target_i < 0) or torch.any(target_i >= num_classes)):
         raise ValueError("target class indices must be in [0, num_classes - 1]")
 
     thresholds = torch.arange(num_classes - 1, device=target_i.device)

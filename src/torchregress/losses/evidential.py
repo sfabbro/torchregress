@@ -101,6 +101,8 @@ class EvidentialRegressionLoss(DistributionLoss):
        In *NeurIPS 2018*. https://arxiv.org/abs/1806.01768
     """
 
+    proper = False  # the evidence regulariser biases the fit; True for coeff_nig = 0
+
     def __init__(
         self,
         coeff_nig: float = 0.01,
@@ -109,6 +111,7 @@ class EvidentialRegressionLoss(DistributionLoss):
     ) -> None:
         super().__init__(reduction=reduction)
         self.coeff_nig = coeff_nig
+        self.proper = coeff_nig == 0
         self.unconstrained_inputs = unconstrained_inputs
 
         if coeff_nig < 0:

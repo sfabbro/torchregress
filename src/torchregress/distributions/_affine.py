@@ -1,0 +1,235 @@
+"""Increasing affine maps of a distribution's outcome (private).
+
+``shift(dist, delta)`` is the law of ``Y + delta`` and ``scale_about(dist, center, k)``
+the law of ``center + k * (Y - center)``, for ``Y ~ dist`` and ``k > 0``; ``delta``,
+``center`` and ``k`` broadcast against a value of ``Y`` (batch then event axes), like
+``dist.mean``; ``onto(dist, source, target)`` is the increasing affine map that sends
+the points ``source`` to ``target``. Location-scale families stay
+in their family (``loc`` and ``scale`` move, shape parameters stay), wrappers apply the
+map to what they wrap, and any other distribution becomes an affine
+:class:`~torch.distributions.TransformedDistribution` that keeps ``mean`` and
+``variance``. The post-hoc calibrators and the conformal predictors build their outputs
+with these.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Union, cast
+
+import torch
+import torch.distributions as D
+from torch import Tensor
+from torch.distributions import Distribution
+from torch.distributions.transforms import AffineTransform
+
+from ._recalibrated import Recalibrated
+from .empirical import Empirical, Histogram, QuantileDistribution
+from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
+from .operators import Censored, Mixture, Truncated
+from .pytree import _expand_transform, _register
+
+__all__ = ["onto", "scale_about", "shift"]
+
+_Num = Union[Tensor, float]
+
+
+@dataclass(frozen=True)
+class _Map:
+    """``y -> center + k * (y - center) + delta`` for locations, ``s -> k * s`` for scales."""
+
+    center: _Num = 0.0
+    k: _Num = 1.0
+    delta: _Num = 0.0
+
+    def loc(self, t: Tensor) -> Tensor:
+        return self.center + self.k * (t - self.center) + self.delta
+
+    def scale(self, t: Tensor) -> Tensor:
+        return self.k * t
+
+    def insert_axis(self, event_ndims: int) -> _Map:
+        """The same map for values with one more axis just before the ``event_ndims``
+        event axes (the component axis of a mixture, the level axis of quantiles)."""
+
+        def pad(v: _Num) -> _Num:
+            if isinstance(v, Tensor) and v.dim() > event_ndims:
+                return v.unsqueeze(-(event_ndims + 1))
+            return v
+
+        return _Map(pad(self.center), pad(self.k), pad(self.delta))
+
+
+_Rule = Callable[[Any, _Map], Distribution]
+_RULES: dict[type, _Rule] = {}
+
+# Location-scale families, with their constructor arguments in order.
+_LOC_SCALE: dict[type, Sequence[str]] = {
+    D.Normal: ("loc", "scale"),
+    D.Laplace: ("loc", "scale"),
+    D.Cauchy: ("loc", "scale"),
+    D.Gumbel: ("loc", "scale"),
+    D.StudentT: ("df", "loc", "scale"),
+    **{
+        cls: cls._param_names
+        for cls in (SkewNormal, SkewT, JohnsonSU, SinhArcsinh, GEV, AsymmetricLaplace)
+    },
+}
+
+
+def _loc_scale(d: Any, f: _Map) -> Distribution:
+    kwargs = {}
+    for name in _LOC_SCALE[type(d)]:
+        value = getattr(d, name)
+        kwargs[name] = (
+            f.loc(value) if name == "loc" else f.scale(value) if name == "scale" else value
+        )
+    return type(d)(**kwargs, validate_args=False)
+
+
+for _cls in _LOC_SCALE:
+    _RULES[_cls] = _loc_scale
+
+
+def _rule(*classes: type) -> Callable[[_Rule], _Rule]:
+    def decorate(fn: _Rule) -> _Rule:
+        for cls in classes:
+            _RULES[cls] = fn
+        return fn
+
+    return decorate
+
+
+@_rule(D.Uniform)
+def _uniform(d: D.Uniform, f: _Map) -> Distribution:
+    return D.Uniform(f.loc(d.low), f.loc(d.high), validate_args=False)
+
+
+@_rule(D.Independent)
+def _independent(d: D.Independent, f: _Map) -> Distribution:
+    ndims = d.reinterpreted_batch_ndims
+    return D.Independent(_apply(d.base_dist, f), ndims, validate_args=False)
+
+
+@_rule(D.MixtureSameFamily)
+def _mixture_same_family(d: D.MixtureSameFamily, f: _Map) -> Distribution:
+    components = _apply(d.component_distribution, f.insert_axis(len(d.event_shape)))
+    return D.MixtureSameFamily(d.mixture_distribution, components, validate_args=False)
+
+
+@_rule(Mixture)
+def _mixture(d: Mixture, f: _Map) -> Distribution:
+    return Mixture([_apply(c, f) for c in d.components], d.logits, validate_args=False)
+
+
+@_rule(Empirical)
+def _empirical(d: Empirical, f: _Map) -> Distribution:
+    samples = f.loc(d.samples)
+    return Empirical(samples, 0, d.event_dims, validate_args=False)
+
+
+@_rule(QuantileDistribution)
+def _quantiles(d: QuantileDistribution, f: _Map) -> Distribution:
+    values = f.insert_axis(0).loc(d.values)
+    return QuantileDistribution(d.levels, values, d.min_width, validate_args=False)
+
+
+@_rule(Histogram)
+def _histogram(d: Histogram, f: _Map) -> Distribution:
+    edges = f.insert_axis(0).loc(d.edges.expand(d.batch_shape + d.edges.shape[-1:]))
+    return Histogram(edges, d.probs, validate_args=False)
+
+
+@_rule(Censored, Truncated)
+def _bounded(d: Any, f: _Map) -> Distribution:
+    def bound(b: Any) -> Any:
+        return None if b is None else f.loc(b)
+
+    return type(d)(_apply(d.base, f), bound(d.low), bound(d.high))
+
+
+@_rule(Recalibrated)
+def _recalibrated(d: Recalibrated, f: _Map) -> Distribution:
+    # R(F(T^-1(y))) is R applied to the CDF of T(base): map the base, keep the knots.
+    return Recalibrated(_apply(d.base, f), d.maps, d.cell)
+
+
+class AffineTransformed(D.TransformedDistribution):
+    """``loc + scale * Y`` for ``Y ~ base_dist`` (``scale > 0``), with ``mean`` and ``variance``.
+
+    torch's :class:`~torch.distributions.TransformedDistribution` has neither, which
+    chained calibrators need.
+    """
+
+    def __init__(
+        self,
+        base_dist: Distribution,
+        transform: AffineTransform,
+        validate_args: Any = None,
+    ):
+        super().__init__(base_dist, [transform], validate_args=validate_args)
+
+    @property
+    def _affine(self) -> AffineTransform:
+        return cast(AffineTransform, self.transforms[0])
+
+    @property
+    def mean(self) -> Tensor:
+        t = self._affine
+        return t.loc + t.scale * self.base_dist.mean
+
+    @property
+    def variance(self) -> Tensor:
+        t = self._affine
+        return torch.as_tensor(t.scale) ** 2 * self.base_dist.variance
+
+
+def _wrap(d: Distribution, f: _Map) -> Distribution:
+    loc = f.center + f.delta - f.k * f.center  # y -> loc + k * y
+    transform = AffineTransform(loc, f.k, event_dim=len(d.event_shape))
+    return AffineTransformed(d, transform, validate_args=False)
+
+
+def _apply(d: Distribution, f: _Map) -> Distribution:
+    rule = _RULES.get(type(d))
+    return rule(d, f) if rule is not None else _wrap(d, f)
+
+
+def shift(dist: Distribution, delta: _Num) -> Distribution:
+    """The law of ``Y + delta`` for ``Y ~ dist``."""
+    return _apply(dist, _Map(delta=delta))
+
+
+def scale_about(dist: Distribution, center: _Num, k: _Num) -> Distribution:
+    """The law of ``center + k * (Y - center)`` for ``Y ~ dist``, with ``k > 0``."""
+    return _apply(dist, _Map(center=center, k=k))
+
+
+def onto(
+    dist: Distribution, source: tuple[Tensor, Tensor], target: tuple[Tensor, Tensor]
+) -> Distribution:
+    """The law of ``T(Y)`` for ``Y ~ dist``, where ``T`` is the increasing affine map
+    with ``T(source[0]) = target[0]`` and ``T(source[1]) = target[1]``.
+
+    ``source[1] - source[0]`` must be positive and ``target[1] - target[0]``
+    non-negative; all four broadcast against a value of ``Y``.
+    """
+    (s0, s1), (t0, t1) = source, target
+    k = (t1 - t0) / (s1 - s0)
+    return _apply(dist, _Map(center=s0, k=k, delta=t0 - s0))
+
+
+def _register_affine() -> None:
+    def parts(d: AffineTransformed) -> tuple[Sequence[str], list[Any], Any]:
+        base = d.base_dist
+        transform, _ = _expand_transform(d._affine, base.batch_shape + base.event_shape)
+        return ("base_dist", "transforms[0]"), [base, transform], None
+
+    def build(children: list[Any], context: Any) -> Any:
+        return AffineTransformed(children[0], children[1], validate_args=False)
+
+    _register(AffineTransformed, parts, build)
+
+
+_register_affine()

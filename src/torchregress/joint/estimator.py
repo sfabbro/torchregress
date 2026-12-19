@@ -1409,7 +1409,7 @@ class JointRegressor:
                     y_held = y[complete_val].to(self.device)
                     with torch.no_grad():
                         before = held.log_prob(y_held).mean()
-                        after = recalibrator.transform(held).log_prob(y_held).mean()
+                        after = recalibrator(held).log_prob(y_held).mean()
                     keep = bool(after > before)
                 elif complete_val.numel() >= 8:
                     # Draws only: the same test by energy score, on common draws (the
@@ -1417,7 +1417,7 @@ class JointRegressor:
                     held = self._base_predictive(x[complete_val])
                     y_held = y[complete_val].to(self.device)
                     scores = []
-                    for pred in (held, recalibrator.transform(held)):
+                    for pred in (held, recalibrator(held)):
                         with torch.no_grad(), seeded(self.seed):
                             draws = pred.sample((_ENERGY_VAL_DRAWS,)).movedim(0, 1)
                         scores.append(float(_masked_energy_score(draws, y_held, None).mean()))
@@ -1608,7 +1608,7 @@ class JointRegressor:
         out = []
         for k in range(len(self._fold_models)):
             base = self._fold_base(k, x)
-            out.append(base if self._recalibrator is None else self._recalibrator.transform(base))
+            out.append(base if self._recalibrator is None else self._recalibrator(base))
         return out
 
     def calibrate(self, X: ArrayLike, Y: ArrayLike) -> "JointRegressor":
@@ -2021,7 +2021,7 @@ class JointRegressor:
         if self._fold_models:
             return _average(self._fold_predictives(x))
         base = self._base_predictive(x)
-        pred = base if self._recalibrator is None else self._recalibrator.transform(base)
+        pred = base if self._recalibrator is None else self._recalibrator(base)
         return self._defended(pred, self._defensive_stats)
 
     def _defensive_weight(self) -> float:

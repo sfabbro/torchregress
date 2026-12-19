@@ -119,6 +119,8 @@ class RankNContrastLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = None  # a representation loss
+
     def __init__(
         self, temperature: float = 2.0, similarity: str = "l2", reduction: str = "mean"
     ) -> None:

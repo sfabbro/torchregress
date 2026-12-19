@@ -1,10 +1,16 @@
-"""Comparison of constrained heads and post-hoc calibration transforms."""
+"""Comparison of constrained heads and post-hoc calibration transforms.
+
+The calibrators chain as function calls on ``torch.distributions`` objects,
+``pit(scaler(isotonic(dist)))``, and each step is fitted on its own third of the
+calibration rows.
+"""
 
 import argparse
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
+from torch.distributions import Normal
 
 from torchregress.calibration import (
     IsotonicMeanCalibrator,
@@ -32,6 +38,10 @@ class ConstraintCalibrationConfig:
     n_cal: int = 512
     n_test: int = 256
     n_features: int = 4
+
+
+def _normal(mean: Tensor, var: Tensor) -> Normal:
+    return Normal(mean, var.sqrt())
 
 
 def _gaussian_nll(mean: Tensor, var: Tensor, target: Tensor, eps: float = 1e-8) -> Tensor:
@@ -77,7 +87,7 @@ def run_comparison(cfg: ConstraintCalibrationConfig) -> tuple[list[dict[str, obj
 
     raw_nll = float(_gaussian_nll(mean_test, var_test, y_test).mean().item())
     raw_mae = float(torch.mean(torch.abs(mean_test - y_test)).item())
-    raw_pit_test = PITCalibrator.pit_from_gaussian(mean_test, torch.sqrt(var_test), y_test)
+    raw_pit_test = _normal(mean_test, var_test).cdf(y_test)
     raw_pit_chi2 = _pit_chi2(raw_pit_test)
 
     # Constraint demo tensors.
@@ -94,23 +104,20 @@ def run_comparison(cfg: ConstraintCalibrationConfig) -> tuple[list[dict[str, obj
     pit_cal = PITCalibrator()
 
     def _fit_calibrators() -> None:
-        isotonic.fit(mean_cal, y_cal)
-        mean_cal_iso = isotonic.transform(mean_cal)
-        temp_scaler.fit(mean_cal_iso, var_cal, y_cal)
-        pit_train = PITCalibrator.pit_from_gaussian(
-            mean_cal_iso,
-            torch.sqrt(temp_scaler.transform(var_cal)),
-            y_cal,
-        )
-        pit_cal.fit(pit_train)
+        # Each step is fitted on its own rows, so no step sees residuals that an
+        # earlier step has already absorbed.
+        third = cfg.n_cal // 3
+        a, b, c = slice(0, third), slice(third, 2 * third), slice(2 * third, None)
+        isotonic.fit(mean_cal[a], y_cal[a])
+        temp_scaler.fit(isotonic(_normal(mean_cal[b], var_cal[b])), y_cal[b])
+        pit_cal.fit(temp_scaler(isotonic(_normal(mean_cal[c], var_cal[c]))), y_cal[c])
 
     _, train_s = timed_call(_fit_calibrators)
 
     def _eval_calibrated() -> dict[str, float]:
-        mean_iso = isotonic.transform(mean_test)
-        var_temp = temp_scaler.transform(var_test)
-        pit = PITCalibrator.pit_from_gaussian(mean_iso, torch.sqrt(var_temp), y_test)
-        pit_adj = pit_cal.transform(pit)
+        calibrated = temp_scaler(isotonic(_normal(mean_test, var_test)))
+        mean_iso, var_temp = calibrated.mean, calibrated.variance
+        pit_adj = pit_cal(calibrated).cdf(y_test)
 
         q_sorted = NonCrossingSort(dim=-1)(q_raw)
         cross_sorted = _crossing_rate(q_sorted)

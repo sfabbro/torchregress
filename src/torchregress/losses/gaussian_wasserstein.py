@@ -180,6 +180,8 @@ class GaussianWassersteinBoundLoss(BaseLoss):
         tensor(0.)
     """
 
+    proper = None  # compares predicted with given moments, not with observations
+
     def __init__(
         self,
         *,

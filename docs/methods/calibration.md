@@ -32,6 +32,34 @@ Modern neural networks are notoriously **overconfident** \[1\]. A model might pr
 ## Available Calibrators
 
 **torchregress** provides four main calibrators, each targeting a different type of miscalibration.
+All of them work the same way: `fit` on held-out calibration rows, then call the
+fitted calibrator on predictions. Predictions are
+[`torch.distributions`](https://pytorch.org/docs/stable/distributions.html) objects
+(point predictions are plain tensors), and a calibrator returns one too, so calls
+chain as ordinary Python, `pit(scaler(model(x)))`:
+
+```python
+import torch
+from torch.distributions import Normal
+
+from torchregress.calibration import PITCalibrator, VarianceTemperatureScaler
+from torchregress.distributions import interval
+
+torch.manual_seed(0)
+x_cal, x_test = torch.rand(2000), torch.rand(2000)
+y_cal, y_test = x_cal + 2 * torch.randn(2000), x_test + 2 * torch.randn(2000)
+model = lambda x: Normal(x, torch.ones_like(x))  # noqa: E731  (too narrow by half)
+
+scaler = VarianceTemperatureScaler().fit(model(x_cal[:1000]), y_cal[:1000])
+pit = PITCalibrator().fit(scaler(model(x_cal[1000:])), y_cal[1000:])
+lo, hi = interval(pit(scaler(model(x_test))), alpha=0.1)
+coverage = ((y_test >= lo) & (y_test <= hi)).float().mean()  # about 0.90
+```
+
+Each step of a chain is fitted on its own rows. A fitted calibrator remembers its
+calibration rows (a fingerprint of each row's prediction and target, and the ids
+passed as `rows=`), and the distributions it returns carry them, so that a
+conformal step downstream can check that it does not reuse them.
 
 ### 1. Variance Temperature Scaling ([VarianceTemperatureScaler][torchregress.calibration.VarianceTemperatureScaler])
 
@@ -42,10 +70,14 @@ $$\sigma_{\text{cal}}^2(x) = T \cdot \sigma_{\text{pred}}^2(x)$$
 ```python
 from torchregress.calibration import VarianceTemperatureScaler
 
-scaler = VarianceTemperatureScaler()
-scaler.fit(pred_mean_cal, pred_var_cal, y_cal)
-calibrated_var = scaler.transform(pred_var_test)
+scaler = VarianceTemperatureScaler().fit(Normal(mu_cal, sigma_cal), y_cal)
+calibrated = scaler(Normal(mu_test, sigma_test))  # Normal(mu, sqrt(T) * sigma)
 ```
+
+The fit uses only the mean and variance of the calibration predictions. Called on
+any distribution that has both, the scaler returns the same family rescaled about
+its mean (Laplace, Student $t$, skew-normal, mixtures; `Independent` ones per
+component).
 
 Six optional extensions, all off by default:
 
@@ -56,8 +88,8 @@ Six optional extensions, all off by default:
   under-covers the best-measured ones.
 * `target_var=...` gives per-sample label variances (noisy ground truth). The
   fit uses $T\,\sigma_{\text{pred}}^2 + f + \sigma_{\text{target}}^2$, so
-  label noise is not charged to the model. `transform` returns the model's
-  part only.
+  label noise is not charged to the model. The calibrated distribution
+  describes the noise-free target.
 * `clip=5.0` ignores calibration samples more than 5 robust standard
   deviations from the median residual, so catastrophic failures do not set
   the scale.
@@ -84,15 +116,15 @@ Six optional extensions, all off by default:
   (stored as `df`). Use it when the residuals have heavier tails than a
   Gaussian: a Gaussian that matches the 68 % interval then under-covers the
   95 % one, and one that matches the variance over-covers the 68 % one.
-  `interval(mean, var, level)` returns central intervals from the fitted
-  family (Gaussian or $t$); `transform` returns $\sigma_{\text{cal}}^2$, the
-  squared $t$ scale, whose variance is $\nu/(\nu-2)$ times larger.
+  The calibrated predictive is then a `StudentT` whose squared scale is
+  $\sigma_{\text{cal}}^2$ and whose variance is $\nu/(\nu-2)$ times larger.
 
 ```python
-scaler.fit(mu_cal, var_cal, y_cal, target_var=label_var_cal, fit_floor=True, clip=5.0)
-scaler.fit(mu_cal, var_cal, y_cal, inlier_prob=label_confidence_cal)
-scaler.fit(mu_cal, var_cal, y_cal, fit_floor=True, fit_power=True, tails="student_t")
-lo95, hi95 = scaler.interval(mu_test, var_test, 0.95)
+pred_cal = Normal(mu_cal, sigma_cal)
+scaler.fit(pred_cal, y_cal, target_var=label_var_cal, fit_floor=True, clip=5.0)
+scaler.fit(pred_cal, y_cal, inlier_prob=label_confidence_cal)
+scaler.fit(pred_cal, y_cal, fit_floor=True, fit_power=True, tails="student_t")
+lo95, hi95 = interval(scaler(Normal(mu_test, sigma_test)), alpha=0.05)
 ```
 
 Without `fit_floor`, `target_var` or a preset `variance_floor`, the NLL
@@ -141,7 +173,7 @@ $$\hat g = \arg\min_{g \text{ non-decreasing}} \sum_{i=1}^{n} \big(y_i - g(\mu_i
 
 solved by the Pool Adjacent Violators Algorithm. Targets that share a
 prediction are averaged first. Each fitted block is stored by its first and
-last prediction, so `transform` is constant on a block and linear between
+last prediction, so the map is constant on a block and linear between
 blocks. The output matches `sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")`
 to round-off. Versions before 0.3 interpolated between block centroids and did
 not pool ties, so they did not return the isotonic fit on the training points.
@@ -149,26 +181,37 @@ not pool ties, so they did not return the isotonic fit on the training points.
 ```python
 from torchregress.calibration import IsotonicMeanCalibrator
 
-cal = IsotonicMeanCalibrator()
-cal.fit(mu_cal, y_cal)
-calibrated_mu = cal.transform(mu_test)
+cal = IsotonicMeanCalibrator().fit(mu_cal, y_cal)  # point predictions, or a distribution
+calibrated_mu = cal(mu_test)  # g(mu)
+shifted = cal(Normal(mu_test, sigma_test))  # Normal(g(mu), sigma)
 ```
+
+On a distribution the map moves the mean and keeps the shape: the result is the
+distribution shifted by $\hat g(\mu) - \mu$.
 
 ### 3. PIT Calibration ([PITCalibrator][torchregress.calibration.PITCalibrator])
 
-The most flexible non-parametric method \[2\]. It learns a monotone mapping from **PIT values** (how far predictive ranks deviate from uniform) to better-calibrated ranks. This can fix distributional miscalibration that a single global temperature cannot.
+The most flexible non-parametric method \[2\]. On the calibration rows it takes the
+**PIT values** $u_i = F(y_i \mid x_i)$, which are uniform when the predictive is
+calibrated, and fits $R$, their empirical CDF: linear between the points
+$(u_{(i)}, (i - \tfrac12)/n)$ of the sorted values, with $R(0) = 0$ and $R(1) = 1$.
+The recalibrated predictive has CDF, density and quantile function
+
+$$\tilde F(y) = R\bigl(F(y)\bigr), \qquad \tilde f(y) = R'\bigl(F(y)\bigr)\,f(y), \qquad \tilde F^{-1}(q) = F^{-1}\bigl(R^{-1}(q)\bigr),$$
+
+so its PIT values are uniform on rows like the calibration rows. This fixes
+distributional miscalibration (skew, tails) that a single global temperature cannot.
 
 ```python
 from torchregress.calibration import PITCalibrator
 
-cal = PITCalibrator()
-pit_cal = PITCalibrator.pit_from_gaussian(pred_mean_cal, pred_std_cal, y_cal)
-cal.fit(pit_cal)
-
-# Remap PIT values on held-out data (e.g., for reliability / coverage diagnostics)
-pit_test = PITCalibrator.pit_from_gaussian(pred_mean_test, pred_std_test, y_test)
-calibrated_pit = cal.transform(pit_test)
+cal = PITCalibrator().fit(Normal(mu_cal, sigma_cal), y_cal)
+recalibrated = cal(Normal(mu_test, sigma_test))  # cdf, log_prob, icdf, sample, mean
+lo, hi = interval(recalibrated, alpha=0.1)
 ```
+
+The input can be any continuous distribution with a CDF (`Independent` ones are
+recalibrated per component with one map).
 
 #### Binned PIT calibration ([BinnedPITCalibrator][torchregress.calibration.BinnedPITCalibrator])
 
@@ -182,27 +225,28 @@ $$\tilde u = \hat F_{k}(u), \qquad \hat F_k(t) = \frac{1}{n_k}\sum_{i:\,x_i \in 
 so that PIT values are uniform within each cell (the Mondrian taxonomy of Vovk et
 al. \[6\]). Use covariates computed from the inputs or the prediction, such as the
 predictive width or median, never from the target. `fit` fails closed when a cell
-has fewer than `min_count` calibration rows. `levels(probs)` returns the model CDF
-levels that give the calibrated probabilities in each cell, e.g. the recalibrated
-68 % interval. With correlated covariates (a predictive median and its width, say)
+has fewer than `min_count` calibration rows. Called on predictions and their
+covariates, it returns the distribution with CDF $\hat F_k(F(y))$, with $k$ the
+cell of each row. With correlated covariates (a predictive median and its width, say)
 a product grid of marginal quantiles leaves some cells nearly empty; `nested=True`
 takes the bins of each column as quantiles within each cell of the columns before
 it, so all cells hold about the same number of rows.
 
 ```python
 import torch
-from torchregress.calibration import BinnedPITCalibrator, PITCalibrator
+from torch.distributions import Normal
+
+from torchregress.calibration import BinnedPITCalibrator
+from torchregress.distributions import interval
 
 torch.manual_seed(0)
 c_cal, c_test = torch.rand(4000), torch.rand(4000)
 y_cal, y_test = torch.randn(4000), torch.randn(4000)
 sd_cal, sd_test = 0.6 + 1.2 * c_cal, 0.6 + 1.2 * c_test  # too narrow, then too wide
-pit_cal = PITCalibrator.pit_from_gaussian(torch.zeros(4000), sd_cal, y_cal)
-pit_test = PITCalibrator.pit_from_gaussian(torch.zeros(4000), sd_test, y_test)
 
-cal = BinnedPITCalibrator(n_bins=8).fit(pit_cal, c_cal)
-u = cal.transform(pit_test, c_test)
-coverage = ((u >= 0.16) & (u <= 0.84)).float().mean()
+cal = BinnedPITCalibrator(n_bins=8).fit(Normal(0.0, sd_cal), y_cal, c_cal)
+lo, hi = interval(cal(Normal(0.0, sd_test), c_test), alpha=0.32)
+coverage = ((y_test >= lo) & (y_test <= hi)).float().mean()  # about 0.68
 ```
 
 ### 4. Variance-Restoring / Distribution-Matching Calibration ([VarianceRestoringCalibrator][torchregress.calibration.VarianceRestoringCalibrator])
@@ -230,9 +274,8 @@ pred_cal = 0.6 * y_cal + 0.2 * torch.randn(2000)
 y_test = torch.randn(2000)
 pred_test = 0.6 * y_test + 0.2 * torch.randn(2000)
 
-restorer = VarianceRestoringCalibrator(method="quantile")
-restorer.fit(pred_cal, y_cal)
-restored = restorer.transform(pred_test)
+restorer = VarianceRestoringCalibrator(method="quantile").fit(pred_cal, y_cal)
+restored = restorer(pred_test)
 print(restorer.describe(pred_test, y_test))
 # var_ratio_before ~ 0.35, var_ratio_after ~ 1.0,
 # mse_after < mse_before (the predictor is attenuated),
@@ -254,7 +297,7 @@ print(restorer.describe(pred_test, y_test))
 |:-------|:-------|:-----------|:--------------|:---------|
 | **Temperature** | Variance | 1 (Scalar) | [VarianceTemperatureScaler][torchregress.calibration.VarianceTemperatureScaler] | Heteroscedastic Gaussian models |
 | **Isotonic** | Mean Bias | Non-parametric | [IsotonicMeanCalibrator][torchregress.calibration.IsotonicMeanCalibrator] | Systematic point-prediction errors |
-| **PIT** | PIT ranks | Non-parametric | [PITCalibrator][torchregress.calibration.PITCalibrator] | Any model with CDF / Gaussian predictive std |
+| **PIT** | PIT ranks | Non-parametric | [PITCalibrator][torchregress.calibration.PITCalibrator] | Any continuous predictive distribution |
 | **Binned PIT** | PIT ranks per covariate cell | Non-parametric per cell | [BinnedPITCalibrator][torchregress.calibration.BinnedPITCalibrator] | Miscalibration that changes with predictive width or other covariates |
 | **Variance-restoring** | Marginal distribution | 2 (affine) / non-parametric (quantile) | [VarianceRestoringCalibrator][torchregress.calibration.VarianceRestoringCalibrator] | Population/tail distribution, attenuated predictions |
 
@@ -268,7 +311,7 @@ print(restorer.describe(pred_test, y_test))
 
 !!! warning "Chaining Calibrators"
 
-    You can chain calibrators (e.g., Mean → Variance → PIT). However, be careful not to **overfit** the calibration set if it is small.
+    You can chain calibrators (e.g., Mean → Variance → PIT) as function calls. Fit each step on its own calibration rows: a step fitted on rows that an earlier step was fitted on sees residuals that step already absorbed, and with a small calibration set the chain **overfits**.
 
 ---
 
@@ -300,7 +343,7 @@ print(restorer.describe(pred_test, y_test))
 - **Upgrade to `PITCalibrator`** when calibration errors vary across the input space or when the predictive distribution is non-Gaussian.
 - **Use `IsotonicMeanCalibrator`** for systematic point-prediction bias (e.g., consistently over-predicting in low-target regions).
 - **Calibration set size**: Target $n \ge 200$ for temperature scaling, $n \ge 500$ for non-parametric methods. See the [calibration comparison example](https://github.com/astroai/torchregress/blob/main/examples/constraints_calibration_comparison.py).
-- **Chain calibrators carefully**: Mean → Variance → PIT is valid but each step consumes degrees of freedom from the calibration set. Don't chain more than two non-parametric calibrators on small sets.
+- **Chain calibrators carefully**: Mean → Variance → PIT is valid, but each step needs its own calibration rows. Don't chain more than two non-parametric calibrators on small sets.
 - **Use `VarianceRestoringCalibrator` only for marginal/tail restoration**: choose `method="affine"` for a two-parameter moment match, `method="quantile"` for an exact marginal shape (1-D optimal transport). Inspect `describe(...)` before deploying; it reports the point-error cost next to the marginal gain.
 - **Validate after calibration**: Always re-evaluate calibration metrics (ECE, PIT) on a separate test set after applying calibrators. See [Calibration metrics](../metrics/calibration.md).
 

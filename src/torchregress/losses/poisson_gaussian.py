@@ -154,6 +154,8 @@ class PoissonGaussianLoss(RegressionLoss):
        Optics Letters 48(22), 6027-6030. https://arxiv.org/abs/2308.02436
     """
 
+    proper = True
+
     def __init__(
         self,
         config: Optional[PoissonGaussianConfig] = None,
@@ -308,6 +310,8 @@ class PoissonGaussianContaminationMixtureLoss(RegressionLoss):
     .. [2] G. J. McLachlan, D. Peel (2000). Finite Mixture Models. Wiley.
        https://doi.org/10.1002/0471721182
     """
+
+    proper = True
 
     def __init__(
         self,
@@ -482,6 +486,8 @@ class EnhancedPoissonGaussianContaminationMixtureLoss(RegressionLoss):
     .. [2] G. J. McLachlan, D. Peel (2000). Finite Mixture Models. Wiley.
        https://doi.org/10.1002/0471721182
     """
+
+    proper = True
 
     def __init__(
         self,
@@ -660,6 +666,8 @@ class PoissonGaussianLikelihoodRatioLoss(RegressionLoss):
         >>> loss_fn(y_pred, target)
         tensor(0.4611)
     """
+
+    proper = True  # two scores consistent for the mean
 
     def __init__(
         self,

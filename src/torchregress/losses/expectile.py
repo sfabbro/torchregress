@@ -91,6 +91,8 @@ class ExpectileLoss(RegressionLoss):
        https://www.jstor.org/stable/1911031
     """
 
+    proper = True
+
     def __init__(self, expectile: float = 0.5, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
         self.expectile = validate_range(expectile, 0.0, 1.0, "expectile")
@@ -209,6 +211,8 @@ class MultiExpectileLoss(RegressionLoss):
         >>> loss_fn(y_pred, target)  # Average of the three expectile losses
         tensor(0.1333)
     """
+
+    proper = True
 
     def __init__(
         self,
@@ -358,6 +362,8 @@ class ExpectileCrossoverLoss(RegressionLoss):
         >>> loss_fn(bad_pred, target)  # Higher loss due to crossover penalty
         tensor(11.3333)
     """
+
+    proper = None  # a crossing penalty
 
     def __init__(
         self,

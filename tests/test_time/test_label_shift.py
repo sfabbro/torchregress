@@ -1,5 +1,7 @@
 import numpy as np
 import pytest
+import torch
+from torch.distributions import Categorical
 
 from torchregress.test_time.label_shift import (
     GaussianLabelShiftConfig,
@@ -85,42 +87,57 @@ def test_estimate_target_prior_em_invalid_source_prior_shape():
 
 
 def test_posterior_label_shift_adapter():
-    probs = np.array([[0.8, 0.2], [0.1, 0.9], [0.5, 0.5]])
-    src_prior = np.array([0.5, 0.5])
+    probs = torch.tensor([[0.8, 0.2], [0.1, 0.9], [0.5, 0.5]], dtype=torch.float64)
+    dist = Categorical(probs=probs)
+    adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
 
-    adapter = PosteriorLabelShiftAdapter(source_prior=src_prior)
-
-    # Test estimate
-    estimate = adapter.estimate(probs)
-    assert estimate.target_prior is not None
-
-    # Test transform
-    corrected = adapter.transform(probs)
-    assert corrected.shape == probs.shape
-    np.testing.assert_allclose(corrected.sum(axis=1), np.ones(probs.shape[0]))
-
-    # Test estimate + transform
-    estimate2 = adapter.estimate(probs)
-    corrected2 = adapter.transform(probs)
-    assert corrected2.shape == probs.shape
-    assert estimate2.target_prior is not None
+    assert adapter.update(dist) is adapter
+    assert adapter.last_estimate is not None and adapter.target_prior is not None
+    out = adapter(dist)
+    assert type(out) is Categorical and out.probs.shape == probs.shape
+    torch.testing.assert_close(out.probs.sum(-1), torch.ones(3, dtype=torch.float64))
+    # The same correction as the array function.
+    expected = apply_label_shift_correction(
+        probs.numpy(),
+        source_prior=np.array([0.5, 0.5]),
+        target_prior=adapter.last_estimate.target_prior,
+    )
+    np.testing.assert_allclose(out.probs.numpy(), expected, rtol=1e-6)
 
 
 def test_posterior_label_shift_adapter_missing_source_prior():
     probs = np.array([[0.8, 0.2], [0.1, 0.9], [0.5, 0.5]])
-    with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'source_prior'"):
-        PosteriorLabelShiftAdapter()
+    adapter = PosteriorLabelShiftAdapter()
+    with pytest.raises(RuntimeError, match="must be fitted before use"):
+        adapter(Categorical(probs=torch.as_tensor(probs)))
+    with pytest.raises(RuntimeError, match="must be fitted before use"):
+        adapter.update(Categorical(probs=torch.as_tensor(probs)))
 
     with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'source_prior'"):
         estimate_target_prior_em(probs)
 
 
-def test_posterior_label_shift_adapter_explicit_target_prior():
-    probs = np.array([[0.8, 0.2]])
-    adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
-
-    corrected = adapter.transform(probs, target_prior=np.array([0.2, 0.8]))
-    assert corrected.shape == probs.shape
+def test_posterior_label_shift_adapter_labelled_update():
+    torch.manual_seed(0)
+    probs = torch.distributions.Dirichlet(torch.ones(3)).sample((50,))
+    labels = torch.tensor([0] * 10 + [1] * 40)
+    adapter = PosteriorLabelShiftAdapter().fit(Categorical(probs=probs), labels)
+    torch.testing.assert_close(
+        adapter.source_prior, torch.tensor([0.2, 0.8, 0.0], dtype=torch.float64)
+    )
+    # Labels of the target batch give its prior; a class without source mass stays at 0.
+    adapter.update(Categorical(probs=probs[:4]), y=torch.tensor([0, 0, 1, 2]))
+    torch.testing.assert_close(
+        adapter.target_prior, torch.tensor([2 / 3, 1 / 3, 0.0], dtype=torch.float64)
+    )
+    with pytest.raises(ValueError, match="without source mass"):
+        adapter.update(Categorical(probs=probs[:2]), y=torch.tensor([2, 2]))
+    weighted = adapter.update(
+        Categorical(probs=probs[:2]), y=torch.tensor([0, 1]), weights=torch.tensor([3.0, 1.0])
+    )
+    torch.testing.assert_close(
+        weighted.target_prior, torch.tensor([0.75, 0.25, 0.0], dtype=torch.float64)
+    )
 
 
 def test_estimate_target_prior_em_with_sample_weights():
@@ -247,13 +264,12 @@ def test_estimate_target_prior_em_with_subsampling_and_weights():
     assert estimate.target_prior.shape == (2,)
 
 
-def test_posterior_adapter_transform_without_target_prior_and_estimate_not_called():
-    probs = np.array([[0.8, 0.2]])
+def test_posterior_adapter_call_before_update_changes_nothing():
+    probs = torch.tensor([[0.8, 0.2]])
     adapter = PosteriorLabelShiftAdapter(source_prior=np.array([0.5, 0.5]))
-
-    # transform will call estimate because target_prior and last_estimate are None
-    corrected = adapter.transform(probs)
-    assert corrected.shape == probs.shape
+    out = adapter(Categorical(probs=probs))
+    torch.testing.assert_close(out.probs, probs)
+    assert adapter.last_estimate is None
 
 
 def test_gaussian_bin_edges_validation_empty_or_nan() -> None:
@@ -292,6 +308,6 @@ def test_posterior_label_shift_target_recovery() -> None:
     probs_s[:, 1] = (f1 * src_prior[1]) / denom
 
     adapter = PosteriorLabelShiftAdapter(source_prior=src_prior)
-    est = adapter.estimate(probs_s)
+    adapter.update(Categorical(probs=torch.as_tensor(probs_s)))
 
-    np.testing.assert_allclose(est.target_prior, true_tgt_prior, atol=0.03)
+    np.testing.assert_allclose(adapter.target_prior.numpy(), true_tgt_prior, atol=0.03)

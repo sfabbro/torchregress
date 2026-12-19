@@ -64,6 +64,314 @@ when `S != n`. Moments are properties: closed form where the head has one, other
 | `simulation_based_calibration_ranks(post.sample(S), theta)`, `tarp_coverage(...)` | `post.sample((S,)).movedim(0, 1)` |
 | `RatioPosterior.mean()`, `.covariance()` | `.mean`, `.covariance_matrix` |
 
+### Added: intervals, stacking weights and proper flags (0.7, third part)
+
+- `distributions.interval(dist, alpha)` returns the central `1 - alpha` prediction
+  interval of any univariate predictive distribution, from its `icdf` or by bisection on
+  its CDF, per component for an `Independent` one. Distributions that carry a calibrated
+  prediction set register their own rule, so the same call returns it. The interval
+  metrics use it.
+- Quantiles found by bisection carry the gradient of the implicit function theorem, so
+  `interval` and the `icdf` of mixtures, `Convolved`, `Censored` and `Truncated` are
+  differentiable in the parameters (an interval score can train a mixture head).
+- `ensemble.stacking_weights(members, y, score="log" | "crps")` returns the linear-pool
+  weights that minimise a held-out log score (by EM) or CRPS (an exact QP, with closed
+  forms for Normal members and draws otherwise). Members are a list or one distribution
+  with a member axis (`dim=`), such as a `vmap` ensemble; pass `w.log()` to
+  `mixture(..., logits=)`.
+- Every loss class and score metric has `proper`: `True` when the true predictive
+  distribution (or the targeted mean, median, quantile, expectile or interval) minimises
+  its expected value, `False` when the optimum is biased (target-density weights,
+  smoothed targets, the evidential regulariser), `None` when the loss targets neither
+  (robust M-losses, penalties, representation and errors-in-variables objectives). An
+  instance reports the value for its own arguments, e.g.
+  `BinnedDensityLoss(edges, sigma=0.5).proper` is `False`.
+- `Mixture.support` is the components' support when all of them are discrete.
+
+### Changed (breaking): calibrators take and return distributions (0.7, fourth part)
+
+Every post-hoc calibrator is fitted on held-out rows and then called on predictions:
+`cal = PITCalibrator().fit(dist_cal, y_cal)`, then `cal(dist)`. Predictions are
+`torch.distributions` objects and the calibrators return one, so calls chain as Python,
+`pit(scaler(model(x)))`, and the result goes to any loss, metric, operator or
+`interval`. Point predictions stay plain tensors. A fitted calibrator remembers its
+calibration rows (a 64-bit fingerprint of each row's base prediction and target, plus
+optional ids given as `rows=`), and the distributions or tensors it returns carry them,
+so that a conformal step downstream can refuse rows that an upstream step was fitted on.
+`tree_map` carries them (eighth part); the operators and `to_table` build new
+distributions and drop what they carry. No aliases or shims: replace the old calls with
+the new ones below.
+
+- `VarianceTemperatureScaler` fits `T` (and the optional floor, power and Student t
+  tails) from the mean and variance of any distribution. Called on a distribution it
+  returns a `Normal` for a `Normal` input, and otherwise the input family rescaled about
+  its mean (location-scale families in their own family, mixtures, `Independent`
+  per component, anything else as an affine `TransformedDistribution` with a mean and
+  a variance); with `tails="student_t"` a `StudentT`.
+- `IsotonicMeanCalibrator` maps a tensor of point predictions to `g(pred)` and shifts a
+  distribution so that its mean is `g(mean)`.
+- `PITCalibrator` and `BinnedPITCalibrator` return the distribution with CDF
+  `R(F(y))` (Kuleshov et al. 2018): `cdf`, `log_prob`, `icdf` (by bisection when the
+  input has none), `sample`, and `mean` and `variance` by quadrature of the quantile
+  function. `R` is linear between the PIT values of the calibration rows at levels
+  `(i + 1/2) / n` (ties share a knot; at most 512 knots), and these distributions
+  store as tables.
+- `VarianceRestoringCalibrator` maps point predictions only, and raises a `TypeError`
+  on a distribution: a calibrated predictive distribution already has the targets'
+  marginal as its average over rows.
+- `ScaleRecalibrator`, `LatentRecalibrator` and `MarginalRecalibrator` (in
+  `torchregress.joint`) follow the same protocol, and `CalibratedRegressor` uses it.
+- Affine calibrators refuse discrete distributions, which a rescaling would take off
+  their support.
+- `Empirical.cdf` and `Empirical.icdf` take values with leading sample axes.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `VarianceTemperatureScaler().fit(mean, var, y, ...)` | `VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y, ...)`, or any distribution with a mean and a variance |
+| `scaler.transform(var)` | `scaler(dist).variance` (`scaler(dist)` is the calibrated distribution) |
+| `scaler.interval(mean, var, level)` | `interval(scaler(dist), alpha=1 - level)` |
+| `IsotonicMeanCalibrator().fit(mean, y)`; `iso.transform(mean)` | the same `fit`; `iso(mean)`, or `iso(dist)` for a shifted distribution |
+| `PITCalibrator.pit_from_gaussian(mean, std, y)` | `Normal(mean, std).cdf(y)` |
+| `PITCalibrator().fit(pit)` | `PITCalibrator().fit(dist, y)` |
+| `pit_cal.transform(u)` (recalibrated PIT values) | `pit_cal(dist).cdf(y)` |
+| `pit_cal.inverse(probs)` (model levels of calibrated probabilities) | `pit_cal(dist).icdf(probs)`, or `interval(pit_cal(dist), alpha)` |
+| `BinnedPITCalibrator().fit(pit, covariates)` | `BinnedPITCalibrator().fit(dist, y, covariates)` |
+| `binned.transform(u, covariates)`; `binned.levels(probs)` (model levels per cell) | `binned(dist, covariates).cdf(y)`; `binned(dist, covariates).icdf(probs)` (quantiles per row) |
+| `VarianceRestoringCalibrator().transform(pred)` | `VarianceRestoringCalibrator()(pred)` |
+| `ScaleRecalibrator().fit(pred, y).transform(pred)` (and `LatentRecalibrator`, `MarginalRecalibrator`) | `ScaleRecalibrator().fit(pred, y)(pred)` |
+| error "must be fitted before transform" | "must be fitted before use" |
+
+### Changed (breaking): conformal predictors take and return distributions (0.7, fifth part)
+
+The interval conformal predictors follow the calibrators' protocol: fit on held-out
+rows, then call on predictions, `cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)`
+and `cp(pred)`. A call returns a distribution whose central `1 - alpha` interval is the
+conformal set, row by row: the input distribution mapped by the increasing affine map
+that sends its own central interval onto the set (location-scale families stay in their
+family, vector targets are mapped per component). `interval(cp(pred))` is the set; it
+uses the calibrated `alpha` by default, and at other levels carries no guarantee. This
+covers `SplitConformal`, `CQR`, `UACQR`, `LocalConformal`, `LocalConformalMAD`,
+`DensityConformal`, `MonteCarloConformal`, `MultiTargetConformal`, `EnsembleBatchCP`,
+`PrevalenceAdjustedCP` and `DistributionalConformal`.
+
+- Predictions are distributions with one row per batch element, or tensors. A tensor of
+  point predictions stands for the point plus the calibration residuals with a random
+  sign (smoothed, at most 512 knots per target component), so a point model gets a
+  distribution with a density and finite moments. CQR's `[n, 2d]` quantile pairs give a
+  `QuantileDistribution`, and `MonteCarloConformal`'s draws `[S, n, ...]` an `Empirical`.
+- A fit raises when its calibration rows were already used to fit an object upstream: a
+  calibrator or conformal step that returned the predictions, or the same `rows=` ids.
+- A fit raises when its threshold would be infinite (too few rows for `alpha`, or a
+  Mondrian group too small) and names the rows needed; a call raises when test weights
+  leave a set unbounded. No output has an infinite bound.
+- `DistributionalConformal` returns the input distribution's central interval at the
+  calibrated PIT levels `(1 - q)/2` and `(1 + q)/2`, mapped the same way. It takes
+  continuous distributions with scalar targets.
+- `distributions.interval(dist, alpha=None)`: `alpha` defaults to the calibrated level of
+  a conformal output, and to `0.1` otherwise.
+- The level-set predictors follow in the sixth part. Every predictor keeps `calibrate`
+  and `predict_interval` until those are removed later in 0.7.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cp = SplitConformal(alpha=0.1)`; `cp.calibrate(y_pred_cal, y_cal)` | `cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)` |
+| `lower, upper = cp.predict_interval(y_pred)` | `lower, upper = interval(cp(pred))` |
+| `calibrate(..., weights=w)`; `predict_interval(..., test_weights=w_test)` | `fit(..., weights=w)`; `cp(pred, test_weights=w_test)` |
+| `calibrate(..., groups=g)`; `predict_interval(..., groups=g_test)` | `fit(..., groups=g)`; `cp(pred, groups=g_test)` |
+| `LocalConformal`: `calibrate(y_pred, y, x=x)`; `predict_interval(y_pred, x=x_test)` | `fit(pred, y, x=x)`; `cp(pred, x=x_test)` (and `mad=` for `LocalConformalMAD`) |
+| `DensityConformal`: `calibrate(y_pred, y, density=p)` | `fit(pred, y, density=p)`; `cp(pred, density=p_test)` |
+| `CQR`: `calibrate(torch.cat([lo, hi], -1), y)` | `fit(torch.cat([lo, hi], -1), y)`, or `fit(dist, y)` with its `alpha/2` and `1 - alpha/2` quantiles |
+| `MonteCarloConformal`: `calibrate(draws, y)`; `predict_interval(draws)` | `fit(draws, y)`; `cp(draws)` (an `Empirical`), or the same with a distribution |
+| `DistributionalConformal`: `calibrate(...)`; `predict_interval(...)` | `fit(dist, y)`; `interval(cp(dist))` |
+| infinite intervals when the calibration rows are too few | `ValueError` from `fit`, naming the rows needed |
+
+### Changed (breaking): level-set conformal predictors take and return distributions (0.7, sixth part)
+
+The level-set predictors take the same protocol, `cp.fit(pred, y)` then `cp(pred)`.
+Their sets are not intervals (a union of intervals, a set of bins, an ellipsoid, a joint
+region), so a call returns the input distribution, with the same parameters, carrying
+its calibrated set. The new `distributions.contains(dist, y, alpha=None)` tests
+membership in that set, one answer per row, and `distributions.interval` returns the
+smallest interval, or box, that holds it.
+
+- `CTI` takes any distribution with `log_prob` and a batch of rows `[n]`; values outside
+  the support are outside every set. For a scalar target, `interval` finds the ends of
+  each set on a `grid_size` grid over the input's quantile range and bisects them, so it
+  needs no `y_min` and `y_max`. For a vector target (`Independent`, multivariate) the set
+  is the joint level set: `contains` works and `interval` raises.
+- `R2CConformal` takes a `Histogram` with bins shared by every row, or bin probabilities
+  `[n, K]` with `bin_edges`, and returns the histogram.
+- `MultivariateScoreConformal` takes a `MultivariateNormal` (any distribution with a
+  `covariance_matrix`) or an `Independent` distribution over `d` targets; `interval`
+  gives the bounding boxes of its ellipsoids, `mu_j +- sqrt(r Sigma_jj)`.
+- `joint.JointConformal` gains `fit(predictive, y)` and a call that returns the
+  predictive carrying its regions: `contains` tests joint membership, and `interval`
+  gives the bounding boxes of `MahalanobisScore` and `MaxResidualScore` regions.
+  `cp.region(predictive)` still returns the `JointRegion`, for volumes and draws.
+- `SLSConformal` takes features: `fit(x, y)`, then `cp(x)` returns an `SLSRegion`.
+- On any other distribution, `contains` is membership in the closed central
+  `1 - alpha` interval, per component: for an interval conformal output at its
+  calibrated level, the conformal set.
+- `metrics.coverage`, `interval_score` and `interval_width`, their classes and
+  `interval_metrics_report` default to `alpha=None`: the calibrated level of a conformal
+  output, else `0.1` as before. `coverage` of a distribution is `contains`, so it scores
+  a level-set output by its set; `interval_score` and `interval_width` use the smallest
+  interval that holds it.
+- As for the interval predictors, a fit refuses calibration rows already used upstream
+  and rows too few for `alpha`, and a call raises on unbounded sets. The message for too
+  few rows now says the sets would be unbounded rather than the whole line.
+- Not yet on the protocol: `ConformalizedDensity` and `ContrastiveFlowConformal`
+  (`CVPlus` follows in the seventh part). Every predictor keeps its 0.6 calls until
+  those are removed later in 0.7.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cti.calibrate(log_p_cal, y_cal)`; `cti.predict_intervals_from_density(density_fn, x, y_min=a, y_max=b)` | `cti = CTI(alpha=0.1).fit(dist_cal, y_cal)`; `contains(cti(dist), y)`, `interval(cti(dist))` |
+| `r2c.calibrate(probs_cal, y_cal)`; `r2c.predict_interval(probs)` | `r2c.fit(probs_cal, y_cal)`, or `fit(Histogram(edges, probs_cal), y_cal)`; `interval(r2c(probs))` |
+| `msc.calibrate(mu, cov, y)`; `msc.covers(mu, cov, y_new)` | `msc.fit(MultivariateNormal(mu, cov), y)`; `contains(msc(MultivariateNormal(mu_new, cov_new)), y_new)` |
+| `JointConformal(score).calibrate(pred, y).region(pred_new).contains(y_new)` | `contains(JointConformal(score).fit(pred, y)(pred_new), y_new)` |
+| `sls_cp.calibrate(x_cal, y_cal)`; `sls_cp.contains(x, y)` | `sls_cp.fit(x_cal, y_cal)`; `sls_cp(x).contains(y)` |
+
+### Added: cross-fitted conformal prediction (0.7, seventh part)
+
+`fit(..., cv=K)` on `SplitConformal`, `CQR`, `DistributionalConformal` and
+`MonteCarloConformal` cross-fits the post-hoc steps upstream of the prediction (CV+), so
+a recalibrator and the conformal predictor can fit on the same rows instead of raising:
+`cp = MonteCarloConformal(alpha=0.1).fit(vts(pred_cal), y_cal, cv=5)`, then
+`cp(vts(pred))`.
+
+- The fit reads the chain of fitted steps that made its input, refits each step without
+  each fold, and scores every row with the copies that did not see it. A call takes the
+  CV+ bounds (Barber et al. 2021, eq. 6) over the predictions of the `K` copies; the
+  sets of CQR and of normalized scores are nested intervals, for which the same bounds
+  hold (Gupta, Kuchibhotla and Ramdas 2022). For `K` folds of equal size coverage is at
+  least `1 - 2 alpha` minus a small term (Theorem 4), and usually close to `1 - alpha`:
+  with a temperature fitted on the same 300 rows, `K = 5`, it was 0.9008 to 0.9015
+  over 100 seeds at `alpha = 0.1`, with the mean width of fitting the two on separate halves.
+- `cv=` takes `K` or one integer fold label per row (spatial blocks, say). A step fitted
+  on all these rows, alone or with other rows, is refit; a step fitted on none of them
+  stays; a step fitted on some of them raises. A call raises when its input went
+  through other fitted steps. `cv=` does not combine with `groups=` or `weights=`, and
+  the other predictors raise `TypeError` on it.
+- Calibrators and conformal predictors keep a reference to the arguments of their last
+  fit (no copy), so that `cv=` can refit them. The reference is not pickled, so a saved
+  object carries no calibration data, and a loaded one cannot be refit by `cv=`.
+- `CVPlus` joins the protocol: `CVPlus(alpha=0.1).fit(oof_pred, y, folds=folds)`, then
+  `cp(members)` with the predictions of the `K` models (model `k` held out fold `k`),
+  as a list or as one prediction with `dim=`. Distribution members give their
+  equal-weight mixture, point predictions their mean with the law of the out-of-fold
+  residuals, mapped onto the CV+ interval. `fit` raises when the rows are too few for
+  `alpha`, instead of returning infinite bounds.
+- `joint.MarginalRecalibrator.fit` raises when its rows already fitted an object
+  upstream, as the conformal fits do.
+- `estimators.ConformalRegressor` and `CalibratedRegressor` use the new calls. With
+  `conformal=True`, `CalibratedRegressor` (and `calibrated_deep_ensemble`) scores
+  `|y - mu| / sigma` with the base's own `sigma`: the temperature rescales every `sigma`
+  by one factor and cancels, so the split-conformal guarantee is exact. The intervals
+  are the same as before; the docs called the guarantee approximate.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `cp = CVPlus(alpha=0.1)`; `cp.calibrate_ensemble(oof, y, fold_indices)` | `cp = CVPlus(alpha=0.1).fit(oof, y, folds=fold_indices)` |
+| `lower, upper = cp.predict_interval(members)` with `members [K, m]` | `lower, upper = interval(cp(members, dim=0))`, or `cp([model(x) for model in models])` |
+| a recalibrator and a conformal predictor on disjoint halves of the calibration rows | both on all rows: `cp.fit(recal(pred), y, cv=5)` |
+
+### Changed: predictions keep their calibration through `tree_map`, and compile (0.7, eighth part)
+
+`tree_map` carries what a prediction carries: the calibrated level of a conformal
+output, the set of a level-set output, and the record of the post-hoc steps that made
+it. Rows that are selected, moved, cast or concatenated keep their calibration:
+`interval` and `contains` give those rows of the original sets, a conformal fit on
+selected rows still refuses rows used upstream, and a `cv=` call takes them.
+
+- The record's base prediction and the per-row arguments of each call (covariates,
+  groups, test weights) are mapped with the rows; integer and boolean tensors keep
+  their dtype.
+- A level that the mapped predictions do not share is dropped. Mixing predictions that
+  carry a set with ones that do not raises `TypeError`, as does a function that changes
+  the batch shape of an `R2CConformal` output (its bins follow selections and moves),
+  or any function of a `JointConformal` output, whose region does not follow: call the
+  predictor on the selected predictive instead.
+- torch's own pytree functions, the operators and `to_table` build new distributions
+  and drop what their inputs carry.
+
+Losses, the distribution operators and the calls of fitted post-hoc objects trace
+under `torch.compile(fullgraph=True)`. A test compiles each one (with the `aot_eager`
+backend, forward and backward) and compares it with eager mode; it passes on torch 2.14
+and 2.16. Fits stay eager. A compiled call returns what an eager one does, with the
+carried level, set and record.
+
+- While `torch.compile` traces, checks on tensor values are skipped, as
+  `torch.distributions` skips its argument checks (turn those off with
+  `Distribution.set_default_validate_args(False)`). Run a batch eagerly first to catch
+  invalid inputs.
+- Where a value chooses the algorithm, compiled code takes one path: a covariance that
+  is not positive definite raises, where eager code projects it
+  (`MultivariateGaussianLoss`) or adds jitter (joint predictives); bisections and the
+  outward search of a `CTI` interval take a fixed number of steps; Monte Carlo moments
+  of joint predictives use the caller's random generators and the default number of
+  draws.
+- `PoissonGaussianLoss`, the multi-source Gaussian losses and `GaussianCopulaSplineHead`
+  do not compile: their algorithms depend on the values of their inputs.
+
+### Changed (breaking): test-time adapters take and return distributions (0.7, ninth part)
+
+The test-time adapters follow the protocol of the other post-hoc objects, with one more
+method for streams: `fit(dist, y)` on labelled rows, `adapter(dist)` on predictions, and
+`update(dist, x=None, y=None)` as a stream goes by, where `dist` is the model's
+prediction for those rows (the adapter's input) and `y`, when given, their labels. An
+adapter no longer wraps a model, so it chains like any post-hoc object,
+`cp(adapter(model(x)))`. The rows it learns labels from are recorded for the
+calibration-row guard; `cv=` downstream cannot refit an adapter that was updated after
+its fit.
+
+- `DelayedLabelResidualAdapter` keeps moving averages of the residual and of the
+  variance inflation, and returns the prediction shifted by the residual average and
+  widened about its mean (location-scale families in their family, point predictions
+  shifted). Until labels arrive it returns its input unchanged; an update without labels
+  changes nothing.
+- `PosteriorLabelShiftAdapter` reweights a `Categorical`, or a `Histogram` whose rows
+  share their edges, by target over source prior. `fit(dist, y)` takes the source prior
+  from label frequencies (or pass `source_prior=`); `update(dist)` estimates the target
+  prior by EM, and `update(dist, y=y)` from the labels; `weights=` weights the rows.
+  Until an update its call changes nothing.
+- `CausalTTAHarness.evaluate(model, stream_x, stream_y, adapter=None, batch_size=1)`
+  scores `adapter(model(x))` batch by batch, then calls `adapter.update(model(x), x=x)`
+  and, `delay` batches later, `adapter.update(model(x), x=x, y=y)`. Any post-hoc object
+  can be scored (one without `update` as it is), and `adapter=None` scores the model.
+  The scores keep their names; `NLL` is the mean negative log density per row of the
+  adapted prediction, and is left out when it has no density.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `DelayedLabelResidualAdapter(model, ema_beta=...)` | `DelayedLabelResidualAdapter(ema_beta=...)`, called on `model(x)` |
+| `adapter.predict_distribution(x)`; `adapter.predict(x)` | `adapter(model(x))` (a distribution); `adapter(model(x)).mean` |
+| `adapter.partial_fit(x, y)` | `adapter.update(model(x), y=y)` |
+| `PosteriorLabelShiftAdapter(source_prior=p)` (required) | the same, or `PosteriorLabelShiftAdapter().fit(Categorical(probs=p_src), y_src)` |
+| `adapter.estimate(probs, sample_weights=w)` | `adapter.update(Categorical(probs=probs), weights=w)`; the estimate is `adapter.last_estimate` |
+| `adapter.transform(probs)` | `adapter(Categorical(probs=probs)).probs` |
+| `adapter.transform(probs, target_prior=q)` | `apply_label_shift_correction(probs, source_prior=p, target_prior=q)` |
+| `CausalTTAHarness(delay=d, predict_fn=..., update_unlabeled_fn=..., update_labeled_fn=...)` | `CausalTTAHarness(delay=d)`; adapters implement `update` |
+| `harness.evaluate(adapter, stream_x, stream_y, batch_size=b)` | `harness.evaluate(model, stream_x, stream_y, adapter=adapter, batch_size=b)` |
+
+### Fixed: conformal coverage (0.7, fifth part)
+
+- `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per
+  component (`[n, 1]`), divided the `[n]` scores by `[n, 1]` difficulties, which
+  broadcast to `[n, n]` and inflated the threshold (coverage 0.995 at `alpha=0.1`).
+  Difficulties are now averaged over components to one per row.
+- `PrevalenceAdjustedCP` without `groups` assigned calibration rows to target bins by
+  their targets and test rows by their predictions, which voided the group-wise
+  guarantee (coverage 0.845 at `alpha=0.1`). Both are now assigned by their predictions,
+  with the bin edges still taken from the calibration targets.
+
+### Fixed (0.7, seventh part)
+
+- The distribution that `PITCalibrator` and `BinnedPITCalibrator` return had infinite
+  or NaN moments for a float32 base when a calibration PIT was within float32 rounding
+  of 0 or 1: the base quantile was taken at a level that rounded to 0 or 1. It is now
+  taken at the float64 level.
+
 ### Added
 
 - `BinnedPITCalibrator(nested=True)`: bins of each covariate column are quantiles within

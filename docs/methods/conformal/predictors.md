@@ -295,26 +295,26 @@ lower, upper = cp.predict_interval(y_pred_test, x=x_test, mad=mad_test)
 
 ```python
 from torchregress.conformal import CVPlus
-import torch
+from torchregress.distributions import interval
 
-cp = CVPlus(alpha=0.1)
+# oof: out-of-fold predictions [n] (row i predicted by the model that did not train on it)
+# folds: [n] integers, the model (0, ..., K-1) that held row i out
+cp = CVPlus(alpha=0.1).fit(oof, y, folds=folds)
 
-# Predict on calibration set using out-of-fold models
-# y_pred_oob: shape [n_cal, output_dim]
-# fold_indices: shape [n_cal] indicating which model was held out
-cp.calibrate_ensemble(y_pred_oob, y_cal, fold_indices)
-
-# Predict on test set using all K models
-# y_pred_members: shape [K, n_test, output_dim]
-lower, upper = cp.predict_interval(y_pred_members)
+# the K models' predictions of the new rows, where model k held out fold k:
+lower, upper = interval(cp([model(x_new) for model in models]))  # a list of K
+lower, upper = interval(cp(stacked, dim=0))  # or one [K, m] prediction and its model axis
 ```
 
 | Parameter | Type | Default | Description |
 |:----------|:-----|:--------|:------------|
 | `alpha` | `float` | `0.1` | Miscoverage rate. |
+| `normalize_fn` | `Callable` | `None` | Divides the residuals by a difficulty estimate, as in `SplitConformal`. |
 
-!!! info "Infinite endpoints for small $n$"
-    If $\lfloor \alpha(n+1) \rfloor = 0$ the lower endpoint is $-\infty$; if $\lceil (1-\alpha)(n+1) \rceil > n$ the upper endpoint is $+\infty$ (e.g. $n=8$, $\alpha=0.1$ gives $(-\infty, +\infty)$). The guarantee is $\ge 1-2\alpha$ (Barber et al. 2021, Thm 1).
+A call returns the members pooled (the equal-weight mixture of distributions, or the mean of point predictions with the law of the out-of-fold residuals), mapped so that its central $1-\alpha$ interval is the CV+ interval.
+
+!!! info "Too few rows"
+    If $\lceil (1-\alpha)(n+1) \rceil > n$ the upper endpoint would be $+\infty$ (e.g. $n=8$, $\alpha=0.1$), so `fit` raises and names the number of rows needed. The guarantee is $\ge 1-2\alpha$ minus a small term for $K$ folds (Barber et al. 2021, Thm 4).
 
 !!! tip "When to use"
     Use when you are training a **$K$-fold ensemble** or a **leave-one-out ensemble**. This allows you to perform conformal prediction without splitting off a separate calibration set, which is highly sample-efficient for small datasets.

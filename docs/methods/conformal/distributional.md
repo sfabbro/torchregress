@@ -7,8 +7,8 @@ These methods leverage **full predictive distributions** — CDF, density, or cl
 !!! success "Best of both worlds"
     Parametric models (GaussianNLL, MDN, normalizing flows) provide **shape information** about the predictive distribution.  Distributional conformal adds a **finite-sample coverage guarantee** on top — no matter how wrong the parametric assumptions are.
 
-!!! info "Mondrian groups and infinite thresholds"
-    All three predictors accept `groups=` at calibration and at prediction time (`predict_intervals_from_cdf(..., groups=)`, `predict_intervals_from_density(..., groups=)`, `R2CConformal.predict_interval(..., groups=)`); each test point uses its **own group's** threshold. With too few calibration points for the requested $\alpha$ the threshold is $+\infty$: `CTI` and `R2CConformal` (and `SLSConformal`) then return $(-\infty, +\infty)$, and `DistributionalConformal` inverts the CDF at the levels $[0, 1]$ (the full support), as the finite-sample guarantee requires.
+!!! info "Mondrian groups and too few rows"
+    All three predictors take `groups=` in `fit` and in the call; each row uses its **own group's** threshold. With too few calibration rows for the requested $\alpha$ the threshold is $+\infty$ and every set would be unbounded: `fit` raises and names the number of rows needed, and a call raises for rows whose set is unbounded (a group unseen in calibration).
 
 ---
 
@@ -19,7 +19,7 @@ Conformal prediction via the **Probability Integral Transform** (PIT).
 !!! abstract "Summary"
     **Score:**  $\;s_i = \bigl\lvert 2\,F(y_i \mid x_i) - 1\bigr\rvert$
     **Interval:**  $\;\bigl[F^{-1}(\alpha_{\mathrm{lo}} \mid x),\; F^{-1}(\alpha_{\mathrm{hi}} \mid x)\bigr]$
-    **Requires:**  CDF values $F(y \mid x)$ and an inverse-CDF (ICDF) function
+    **Requires:**  A predictive distribution with a `cdf` (quantiles come from its `icdf`, or by bisection on the CDF)
 
 ### Mathematical Details
 
@@ -36,76 +36,15 @@ and the prediction interval is $\bigl[F^{-1}(\alpha_{\mathrm{lo}} \mid x),\; F^{
 ### Usage
 
 ```python
-import torch
 from torchregress.conformal import DistributionalConformal
+from torchregress.distributions import interval
 
-# Stage 1: Compute CDF values on calibration set
-F_cal = model.cdf(x_cal, y_cal)  # shape: (n_cal,)
-
-# Stage 2: Calibrate
-dcp = DistributionalConformal(alpha=0.1)
-dcp.calibrate(F_cal, y_cal)
-
-# Stage 3: Predict intervals via inverse CDF
-def icdf_fn(quantile_levels, x):
-    """quantile_levels: (2,) → [α_lo, α_hi]; x: (n, d) → (n, 2)"""
-    return model.icdf(x, quantile_levels)
-
-lower, upper = dcp.predict_intervals_from_cdf(icdf_fn, x_test)
+dcp = DistributionalConformal(alpha=0.1).fit(model(x_cal), y_cal)
+out = dcp(model(x_test))       # the predictives, mapped onto the conformal sets
+lower, upper = interval(out)   # [F^-1(alpha_lo), F^-1(alpha_hi)] of each row
 ```
 
-### Integration with torchregress Models
-
-=== "GaussianNLLLoss"
-
-    ```python
-    from torch.distributions import Normal
-    from torchregress.conformal import DistributionalConformal
-
-    # After training:
-    with torch.no_grad():
-        mean, logvar = model(x_cal).chunk(2, dim=-1)
-        std = torch.exp(0.5 * logvar)
-        dist = Normal(mean.squeeze(), std.squeeze())
-        F_cal = dist.cdf(y_cal.squeeze())
-
-    dcp = DistributionalConformal(alpha=0.1)
-    dcp.calibrate(F_cal, y_cal)
-
-    # ICDF function for test-time intervals
-    def icdf_fn(levels, x_batch):
-        mean, logvar = model(x_batch).chunk(2, dim=-1)
-        std = torch.exp(0.5 * logvar)
-        d = Normal(mean.squeeze(-1), std.squeeze(-1))
-        return torch.stack([d.icdf(levels[0]), d.icdf(levels[1])], dim=-1)
-
-    lower, upper = dcp.predict_intervals_from_cdf(icdf_fn, x_test)
-    ```
-
-=== "Mixture Density Network"
-
-    ```python
-    # MDN outputs: weights π_k, means μ_k, stds σ_k
-    # CDF = Σ_k π_k Φ((y - μ_k) / σ_k)
-    def mdn_cdf(x, y):
-        pi, mu, sigma = model.predict_components(x)
-        components = Normal(mu, sigma)
-        return (pi * components.cdf(y.unsqueeze(-1))).sum(-1)
-
-    F_cal = mdn_cdf(x_cal, y_cal)
-    dcp = DistributionalConformal(alpha=0.1)
-    dcp.calibrate(F_cal, y_cal)
-    ```
-
-=== "Normalizing Flow"
-
-    ```python
-    # Flow models provide log_prob; CDF via numerical integration
-    # or use the flow's built-in CDF if available
-    F_cal = flow_model.cdf(x_cal, y_cal)
-    dcp = DistributionalConformal(alpha=0.1)
-    dcp.calibrate(F_cal, y_cal)
-    ```
+`model(x)` returns a `torch.distributions.Distribution` with one row per batch element and a `cdf`: a `Normal` from a Gaussian head, a `MixtureSameFamily` from a mixture density network (its quantiles come by bisection on the CDF), or a flow that implements `cdf`. The call returns each input mapped so that its central $1 - \alpha$ interval is the interval above ([what a call returns](index.md#what-a-call-returns)).
 
 !!! tip "When to use"
     When your model produces **full distributions** (CDF/ICDF).  DistributionalConformal gives **tighter intervals** than SplitConformal because it respects the shape of the predictive distribution — wider where the model predicts high variance, narrower where it's confident.
@@ -119,7 +58,7 @@ lower, upper = dcp.predict_intervals_from_cdf(icdf_fn, x_test)
 !!! abstract "Summary"
     **Score:**  $\;s_i = -\log p(y_i \mid x_i)$
     **Interval:**  Density level set $\;\{y : -\log p(y\mid x) \leq \hat{q}\}$
-    **Requires:**  A log-density function $\log p(y \mid x)$
+    **Requires:**  A predictive distribution with `log_prob`
 
 ### Mathematical Details
 
@@ -139,35 +78,26 @@ $$P\bigl(Y_{n+1} \in C_{\hat{q}}(X_{n+1})\bigr) \;\geq\; 1 - \alpha$$
 ### Usage
 
 ```python
-import torch
 from torchregress.conformal import CTI
+from torchregress.distributions import contains, interval
 
-# Compute log-density on calibration set
-log_density_cal = model.log_prob(x_cal, y_cal)  # (n_cal,)
-
-# Calibrate
-cti = CTI(alpha=0.1, grid_size=1000)
-cti.calibrate(log_density_cal, y_cal)
-
-# Predict using density evaluation on a grid
-def density_fn(y_grid, x_single):
-    """y_grid: (grid_size,), x_single: (d,) → log p(y|x): (grid_size,)"""
-    return model.log_prob_grid(x_single, y_grid)
-
-lower, upper = cti.predict_intervals_from_density(
-    density_fn, x_test, y_min=-5.0, y_max=5.0
-)
+cti = CTI(alpha=0.1).fit(model(x_cal), y_cal)  # any distribution with log_prob
+out = cti(model(x_test))       # the same distributions, carrying their level sets
+inside = contains(out, y_test) # membership in each level set
+lower, upper = interval(out)   # the smallest interval holding each set
 ```
+
+The call returns its input unchanged, carrying the calibrated sets. For a multimodal predictive a level set is a union of intervals: `contains` tests the union, while `interval` returns its hull, which also holds the gaps between the modes. For a vector target (an `Independent` or multivariate distribution with batch shape `[n]`) the set is a joint level set: `contains` works and `interval` raises; [`JointConformal`][torchregress.joint.JointConformal] gives boxes and volumes.
 
 | Parameter | Type | Default | Description |
 |:----------|:-----|:--------|:------------|
-| `grid_size` | `int` | 500 | Resolution of the grid for level-set computation. |
+| `grid_size` | `int` | 500 | Points of the grid, over each row's $[10^{-6}, 1 - 10^{-6}]$ quantile range, on which `interval` brackets the ends of a set before bisecting them. |
 
 !!! tip "When to use"
     When you have a **density model** (normalizing flow, MDN, KDE) and want the **tightest possible intervals**.  Especially powerful for **multimodal** target distributions.
 
-!!! warning "Computational Cost & Dimensionality Limit"
-    Because `CTI` and `R2CConformal` rely on evaluating density or probabilities over a discretized grid of the target space, they are computationally limited to **low-dimensional** (typically 1D or 2D) targets. For a $D$-dimensional target with `grid_size` points per dimension, the grid has $\text{grid\_size}^D$ points — scaling exponentially: $\mathcal{O}(\text{grid\_size}^D)$. For $D \geq 3$, level-set search becomes computationally intractable even with modest grid resolutions. Use `DistributionalConformal` for higher-dimensional targets.
+!!! warning "Cost"
+    `contains` needs only `log_prob`, in any dimension. `interval` needs a scalar target and evaluates `log_prob` at `grid_size` points per row, then bisects; for long test sets keep `grid_size` modest.
 
 !!! quote "Reference"
     Luo & Zhou. ["Conformal Thresholded Intervals for Efficient Regression."](https://arxiv.org/abs/2407.14495) *AAAI*, **2025**.
@@ -181,27 +111,23 @@ lower, upper = cti.predict_intervals_from_density(
 !!! abstract "Summary"
     **Score:**  Cumulative probability of bins ranked above the true bin
     **Interval:**  Union of high-probability bins
-    **Requires:**  Softmax probabilities over target bins
+    **Requires:**  Probabilities over target bins (a `Histogram`)
 
 ### Usage
 
 ```python
 import torch
 from torchregress.conformal import R2CConformal
+from torchregress.distributions import Histogram, contains, interval
 
-# Define target bins
 bin_edges = torch.linspace(-5.0, 5.0, 101)  # 100 bins
-
-# Model outputs softmax probabilities over bins
-probs_cal = model(x_cal)  # (n_cal, 100)
-
-# Calibrate
-r2c = R2CConformal(alpha=0.1, bin_edges=bin_edges)
-r2c.calibrate(probs_cal, y_cal)
-
-# Predict
-lower, upper = r2c.predict_interval(model(x_test))
+r2c = R2CConformal(alpha=0.1).fit(Histogram(bin_edges, model(x_cal)), y_cal)
+out = r2c(Histogram(bin_edges, model(x_test)))  # the histograms, carrying their sets of bins
+inside = contains(out, y_test)  # is the bin of each target in its row's set?
+lower, upper = interval(out)    # from the first to the last bin of each set
 ```
+
+`model(x)` returns bin probabilities `[n, 100]`; `R2CConformal(alpha=0.1, bin_edges=bin_edges)` also takes them as a tensor and returns a `Histogram`. The set of a row is its most probable bins, taken in order until the calibrated mass is reached. Targets beyond the edges count in the end bins for calibration and are outside every set, so choose edges that span the targets.
 
 !!! tip "When to use"
     When your target distribution is **highly multimodal** or skewed and you want conformal sets that can be **disjoint** (multiple disconnected intervals covering separate modes).
@@ -215,6 +141,6 @@ lower, upper = r2c.predict_interval(model(x_test))
 
 | Method | Model Output | Handles Multimodal? | Interval Optimality |
 |:-------|:------------|:-------------------:|:-------------------:|
-| `DistributionalConformal` | CDF / ICDF | No (single contiguous interval) | Near-optimal |
+| `DistributionalConformal` | CDF | No (single contiguous interval) | Near-optimal |
 | `CTI` | Log-density | ✅ Disjoint level sets | ✅ **Optimal** (Neyman–Pearson) |
-| `R2CConformal` | Softmax bins | ✅ Disjoint bin unions | Near-optimal |
+| `R2CConformal` | Bin probabilities | ✅ Disjoint bin unions | Near-optimal |

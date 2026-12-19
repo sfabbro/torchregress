@@ -27,6 +27,7 @@ from .packed import (
     BatchEnsembleRegressor,
 )
 from .snapshot import SnapshotEnsemble
+from .stacking import stacking_weights
 from .swag import SWAG, MultiSWAG
 from .utils import parse_heteroscedastic_output
 
@@ -46,6 +47,7 @@ __all__ = [
     "SoftmaxModelCombiner",
     "StackingEnsemble",
     "DensityEnsemble",
+    "stacking_weights",
     "SWAG",
     "MultiSWAG",
     "FullNetworkLaplace",

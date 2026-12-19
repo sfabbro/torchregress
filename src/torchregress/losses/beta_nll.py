@@ -63,6 +63,8 @@ class BetaNLLLoss(GaussianNLLLoss):
     torch.Size([])
     """
 
+    proper = True  # the weight is detached: its gradient vanishes where the NLL's does
+
     def __init__(
         self,
         beta: float = 0.5,

@@ -42,7 +42,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, and tables that store them. <small>22 names</small>
+    Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, their prediction intervals, and tables that store them. <small>24 names</small>
 
 -   :lucide-ruler:{ .lg .middle } **[Metrics](metrics.md)**
 
@@ -66,7 +66,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Deep ensembles, MC dropout, SWAG, Laplace, BNN and combiners. <small>25 names</small>
+    Deep ensembles, MC dropout, SWAG, Laplace, BNN, combiners and stacking weights. <small>26 names</small>
 
 -   :lucide-gauge:{ .lg .middle } **[Calibration](calibration.md)**
 

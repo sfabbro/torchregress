@@ -15,6 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 from scipy.stats import norm
+from torch.distributions import Normal
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.algorithms import (
@@ -568,35 +569,31 @@ def test_TT_003_domain_ratio_is_normalised_for_pool_sizes() -> None:
 # ---------------------------------------------------------------------------
 
 
-class _UnitBase:
-    """Calibrated base model: mean 0, std 1."""
-
-    def predict_distribution(self, X: torch.Tensor) -> PredictiveBatch:
-        n = X.shape[0]
-        z = torch.zeros(n, 1, dtype=torch.float64)
-        return PredictiveBatch(point=z, mean=z, std=torch.ones(n, 1, dtype=torch.float64))
+def _unit(n: int) -> Normal:
+    """Calibrated base predictions: mean 0, std 1."""
+    return Normal(torch.zeros(n, dtype=torch.float64), torch.ones(n, dtype=torch.float64))
 
 
 def test_TT_004_cosa_first_single_label_does_not_collapse_std() -> None:
-    a = DelayedLabelResidualAdapter(_UnitBase())
-    a.partial_fit(torch.zeros(1, 1), torch.tensor([[2.0]], dtype=torch.float64))
+    a = DelayedLabelResidualAdapter()
+    a.update(_unit(1), y=torch.tensor([2.0], dtype=torch.float64))
     assert a.variance_inflation_ is not None
     # z^2 = (2 - 0)^2 / 1^2: the first batch is measured against the uncorrected base
     # (previous correction 0), not centred on itself (which gave exactly 0 -> clamp 1e-5)
     torch.testing.assert_close(
-        a.variance_inflation_, torch.tensor([4.0], dtype=torch.float64), rtol=0, atol=1e-12
+        a.variance_inflation_, torch.tensor(4.0, dtype=torch.float64), rtol=0, atol=1e-12
     )
     assert a.residual_mean_ is not None
-    torch.testing.assert_close(a.residual_mean_, torch.tensor([2.0], dtype=torch.float64))
+    torch.testing.assert_close(a.residual_mean_, torch.tensor(2.0, dtype=torch.float64))
 
 
 def test_TT_004_cosa_calibrated_base_keeps_unit_inflation_on_average() -> None:
     g = torch.Generator().manual_seed(0)
     infl = []
     for _ in range(1000):
-        a = DelayedLabelResidualAdapter(_UnitBase())
-        y = torch.randn(1, 1, dtype=torch.float64, generator=g)
-        a.partial_fit(torch.zeros(1, 1), y)
+        a = DelayedLabelResidualAdapter()
+        y = torch.randn(1, dtype=torch.float64, generator=g)
+        a.update(_unit(1), y=y)
         assert a.variance_inflation_ is not None
         infl.append(a.variance_inflation_.item())
     # chi2_1 mean 1, SE ~ sqrt(2 / 1000) = 0.045; tolerance 0.15

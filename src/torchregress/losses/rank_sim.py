@@ -449,6 +449,8 @@ class RankSimLoss(BaseLoss):
         https://arxiv.org/abs/2205.15236
     """
 
+    proper = None  # a representation regulariser
+
     def __init__(
         self,
         gamma: float = 1.0,

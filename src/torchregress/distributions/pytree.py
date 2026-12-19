@@ -66,11 +66,17 @@ _Build = Callable[[list[Any], Any], Any]
 def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     """Apply ``fn`` to every tensor of a distribution (or any pytree of them).
 
-    The same as :func:`torch.utils._pytree.tree_map`, here so that user code
-    needs no private import. Leaves carry the batch shape first, so
-    ``tree_map(lambda t: t[idx], d)`` selects rows, ``tree_map(lambda t:
-    t.to(device), d)`` moves ``d``, and ``tree_map(lambda *t: torch.stack(t),
-    d1, d2)`` stacks two distributions of the same structure.
+    :func:`torch.utils._pytree.tree_map`, here so that user code needs no private
+    import. Leaves carry the batch shape first, so ``tree_map(lambda t: t[idx], d)``
+    selects rows, ``tree_map(lambda t: t.to(device), d)`` moves ``d``, and
+    ``tree_map(lambda *t: torch.stack(t), d1, d2)`` stacks two distributions of the
+    same structure.
+
+    What a prediction carries follows the map: the calibrated level and the set of a
+    conformal output, and the record of the post-hoc steps that made it (so that a
+    conformal fit on selected rows still refuses rows used upstream). ``fn`` maps the
+    rows of that record the same way, and integer and boolean tensors keep their
+    dtype. torch's own pytree functions drop what a prediction carries.
 
     Example:
         >>> import torch
@@ -80,7 +86,81 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
         >>> tree_map(lambda t: t[1:3], d).loc
         tensor([1., 2.])
     """
+    out = _pytree.tree_map(fn, tree, *rests)
+    if isinstance(tree, (Distribution, Tensor)):
+        if _carries(tree) or any(_carries(r) for r in rests):
+            _carry(fn, tree, out, list(rests))
+        return out
+    sources, spec = _pytree.tree_flatten(tree, is_leaf=_is_prediction)
+    others = [spec.flatten_up_to(r) for r in rests] if rests else []
+    if any(_carries(x) for x in sources) or any(_carries(x) for o in others for x in o):
+        targets = spec.flatten_up_to(out)
+        for i, (src, dst) in enumerate(zip(sources, targets, strict=True)):
+            _carry(fn, src, dst, [o[i] for o in others])
+    return out
+
+
+def _map_params(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
+    """``tree_map`` that drops what the trees carry: for building new distributions out
+    of parts (operators, tables), which keep nothing of their inputs' calibration."""
     return _pytree.tree_map(fn, tree, *rests)
+
+
+# What a prediction carries (see ``tree_map``): the calibrated level and set of a
+# conformal output (``intervals``), and the provenance of its post-hoc steps (``_rows``).
+_LEVEL, _SET, _PROVENANCE = "_torchregress_alpha", "_torchregress_set", "_torchregress_provenance"
+
+
+def _is_prediction(x: Any) -> bool:
+    return isinstance(x, (Distribution, Tensor))
+
+
+def _carries(obj: Any) -> bool:
+    attrs = getattr(obj, "__dict__", None)
+    return bool(attrs) and any(name in attrs for name in (_LEVEL, _SET, _PROVENANCE))
+
+
+def _attach(obj: Any, name: str, value: Any) -> None:
+    try:
+        setattr(obj, name, value)
+    except AttributeError:  # an object that takes no attributes carries nothing
+        pass
+
+
+def _carry(fn: Callable[..., Any], src: Any, dst: Any, others: list[Any]) -> None:
+    """Carry onto ``dst = fn(src, *others)`` what ``src`` carries."""
+    if not _is_prediction(dst) or dst is src:
+        return
+    trees = [src, *others]
+    level = getattr(src, _LEVEL, None)
+    if level is not None and all(getattr(t, _LEVEL, None) == level for t in others):
+        _attach(dst, _LEVEL, level)
+    first, *rest = [getattr(t, _SET, None) for t in trees]
+    if first is not None or any(s is not None for s in rest):
+        if first is None or any(s is None for s in rest):
+            raise TypeError(
+                "tree_map: some of these predictions carry a calibrated set and others do "
+                "not, so the set cannot follow; map the predictions before calibrating them"
+            )
+        if any(type(s) is not type(first) for s in rest):
+            raise TypeError(
+                "tree_map: these predictions carry different kinds of calibrated sets, "
+                "which cannot follow one function"
+            )
+        try:
+            mapped = first.map(fn, *rest)
+        except (TypeError, ValueError, IndexError, RuntimeError) as err:
+            raise TypeError(
+                f"tree_map: the calibrated set this prediction carries cannot follow this "
+                f"function ({err})"
+            ) from err
+        _attach(dst, _SET, mapped)
+    if not others:
+        from .._rows import carry_provenance  # imported here: _rows is outside the package
+
+        provenance = carry_provenance(fn, src)
+        if provenance is not None:
+            _attach(dst, _PROVENANCE, provenance)
 
 
 def _tuplify(value: Any) -> Any:

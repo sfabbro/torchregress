@@ -27,31 +27,44 @@ Traditional uncertainty estimates (e.g., from Gaussian NLL) are often **miscalib
 
 ## Core Workflow
 
-The conformal workflow consists of three distinct phases:
-
-### 1. Training (Standard)
-
-Train your regression model on a training set $\mathcal{D}_{\text{train}}$ as you normally would.
-
-### 2. Calibration (Offline)
-
-Evaluate the model on a **held-out** calibration set $\mathcal{D}_{\text{cal}}$ to compute "non-conformity scores" $s_i$. These scores measure how "unusual" an observation is relative to the model's prediction.
+1. **Train** the model on a training set $\mathcal{D}_{\text{train}}$ as usual.
+2. **Fit** the conformal predictor on a held-out calibration set $\mathcal{D}_{\text{cal}}$. It computes non-conformity scores $s_i$, which measure how unusual each observation is relative to its prediction.
+3. **Call** it on test predictions. It returns a distribution whose central $1 - \alpha$ interval is the conformal set $\hat{C}(x)$.
 
 ```python
 from torchregress.conformal import SplitConformal
+from torchregress.distributions import contains, interval
 
-# Target 90% coverage (alpha = 0.1)
-cp = SplitConformal(alpha=0.1)
-cp.calibrate(y_pred_cal, y_cal)
+cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)  # 90% coverage
+dist = cp(pred_test)                                  # a torch Distribution
+lower, upper = interval(dist)                         # the conformal set
+coverage = contains(dist, y_test).float().mean()      # about 0.9 on held-out rows
 ```
 
-### 3. Prediction (Inference)
+Level-set predictors (`CTI`, `R2CConformal`, `MultivariateScoreConformal`, [`JointConformal`][torchregress.joint.JointConformal]) return the input distribution carrying its set, which can be a union of intervals, a set of bins or an ellipsoid: `contains` tests membership in the set, and `interval` gives the smallest interval or box that holds it.
 
-At test time, the conformal predictor uses the calibrated scores to produce an interval $\hat{C}(x)$ around the model's point prediction.
+Predictions are torch distributions with one row per batch element, or tensors of point predictions. A fit raises when its calibration rows already fitted an object upstream (a recalibrator, say), because reusing them voids the guarantee.
+
+### Sharing rows with a recalibrator: `cv=`
+
+With `cv=K`, `SplitConformal`, `CQR`, `DistributionalConformal` and `MonteCarloConformal` cross-fit the upstream steps instead (CV+), so a recalibrator and the conformal predictor can use the same rows:
 
 ```python
-lower, upper = cp.predict_interval(y_pred_test)
+from torchregress.calibration import VarianceTemperatureScaler
+from torchregress.conformal import MonteCarloConformal
+
+vts = VarianceTemperatureScaler().fit(pred_cal, y_cal)
+cp = MonteCarloConformal(alpha=0.1).fit(vts(pred_cal), y_cal, cv=5)
+dist = cp(vts(pred_test))
 ```
+
+The fit reads the chain of fitted steps that produced its input and refits each step $K$ times, once without each fold. Each row is scored by the copies that did not see it, and a call takes the CV+ bounds ([C5](../../math/conformal.md#eq-cvplus)) over the predictions of the $K$ copies. `cv=` also takes fold labels, one integer per row (spatial blocks, say).
+
+- A step fitted on all these rows, alone or with other rows, is refit. A step fitted on none of them stays as it is. A step fitted on only some of them raises, because no refit without a fold exists.
+- A call checks that its input went through the same fitted steps.
+- `cv=` does not combine with `groups=` or `weights=`.
+
+For $K$ folds of equal size the guarantee is $1 - 2\alpha$ minus a small term (Theorem 4 of \[5\], extended to nested sets such as CQR's by \[9\]), and coverage is usually close to $1 - \alpha$. With a temperature fitted on the same 300 rows, $K = 5$ and $\alpha = 0.1$, coverage over 100 seeds was 0.9008 to 0.9015 for the four classes, with the same mean coverage and width as fitting the temperature and the conformal predictor on separate halves, which leaves the temperature half the rows. [`CVPlus`][torchregress.conformal.CVPlus] cross-fits the model itself instead.
 
 ---
 
@@ -93,8 +106,24 @@ $$\hat{C}(x) = \{ y : s(x, y) \leq \hat{q} \}$$
 
 Equivalently, $\hat{q}$ is the $k$-th smallest score with $k = \lceil (n+1)(1-\alpha) \rceil$.
 
-!!! info "Too few calibration points: infinite intervals"
-    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; with Mondrian groups this is checked per group, so e.g. a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and **torchregress returns $\hat{q} = +\infty$**: the interval is the whole real line ($[-\infty, +\infty]$), exactly as the finite-sample guarantee requires. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. The same applies to weighted calibration when the weighted calibration mass cannot reach $1-\alpha$, to the CV+/Jackknife+ ranks, to `SemiConformalCalibrator` thresholds, and to the level-set methods (`CTI`, `R2CConformal`, `SLSConformal`). Interval widths and means computed downstream are then `inf`; increase $n$ (or $\alpha$) if that is not acceptable.
+### What a call returns
+
+Let $[\ell, u]$ be the conformal set of a row and $F$ its input predictive, with central interval $[a, b] = [F^{-1}(\alpha/2),\, F^{-1}(1 - \alpha/2)]$. The call returns $F$ pushed through the increasing affine map that sends $[a, b]$ onto $[\ell, u]$:
+
+$$T(z) = \ell + \frac{u - \ell}{b - a}\,(z - a), \qquad G(y) = F\bigl(T^{-1}(y)\bigr).$$
+
+So $G^{-1}(\alpha/2) = \ell$ and $G^{-1}(1 - \alpha/2) = u$: the central $1 - \alpha$ interval of $G$ is the conformal set and carries its guarantee. At other levels $G$ carries none. `interval(G)` uses the calibrated $\alpha$ by default. Location-scale families stay in their family: $\mathcal{N}(\mu, \sigma)$ becomes $\mathcal{N}(T(\mu), k\sigma)$ with $k = (u - \ell)/(b - a)$. Vector targets are mapped component by component.
+
+A tensor of point predictions $\hat{y}$ stands for $\hat{y}$ plus the calibration residuals $r_i = y_i - \hat{y}_i$ with a random sign:
+
+$$F(y) = R\bigl(\Phi((y - \hat{y})/s)\bigr),$$
+
+where $s$ is the root-mean-square residual and $R$ the empirical CDF of the $2n$ values $\Phi(\pm |r_i|/s)$ (at most 512 knots, one table per target component). It has a density and finite moments, and for `SplitConformal` its central interval is already close to $\hat{y} \pm \hat{q}$. CQR quantile pairs stand for a two-knot `QuantileDistribution`, and Monte Carlo draws for their `Empirical` distribution.
+
+A level-set predictor returns $G = F$ itself, carrying its set $\hat{C}(x) = \{y : s(x, y) \le \hat{q}\}$, which no increasing map of $F$ can express. `contains(G, y)` is $\mathbb{1}[s(x, y) \le \hat{q}]$ and `interval(G)` the smallest interval, or box for vector targets, that holds $\hat{C}(x)$: a search on a grid then bisection for `CTI` (scalar targets), the first and last bins of the set for `R2CConformal`, and $\mu_j \pm \sqrt{r\,\Sigma_{jj}}$, with $r$ the squared Mahalanobis radius, for the ellipsoids of `MultivariateScoreConformal` and of `JointConformal` with `MahalanobisScore`.
+
+!!! info "Too few calibration points"
+    When $k = \lceil (n+1)(1-\alpha) \rceil > n$ (i.e. $\alpha < 1/(n+1)$; per group with Mondrian groups, so a group of $n \le 8$ points at $\alpha = 0.1$), no finite score carries the guarantee and the set is the whole real line. Clamping to the largest score would cover only $n/(n+1) < 1-\alpha$. `fit` raises instead and names the number of rows needed, and a call raises when a group was unseen in calibration or its test weights leave too little calibration mass. `SemiConformalCalibrator` still returns $\hat{q} = +\infty$, so its intervals are infinite.
 
 ### Marginal vs. Conditional Coverage
 
@@ -132,16 +161,15 @@ where the normalized weights are:
 
 $$\tilde{p}_i = \frac{w(X_i)}{\sum_{j=1}^n w(X_j) + w(X_{n+1})}, \quad \tilde{p}_{n+1} = \frac{w(X_{n+1})}{\sum_{j=1}^n w(X_j) + w(X_{n+1})}$$
 
-#### When $p(y \mid x)$ drifts
-Weights of $x$ cannot see a change in $P(Y \mid X)$, so no method that uses only unlabelled target inputs can certify coverage under conditional drift. [Drift-budgeted conformal](drift.md) certifies coverage under a declared amount of such drift (a KL, $\chi^2$ or TV ball, an odds tilt, or a Lévy–Prokhorov ball), alone or on top of the weights, and reports the largest drift each prediction can withstand.
-
-and the test-point mass $\tilde{p}_{n+1}$ sits at $s = +\infty$ (Tibshirani et al., 2019): if $\sum_{i} \tilde{p}_i \mathbb{I}(s_i \leq s)$ never reaches $1-\alpha$, then $\hat{q} = +\infty$. Only relative weights matter (the procedure is invariant to rescaling $w$). By default the test point receives the **mean calibration weight**; pass the test points' own density ratios with `predict_interval(..., test_weights=w_test)` (same scale as the calibration `weights`) to get the per-point thresholds of Tibshirani et al., which is what the covariate-shift guarantee requires:
+and the test-point mass $\tilde{p}_{n+1}$ sits at $s = +\infty$ (Tibshirani et al., 2019): if $\sum_{i} \tilde{p}_i \mathbb{I}(s_i \leq s)$ never reaches $1-\alpha$, then $\hat{q} = +\infty$ and the call raises. Only relative weights matter (the procedure is invariant to rescaling $w$). By default the test point receives the **mean calibration weight**; pass the test points' own density ratios with `cp(pred_test, test_weights=w_test)` (same scale as the calibration `weights`) to get the per-point thresholds of Tibshirani et al., which is what the covariate-shift guarantee requires:
 
 ```python
-cp = SplitConformal(alpha=0.1)
-cp.calibrate(y_pred_cal, y_cal, weights=w_cal)               # w(x) = p_test(x) / p_cal(x)
-lower, upper = cp.predict_interval(y_pred_test, test_weights=w_test)
+cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal, weights=w_cal)  # w(x) = p_test(x) / p_cal(x)
+lower, upper = interval(cp(pred_test, test_weights=w_test))
 ```
+
+#### When $p(y \mid x)$ drifts
+Weights of $x$ cannot see a change in $P(Y \mid X)$, so no method that uses only unlabelled target inputs can certify coverage under conditional drift. [Drift-budgeted conformal](drift.md) certifies coverage under a declared amount of such drift (a KL, $\chi^2$ or TV ball, an odds tilt, or a Lévy–Prokhorov ball), alone or on top of the weights, and reports the largest drift each prediction can withstand.
 
 ### Coordinate-wise vs. Joint Multi-Target Conformal
 
@@ -181,6 +209,7 @@ For multi-output regression ($\mathbf{Y} \in \mathbb{R}^D$), calibrating each co
 | 6 | Xu & Xie. ["Conformal prediction interval for dynamic time-series."](https://arxiv.org/abs/2010.09107) *ICML*, 2021. |
 | 7 | Lei et al. ["Distribution-Free Predictive Inference for Regression."](https://arxiv.org/abs/1604.04173) *JASA*, 113(523):1094–1111, 2018. |
 | 8 | Prinster et al. ["Conformal Validity Guarantees Exist for Any Data Distribution (and How to Find Them)."](https://arxiv.org/abs/2405.06627) *ICML*, 2024. |
+| 9 | Gupta, Kuchibhotla & Ramdas. ["Nested conformal prediction and quantile out-of-bag ensemble methods."](https://arxiv.org/abs/1910.10562) *Pattern Recognition*, 127:108496, 2022. |
 
 ---
 

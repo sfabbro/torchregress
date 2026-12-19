@@ -894,6 +894,8 @@ class NormalizingFlowLoss(DistributionLoss):
     >>> loss.backward()
     """
 
+    proper = True
+
     def __init__(
         self,
         flow: Module,
@@ -1272,6 +1274,8 @@ class ContrastiveFlowLoss(NormalizingFlowLoss):
         >>> loss(context, y, negative_context=bank).shape
         torch.Size([])
     """
+
+    proper = None  # ranks contexts rather than scoring the density
 
     def __init__(
         self,

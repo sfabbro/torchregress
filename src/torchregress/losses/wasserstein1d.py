@@ -86,6 +86,8 @@ class DiscreteWasserstein1Loss(BaseLoss):
         torch.Size([])
     """
 
+    proper = False  # against an observed value it is E|X - y|, minimised by a point mass
+
     def __init__(
         self,
         bin_edges: Optional[Tensor | Sequence[float]] = None,

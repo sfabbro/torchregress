@@ -392,6 +392,8 @@ class NeuralRatioLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True  # cross-entropy of the ratio classifier
+
     def __init__(
         self,
         classifier: nn.Module,

@@ -59,6 +59,28 @@ class CustomLoss(BaseLoss):
         return self._reduce(loss, mask, weights)
 ```
 
+### Proper or not: `proper`
+
+Every loss class sets `proper`. A scoring rule $S$ is proper when the true distribution
+$Q$ of $y$ minimises the expected score \[3\],
+
+$$
+\mathbb{E}_{y \sim Q}\, S(Q, y) \le \mathbb{E}_{y \sim Q}\, S(P, y) \quad \text{for every } P,
+$$
+
+and a loss on a point prediction is consistent for a functional $T$ (mean, median,
+quantile, expectile) when $T(Q)$ minimises $\mathbb{E}_{y \sim Q}\, \ell(\hat y, y)$ \[4\].
+
+| `proper` | Meaning | Examples |
+|:---------|:--------|:---------|
+| `True` | proper score, or consistent for the functional it targets | `GaussianNLLLoss`, `CRPSLoss`, `WeightedMSELoss` (mean), `QuantileLoss` (quantile), `BetaNLLLoss` (its detached weight keeps the NLL's stationary points) |
+| `False` | the optimum is biased away from that target | `BalancedMSELoss`, `DensityWeightedLoss` (target-density weights), `AdaptiveQuantileLoss` (smoothed targets), `EvidentialRegressionLoss` (evidence penalty) |
+| `None` | targets no distribution or named functional | robust M-losses (`CauchyLoss`, `TukeyBiweightLoss`), penalties, representation and errors-in-variables objectives |
+
+The class attribute is the value at the default arguments; an instance reports its own
+(`BinnedDensityLoss(edges, sigma=0.5).proper` is `False`). A non-negative sum of proper
+losses is proper, so `GaussianNLLLoss()(d, y) + 0.5 * CRPSLoss()(d, y)` is.
+
 ---
 
 ## RegressionLoss
@@ -185,7 +207,8 @@ class AsymmetricLoss(RegressionLoss):
 |:-:|:----------|
 | 1 | Goodfellow, I., Bengio, Y. & Courville, A. (2016). *Deep Learning*. MIT Press. |
 | 2 | Kingma, D. P. & Ba, J. (2015). Adam: A Method for Stochastic Optimization. *ICLR*. |
-| 3 | Gneiting, T. & Raftery, A. E. (2007). Strictly Proper Scoring Rules, Prediction, and Estimation. *JASA*, 102(477), 359–378. |
+| 3 | Gneiting, T. & Raftery, A. E. (2007). [Strictly Proper Scoring Rules, Prediction, and Estimation](https://doi.org/10.1198/016214506000001437). *JASA*, 102(477), 359–378. |
+| 4 | Gneiting, T. (2011). [Making and Evaluating Point Forecasts](https://doi.org/10.1198/jasa.2011.r10138). *JASA*, 106(494), 746–762. |
 
 ## Next steps
 

@@ -767,8 +767,14 @@ def distribution_metrics_report(
 
 
 class _ScoreMetric(Metric):
-    """Accumulates a weighted mean of a score over batches: ``update(pred, y_true)``."""
+    """Accumulates a weighted mean of a score over batches: ``update(pred, y_true)``.
 
+    ``proper`` says whether the score is a proper scoring rule, as for losses
+    (:class:`torchregress.losses.BaseLoss`); ``None`` for summaries that do not score
+    a prediction against the target (coverage, width).
+    """
+
+    proper: Optional[bool] = None
     is_differentiable = False
     higher_is_better = False
     full_state_update = False
@@ -809,6 +815,8 @@ class NLLScore(_ScoreMetric):
         0.9189
     """
 
+    proper = True
+
     def _score(self, pred: Any, y_true: Any) -> Tensor:
         return nll(pred, y_true, reduction="none")
 
@@ -825,6 +833,8 @@ class ContinuousRankedProbabilityScore(_ScoreMetric):
         >>> metric.compute()
         tensor(0.2337)
     """
+
+    proper = True
 
     def __init__(self, n_samples: Optional[int] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -847,6 +857,8 @@ class EnergyScore(_ScoreMetric):
         >>> metric.compute().shape
         torch.Size([])
     """
+
+    proper = True
 
     def __init__(self, beta: float = 1.0, n_samples: Optional[int] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -873,6 +885,8 @@ class VariogramScore(_ScoreMetric):
         torch.Size([])
     """
 
+    proper = True  # proper, not strictly
+
     def __init__(self, p: float = 0.5, n_samples: Optional[int] = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.p = p
@@ -895,6 +909,8 @@ class DawidSebastianiScore(_ScoreMetric):
         tensor(0.)
     """
 
+    proper = True  # proper, not strictly: it sees the first two moments
+
     def _score(self, pred: Any, y_true: Any) -> Tensor:
         return dawid_sebastiani(pred, y_true, reduction="none")
 
@@ -912,6 +928,8 @@ class PinballScore(_ScoreMetric):
         >>> metric.compute().shape
         torch.Size([])
     """
+
+    proper = True
 
     def __init__(
         self, levels: Optional[Union[Sequence[float], Tensor]] = None, **kwargs: Any

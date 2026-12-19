@@ -8,7 +8,7 @@ import torch
 from torch import Tensor
 
 from ..distributions._special import _log1mexp
-from ..utils.validation import validate_range, validate_weights
+from ..utils.validation import _values_checked, validate_range, validate_weights
 from .base import BaseLoss
 from .loss_registry import register_regression_loss
 
@@ -101,6 +101,8 @@ class CensoredGaussianNLLLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(
         self,
         reduction: str = "mean",
@@ -146,7 +148,9 @@ class CensoredGaussianNLLLoss(BaseLoss):
         if censoring is None:
             censoring = torch.zeros_like(target, dtype=torch.int64)
         censoring_i = censoring.long()
-        if torch.any(~((censoring_i == -1) | (censoring_i == 0) | (censoring_i == 1))):
+        if _values_checked() and torch.any(
+            ~((censoring_i == -1) | (censoring_i == 0) | (censoring_i == 1))
+        ):
             raise ValueError("censoring values must be in {-1, 0, 1}")
 
         observed_mask = censoring_i == 0
@@ -196,6 +200,8 @@ class CensoredQuantileLoss(BaseLoss):
         ... ).shape
         torch.Size([])
     """
+
+    proper = False  # the one-sided pinball on censored rows misses the latent quantile
 
     def __init__(self, quantile: float = 0.5, reduction: str = "mean") -> None:
         super().__init__(reduction=reduction)
@@ -262,6 +268,8 @@ class AFTLoss(BaseLoss):
         torch.Size([])
     """
 
+    proper = True
+
     def __init__(self, reduction: str = "mean", eps: float = 1e-8) -> None:
         super().__init__(reduction=reduction)
         self.eps = float(eps)
@@ -296,7 +304,9 @@ class AFTLoss(BaseLoss):
         if censoring is None:
             censoring = torch.zeros_like(target, dtype=torch.int64)
         censoring_i = censoring.long()
-        if torch.any(~((censoring_i == -1) | (censoring_i == 0) | (censoring_i == 1))):
+        if _values_checked() and torch.any(
+            ~((censoring_i == -1) | (censoring_i == 0) | (censoring_i == 1))
+        ):
             raise ValueError("censoring values must be in {-1, 0, 1}")
 
         scale = torch.exp(log_scale.clamp(min=-7.0, max=7.0)).clamp(min=self.eps, max=1e3)
