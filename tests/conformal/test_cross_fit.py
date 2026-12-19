@@ -236,7 +236,7 @@ def test_marginal_recalibrator_refuses_reused_rows():
     g = torch.Generator().manual_seed(8)
     mu = torch.randn(300, 2, generator=g)
     y = mu + 1.5 * torch.randn(300, 2, generator=g)
-    pred = GaussianJoint(mu, torch.eye(2).expand(300, 2, 2).clone())
+    pred = GaussianJoint(mu, torch.eye(2, dtype=mu.dtype).expand(300, 2, 2).clone())
     scale = ScaleRecalibrator().fit(pred, y)
     with pytest.raises(ValueError, match="already used"):
         MarginalRecalibrator().fit(scale(pred), y)
