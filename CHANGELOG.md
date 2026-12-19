@@ -436,17 +436,38 @@ shims: replace the old names with the new ones below.
 
 ### Changed (breaking): a curated top level
 
-`import torchregress as tr` now exposes the subpackages and 14 names most workflows start
+`import torchregress as tr` now exposes the subpackages and 11 names most workflows start
 with: `GaussianNLLLoss`, `MultiQuantileLoss`, `WeightedHuberLoss`, `crps`, `coverage`,
-`interval_score`, `rmse`, `SplitConformal`, `CQR`, `ConformalRegressor`,
-`CalibratedRegressor`, `TabularMLP`, `fit_tabular` and `fit_tabular_ensemble`. Each is the
-subpackage's own object (`tr.fit_tabular is tr.models.fit_tabular`), and everything is
-imported on first use. The five old top-level names moved:
+`interval_score`, `rmse`, `SplitConformal`, `CQR`, `ConformalRegressor` and
+`CalibratedRegressor`. Each is the subpackage's own object (`tr.crps is tr.metrics.crps`),
+and everything is imported on first use. The five old top-level names moved:
 
 | Old (0.5) | New (0.6) |
 |-----------|-----------|
 | `tr.BaseLoss`, `tr.RegressionLoss`, `tr.DistributionLoss` | `tr.losses.BaseLoss`, `tr.losses.RegressionLoss`, `tr.losses.DistributionLoss` |
 | `tr.iteratively_reweighted_fit`, `tr.reweight_fixed_predictions` | `tr.algorithms.iteratively_reweighted_fit`, `tr.algorithms.reweight_fixed_predictions` |
+
+### Changed (breaking): no training loop in the library
+
+torchregress ships losses, heads, metrics and post-hoc tools, not a trainer. The tabular
+MLP, its preprocessing and its training loop moved to the `trtabular` package of
+torchregress-harness, which depends on torchregress; the deep-ensemble recipe built on them
+went with them. Train with your own PyTorch loop (the Cookbook and the Examples gallery
+show short ones) and hand the trained model to the wrappers below.
+
+| Old (0.5) | New (0.6) |
+|-----------|-----------|
+| `torchregress.models.TabularMLP`, `PeriodicEmbedding` | `trtabular.TabularMLP`, `trtabular.PeriodicEmbedding` (torchregress-harness) |
+| `torchregress.models.TabularPreprocessor` | `trtabular.TabularPreprocessor` |
+| `torchregress.models.fit_tabular`, `fit_tabular_ensemble`, `TabularFit`, `TabularEnsembleFit` | `trtabular.fit_tabular`, `trtabular.fit_tabular_ensemble`, `trtabular.TabularFit`, `trtabular.TabularEnsembleFit` |
+| `torchregress.estimators.calibrated_deep_ensemble` | `trtabular.calibrated_deep_ensemble` (same signature) |
+| `ConformalRegressor(tabular_fit)` (prefit implied) | `ConformalRegressor(model, prefit=True)` for a trained `nn.Module` or any fitted object with `predict` |
+| `CalibratedRegressor(tabular_fit)` or `CalibratedRegressor(tabular_ensemble_fit)` | `CalibratedRegressor(module)` for an `nn.Module` with `[mean, log_variance]` outputs in target units, or any object with `predict_dist(X) -> (mean, std)` (a deep ensemble's mixture moments) |
+
+`torchregress.models` keeps `FTTransformer`, `FeatureTokenizer`, the flow and flow-matching
+networks and the copula and contrastive density heads, none of which needs a trainer.
+`examples/tabular_mlp_tutorial.py` and the Tabular MLP method page are gone;
+`examples/calibrated_regressor_comparison.py` and the gallery pages train with plain loops.
 
 ### Added
 
@@ -464,13 +485,9 @@ imported on first use. The five old top-level names moved:
 - `losses.AdaptiveQuantileLoss` (AdaQR, Rudenko et al. 2026, arXiv:2610.13909): pinball
   loss with a learned per-input Gaussian smoothing of the target (half the squared energy
   distance plus a scale penalty). Head width `Q + 1`; `point_prediction` and
-  `smoothing_scale` helpers; `fit_tabular` maps it with the new `"location_scale"` layout.
-- `fit_tabular(optimizer="muon", muon_lr=...)`: `torch.optim.Muon` on the hidden
-  `nn.Linear` weight matrices and AdamW on the head, biases and embeddings.
+  `smoothing_scale` helpers.
 - `BinnedDensityLoss(sigma=...)` default target width and `BinnedDensityLoss.mean`
   (expected bin centre): with `sigma ≈ 0.75 × bin width` this is the HL-Gauss loss.
-  `fit_tabular` now returns its bin logits unmapped (`"none"` layout) instead of
-  rescaling them as locations.
 - Docs: a **Benchmarks** tab with the external-library comparisons (MAPIE, crepes, TorchCP,
   torch-uncertainty, Lightning-UQ-Box, sbi, TabICL, scikit-learn, statsmodels and others) on
   tabular, image and simulation-based tasks. The pages are generated from the benchmark
@@ -510,10 +527,6 @@ imported on first use. The five old top-level names moved:
 
 ### Fixed
 
-- `fit_tabular` with `AdaptiveQuantileLoss`: `TabularFit.predict` multiplied the raw scale
-  output by the target std but left the loss's `scale_offset` unscaled, so the smoothing
-  scale (and the loss) on predicted outputs were wrong whenever the target std was not 1.
-  The scale block now maps to `(raw + b0) * sigma - b0`; `TabularFit.scale_offset` holds `b0`.
 - Docs: display equations on 31 pages rendered as raw `$$` text, and a `|` inside table math
   split table cells. `tests/test_docs_math_delimiters.py` guards the patterns.
 - Docs: links to private repositories (benchmark harness, research) are gone;

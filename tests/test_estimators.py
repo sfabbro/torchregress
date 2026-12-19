@@ -1,4 +1,4 @@
-"""Tests for torchregress.estimators: ConformalRegressor, CalibratedRegressor, recipe."""
+"""Tests for torchregress.estimators: ConformalRegressor, CalibratedRegressor."""
 
 from __future__ import annotations
 
@@ -11,17 +11,14 @@ from torch import nn
 from torch.distributions import Normal
 
 import torchregress as tr
-from torchregress.calibration import calibration_score
 from torchregress.conformal.predictors import CQR, CVPlus, SplitConformal
 from torchregress.estimators import (
     CalibratedRegressor,
     ConformalRegressor,
     _fold_ids,
-    calibrated_deep_ensemble,
 )
 from torchregress.losses import GaussianNLLLoss, MultiQuantileLoss, WeightedMSELoss
 from torchregress.metrics import nll
-from torchregress.models import TabularMLP, fit_tabular
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +39,19 @@ def _hetero(n: int, seed: int, d: int = 3) -> tuple[np.ndarray, np.ndarray]:
 
 def _t(a):
     return torch.as_tensor(np.asarray(a, dtype=np.float64))
+
+
+def _trained_module(out_dim: int, loss_fn, X: np.ndarray, y: np.ndarray) -> nn.Module:
+    """Small MLP trained full-batch on ``(X, y)``; outputs are in target units."""
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(X.shape[1], 16), nn.SiLU(), nn.Linear(16, out_dim)).double()
+    Xt, yt = torch.as_tensor(X), torch.as_tensor(y).reshape(-1, 1)
+    opt = torch.optim.Adam(net.parameters(), lr=1e-2)
+    for _ in range(200):
+        opt.zero_grad()
+        loss_fn(net(Xt), yt).backward()
+        opt.step()
+    return net
 
 
 def _coverage(lo, hi, y) -> float:
@@ -332,52 +342,31 @@ class TestIOAndBases:
             lo, hi = cr.predict_interval(self.Xt)
             assert lo.shape == (100,) and np.all(hi > lo)
 
-    def test_tabular_fit_point_and_gaussian_heads(self):
-        torch.manual_seed(0)
-        point = fit_tabular(
-            TabularMLP(self.X.shape[1], 1, hidden=(16,)),
-            WeightedMSELoss(),
-            self.X[:300],
-            self.y[:300],
-            epochs=15,
-            batch_size=64,
-        )
-        cr = ConformalRegressor(point, "split").fit(self.X[300:], self.y[300:])
+    def test_prefit_module_point_and_gaussian_heads(self):
+        point = _trained_module(1, WeightedMSELoss(), self.X[:300], self.y[:300])
+        cr = ConformalRegressor(point, "split", prefit=True).fit(self.X[300:], self.y[300:])
         assert cr.prefit and cr.n_calibration_ == 200
         lo, hi = cr.predict_interval(self.Xt)
         assert np.all(hi > lo)
-        np.testing.assert_allclose(
-            cr.predict(self.Xt), point.predict(self.Xt).numpy().ravel(), atol=1e-5
-        )
+        with torch.no_grad():
+            expected = point(torch.as_tensor(self.Xt)).numpy().ravel()
+        np.testing.assert_allclose(cr.predict(self.Xt), expected, atol=1e-5)
 
-        gauss = fit_tabular(
-            TabularMLP(self.X.shape[1], 2, hidden=(16,)),
-            GaussianNLLLoss(),
-            self.X[:300],
-            self.y[:300],
-            epochs=15,
-            batch_size=64,
-        )
-        crn = ConformalRegressor(gauss, "normalized").fit(self.X[300:], self.y[300:])
+        gauss = _trained_module(2, GaussianNLLLoss(), self.X[:300], self.y[:300])
+        crn = ConformalRegressor(gauss, "normalized", prefit=True)
+        crn.fit(self.X[300:], self.y[300:])
         lo, hi = crn.predict_interval(self.Xt)
         assert np.all(hi > lo)
         with pytest.raises(ValueError, match="prefit"):
-            ConformalRegressor(gauss, "cv+")
+            ConformalRegressor(gauss, "cv+", prefit=True)
 
-    def test_tabular_fit_quantile_head_cqr(self):
-        torch.manual_seed(0)
-        fit = fit_tabular(
-            TabularMLP(self.X.shape[1], 3, hidden=(16,)),
-            MultiQuantileLoss([0.05, 0.5, 0.95]),
-            self.X[:300],
-            self.y[:300],
-            epochs=15,
-            batch_size=64,
-        )
-        cr = ConformalRegressor(fit, "cqr").fit(self.X[300:], self.y[300:])
+    def test_prefit_module_quantile_head_cqr(self):
+        fit = _trained_module(3, MultiQuantileLoss([0.05, 0.5, 0.95]), self.X[:300], self.y[:300])
+        cr = ConformalRegressor(fit, "cqr", prefit=True).fit(self.X[300:], self.y[300:])
         lo, hi = cr.predict_interval(self.Xt)
         assert lo.shape == (100,)
-        raw = fit.predict(self.Xt).numpy()
+        with torch.no_grad():
+            raw = fit(torch.as_tensor(self.Xt)).numpy()
         np.testing.assert_allclose(cr.predict(self.Xt), raw[:, 1], atol=1e-5)
 
     def test_nn_module_with_training_callable(self):
@@ -523,20 +512,13 @@ class TestCalibratedRegressor:
         assert isinstance(lo, torch.Tensor) and bool((hi > lo).all())
         assert isinstance(cal.predict(Xt), torch.Tensor)
 
-    def test_gaussian_tabular_fit_and_module_bases(self):
+    def test_gaussian_module_bases(self):
         X, y = _hetero(800, 3)
-        torch.manual_seed(0)
-        fit = fit_tabular(
-            TabularMLP(3, 2, hidden=(16,)),
-            GaussianNLLLoss(),
-            X[:500],
-            y[:500],
-            epochs=20,
-            batch_size=64,
-        )
+        fit = _trained_module(2, GaussianNLLLoss(), X[:500], y[:500])
         cal = CalibratedRegressor(fit).fit(X[500:], y[500:])
         mean, std = cal.predict_dist(X[500:])
-        raw = fit.predict(X[500:]).numpy()
+        with torch.no_grad():
+            raw = fit(torch.as_tensor(X[500:])).numpy()
         np.testing.assert_allclose(mean, raw[:, 0], atol=1e-5)
         np.testing.assert_allclose(std**2, cal.temperature_ * np.exp(raw[:, 1]), rtol=1e-4)
 
@@ -570,105 +552,11 @@ class TestCalibratedRegressor:
             CalibratedRegressor(_MisCalibrated()).predict_dist(self.Xt)
 
 
-# ---------------------------------------------------------------------------
-# calibrated_deep_ensemble
-# ---------------------------------------------------------------------------
-
-
-class TestCalibratedDeepEnsemble:
-    @pytest.fixture(scope="class")
-    def data(self):
-        rng = np.random.default_rng(0)
-
-        def make(n):
-            X = rng.uniform(-2, 2, size=(n, 3))
-            y = np.sin(2 * X[:, 0]) + (0.15 + 0.4 * np.abs(X[:, 1])) * rng.normal(size=n)
-            return X, y
-
-        return make(1200), make(1500)
-
-    @pytest.fixture(scope="class")
-    def model(self, data):
-        (X, y), _ = data
-        torch.manual_seed(0)
-        return calibrated_deep_ensemble(
-            X,
-            y,
-            n_members=3,
-            epochs=40,
-            batch_size=64,
-            patience=40,
-            model_kwargs={"hidden": (32, 32)},
-            seed=0,
-        )
-
-    def test_runs_and_is_sane(self, model, data):
-        _, (Xt, yt) = data
-        mean, std = model.predict_dist(Xt)
-        assert mean.shape == (len(yt),) and bool((std > 0).all())
-        rmse = float(np.sqrt(np.mean((mean - yt) ** 2)))
-        assert rmse < float(np.std(yt))  # beats the constant predictor
-        nll_value = float(nll(Normal(_t(mean), _t(std)), _t(yt)))
-        assert np.isfinite(nll_value) and nll_value < 1.6
-        ece = float(
-            calibration_score(_t(yt), _t(mean), _t(std), as_numpy=True)[
-                "mean_absolute_calibration_error"
-            ]
-        )
-        assert ece < 0.06
-        assert model.base_.members[0].output_layout == "gaussian" and len(model.base_.members) == 3
-
-    def test_conformal_intervals_cover(self, model, data):
-        _, (Xt, yt) = data
-        lo, hi = model.predict_interval(Xt)
-        assert abs(_coverage(lo, hi, yt) - 0.9) < 0.04
-        lo5, hi5 = model.predict_interval(Xt, alpha=0.5)
-        assert np.mean(hi5 - lo5) < np.mean(hi - lo)
-
-    def test_mixture_variance_is_aleatoric_plus_epistemic(self, model, data):
-        _, (Xt, _) = data
-        members = model.base_.predict_members(torch.as_tensor(Xt[:200])).numpy().astype(np.float64)
-        mean_m, var_m = members[..., 0], np.exp(members[..., 1])
-        total = var_m.mean(0) + mean_m.var(0)
-        assert float(model.temperature_) > 0
-        _, std = model.predict_dist(Xt[:200])
-        np.testing.assert_allclose(std**2, model.temperature_ * total, rtol=1e-4)
-        assert np.all(mean_m.var(0) > 0)
-
-    def test_gaussian_interval_variant_and_tensor_io(self, data):
-        (X, y), (Xt, yt) = data
-        torch.manual_seed(0)
-        m = calibrated_deep_ensemble(
-            torch.as_tensor(X[:600]),
-            torch.as_tensor(y[:600]),
-            n_members=2,
-            conformal=False,
-            loss="beta_nll",
-            alpha=0.2,
-            epochs=20,
-            batch_size=64,
-            model_kwargs={"hidden": (16,)},
-        )
-        lo, hi = m.predict_interval(torch.as_tensor(Xt[:500]))
-        assert isinstance(lo, torch.Tensor)
-        assert 0.65 < _coverage(lo.numpy(), hi.numpy(), yt[:500]) < 0.95
-
-    def test_invalid_arguments(self, data):
-        (X, y), _ = data
-        with pytest.raises(ValueError, match="loss"):
-            calibrated_deep_ensemble(X, y, loss="nope")
-        with pytest.raises(ValueError, match="val_fraction"):
-            calibrated_deep_ensemble(X, y, val_fraction=1.0)
-        with pytest.raises(ValueError, match="output_layout"):
-            calibrated_deep_ensemble(X, y, output_layout="none")
-
-
 def test_lazy_submodule_and_exports():
     assert tr.estimators.ConformalRegressor is ConformalRegressor
     assert "estimators" in tr.__all__
     assert set(tr.estimators.__all__) == {
         "ConformalRegressor",
         "CalibratedRegressor",
-        "calibrated_deep_ensemble",
     }
     assert "experimental" in (tr.estimators.__doc__ or "").lower()

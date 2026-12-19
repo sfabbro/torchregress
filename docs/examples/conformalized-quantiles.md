@@ -16,21 +16,35 @@ from sklearn.datasets import load_diabetes
 from torchregress.conformal import CQR
 from torchregress.losses import MultiQuantileLoss
 from torchregress.metrics import coverage
-from torchregress.models import TabularMLP, fit_tabular
 
 X, y = load_diabetes(return_X_y=True)
+X = torch.tensor(X, dtype=torch.float32)
 y = torch.tensor(y, dtype=torch.float32)
-train, cal, test = slice(0, 250), slice(250, 350), slice(350, None)
+train_rows, cal, test = slice(0, 250), slice(250, 350), slice(350, None)
 
-torch.manual_seed(0)
-fit = fit_tabular(
-    TabularMLP(10, 2),
-    MultiQuantileLoss([0.05, 0.95]),
-    X[train],
-    y[train],
-    epochs=200,
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
+net, ym, ys = train(
+    X[train_rows], y[train_rows], 2, MultiQuantileLoss([0.05, 0.95])
 )
-q = fit.predict(X).sort(dim=-1).values  # [n, 2] = 5% and 95% quantiles
+q = (ym + ys * net(X)).sort(dim=-1).values  # [n, 2] = 5% and 95% quantiles
 
 cqr = CQR(alpha=0.1)
 cqr.calibrate(q[cal], y[cal])  # one margin added to both ends

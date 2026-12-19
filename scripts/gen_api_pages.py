@@ -202,7 +202,7 @@ PAGES = [
         "Models",
         "models",
         "lucide/network",
-        "Tabular MLP, FT-Transformer, flows and flow matching.",
+        "FT-Transformer, flows, flow matching and density heads.",
     ),
     Page(
         "estimators",
@@ -383,7 +383,7 @@ def _index(pages: list[Page], counts: dict[str, int]) -> str:
     )
     head += (
         "The top level holds the subpackages below and the names most workflows start "
-        f"with, so `tr.fit_tabular` is `tr.models.fit_tabular`: {top}.\n\n"
+        f"with, so `tr.crps` is `tr.metrics.crps`: {top}.\n\n"
     )
     cards = ['<div class="grid cards" markdown>', ""]
     for p in pages:

@@ -17,9 +17,9 @@ from sklearn.linear_model import LogisticRegression
 from torchregress.conformal import SplitConformal
 from torchregress.losses import WeightedMSELoss
 from torchregress.metrics import coverage
-from torchregress.models import TabularMLP, fit_tabular
 
 X, y = load_diabetes(return_X_y=True)
+Xt = torch.tensor(X, dtype=torch.float32)
 y = torch.tensor(y, dtype=torch.float32)
 g = torch.Generator().manual_seed(0)
 score = torch.tensor(X[:, 2] + X[:, 8])  # BMI + blood serum (s5)
@@ -27,13 +27,29 @@ source = torch.rand(len(y), generator=g) < torch.sigmoid(
     -30 * score
 )  # low-risk patients
 src, tgt = source.nonzero()[:, 0], (~source).nonzero()[:, 0]
-train, cal = src[: len(src) // 2], src[len(src) // 2 :]
+train_rows, cal = src[: len(src) // 2], src[len(src) // 2 :]
 
-torch.manual_seed(0)
-fit = fit_tabular(
-    TabularMLP(10, 1), WeightedMSELoss(), X[train], y[train], epochs=200
-)
-pred = fit.predict(X)[:, 0]
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
+net, ym, ys = train(Xt[train_rows], y[train_rows], 1, WeightedMSELoss())
+pred = ym + ys * net(Xt)[:, 0]
 
 # density ratio p_target(x) / p_source(x) from a classifier that tells the two apart
 clf = LogisticRegression(C=10.0, max_iter=1000).fit(X, (~source).numpy())

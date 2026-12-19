@@ -14,17 +14,34 @@ import torch
 from sklearn.datasets import load_diabetes
 
 from torchregress.losses import GaussianNLLLoss
-from torchregress.models import TabularMLP, fit_tabular
 
 X, y = load_diabetes(return_X_y=True)
+X = torch.tensor(X, dtype=torch.float32)
+y = torch.tensor(y, dtype=torch.float32)
 X_train, y_train, X_test, y_test = X[:340], y[:340], X[340:], y[340:]
 
-torch.manual_seed(0)
-fit = fit_tabular(
-    TabularMLP(10, 2), GaussianNLLLoss(), X_train, y_train, epochs=200
-)
-out = fit.predict(X_test)  # [n, 2] = [mean, log_var], target units
-mean, std = out[:, 0], out[:, 1].exp().sqrt()
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
+net, ym, ys = train(X_train, y_train, 2, GaussianNLLLoss())
+out = net(X_test)  # [n, 2] = [mean, log_var], standardised units
+mean, std = ym + ys * out[:, 0], ys * (0.5 * out[:, 1]).exp()
 
 order = mean.argsort()
 rank = torch.arange(len(order))
@@ -56,4 +73,4 @@ ax.legend(loc="upper left")
 - The bands widen where the model expects larger errors: the spread is learned per patient, not one number for everyone.
 - Roughly 9 in 10 observed points should fall inside the light band. The [recalibration](recalibration.md) and [PIT](pit-diagnostics.md) examples check that properly.
 
-**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`fit_tabular`][torchregress.models.fit_tabular], [Gaussian NLL](../math/likelihood.md#eq-gaussian-nll).
+**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [Gaussian NLL](../math/likelihood.md#eq-gaussian-nll).

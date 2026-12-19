@@ -433,9 +433,8 @@ class AdaptiveQuantileLoss(RegressionLoss):
     Shapes:
         ``y_pred`` is ``[B, Q + 1]`` for one target or ``[B, Q + 1, D]``: the first
         ``Q`` entries along dim 1 are the quantiles, the last one is the raw scale.
-        ``target`` is ``[B]`` or ``[B, D]``. With
-        :func:`~torchregress.models.fit_tabular` give the model ``Q + 1`` outputs per
-        target; the ``"location_scale"`` output layout is picked automatically.
+        ``target`` is ``[B]`` or ``[B, D]``, so give the model ``Q + 1`` outputs per
+        target.
 
     Example:
         >>> loss_fn = AdaptiveQuantileLoss(quantiles=3, scale_penalty=0.4)

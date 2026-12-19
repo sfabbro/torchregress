@@ -1,7 +1,7 @@
 # Model-Agnostic UQ Wrappers
 
 `torchregress.estimators` puts conformal intervals and post-hoc calibration on top
-of **any** base model, plus a one-call calibrated deep-ensemble recipe. The
+of **any** base model, a deep ensemble included. The
 wrappers are small, sklearn-style and delegate all the maths to the library's
 existing classes ([`SplitConformal`][torchregress.conformal.SplitConformal], `CQR`, `CVPlus`,
 [`VarianceTemperatureScaler`](calibration.md), `IsotonicMeanCalibrator`).
@@ -12,9 +12,8 @@ existing classes ([`SplitConformal`][torchregress.conformal.SplitConformal], `CQ
     conformal and calibration classes are unchanged.
 
 !!! abstract "What it is"
-    - [`ConformalRegressor`][torchregress.estimators.ConformalRegressor]: split, normalized, CQR, CV+ or Jackknife+ intervals for a scikit-learn or LightGBM model, a quantile model, a torch module with a training callable, or a fitted [`TabularFit`][torchregress.models.TabularFit].
-    - [`CalibratedRegressor`][torchregress.estimators.CalibratedRegressor]: variance temperature (optionally preceded by an isotonic mean map) for any model with a mean and a variance output.
-    - [`calibrated_deep_ensemble`][torchregress.estimators.calibrated_deep_ensemble]: Gaussian [`TabularMLP`](tabular_mlp.md) ensemble, mixture moments, variance temperature on a held-out carve and conformal intervals on top.
+    - [`ConformalRegressor`][torchregress.estimators.ConformalRegressor]: split, normalized, CQR, CV+ or Jackknife+ intervals for a scikit-learn or LightGBM model, a quantile model, a torch module with a training callable, or an already trained `nn.Module` (`prefit=True`).
+    - [`CalibratedRegressor`][torchregress.estimators.CalibratedRegressor]: variance temperature (optionally preceded by an isotonic mean map) for any model with a mean and a variance output, such as a deep ensemble reporting its mixture moments.
 
 ---
 
@@ -26,7 +25,7 @@ existing classes ([`SplitConformal`][torchregress.conformal.SplitConformal], `CQ
 | Intervals should widen where the model is uncertain | `method="normalized"` (needs a spread) or `method="cqr"` (needs quantiles) |
 | Little data, no room for a calibration split | `method="cv+"` (guarantee $1-2\alpha$, $K$ refits) |
 | Model already outputs a mean and a variance but they are over- or under-confident | `CalibratedRegressor` |
-| Tabular data and you want epistemic spread, calibration and intervals in one call | `calibrated_deep_ensemble` |
+| A deep ensemble whose spread should be calibrated and turned into intervals | `CalibratedRegressor(ensemble, conformal=True)` on an object whose `predict_dist` returns the mixture moments |
 | Weighted conformal under covariate shift | `ConformalRegressor` with `fit(..., cal_weights=w)` and `predict_interval(X, test_weights=w_test)` |
 | Non-exchangeable data, multi-target, level sets or custom scores | The classes in [Conformal prediction](conformal/index.md) directly |
 
@@ -80,9 +79,7 @@ and the calibrated variance is $T\sigma^2$.
 import numpy as np
 from lightgbm import LGBMRegressor
 from sklearn.ensemble import GradientBoostingRegressor
-from torchregress.estimators import (
-    CalibratedRegressor, ConformalRegressor, calibrated_deep_ensemble,
-)
+from torchregress.estimators import CalibratedRegressor, ConformalRegressor
 
 rng = np.random.default_rng(0)
 X = rng.uniform(-2, 2, size=(3000, 4))
@@ -108,17 +105,17 @@ class Overconfident:
 cal = CalibratedRegressor(Overconfident(), method="vts").fit(X_train, y_train)
 mean, std = cal.predict_dist(X_test)
 print("temperature", cal.temperature_)
-
-# 4. One call: Gaussian TabularMLP ensemble + variance temperature + conformal intervals.
-model = calibrated_deep_ensemble(X_train, y_train, n_members=5, epochs=60, alpha=0.1)
-mean, std = model.predict_dist(X_test)
-lo, hi = model.predict_interval(X_test)
 ```
 
+A deep ensemble fits the same slot: give `CalibratedRegressor` an object whose
+`predict(X)` returns the mixture mean and whose `predict_dist(X)` returns the
+mixture mean and standard deviation above; `conformal=True` adds normalized
+conformal intervals on top
+([`examples/calibrated_regressor_comparison.py`](https://github.com/astroai/torchregress/blob/main/examples/calibrated_regressor_comparison.py)
+trains one with a plain PyTorch loop).
+
 On the synthetic design used by the test suite (three features, $y=\sin 2x_1$ plus
-noise scaled by $0.15 + 0.4|x_2|$; 3 members, 40 epochs) the calibrated ensemble
-reaches a mean absolute quantile-calibration error of 0.036 and 88% coverage at
-$\alpha=0.1$. Over five seeds the split, normalized, CQR and CV+ wrappers cover
+noise scaled by $0.15 + 0.4|x_2|$), over five seeds the split, normalized, CQR and CV+ wrappers cover
 89.2%, 88.5%, 88.8% and 90.0% at $\alpha=0.1$ (600 training rows, 2000 test rows);
 the first three calibrate on 150 rows, so a 1-2 point shortfall is within the
 finite-sample fluctuation of the calibration quantile.
@@ -139,7 +136,8 @@ finite-sample fluctuation of the calibration quantile.
 | `fit`/`predict` estimator (scikit-learn, LightGBM) | yes (`normalized` needs `predict_std` or `spread_model`) | no | yes | `predict` returns `(mean, var)` or `predict_dist` returns `(mean, std)` |
 | Pair/triple of quantile estimators, or object with `predict_quantiles` | yes (centre as point) | yes | refit via the estimator protocol | no |
 | `nn.Module` + `fit_fn(model, X, y)` | yes | yes (quantile columns) | yes | `[mean, log_variance]` outputs |
-| Fitted `TabularFit` / `TabularEnsembleFit` | yes (prefit) | yes (quantile head) | no | Gaussian head |
+| Trained `nn.Module` with `prefit=True` | yes | yes (quantile columns) | no | `[mean, log_variance]` outputs |
+| Object with `predict(X)` and `predict_dist(X) -> (mean, std)` (for example a deep ensemble) | yes (prefit) | no | no | yes |
 
 ---
 
@@ -148,8 +146,8 @@ finite-sample fluctuation of the calibration quantile.
 - **Experimental API, may change in 0.4.**
 - CV+ and Jackknife+ refit the base $K$ or $n$ times and guarantee $1-2\alpha$; Jackknife+ is only practical for small $n$ or cheap bases. `test_weights` are not supported for them.
 - `normalized` with `spread_model` fits the spread on in-sample residuals of the training rows, which are optimistic for flexible bases; prefer a base that exposes its own spread, or CQR.
-- With `conformal=True`, `CalibratedRegressor` and `calibrated_deep_ensemble` score $|y-\mu|/\sigma$ with the base's own $\sigma$. The temperature rescales every $\sigma$ by one factor, so it cancels from the intervals and the split-conformal guarantee is exact, although the temperature is fitted on the same rows.
-- The recipe uses one random calibration carve and equal-weight mixture moments; the temperature is a single scalar, so it cannot fix heteroscedastic miscalibration.
+- With `conformal=True`, `CalibratedRegressor` scores $|y-\mu|/\sigma$ with the base's own $\sigma$. The temperature rescales every $\sigma$ by one factor, so it cancels from the intervals and the split-conformal guarantee is exact, although the temperature is fitted on the same rows.
+- The temperature is a single scalar, so it cannot fix heteroscedastic miscalibration.
 - Evidence so far is synthetic (and parity against MAPIE on shared bases); no real medium-size tabular suites yet.
 
 ---
@@ -158,7 +156,6 @@ finite-sample fluctuation of the calibration quantile.
 
 - [Estimators API](../api/estimators.md)
 - [Conformal prediction](conformal/index.md) and [Post-training calibration](calibration.md)
-- [Tabular MLP](tabular_mlp.md), the backbone of the recipe
 
 ---
 

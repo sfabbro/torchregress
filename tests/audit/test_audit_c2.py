@@ -1,8 +1,9 @@
 """Regression tests for audit batch C2 (post-audit additions) of the 0.3.0 release prep.
 
-Covers ``models`` (``TabularPreprocessor``, ``fit_tabular``), ``estimators``,
-``inference.orthogonal.median_heuristic_bandwidth`` and ``test_time.selection``.
-Each test failed on the commit that introduced the code (``7167361b``).
+Covers ``estimators``, ``inference.orthogonal.median_heuristic_bandwidth`` and
+``test_time.selection``. Each test failed on the commit that introduced the code
+(``7167361b``). The ``TabularPreprocessor`` / ``fit_tabular`` /
+``calibrated_deep_ensemble`` cases moved to torchregress-harness with that code.
 """
 
 from __future__ import annotations
@@ -12,14 +13,8 @@ import pytest
 import torch
 from sklearn.linear_model import LinearRegression
 
-from torchregress.estimators import (
-    CalibratedRegressor,
-    ConformalRegressor,
-    calibrated_deep_ensemble,
-)
+from torchregress.estimators import CalibratedRegressor, ConformalRegressor
 from torchregress.inference import median_heuristic_bandwidth
-from torchregress.losses import GaussianNLLLoss
-from torchregress.models import TabularMLP, TabularPreprocessor, fit_tabular
 from torchregress.test_time.selection import select_high_confidence
 
 torch.set_num_threads(1)
@@ -42,29 +37,6 @@ def test_C2_001_median_heuristic_translation_invariant():
 def test_C2_001_median_heuristic_rejects_nonfinite():
     with pytest.raises(ValueError):
         median_heuristic_bandwidth(torch.tensor([0.0, float("nan"), 1.0]))
-
-
-def test_C2_002_smooth_clip_saturates_for_huge_and_infinite_inputs():
-    X = np.random.default_rng(0).normal(size=(50, 1))
-    z = TabularPreprocessor().fit(X).transform(np.array([[1e200], [-1e200], [np.inf], [-np.inf]]))
-    assert np.isfinite(z).all()
-    assert z[0, 0] > 2.9 and z[1, 0] < -2.9
-    assert z[2, 0] > 2.9 and z[3, 0] < -2.9
-
-
-def test_C2_003_variance_head_mapped_back_with_sigma_squared():
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(80, 2))
-    y = 100.0 + 50.0 * X[:, 0]
-    torch.manual_seed(0)
-    model = TabularMLP(2, 2, hidden=(4,))
-    fit = fit_tabular(model, GaussianNLLLoss(log_variance=False), X, y, epochs=2)
-    sd = float(fit.target_std[0])
-    with torch.no_grad():
-        raw = model(fit.preprocessor.transform(torch.as_tensor(X, dtype=torch.float32)))
-    expected_var = raw[:, 1].clamp_min(1e-6) * sd**2
-    got = fit.predict(X)[:, 1]
-    assert torch.allclose(got.clamp_min(0), expected_var, rtol=1e-3, atol=1e-3 * sd**2)
 
 
 def _nan_target():
@@ -98,31 +70,6 @@ def test_C2_005_nan_score_is_never_most_confident():
     scores = np.array([0.1, np.nan, 0.9, 0.2, 0.3])
     mask = select_high_confidence(probs, top_fraction=0.2, scores=scores)
     assert mask.tolist() == [False, False, True, False, False]
-
-
-def test_C2_006_gaussian_layout_kept_without_target_standardisation():
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(60, 2))
-    fit = fit_tabular(
-        TabularMLP(2, 2, hidden=(4,)),
-        GaussianNLLLoss(),
-        X,
-        X[:, 0],
-        epochs=2,
-        standardize_target=False,
-    )
-    assert fit.output_layout == "gaussian"
-
-
-def test_C2_006_calibrated_deep_ensemble_without_standardisation():
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(80, 2))
-    y = X[:, 0] + 0.1 * rng.normal(size=80)
-    m = calibrated_deep_ensemble(
-        X, y, n_members=2, epochs=2, standardize_target=False, model_kwargs={"hidden": (4,)}
-    )
-    mean, std = m.predict_dist(X[:3])
-    assert mean.shape == (3,) and np.all(std > 0)
 
 
 @pytest.mark.parametrize("param", ["precision", "covariance"])

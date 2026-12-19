@@ -14,23 +14,38 @@ import torch
 from sklearn.datasets import load_diabetes
 
 from torchregress.losses import GaussianNLLLoss
-from torchregress.models import TabularMLP, fit_tabular_ensemble
 
 X, y = load_diabetes(return_X_y=True)
-bmi = X[:, 2:3]  # one input: body-mass index
+bmi = torch.tensor(X[:, 2:3], dtype=torch.float32)  # one input: body-mass index
+y = torch.tensor(y, dtype=torch.float32)
 seen = bmi[:, 0] < 0.03  # train on the lower-BMI patients only
 
-ens = fit_tabular_ensemble(
-    lambda seed: TabularMLP(1, 2),
-    GaussianNLLLoss(),
-    bmi[seen],
-    y[seen],
-    n_members=5,
-    epochs=200,
-)
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
 grid = torch.linspace(-0.1, 0.18, 200)[:, None]
-members = ens.predict_members(grid)  # [M, n, 2] = [mean, log_var], target units
-mu, var = members[..., 0], members[..., 1].exp()
+members = []
+for seed in range(5):  # five members, each from its own random start
+    net, ym, ys = train(bmi[seen], y[seen], 2, GaussianNLLLoss(), seed=seed)
+    out = net(grid)  # [n, 2] = [mean, log_var], standardised units
+    members.append(torch.stack([ym + ys * out[:, 0], ys**2 * out[:, 1].exp()]))
+mu, var = torch.stack(members).unbind(1)  # each [M, n], target units
 mean = mu.mean(0)
 aleatoric = var.mean(0)  # noise the members agree on
 epistemic = mu.var(0, unbiased=False)  # disagreement between members
@@ -68,4 +83,4 @@ ax.legend(loc="upper left", fontsize=8)
 - Inside the training range the members agree and the epistemic band is thin: the spread is almost all noise (aleatoric).
 - Beyond it the members fan out, so the epistemic band widens even though no new data told it to.
 
-**Used here:** [`fit_tabular_ensemble`][torchregress.models.fit_tabular_ensemble], [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [uncertainty decomposition](../math/uncertainty.md#eq-ensemble-decomposition).
+**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [uncertainty decomposition](../math/uncertainty.md#eq-ensemble-decomposition).

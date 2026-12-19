@@ -639,7 +639,9 @@ def run_benchmark_smoke(
             fn=_flow_forward,
             device=device_obj,
             iterations=max(1, min(2, iterations)),  # keep optional path cheap
-            warmup=0,
+            # One untimed call first: the cold first call (zuko import, lazy torch
+            # setup) swung from 2 ms to over 80 ms between CI runners.
+            warmup=1,
         )
     )
 

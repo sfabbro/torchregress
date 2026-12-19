@@ -26,43 +26,55 @@ from torchregress.metrics import (
     ensemble_mixture,
     interval_score,
 )
-from torchregress.models import TabularMLP, fit_tabular, fit_tabular_ensemble
 
 X, y = load_diabetes(return_X_y=True)
+X = torch.tensor(X, dtype=torch.float32)
 y = torch.tensor(y, dtype=torch.float32)
-train, cal, test = slice(0, 250), slice(250, 340), slice(340, None)
+train_rows, cal, test = slice(0, 250), slice(250, 340), slice(340, None)
 levels = torch.linspace(0.05, 0.95, 19)
 
-torch.manual_seed(0)
-point = fit_tabular(
-    TabularMLP(10, 1), WeightedMSELoss(), X[train], y[train], epochs=200
-).predict(X)[:, 0]
+
+def train(x, y, out_dim, loss_fn, seed=0):
+    """Small MLP fitted full-batch on standardised inputs and target."""
+    torch.manual_seed(seed)
+    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64),
+        torch.nn.SiLU(),
+        torch.nn.Linear(64, out_dim),
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(500):
+        opt.zero_grad()
+        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        opt.step()
+    # outputs stay in standardised units; ym and ys map them back
+    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+
+
+X_tr, y_tr = X[train_rows], y[train_rows]
+net, ym, ys = train(X_tr, y_tr, 1, WeightedMSELoss())
+point = ym + ys * net(X)[:, 0]
 resid_std = (point[cal] - y[cal]).pow(2).mean().sqrt()
-gauss = fit_tabular(
-    TabularMLP(10, 2), GaussianNLLLoss(), X[train], y[train], epochs=200
-).predict(X[test])
-quant = fit_tabular(
-    TabularMLP(10, 19),
-    MultiQuantileLoss(levels.tolist()),
-    X[train],
-    y[train],
-    epochs=200,
-)
-members = fit_tabular_ensemble(
-    lambda s: TabularMLP(10, 2),
-    GaussianNLLLoss(),
-    X[train],
-    y[train],
-    n_members=5,
-    epochs=200,
-).predict_members(X[test])
+net, ym, ys = train(X_tr, y_tr, 2, GaussianNLLLoss())
+gauss = net(X[test])  # [mean, log_var], standardised units
+net, ym, ys = train(X_tr, y_tr, 19, MultiQuantileLoss(levels.tolist()))
+quant = ym + ys * net(X[test])
+members = []
+for seed in range(5):
+    net, ym, ys = train(X_tr, y_tr, 2, GaussianNLLLoss(), seed=seed)
+    out = net(X[test])
+    members.append(torch.stack([ym + ys * out[:, 0], ys**2 * out[:, 1].exp()]))
+mu, var = torch.stack(members).unbind(1)  # each [M, n], target units
 
 # every model becomes a torch distribution, so one set of metrics scores them all
 preds = {
     "MSE + constant spread": Normal(point[test], resid_std),
-    "Gaussian head": Normal(gauss[:, 0], gauss[:, 1].exp().sqrt()),
-    "19 quantiles": QuantileDistribution(levels, quant.predict(X[test])),
-    "deep ensemble (5)": ensemble_mixture(members[..., 0], members[..., 1].exp()),
+    "Gaussian head": Normal(
+        ym + ys * gauss[:, 0], ys * (0.5 * gauss[:, 1]).exp()
+    ),
+    "19 quantiles": QuantileDistribution(levels, quant),
+    "deep ensemble (5)": ensemble_mixture(mu, var),
 }
 scores = {
     name: (
