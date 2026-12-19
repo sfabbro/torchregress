@@ -850,6 +850,19 @@ class TestPrevalenceAdjustedCP:
         assert lower.shape == pred_cal.shape
         assert (lower <= upper).all()
 
+    def test_infinite_group_threshold_stays_in_its_group(self):
+        # 9 rows in group 1 are too few for its tightened level: its threshold is
+        # inf, and that must not leak into group 0's rows as nan
+        g = torch.Generator().manual_seed(3)
+        pred = torch.randn(109, generator=g, dtype=torch.float64)
+        target = pred + 0.5 * torch.randn(109, generator=g, dtype=torch.float64)
+        groups = torch.cat([torch.zeros(100), torch.ones(9)]).long()
+        cp = PrevalenceAdjustedCP(alpha=0.1)
+        cp.calibrate(pred, target, groups=groups)
+        lower, upper = cp.predict_interval(pred, groups=groups)
+        assert torch.isfinite(upper[:100] - lower[:100]).all()
+        assert torch.isinf(upper[100:]).all()
+
 
 class TestMonteCarloConformal:
     """Tests for MC-sample conformal intervals."""

@@ -3349,8 +3349,10 @@ class PrevalenceAdjustedCP(ConformalPredictor):
             [v.to(device=y_pred.device, dtype=y_pred.dtype) for v in q_map.values()]
         )
         match = groups.reshape(-1, 1) == torch.as_tensor(list(q_map), device=groups.device)
+        # index, not a masked sum: a small group's threshold can be inf, and 0 * inf
+        # would turn every other row's threshold into nan
         q_per_sample = torch.where(
-            match.any(1), (match.to(values.dtype) * values).sum(1), values.max()
+            match.any(1), values[match.to(torch.int64).argmax(1)], values.max()
         )
         q = q_per_sample.view(-1, *([1] * (y_pred.dim() - 1)))
         return self._build_intervals(y_pred, q)
