@@ -248,7 +248,12 @@ def test_convolve_gaussian_mdn_head_is_exact() -> None:
     ):
         exact = convolve(head, diag_noise)
         assert isinstance(exact, StudentTMixture)
-        reference = _gaussian_mixture(head, torch.diag_embed(sigma.square()).unsqueeze(-3))
+        reference = _gaussian_mixture(
+            head,
+            torch.diag_embed(sigma.square())
+            .to(device=sigma.device, dtype=sigma.dtype)
+            .unsqueeze(-3),
+        )
         torch.testing.assert_close(exact.log_prob(y), reference.log_prob(y))
     full_noise = D.MultivariateNormal(torch.zeros(2, dtype=F64), scale_tril=_tril(p=2, seed=6))
     exact = convolve(head, full_noise)

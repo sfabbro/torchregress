@@ -395,7 +395,7 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
         if d._form == "diag":
             scale = torch.sqrt(d._factor.square() + var)
             return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
-        noise_cov = torch.diag_embed(var)
+        noise_cov = torch.diag_embed(var).to(device=var.device, dtype=var.dtype)
     elif type(e) is MultivariateNormal:
         loc = d.loc + e.loc.unsqueeze(-2)
         noise_cov = cast(Tensor, e.covariance_matrix).unsqueeze(-3)
