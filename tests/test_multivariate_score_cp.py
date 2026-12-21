@@ -78,10 +78,10 @@ def test_covariance_shape_flexibility_and_errors() -> None:
     mu = torch.zeros(n, d)
     y = torch.randn(n, d)
     a = torch.randn(n, d, d)
-    spd_batch = a @ a.transpose(-1, -2) + 0.5 * torch.eye(d)
+    spd_batch = a @ a.transpose(-1, -2) + 0.5 * torch.eye(d, dtype=a.dtype)
     # a shared covariance, a per-row one, and diagonal variances
     for pred in (
-        MultivariateNormal(mu, torch.eye(d)),
+        MultivariateNormal(mu, torch.eye(d, dtype=mu.dtype)),
         MultivariateNormal(mu, spd_batch),
         _diagonal(mu, torch.ones(n, d)),
     ):
