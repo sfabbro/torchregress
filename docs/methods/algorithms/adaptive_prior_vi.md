@@ -81,8 +81,8 @@ model.fit(
     beta=1.0,                 # KL penalty multiplier
 )
 
-# 3. Predict distribution under potential shift
-pred = model.predict_distribution(x_test, n_samples=30)
+# 3. Predictive distribution under potential shift (a mixture over prior draws)
+pred = model.distribution(x_test, n_samples=30)
 ```
 
 ### Parameters
@@ -125,9 +125,9 @@ model.fit(
 )
 
 # Evaluate predictions
-pred = model.predict_distribution(x_test, n_samples=20)
+pred = model.distribution(x_test, n_samples=20)
 print("Shifted Test Means:\n", pred.mean.squeeze(-1))
-print("Shifted Test Total Stds:\n", pred.std.squeeze(-1))
+print("Shifted Test Total Stds:\n", pred.stddev.squeeze(-1))
 ```
 
 ---

@@ -37,18 +37,12 @@ def main() -> None:
     diag = ad.coverage_diagnostics(cal, rw.weights_)
     cand = torch.rand(6, 4) * 0.9
     sets = ad.predict_from_test_scores(cand)
-    pb = tr.test_time.weighted_split_classification_predictive_batch(
-        ad,
-        cand,
-        gap_diagnostics=gap,
-        calibration_ess_inv_square=diag["calibration_ess_inv_square"],
-    )
 
     print("l2_cdf_gap:", round(gap["l2_cdf_gap"], 6))
     print("weighted_empirical_coverage:", round(diag["weighted_empirical_coverage"], 4))
     print("nominal_coverage:", round(diag["nominal_coverage"], 4))
     print("mean set size:", float(sets.float().mean().item()))
-    print("predictive_batch mean[0]:", float(pb.mean[0, 0].item()))
+    print("calibration 1 / sum(w^2):", round(diag["calibration_ess_inv_square"], 2))
 
 
 if __name__ == "__main__":

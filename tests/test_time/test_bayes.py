@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from torch.distributions import Normal
 
 from torchregress.test_time.bayes import (
     BayesianLinearHead,
@@ -330,49 +331,29 @@ class TestBayesianLinearHeadPredict:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# BayesianLinearHead — predictive_batch
+# BayesianLinearHead — distribution
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class TestBayesianLinearHeadPredictiveBatch:
-    def test_returns_predictive_batch(self) -> None:
-        """Returns predictive batch."""
+class TestBayesianLinearHeadDistribution:
+    def test_returns_a_normal_per_row_and_output(self) -> None:
         head = _make_head()
         X, y = _make_data(32)
         head.fit(X, y)
-        X_test = torch.randn(8, 4)
-        batch = head.predictive_batch(X_test)
-        assert batch.mean is not None
-        assert batch.std is not None
-        assert batch.point is not None
+        dist = head.distribution(torch.randn(8, 4))
+        assert isinstance(dist, Normal)
+        assert dist.batch_shape == (8, head.out_features)
 
-    def test_extra_contains_uncertainty_decomposition(self) -> None:
-        """Extra contains uncertainty decomposition."""
+    def test_variance_splits_into_epistemic_and_noise(self) -> None:
         head = _make_head(noise_variance=0.25)
         X, y = _make_data(48)
         head.fit(X, y)
         X_test = torch.randn(8, 4)
-        batch = head.predictive_batch(X_test)
-        assert batch.extra is not None
-        assert "epistemic_variance" in batch.extra
-        assert "aleatoric_variance" in batch.extra
-        assert "posterior_trace" in batch.extra
-        assert "n_observations_seen" in batch.extra
-
-        n_obs = batch.extra["n_observations_seen"]
-        assert isinstance(n_obs, torch.Tensor)
-        assert float(n_obs[0, 0].item()) == 48.0
-
-    def test_aleatoric_zero_without_noise(self) -> None:
-        """Aleatoric zero without noise."""
-        head = _make_head(noise_variance=0.5)
-        X, y = _make_data(32)
-        head.fit(X, y)
-        X_test = torch.randn(8, 4)
-        batch = head.predictive_batch(X_test, include_noise=False)
-        assert batch.extra is not None
-        ale = batch.extra["aleatoric_variance"]
-        assert torch.allclose(ale, torch.zeros_like(ale))
+        total = head.distribution(X_test).variance
+        epistemic = head.distribution(X_test, include_noise=False).variance
+        torch.testing.assert_close(total - epistemic, torch.full_like(total, 0.25))
+        assert bool((epistemic > 0).all())
+        assert head.n_observations_seen == 48
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

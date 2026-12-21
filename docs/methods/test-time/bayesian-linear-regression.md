@@ -54,7 +54,7 @@ Both support:
 - homoscedastic Gaussian noise (`noise_variance`);
 - **multi-output**: `out_features > 1` uses the **same** $\Lambda$ and independent $h$ rows per output;
 - `predict(..., return_std, include_noise)`;
-- `predictive_batch` returning `PredictiveBatch` with `extra` diagnostics (`epistemic_variance`, `aleatoric_variance`, `posterior_trace`, `n_observations_seen`);
+- `distribution(features, include_noise=True)`, the Gaussian posterior predictive (`torch.distributions.Normal`, batch `[n, out_features]`); with `include_noise=False` its variance is the epistemic part alone, and `n_observations_seen` counts the rows absorbed;
 - `sample_weights(n_samples)` for draws $w \sim \mathcal{N}(m, S)$ with posterior covariance $S = \Lambda^{-1}$ (with jitter).
 
 ## Notes

@@ -13,9 +13,10 @@ from collections.abc import Sized
 
 import torch
 import torch.nn as nn
+from torch.distributions import Distribution, Normal
 from torch.utils.data import DataLoader
 
-from ..prediction import PredictiveBatch
+from ..distributions import mixture
 
 
 class NaturalHeteroscedasticHead(nn.Module):
@@ -122,7 +123,7 @@ class HeteroscedasticLaplaceRegressor(nn.Module):
     >>> loader = DataLoader(TensorDataset(x, y), batch_size=32)
     >>> backbone = torch.nn.Sequential(torch.nn.Linear(2, 16), torch.nn.ReLU())
     >>> model = HeteroscedasticLaplaceRegressor(backbone, NaturalHeteroscedasticHead(16, 1))
-    >>> model.fit(loader, epochs=2).predict_distribution(x[:5]).mean.shape
+    >>> model.fit(loader, epochs=2).distribution(x[:5]).mean.shape
     torch.Size([5, 1])
     """
 
@@ -270,16 +271,19 @@ class HeteroscedasticLaplaceRegressor(nn.Module):
 
         return self
 
-    def predict_distribution(
-        self,
-        x: torch.Tensor,
-        n_samples: int | None = None,
-    ) -> PredictiveBatch:
-        """
-        Predictive distribution using MC sampling from the last-layer Laplace posterior.
+    def distribution(self, x: torch.Tensor, n_samples: int | None = None) -> Distribution:
+        """Predictive distribution of the rows of ``x``: the equal-weight mixture of the
+        Gaussians that ``n_samples`` draws of the last-layer Laplace posterior predict.
+
+        Its variance is the epistemic part (the spread of the component means,
+        ``d.component_distribution.mean.var(-1, correction=0)``) plus the aleatoric
+        part (their mean variance, ``d.component_distribution.variance.mean(-1)``).
+
+        Returns:
+            A mixture with batch shape ``[batch_size, out_features]``.
         """
         if not self.is_fitted:
-            raise RuntimeError("Model must be fitted before calling predict_distribution")
+            raise RuntimeError("Model must be fitted before calling distribution")
 
         n = n_samples or self.n_samples
         self.eval()
@@ -299,7 +303,6 @@ class HeteroscedasticLaplaceRegressor(nn.Module):
         # 2. Sample and evaluate
         sampled_means = []
         sampled_vars = []
-        sampled_points = []
 
         with torch.no_grad():
             for _ in range(n):
@@ -320,44 +323,10 @@ class HeteroscedasticLaplaceRegressor(nn.Module):
                     mean, log_var = torch.chunk(out, 2, dim=-1)
                     var = torch.exp(log_var)
 
-                # Sample target prediction (mean + noise)
-                noise = torch.randn_like(mean) * torch.sqrt(var + 1e-8)
-                point = mean + noise
-
                 sampled_means.append(mean)
                 sampled_vars.append(var)
-                sampled_points.append(point)
 
         # [n_samples, B, out_features]
         means_tensor = torch.stack(sampled_means)
-        vars_tensor = torch.stack(sampled_vars)
-        points_tensor = torch.stack(sampled_points)
-
-        # Epistemic: variance of means across samples
-        # (a single draw carries no spread information: 0 rather than the NaN of the
-        # unbiased variance over one sample)
-        epistemic = means_tensor.var(dim=0) if n > 1 else torch.zeros_like(means_tensor[0])
-        # Aleatoric: mean of predicted variances
-        aleatoric = vars_tensor.mean(dim=0)
-        total_var = epistemic + aleatoric
-        total_std = torch.sqrt(total_var + 1e-8)
-
-        # Final predictions: mean of sampled means
-        final_mean = means_tensor.mean(dim=0)
-
-        # Reshape samples to [B, n_samples] for PredictiveBatch compatibility (if 1D output)
-        if final_mean.shape[-1] == 1:
-            samples_flat = points_tensor.squeeze(-1).transpose(0, 1)  # [B, n_samples]
-        else:
-            samples_flat = points_tensor.transpose(0, 1)  # [B, n_samples, out_features]
-
-        return PredictiveBatch(
-            point=final_mean,
-            mean=final_mean,
-            std=total_std,
-            samples=samples_flat,
-            extra={
-                "epistemic_variance": epistemic,
-                "aleatoric_variance": aleatoric,
-            },
-        )
+        stds_tensor = torch.stack(sampled_vars).add(1e-8).sqrt()
+        return mixture(Normal(means_tensor, stds_tensor), dim=0)

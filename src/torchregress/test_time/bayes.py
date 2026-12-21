@@ -15,8 +15,8 @@ from typing import Optional, Union
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.distributions import Normal
 
-from torchregress.prediction import PredictiveBatch
 from torchregress.utils.tensor_ops import _median
 
 
@@ -324,36 +324,28 @@ class BayesianLinearHead(nn.Module):
             out["std"] = std
         return out
 
+    @property
+    def n_observations_seen(self) -> int:
+        """Number of rows absorbed by :meth:`fit` (and ``partial_fit``, after forgetting)."""
+        return int(self._n_obs.item())
+
     @torch.no_grad()
-    def predictive_batch(
+    def distribution(
         self,
         features: Union[torch.Tensor, np.ndarray],
         *,
         include_noise: bool = True,
-    ) -> PredictiveBatch:
+    ) -> Normal:
+        """Posterior predictive of the rows of ``features``, batch shape ``[n, out_features]``.
+
+        The predictive is Gaussian: its variance is the epistemic part
+        :math:`\\phi^\\top S \\phi`, plus ``noise_variance`` when ``include_noise``.
+        ``distribution(features, include_noise=False).variance`` is the epistemic
+        part alone, and ``posterior_covariance.trace()`` the posterior trace.
+        """
         pred = self.predict(features, return_std=True, include_noise=include_noise)
-        mean = pred["mean"]
         std = pred["std"]
-        epi = pred["variance"] - self.noise_variance if include_noise else pred["variance"]
-        tr_val = float(torch.trace(self.posterior_covariance).item())
-        extra = {
-            "epistemic_variance": epi,
-            "aleatoric_variance": (
-                torch.full_like(epi, self.noise_variance)
-                if include_noise
-                else torch.zeros_like(epi)
-            ),
-            "posterior_trace": torch.full(mean.shape, tr_val, device=mean.device, dtype=mean.dtype),
-            "n_observations_seen": torch.full(
-                mean.shape, float(self._n_obs.item()), device=mean.device, dtype=mean.dtype
-            ),
-        }
-        return PredictiveBatch(
-            point=mean,
-            mean=mean,
-            std=std,
-            extra=extra,
-        )
+        return Normal(pred["mean"], std.clamp_min(torch.finfo(std.dtype).tiny))
 
     @torch.no_grad()
     def sample_weights(

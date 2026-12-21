@@ -12,26 +12,23 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from torch.distributions import Independent, Normal, StudentT
 
+from torchregress.distributions import Histogram, QuantileDistribution
 from torchregress.experimental.transport import (
     ShiftFactoredPredictiveTransport,
     ShiftFactoredTransportConfig,
     ShiftFactoredTransportState,
     _as_1d,
     _as_2d,
-    _density_to_probabilities,
     _discrete_tv,
-    _finite_sample_quantile,
-    _gaussian_density_on_support,
-    _native_interval,
+    _grid_probabilities,
     _probability_moments,
-    _resample_density,
     _support_edges,
     _support_grid_from_targets,
     _to_numpy,
     _uniform_dx,
 )
-from torchregress.prediction import PredictiveBatch
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ShiftFactoredTransportConfig — validation
@@ -43,7 +40,6 @@ class TestShiftFactoredTransportConfig:
         """Defaults."""
         cfg = ShiftFactoredTransportConfig()
         assert cfg.n_support == 256
-        assert cfg.alpha == 0.1
         assert cfg.top_fraction == 0.5
         assert cfg.enable_alignment is True
 
@@ -62,13 +58,6 @@ class TestShiftFactoredTransportConfig:
         """Support margin negative."""
         with pytest.raises(ValueError, match="support_margin"):
             ShiftFactoredTransportConfig(support_margin=-0.1)
-
-    def test_alpha_out_of_range(self) -> None:
-        """Alpha out of range."""
-        with pytest.raises(ValueError, match="alpha"):
-            ShiftFactoredTransportConfig(alpha=0.0)
-        with pytest.raises(ValueError, match="alpha"):
-            ShiftFactoredTransportConfig(alpha=1.0)
 
     def test_top_fraction_out_of_range(self) -> None:
         """Top fraction out of range."""
@@ -303,57 +292,56 @@ class TestUniformDx:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class TestDensityToProbabilities:
-    def test_basic(self) -> None:
-        """Basic."""
-        support = np.linspace(0, 1, 5)
-        density = np.ones((2, 5))
-        probs = _density_to_probabilities(support, density, eps=1e-8)
-        assert probs.shape == (2, 5)
-        np.testing.assert_array_almost_equal(probs.sum(axis=1), 1.0)
+class TestGridProbabilities:
+    SUPPORT = torch.linspace(-3.0, 3.0, 61, dtype=torch.float64)
 
+    def test_normal_cells_are_cdf_differences(self) -> None:
+        """Each cell holds the CDF difference at its edges, renormalised to the grid."""
+        dist = Normal(torch.tensor([0.0, 2.5], dtype=torch.float64), 0.5)
+        probs, inside = _grid_probabilities(dist, self.SUPPORT, eps=1e-12)
+        edges = _support_edges(self.SUPPORT)
+        cdf = torch.special.ndtr((edges[None, :] - dist.loc[:, None]) / 0.5)
+        expected_inside = cdf[:, -1] - cdf[:, 0]
+        torch.testing.assert_close(inside, expected_inside)
+        torch.testing.assert_close(probs, cdf.diff(dim=-1) / expected_inside[:, None])
+        assert inside[0] > 0.999 and inside[1] < 0.9  # the second row is cut by the edge
 
-class TestGaussianDensityOnSupport:
-    def test_normalized(self) -> None:
-        """Normalized."""
-        mean = np.array([0.0, 1.0])
-        std = np.array([0.5, 0.5])
-        support = np.linspace(-2, 3, 50)
-        density = _gaussian_density_on_support(mean, std, support, eps=1e-8)
-        assert density.shape == (2, 50)
-        integrals = np.trapezoid(density, support, axis=1)
-        np.testing.assert_array_almost_equal(integrals, 1.0)
+    def test_family_without_cdf_uses_its_density(self) -> None:
+        """StudentT has no CDF in torch: its density at the grid points is used."""
+        dist = StudentT(4.0, torch.zeros(2, dtype=torch.float64), 0.5)
+        probs, inside = _grid_probabilities(dist, self.SUPPORT, eps=1e-12)
+        density = dist.log_prob(self.SUPPORT[:, None]).exp().T
+        torch.testing.assert_close(probs, density / density.sum(-1, keepdim=True))
+        assert bool(((inside > 0.97) & (inside <= 1.0)).all())
 
-    def test_zero_std_clamped(self) -> None:
-        """Zero std clamped."""
-        mean = np.array([0.0])
-        std = np.array([0.0])
-        support = np.linspace(-1, 1, 20)
-        density = _gaussian_density_on_support(mean, std, support, eps=1e-8)
-        assert np.all(np.isfinite(density))
-        assert density.shape == (1, len(support))
+    def test_rows_as_n_by_one_and_independent(self) -> None:
+        """Batch [n, 1] and Independent over [n, 1] are one target per row."""
+        loc = torch.tensor([[0.0], [1.0]], dtype=torch.float64)
+        flat, _ = _grid_probabilities(Normal(loc[:, 0], 0.4), self.SUPPORT, eps=1e-12)
+        for dist in (Normal(loc, 0.4), Independent(Normal(loc, 0.4), 1)):
+            probs, _ = _grid_probabilities(dist, self.SUPPORT, eps=1e-12)
+            torch.testing.assert_close(probs, flat)
 
+    def test_histogram_and_quantile_inputs(self) -> None:
+        """Histogram and QuantileDistribution inputs go through their CDF."""
+        hist = Histogram(torch.tensor([-1.0, 0.0, 1.0]), torch.tensor([[0.25, 0.75]]))
+        probs, inside = _grid_probabilities(hist, self.SUPPORT, eps=1e-12)
+        assert float(inside) == pytest.approx(1.0)
+        # the cells of the points below zero end at -0.05: CDF 0.25 * 0.95
+        below = self.SUPPORT < -0.01
+        assert float(probs[0, below].sum()) == pytest.approx(0.2375)
+        levels = torch.tensor([0.1, 0.5, 0.9])
+        quant = QuantileDistribution(levels, torch.tensor([[-1.0, 0.0, 1.0]]))
+        probs, _ = _grid_probabilities(quant, self.SUPPORT, eps=1e-12)
+        # linear between the knots: CDF(-0.05) = 0.5 - 0.05 * 0.4
+        assert float(probs[0, below].sum()) == pytest.approx(0.48)
 
-class TestResampleDensity:
-    def test_1d_support(self) -> None:
-        """1d support."""
-        support_in = np.linspace(0, 1, 10)
-        density_in = np.ones((2, 10))
-        support_out = np.linspace(0, 1, 5)
-        result = _resample_density(support_in, density_in, support_out, eps=1e-8)
-        assert result.shape == (2, 5)
-        integrals = np.trapezoid(result, support_out, axis=1)
-        np.testing.assert_array_almost_equal(integrals, 1.0)
-
-    def test_2d_support(self) -> None:
-        """2d support."""
-        support_in = np.array(
-            [np.linspace(0, 1, 10), np.linspace(0, 1, 10)],
-        )
-        density_in = np.ones((2, 10))
-        support_out = np.linspace(0, 1, 5)
-        result = _resample_density(support_in, density_in, support_out, eps=1e-8)
-        assert result.shape == (2, 5)
+    def test_rejects_points_and_vector_targets(self) -> None:
+        """Point tensors and several targets per row are refused, with the fix."""
+        with pytest.raises(TypeError, match="Normal\\(point, residual_std\\)"):
+            _grid_probabilities(torch.zeros(3), self.SUPPORT, eps=1e-12)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="one scalar target per row"):
+            _grid_probabilities(Normal(torch.zeros(3, 2), 1.0), self.SUPPORT, eps=1e-12)
 
 
 class TestProbabilityMoments:
@@ -375,31 +363,6 @@ class TestProbabilityMoments:
         mean, std = _probability_moments(support, probs, eps=1e-8)
         np.testing.assert_array_almost_equal(mean[0], support[10])
         assert std[0] < 0.01
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# _finite_sample_quantile
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestFiniteSampleQuantile:
-    def test_basic(self) -> None:
-        """Basic."""
-        scores = np.array([0.0, 1.0, 2.0, 3.0, 4.0])
-        q = _finite_sample_quantile(scores, alpha=0.4)
-        # n=5, k = ceil((5+1)*(1-0.4)) = ceil(3.6) = 4 -> the 4th smallest score (index 3).
-        assert q == 3.0
-
-    def test_alpha_near_zero(self) -> None:
-        """Too few scores for the requested alpha: k = ceil(11 * 0.99) = 11 > n = 10 -> +inf."""
-        scores = np.arange(10, dtype=float)
-        q = _finite_sample_quantile(scores, alpha=0.01)
-        assert q == float("inf")
-
-    def test_largest_score_when_k_equals_n(self) -> None:
-        """k = ceil(11 * 0.9) = 10 = n -> the maximum score (finite)."""
-        scores = np.arange(10, dtype=float)
-        assert _finite_sample_quantile(scores, alpha=0.1) == 9.0
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -429,79 +392,6 @@ class TestDiscreteTV:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# _native_interval
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestNativeInterval:
-    def test_gaussian_family(self) -> None:
-        """Gaussian family."""
-        batch = PredictiveBatch(
-            mean=np.array([0.0, 1.0], dtype=np.float32),
-            std=np.array([0.5, 0.5], dtype=np.float32),
-            extra={"family": "gaussian"},
-        )
-        lower, upper = _native_interval(batch, alpha=0.1, eps=1e-8)
-        assert lower.shape == (2,)
-        assert upper.shape == (2,)
-        assert np.all(lower < upper)
-        # 90% interval: z ≈ 1.645
-        np.testing.assert_array_almost_equal(lower, [-0.8224, 0.1776], decimal=3)
-        np.testing.assert_array_almost_equal(upper, [0.8224, 1.8224], decimal=3)
-
-    def test_point_family_fallback(self) -> None:
-        """Point family fallback."""
-        batch = PredictiveBatch(
-            point=np.array([1.0, 2.0], dtype=np.float64),
-        )
-        lower, upper = _native_interval(batch, alpha=0.1, eps=1e-8)
-        assert np.all(lower < upper)
-
-    def test_quantile_family(self) -> None:
-        """Quantile family."""
-        batch = PredictiveBatch(
-            quantiles=np.array([[0.2, 0.5, 0.8], [0.3, 0.6, 0.9]], dtype=np.float32),
-            quantile_levels=[0.1, 0.5, 0.9],
-        )
-        lower, upper = _native_interval(batch, alpha=0.1, eps=1e-8)
-        assert lower.shape == (2,)
-        assert upper.shape == (2,)
-        assert np.all(lower < upper)
-
-    def test_monotonic_width_by_alpha(self) -> None:
-        """Monotonic width by alpha."""
-        batch = PredictiveBatch(
-            mean=np.array([0.0], dtype=np.float32),
-            std=np.array([1.0], dtype=np.float32),
-            extra={"family": "gaussian"},
-        )
-        widths = {}
-        for alpha in [0.01, 0.05, 0.1, 0.2]:
-            lower, upper = _native_interval(batch, alpha=alpha, eps=1e-8)
-            widths[alpha] = (upper - lower)[0]
-
-        assert widths[0.01] > widths[0.05]
-        assert widths[0.05] > widths[0.1]
-        assert widths[0.1] > widths[0.2]
-
-    def test_invalid_alpha_raises_value_error(self) -> None:
-        """Invalid alpha raises ValueError."""
-        batch = PredictiveBatch(
-            mean=np.array([0.0], dtype=np.float32),
-            std=np.array([1.0], dtype=np.float32),
-            extra={"family": "gaussian"},
-        )
-        with pytest.raises(ValueError, match="alpha must be in"):
-            _native_interval(batch, alpha=0.0, eps=1e-8)
-        with pytest.raises(ValueError, match="alpha must be in"):
-            _native_interval(batch, alpha=-0.1, eps=1e-8)
-        with pytest.raises(ValueError, match="alpha must be in"):
-            _native_interval(batch, alpha=1.0, eps=1e-8)
-        with pytest.raises(ValueError, match="alpha must be in"):
-            _native_interval(batch, alpha=1.5, eps=1e-8)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # Label shift: transport must not be inert, nor collapse past the source range
 # (harness finding 8: PriorTV 1.0 / TransportApplied 0 for n_support 16-256)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -509,19 +399,14 @@ class TestNativeInterval:
 
 def _ridge_gaussian(
     X_s: np.ndarray, y_s: np.ndarray, X_t: np.ndarray, alpha: float
-) -> tuple[PredictiveBatch, PredictiveBatch, float]:
+) -> tuple[Normal, Normal, float]:
     """Ridge mean + residual std: a Gaussian predictive (calibrated for jointly Gaussian data)."""
     from sklearn.linear_model import Ridge
 
     model = Ridge(alpha=alpha).fit(X_s, y_s)
     p_s, p_t = model.predict(X_s), model.predict(X_t)
     sigma = float(np.std(y_s - p_s))
-
-    def batch(m: np.ndarray) -> PredictiveBatch:
-        t = torch.from_numpy(m)
-        return PredictiveBatch(point=t, mean=t, std=torch.full_like(t, sigma))
-
-    return batch(p_s), batch(p_t), sigma
+    return Normal(torch.from_numpy(p_s), sigma), Normal(torch.from_numpy(p_t), sigma), sigma
 
 
 def _gaussian_label_shift(seed: int, shift: float) -> tuple[np.ndarray, ...]:
@@ -539,11 +424,9 @@ def _gauss_nll(mean: torch.Tensor, std: torch.Tensor, y: np.ndarray) -> float:
     return float(np.mean(0.5 * np.log(2 * np.pi * s**2) + 0.5 * ((y - m) / s) ** 2))
 
 
-def _fit_transport(
-    src: PredictiveBatch, y_s: np.ndarray, **cfg: object
-) -> ShiftFactoredPredictiveTransport:
+def _fit_transport(src: Normal, y_s: np.ndarray, **cfg: object) -> ShiftFactoredPredictiveTransport:
     config = ShiftFactoredTransportConfig(**cfg)  # type: ignore[arg-type]
-    return ShiftFactoredPredictiveTransport(config).fit_source(src, torch.from_numpy(y_s))
+    return ShiftFactoredPredictiveTransport(config).fit(src, torch.from_numpy(y_s))
 
 
 class TestTransportUnderLabelShift:
@@ -582,10 +465,8 @@ class TestTransportUnderLabelShift:
         p = 1.0 / (1.0 + np.exp(-1.5 * z))
         idx = rng.choice(len(y_te), size=len(y_te), p=p / p.sum())
         src, tgt, _ = _ridge_gaussian(X_s, y_s, X_te[idx], alpha=1e-3)
-        out = _fit_transport(src, y_s, n_support=n_support).adapt_unlabeled_target(
-            target_predictions=tgt
-        )
-        meta = out.extra or {}
+        transport = _fit_transport(src, y_s, n_support=n_support).update(tgt)
+        meta = transport.diagnostics_
         assert meta["transport_applied"] is True
         # Used to be 1.0: the EM prior sat on the two empty margin bins.
         assert meta["prior_source_target_tv"] < 0.7
@@ -603,8 +484,8 @@ class TestTransportUnderLabelShift:
         transport = _fit_transport(
             src, y_s, n_support=n_support, enable_uncertainty_inflation=False
         )
-        out = transport.adapt_unlabeled_target(target_predictions=tgt)
-        meta = out.extra or {}
+        out = transport.update(tgt)(tgt)
+        meta = transport.diagnostics_
         assert meta["transport_applied"] is True
         # Raw EM prior vs the empirical target label prior, on 8 coarse bins.
         assert transport.state_ is not None
@@ -615,9 +496,9 @@ class TestTransportUnderLabelShift:
         true = np.histogram(y_t, bins=coarse)[0] / len(y_t)
         tv_raw, tv_none = 0.5 * np.abs(est - true).sum(), 0.5 * np.abs(src_c - true).sum()
         assert tv_raw < 0.3 * tv_none
-        assert out.mean is not None and out.std is not None and tgt.mean is not None
+        assert isinstance(out, Normal)
         base = _gauss_nll(tgt.mean, torch.full_like(tgt.mean, sigma), y_t)
-        assert _gauss_nll(out.mean, out.std, y_t) <= base + 1e-3
+        assert _gauss_nll(out.mean, out.stddev, y_t) <= base + 1e-3
 
     def test_near_identity_prior_keeps_the_gaussian_predictive(self) -> None:
         """A transported prior equal to the source prior up to a tiny change must return
@@ -625,19 +506,19 @@ class TestTransportUnderLabelShift:
         discretised, grid-truncated predictive, which moved it even then."""
         X_s, y_s, X_t, _ = _gaussian_label_shift(seed=1, shift=1.5)
         src, tgt, sigma = _ridge_gaussian(X_s, y_s, X_t, alpha=1.0)
-        out = _fit_transport(
+        transport = _fit_transport(
             src,
             y_s,
             n_support=64,
             prior_transport_strength=0.01,
             enable_uncertainty_inflation=False,
-        ).adapt_unlabeled_target(target_predictions=tgt)
-        assert (out.extra or {})["transport_applied"] is True
-        assert out.mean is not None and out.std is not None and tgt.mean is not None
+        ).update(tgt)
+        out = transport(tgt)
+        assert transport.diagnostics_["transport_applied"] is True
         shift = (out.mean - tgt.mean).abs() / sigma
         # Before: mean 0.014, max 3.7 sigma (edge rows), std ratio off by up to 0.84.
         assert float(shift.mean()) < 0.01 and float(shift.max()) < 0.5
-        assert float((out.std / sigma - 1.0).abs().max()) < 0.2
+        assert float((out.stddev / sigma - 1.0).abs().max()) < 0.2
 
     @pytest.mark.parametrize("n_support", [16, 256])
     def test_target_past_source_range_warns_and_does_not_collapse(self, n_support: int) -> None:
@@ -648,13 +529,12 @@ class TestTransportUnderLabelShift:
         src, tgt, sigma = _ridge_gaussian(X_s, y_s, X_t, alpha=1.0)
         transport = _fit_transport(src, y_s, n_support=n_support)
         with pytest.warns(UserWarning, match="outside the source label range"):
-            out = transport.adapt_unlabeled_target(target_predictions=tgt)
-        meta = out.extra or {}
-        assert meta["prior_mass_outside_source_range"] > 0.5
-        assert out.mean is not None and out.std is not None and tgt.mean is not None
-        assert float(out.std.min()) > 0.5 * sigma
+            transport.update(tgt)
+        out = transport(tgt)
+        assert transport.diagnostics_["prior_mass_outside_source_range"] > 0.5
+        assert float(out.stddev.min()) > 0.5 * sigma
         base = _gauss_nll(tgt.mean, torch.full_like(tgt.mean, sigma), y_t)
-        assert _gauss_nll(out.mean, out.std, y_t) < base + 0.5
+        assert _gauss_nll(out.mean, out.stddev, y_t) < base + 0.5
 
     def test_no_warning_without_shift(self) -> None:
         import warnings
@@ -664,5 +544,5 @@ class TestTransportUnderLabelShift:
         transport = _fit_transport(src, y_s)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            out = transport.adapt_unlabeled_target(target_predictions=tgt)
-        assert (out.extra or {})["prior_mass_outside_source_range"] < 0.05
+            transport.update(tgt)(tgt)
+        assert transport.diagnostics_["prior_mass_outside_source_range"] < 0.05

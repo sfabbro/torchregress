@@ -12,8 +12,9 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
+from torch.distributions import Distribution, Normal
 
-from ..prediction import PredictiveBatch
+from ..distributions import mixture
 
 
 def sample_synthetic_environments(
@@ -124,7 +125,7 @@ class VIDSRegressor(nn.Module):
     >>> x = torch.randn(200, 3)
     >>> y = x[:, :1] + 0.1 * torch.randn(200, 1)
     >>> model = VIDSRegressor(3, hidden_dim=16).fit(x, y, n_environments=4, epochs=2)
-    >>> model.predict_distribution(x[:5]).mean.shape
+    >>> model.distribution(x[:5]).mean.shape
     torch.Size([5, 1])
     """
 
@@ -271,11 +272,19 @@ class VIDSRegressor(nn.Module):
         self.is_fitted = True
         return self
 
-    def predict_distribution(
-        self, x_test: torch.Tensor, n_samples: Optional[int] = None
-    ) -> PredictiveBatch:
+    def distribution(self, x_test: torch.Tensor, n_samples: Optional[int] = None) -> Distribution:
+        """Predictive distribution of the rows of ``x_test``: the equal-weight mixture of the
+        Gaussians that ``n_samples`` (default 30) draws of the adaptive prior predict,
+        each with the learned noise variance.
+
+        Its variance is the epistemic part (the spread of the component means,
+        ``d.component_distribution.mean.var(-1, correction=0)``) plus the noise variance.
+
+        Returns:
+            A mixture with batch shape ``[batch_size, target_dim]``.
+        """
         if not self.is_fitted:
-            raise RuntimeError("Model must be fitted before calling predict_distribution")
+            raise RuntimeError("Model must be fitted before calling distribution")
 
         n = n_samples or 30
         self.eval()
@@ -300,25 +309,5 @@ class VIDSRegressor(nn.Module):
 
             pred_mean = (w * x_test.unsqueeze(0).unsqueeze(2)).sum(dim=-1) + b  # [n, B, target_dim]
 
-            noise_var = torch.exp(self.log_noise_var)
-            noise = torch.randn_like(pred_mean) * torch.sqrt(noise_var + 1e-8)
-            points_tensor = pred_mean + noise  # [n, B, target_dim]
-
-        epistemic = pred_mean.var(dim=0)
-        aleatoric = torch.exp(self.log_noise_var) + torch.zeros_like(epistemic)
-        total_var = epistemic + aleatoric
-        total_std = torch.sqrt(total_var + 1e-8)
-        final_mean = pred_mean.mean(dim=0)
-
-        if self.target_dim == 1:
-            samples_flat = points_tensor.squeeze(-1).transpose(0, 1)
-        else:
-            samples_flat = points_tensor.transpose(0, 1)
-
-        return PredictiveBatch(
-            point=final_mean,
-            mean=final_mean,
-            std=total_std,
-            samples=samples_flat,
-            extra={"epistemic_variance": epistemic, "aleatoric_variance": aleatoric},
-        )
+            noise_std = torch.exp(0.5 * self.log_noise_var).expand_as(pred_mean)
+        return mixture(Normal(pred_mean, noise_std), dim=0)

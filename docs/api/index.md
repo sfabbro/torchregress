@@ -90,7 +90,7 @@ The top level holds the subpackages below and the names most workflows start wit
 
     ---
 
-    Adapting a trained model to shifted test data. <small>34 names</small>
+    Adapting a trained model to shifted test data. <small>31 names</small>
 
 -   :lucide-network:{ .lg .middle } **[Models](models.md)**
 
@@ -115,12 +115,6 @@ The top level holds the subpackages below and the names most workflows start wit
     ---
 
     Doubly robust effect estimates and overlap diagnostics. <small>4 names</small>
-
--   :lucide-package:{ .lg .middle } **[Prediction containers](prediction.md)**
-
-    ---
-
-    Containers that carry predictions between losses, metrics and plots. <small>4 names</small>
 
 -   :lucide-chart-line:{ .lg .middle } **[Visualisation](viz.md)**
 

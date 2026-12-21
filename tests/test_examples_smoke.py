@@ -236,7 +236,7 @@ def test_test_time_bayesian_linear_head_demo_main_smoke(monkeypatch) -> None:
     mod.main()
 
 
-def test_test_time_bayesian_linear_head_demo_adapter_mode_smoke(monkeypatch) -> None:
+def test_test_time_bayesian_linear_head_demo_distribution_mode_smoke(monkeypatch) -> None:
     import sys
 
     mod = _load_example_module("test_time_bayesian_linear_head_demo")
@@ -246,7 +246,7 @@ def test_test_time_bayesian_linear_head_demo_adapter_mode_smoke(monkeypatch) -> 
         [
             "test_time_bayesian_linear_head_demo.py",
             "--mode",
-            "adapter",
+            "distribution",
             "--n-train",
             "32",
             "--n-test",

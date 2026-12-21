@@ -1,55 +1,10 @@
-"""Interfaces and small shared structures for test-time tooling."""
+"""Small shared helpers for test-time tooling."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Iterable, Protocol, runtime_checkable
+from typing import Iterable
 
-import numpy as np
 import torch
-
-from torchregress.prediction import PredictiveBatch
-
-
-@runtime_checkable
-class SupportsPredictiveBatch(Protocol):
-    """Protocol for objects that can generate predictive batches.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.prediction import PredictiveBatch
-        >>> from torchregress.test_time import SupportsPredictiveBatch
-        >>> class Model:
-        ...     def predict_distribution(self, X, **kwargs):
-        ...         return PredictiveBatch(mean=torch.zeros(len(X), 1))
-        ...
-        >>> isinstance(Model(), SupportsPredictiveBatch)
-        True
-    """
-
-    def predict_distribution(
-        self,
-        X: torch.Tensor | np.ndarray,
-        **kwargs: object,
-    ) -> PredictiveBatch: ...
-
-
-@dataclass(frozen=True)
-class AdaptationBatch:
-    """Batch container for unlabeled target-time adaptation utilities.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.test_time import AdaptationBatch
-        >>> batch = AdaptationBatch(x=torch.randn(8, 3))
-        >>> batch.x.shape
-        torch.Size([8, 3])
-    """
-
-    x: np.ndarray | torch.Tensor
-    predictions: PredictiveBatch | None = None
-    representations: np.ndarray | torch.Tensor | None = None
-    sigma_x: np.ndarray | torch.Tensor | None = None
 
 
 def flatten_adaptation_parameters(
@@ -88,7 +43,4 @@ def flatten_adaptation_parameters(
     return params
 
 
-__all__ = [
-    "AdaptationBatch",
-    "flatten_adaptation_parameters",
-]
+__all__ = ["flatten_adaptation_parameters"]

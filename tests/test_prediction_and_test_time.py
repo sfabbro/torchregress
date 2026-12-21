@@ -3,19 +3,15 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from torch.distributions import Categorical
+from torch.distributions import Categorical, Normal
 
 import torchregress.experimental.transport as transport_mod
 from torchregress.calibration import RepresentationShiftInflator
+from torchregress.conformal import CQR
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution, interval
 from torchregress.experimental.transport import (
     ShiftFactoredPredictiveTransport,
     ShiftFactoredTransportConfig,
-)
-from torchregress.prediction import (
-    PredictiveBatch,
-    bars_to_density_grid,
-    quantiles_to_density_grid,
-    samples_to_density_grid,
 )
 from torchregress.test_time import (
     FeatureStatNormalizer,
@@ -32,42 +28,10 @@ from torchregress.test_time import (
 )
 
 
-def test_predictive_batch_density_helpers_normalize() -> None:
-    quantiles = np.array([[0.1, 0.4, 0.8], [0.2, 0.5, 0.9]], dtype=float)
-    support_q, density_q = quantiles_to_density_grid(quantiles, [0.1, 0.5, 0.9], n_support=64)
-    assert support_q.shape == density_q.shape == (2, 64)
-    assert np.allclose(np.trapezoid(density_q, support_q, axis=1), 1.0, atol=1.0e-3)
-
-    logits = np.array([[1.0, 0.5, -0.2]], dtype=float)
-    edges = np.array([0.0, 0.5, 1.0, 1.5], dtype=float)
-    support_b, density_b = bars_to_density_grid(logits, edges, n_support=64)
-    assert support_b.shape == density_b.shape == (1, 64)
-    assert np.isclose(np.trapezoid(density_b[0], support_b[0]), 1.0, atol=1.0e-3)
-
-    batch = PredictiveBatch(quantiles=quantiles, quantile_levels=[0.1, 0.5, 0.9]).with_density(
-        n_support=64
-    )
-    assert batch.support is not None
-    assert batch.density is not None
-
-    rng = np.random.default_rng(0)
-    samples = rng.normal(loc=np.array([[0.0], [1.0]]), scale=0.15, size=(2, 256))
-    support_s, density_s = samples_to_density_grid(samples, n_support=64)
-    assert support_s.shape == density_s.shape == (2, 64)
-    assert np.allclose(np.trapezoid(density_s, support_s, axis=1), 1.0, atol=1.0e-3)
-
-    sample_batch = PredictiveBatch(samples=samples.astype(np.float32), extra={"family": "mdn"})
-    dense_sample_batch = sample_batch.with_density(n_support=64)
-    assert dense_sample_batch.support is not None
-    assert dense_sample_batch.density is not None
-
-
 def test_shift_factored_transport_config_rejects_invalid_method_parameters() -> None:
     invalid_kwargs = [
         {"n_support": 8},
         {"support_margin": -0.1},
-        {"alpha": 0.0},
-        {"alpha": 1.0},
         {"top_fraction": 0.0},
         {"top_fraction": 1.1},
         {"min_selection_count": 0},
@@ -306,51 +270,10 @@ def test_representation_shift_calibrator_supports_subsampled_robust_fit() -> Non
     assert np.all(calibrated_std >= std)
 
 
-class _DummyPredictor:
-    def predict_distribution(self, X: np.ndarray, **kwargs: object) -> PredictiveBatch:
-        del kwargs
-        x = np.asarray(X, dtype=float)
-        mean = (1.2 * x[:, 0] - 0.4 * x[:, 1]).astype(np.float32)
-        std = np.full(x.shape[0], 0.15, dtype=np.float32)
-        return PredictiveBatch(mean=mean, std=std)
-
-
-def _slice_predictive_batch(batch: PredictiveBatch, start: int, stop: int) -> PredictiveBatch:
-    batch_size = None
-    for value in (
-        batch.mean,
-        batch.point,
-        batch.std,
-        batch.quantiles,
-        batch.bar_logits,
-        batch.density,
-        batch.samples,
-    ):
-        if value is not None:
-            batch_size = int(np.asarray(value).shape[0])
-            break
-
-    def _slice(value: object) -> object:
-        if value is None:
-            return None
-        arr = np.asarray(value)
-        if batch_size is not None and arr.ndim >= 1 and arr.shape[0] == batch_size:
-            return arr[start:stop]
-        return value
-
-    return PredictiveBatch(
-        point=_slice(batch.point),
-        mean=_slice(batch.mean),
-        std=_slice(batch.std),
-        quantiles=_slice(batch.quantiles),
-        quantile_levels=batch.quantile_levels,
-        bar_logits=_slice(batch.bar_logits),
-        bin_edges=_slice(batch.bin_edges),
-        samples=_slice(batch.samples),
-        support=_slice(batch.support),
-        density=_slice(batch.density),
-        extra=dict(batch.extra or {}),
-    )
+def _predictor(X: np.ndarray) -> Normal:
+    """A Gaussian predictive with a linear mean."""
+    x = torch.as_tensor(np.asarray(X, dtype=float))
+    return Normal((1.2 * x[:, 0] - 0.4 * x[:, 1]).float(), torch.full((x.shape[0],), 0.15))
 
 
 def test_shift_factored_transport_adapts_gaussian_predictions() -> None:
@@ -358,35 +281,20 @@ def test_shift_factored_transport_adapts_gaussian_predictions() -> None:
     source_x = rng.normal(size=(48, 3))
     source_y = 0.8 * source_x[:, 0] - 0.3 * source_x[:, 1] + 0.05 * rng.normal(size=48)
     target_x = source_x + np.array([0.4, -0.2, 0.1])
-    predictor = _DummyPredictor()
-
-    source_batch = predictor.predict_distribution(source_x)
-    target_batch = predictor.predict_distribution(target_x)
 
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(n_support=96, random_state=0)
-    ).fit_source(
-        source_batch,
-        source_y,
-        source_inputs=source_x,
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=target_batch,
-        target_inputs=target_x,
-        predictor=predictor,
-    )
+    ).fit(_predictor(source_x), source_y, x=source_x)
+    transport.update(_predictor(target_x), x=target_x, predictor=_predictor)
+    adapted = transport(_predictor(target_x), x=target_x)
 
-    assert adapted.support is None
-    assert adapted.density is None
-    assert adapted.mean is not None
-    assert adapted.std is not None
-    assert np.all(np.isfinite(np.asarray(adapted.mean)))
-    assert np.all(np.isfinite(np.asarray(adapted.std)))
-    assert adapted.extra is not None
-    assert "target_prior" in adapted.extra
-    assert "target_prior_raw" in adapted.extra
-    assert "prior_shrink_weight" in adapted.extra
-    assert adapted.extra["alignment_applied"] is False
+    assert isinstance(adapted, Normal)
+    assert torch.isfinite(adapted.mean).all() and torch.isfinite(adapted.stddev).all()
+    meta = transport.diagnostics_
+    assert "target_prior" in meta
+    assert "target_prior_raw" in meta
+    assert "prior_shrink_weight" in meta
+    assert meta["alignment_applied"] is False
 
 
 def test_shift_factored_transport_supports_opt_in_input_alignment_rerun() -> None:
@@ -394,10 +302,6 @@ def test_shift_factored_transport_supports_opt_in_input_alignment_rerun() -> Non
     source_x = rng.normal(size=(48, 3))
     source_y = 0.8 * source_x[:, 0] - 0.3 * source_x[:, 1] + 0.05 * rng.normal(size=48)
     target_x = source_x + np.array([0.4, -0.2, 0.1])
-    predictor = _DummyPredictor()
-
-    source_batch = predictor.predict_distribution(source_x)
-    target_batch = predictor.predict_distribution(target_x)
 
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(
@@ -405,19 +309,9 @@ def test_shift_factored_transport_supports_opt_in_input_alignment_rerun() -> Non
             random_state=0,
             allow_input_alignment_rerun=True,
         )
-    ).fit_source(
-        source_batch,
-        source_y,
-        source_inputs=source_x,
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=target_batch,
-        target_inputs=target_x,
-        predictor=predictor,
-    )
-
-    assert adapted.extra is not None
-    assert adapted.extra["alignment_applied"] is True
+    ).fit(_predictor(source_x), source_y, x=source_x)
+    transport.update(_predictor(target_x), x=target_x, predictor=_predictor)
+    assert transport.diagnostics_["alignment_applied"] is True
 
 
 def test_shift_factored_transport_can_disable_prior_shift_update() -> None:
@@ -425,10 +319,8 @@ def test_shift_factored_transport_can_disable_prior_shift_update() -> None:
     source_x = rng.normal(size=(48, 3))
     source_y = 0.8 * source_x[:, 0] - 0.3 * source_x[:, 1] + 0.05 * rng.normal(size=48)
     target_x = source_x + np.array([0.4, -0.2, 0.1])
-    predictor = _DummyPredictor()
 
-    source_batch = predictor.predict_distribution(source_x)
-    target_batch = predictor.predict_distribution(target_x)
+    target = _predictor(target_x)
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(
             n_support=96,
@@ -437,22 +329,15 @@ def test_shift_factored_transport_can_disable_prior_shift_update() -> None:
             enable_alignment=False,
             enable_uncertainty_inflation=False,
         )
-    ).fit_source(
-        source_batch,
-        source_y,
-        source_inputs=source_x,
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=target_batch,
-        target_inputs=target_x,
-    )
+    ).fit(_predictor(source_x), source_y, x=source_x)
+    adapted = transport.update(target, x=target_x)(target, x=target_x)
 
-    assert adapted.extra is not None
-    assert np.allclose(adapted.extra["target_prior"], adapted.extra["source_prior"])
-    assert float(adapted.extra["prior_shrink_weight"]) == 0.0
-    assert adapted.extra["transport_applied"] is False
-    assert np.allclose(np.asarray(adapted.mean), np.asarray(target_batch.mean))
-    assert np.allclose(np.asarray(adapted.std), np.asarray(target_batch.std))
+    meta = transport.diagnostics_
+    assert np.allclose(meta["target_prior"], meta["source_prior"])
+    assert float(meta["prior_shrink_weight"]) == 0.0
+    assert meta["transport_applied"] is False
+    torch.testing.assert_close(adapted.mean, target.mean)
+    torch.testing.assert_close(adapted.stddev, target.stddev)
 
 
 def test_shift_factored_transport_skips_nonconverged_prior_update_by_default() -> None:
@@ -494,10 +379,6 @@ def test_shift_factored_transport_skips_prior_when_selection_fraction_too_low() 
     source_x = rng.normal(size=(48, 3))
     source_y = 0.8 * source_x[:, 0] - 0.3 * source_x[:, 1] + 0.05 * rng.normal(size=48)
     target_x = source_x + np.array([0.4, -0.2, 0.1])
-    predictor = _DummyPredictor()
-
-    source_batch = predictor.predict_distribution(source_x)
-    target_batch = predictor.predict_distribution(target_x)
 
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(
@@ -505,23 +386,15 @@ def test_shift_factored_transport_skips_prior_when_selection_fraction_too_low() 
             random_state=0,
             prior_transport_min_selected_fraction=1.01,
         )
-    ).fit_source(
-        source_batch,
-        source_y,
-        source_inputs=source_x,
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=target_batch,
-        target_inputs=target_x,
-        predictor=predictor,
-    )
-    assert adapted.extra is not None
-    assert adapted.extra.get("prior_transport_skip_reason") == "low_selection_fraction"
-    assert float(adapted.extra["prior_evidence_scale"]) == 0.0
-    assert float(adapted.extra["prior_shrink_weight"]) == 0.0
+    ).fit(_predictor(source_x), source_y, x=source_x)
+    transport.update(_predictor(target_x), x=target_x, predictor=_predictor)
+    meta = transport.diagnostics_
+    assert meta.get("prior_transport_skip_reason") == "low_selection_fraction"
+    assert float(meta["prior_evidence_scale"]) == 0.0
+    assert float(meta["prior_shrink_weight"]) == 0.0
 
 
-def test_shift_factored_transport_preserves_quantile_family_outputs() -> None:
+def test_shift_factored_transport_puts_quantile_predictions_on_its_grid() -> None:
     rng = np.random.default_rng(11)
     source_y = rng.normal(size=40)
     quantiles = np.stack(
@@ -533,85 +406,64 @@ def test_shift_factored_transport_preserves_quantile_family_outputs() -> None:
         axis=1,
     )
     target_features = rng.normal(size=(24, 2))
+    levels = torch.tensor([0.1, 0.5, 0.9])
+    quant = QuantileDistribution(levels, torch.as_tensor(quantiles, dtype=torch.float32))
 
-    batch = PredictiveBatch(
-        quantiles=quantiles.astype(np.float32),
-        quantile_levels=[0.1, 0.5, 0.9],
-    )
+    source = Normal(torch.as_tensor(source_y, dtype=torch.float32), 0.3)
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(n_support=80, random_state=0)
-    ).fit_source(
-        batch,
-        source_y,
-        source_representations=rng.normal(size=(40, 2)),
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=batch,
-        target_representations=target_features,
-    )
+    ).fit(source, source_y, representations=rng.normal(size=(40, 2)))
+    transport.update(quant, representations=target_features)
+    adapted = transport(quant, representations=target_features)
 
-    assert adapted.quantiles is not None
-    assert adapted.quantile_levels == [0.1, 0.5, 0.9]
-    assert adapted.extra is not None
-    assert adapted.extra["family"] == "quantile"
+    assert isinstance(adapted, Histogram)
+    assert adapted.batch_shape == (24,)
+    q = adapted.icdf(torch.full((24,), 0.5))
+    assert torch.isfinite(q).all()
 
 
-def test_shift_factored_transport_supports_sampled_predictive_batches() -> None:
+def test_shift_factored_transport_takes_draws_and_composes_with_conformal() -> None:
     rng = np.random.default_rng(29)
     source_x = rng.normal(size=(32, 2))
     source_y = 0.8 * source_x[:, 0] - 0.3 * source_x[:, 1] + rng.normal(scale=0.2, size=32)
     target_x = rng.normal(loc=0.2, scale=1.1, size=(20, 2))
     target_mean = 0.7 * target_x[:, 0] - 0.2 * target_x[:, 1]
     target_samples = rng.normal(loc=target_mean[:, None], scale=0.3, size=(20, 128))
+    draws = Empirical(torch.as_tensor(target_samples, dtype=torch.float32), sample_dim=1)
 
     transport = ShiftFactoredPredictiveTransport(
-        ShiftFactoredTransportConfig(n_support=96, alpha=0.1, random_state=0)
-    ).fit_source(PredictiveBatch(mean=source_y, std=np.full_like(source_y, 0.2)), source_y)
-
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=PredictiveBatch(
-            samples=target_samples.astype(np.float32),
-            extra={"family": "mdn"},
-        ),
-        target_inputs=target_x,
-    )
-    assert adapted.support is not None
-    assert adapted.density is not None
-    assert adapted.extra is not None
-    assert adapted.extra["family"] == "mdn"
+        ShiftFactoredTransportConfig(n_support=96, random_state=0)
+    ).fit(Normal(torch.as_tensor(source_y), 0.2), source_y)
+    adapted = transport.update(draws, x=target_x)(draws, x=target_x)
+    assert isinstance(adapted, Histogram)
 
     cal_targets = target_mean[:10] + rng.normal(scale=0.2, size=10)
-    transport.calibrate_target(_slice_predictive_batch(adapted, 0, 10), cal_targets)
-    conformed = transport.apply_conformal(_slice_predictive_batch(adapted, 10, 20))
-    assert conformed.support is not None
-    assert conformed.density is not None
+    cal = Empirical(torch.as_tensor(target_samples[:10], dtype=torch.float32), sample_dim=1)
+    test = Empirical(torch.as_tensor(target_samples[10:], dtype=torch.float32), sample_dim=1)
+    cp = CQR(alpha=0.2).fit(transport(cal, x=target_x[:10]), torch.as_tensor(cal_targets))
+    lower, upper = interval(cp(transport(test, x=target_x[10:])))
+    assert torch.isfinite(lower).all() and bool((lower < upper).all())
 
 
 def test_shift_factored_transport_supports_conformal_and_ppi() -> None:
     rng = np.random.default_rng(13)
     source_x = rng.normal(size=(36, 2))
     source_y = 0.7 * source_x[:, 0] + 0.2 * rng.normal(size=36)
-    predictor = _DummyPredictor()
-    source_batch = predictor.predict_distribution(source_x)
 
     transport = ShiftFactoredPredictiveTransport(
-        ShiftFactoredTransportConfig(alpha=0.1, n_support=96, random_state=0)
-    ).fit_source(source_batch, source_y, source_inputs=source_x)
+        ShiftFactoredTransportConfig(n_support=96, random_state=0)
+    ).fit(_predictor(source_x), source_y, x=source_x)
 
     cal_x = rng.normal(size=(18, 2))
-    cal_batch = predictor.predict_distribution(cal_x)
     cal_y = 0.7 * cal_x[:, 0] + 0.2 * rng.normal(size=18)
-    transport.calibrate_target(cal_batch, cal_y)
+    unlabeled_x = rng.normal(size=(32, 2))
+    transport.update(x=np.concatenate([cal_x, unlabeled_x]), predictor=_predictor)
+    labeled = transport(x=cal_x, predictor=_predictor)
+    cp = CQR(alpha=0.1).fit(labeled, torch.as_tensor(cal_y))
+    lower, upper = interval(cp(labeled))
+    assert bool((lower < upper).all())
 
-    pred_batch = transport.predict(target_inputs=cal_x, predictor=predictor)
-    assert pred_batch.extra is not None
-    assert "interval_lower" in pred_batch.extra
-    assert "interval_upper" in pred_batch.extra
-
-    labeled = pred_batch
-    unlabeled = transport.adapt_unlabeled_target(
-        target_inputs=rng.normal(size=(32, 2)), predictor=predictor
-    )
+    unlabeled = transport(x=unlabeled_x, predictor=_predictor)
     mean_ci = transport.ppi_target_ci(
         "mean",
         cal_y,
@@ -635,41 +487,25 @@ def test_shift_factored_transport_supports_conformal_and_ppi() -> None:
     assert quantile_ci["method"] == "ppi_quantile_ci"
 
 
-def test_shift_factored_transport_preserves_gaussian_family_for_conformal() -> None:
+def test_shift_factored_transport_keeps_the_gaussian_family_for_conformal() -> None:
     rng = np.random.default_rng(23)
     source_x = rng.normal(size=(36, 2))
     source_y = 0.7 * source_x[:, 0] + 0.2 * rng.normal(size=36)
     target_x = rng.normal(size=(18, 2))
     target_y = 0.7 * target_x[:, 0] + 0.2 * rng.normal(size=18)
-    predictor = _DummyPredictor()
 
     transport = ShiftFactoredPredictiveTransport(
-        ShiftFactoredTransportConfig(alpha=0.1, n_support=96, random_state=0)
-    ).fit_source(
-        predictor.predict_distribution(source_x),
-        source_y,
-        source_inputs=source_x,
-    )
-    adapted = transport.adapt_unlabeled_target(
-        target_predictions=predictor.predict_distribution(target_x),
-        target_inputs=target_x,
-        predictor=predictor,
-    )
-    assert adapted.extra is not None
-    assert adapted.extra["family"] == "gaussian"
+        ShiftFactoredTransportConfig(n_support=96, random_state=0)
+    ).fit(_predictor(source_x), source_y, x=source_x)
+    transport.update(_predictor(target_x), x=target_x, predictor=_predictor)
+    adapted = transport(_predictor(target_x), x=target_x)
+    assert isinstance(adapted, Normal)
 
-    transport.calibrate_target(adapted, target_y)
-    assert transport.state_ is not None
-    assert transport.state_.conformal_method == "interval"
-
-    native_lower, native_upper = transport_mod._native_interval(
-        adapted,
-        alpha=transport.config.alpha,
-        eps=transport.config.eps,
-        family_hint="gaussian",
+    # CQR on a Normal keeps the family: the conformal set is its central interval,
+    # moved out (or in) by the calibrated amount on each side
+    cp = CQR(alpha=0.1).fit(adapted, torch.as_tensor(target_y))
+    native_lower, native_upper = interval(adapted, alpha=0.1)
+    lower, upper = interval(cp(adapted))
+    torch.testing.assert_close(
+        upper - lower, native_upper - native_lower + 2 * cp.q_hat.reshape(())
     )
-    conformed = transport.apply_conformal(adapted)
-    assert conformed.extra is not None
-    lower = np.asarray(conformed.extra["interval_lower"], dtype=float)
-    upper = np.asarray(conformed.extra["interval_upper"], dtype=float)
-    assert np.all(upper - lower >= native_upper - native_lower - 1.0e-8)

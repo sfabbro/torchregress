@@ -226,13 +226,6 @@ PAGES = [
         "Doubly robust effect estimates and overlap diagnostics.",
     ),
     Page(
-        "prediction",
-        "Prediction containers",
-        "prediction",
-        "lucide/package",
-        "Containers that carry predictions between losses, metrics and plots.",
-    ),
-    Page(
         "viz",
         "Visualisation",
         "viz",
@@ -280,7 +273,6 @@ TITLES = {
     "algorithms.warmup_mc": "MSE warm-up for FunctionalEIV_MC",
     "metrics.representation": "Representation geometry",
     "test_time.ot_conformal": "Score-CDF matching conformal",
-    "test_time.ot_conformal_predictive": "Weighted split conformal batches",
     "joint.adapters": "Adapters from the library's heads",
     "distributions.operators": "Operators: mixture, convolve, censor, truncate, marginal",
     "distributions.intervals": "Prediction intervals",

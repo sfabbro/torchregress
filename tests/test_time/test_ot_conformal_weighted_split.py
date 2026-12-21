@@ -1,4 +1,4 @@
-"""Weighted split conformal adapter diagnostics and PredictiveBatch helpers."""
+"""Weighted split conformal adapter diagnostics."""
 
 from __future__ import annotations
 
@@ -26,21 +26,13 @@ def test_coverage_diagnostics_requires_fit() -> None:
         ad.coverage_diagnostics(torch.randn(5), torch.ones(5))
 
 
-def test_weighted_split_predictive_batch_extra_keys() -> None:
+def test_weighted_split_label_sets_from_candidate_scores() -> None:
     n = 40
     scores = torch.linspace(0.1, 2.0, n)
     w = torch.ones(n)
     ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1).fit(scores, w)
-    cand = torch.tensor([[0.5, 1.5], [0.2, 0.3]])
-    pb = tr.test_time.weighted_split_classification_predictive_batch(
-        ad,
-        cand,
-        gap_diagnostics={"l2_cdf_gap": 0.01},
-        calibration_ess_inv_square=40.0,
-    )
-    assert pb.extra is not None
-    assert "label_inclusion_mask" in pb.extra
-    assert pb.extra["label_inclusion_mask"].shape == cand.shape
-    assert "shift_gap_diagnostics" in pb.extra
-    assert pb.extra["calibration_ess_inv_square"] == 40.0
-    assert pb.mean is not None and pb.mean.shape == (2, 1)
+    cand = torch.tensor([[0.5, 1.5], [0.2, 2.5]])
+    sets = ad.predict_from_test_scores(cand)
+    assert sets.dtype == torch.bool and sets.shape == cand.shape
+    torch.testing.assert_close(sets, cand <= ad.threshold_)
+    assert sets.sum(-1).tolist() == [2, 1]

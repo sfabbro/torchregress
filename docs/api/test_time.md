@@ -12,22 +12,6 @@ import torchregress.test_time
 
 <!-- generated below: scripts/gen_api_pages.py -->
 
-## Interfaces and small shared structures for test-time tooling
-
-<small>`torchregress.test_time.base`</small>
-
-::: torchregress.test_time.AdaptationBatch
-    options:
-      heading_level: 3
-
-::: torchregress.test_time.SupportsPredictiveBatch
-    options:
-      heading_level: 3
-
-::: torchregress.test_time.flatten_adaptation_parameters
-    options:
-      heading_level: 3
-
 ## Bayes
 
 <small>`torchregress.test_time.bayes`</small>
@@ -156,14 +140,6 @@ import torchregress.test_time
     options:
       heading_level: 3
 
-## Weighted split conformal batches
-
-<small>`torchregress.test_time.ot_conformal_predictive`</small>
-
-::: torchregress.test_time.weighted_split_classification_predictive_batch
-    options:
-      heading_level: 3
-
 ## Selection
 
 <small>`torchregress.test_time.selection`</small>
@@ -189,5 +165,13 @@ import torchregress.test_time
       heading_level: 3
 
 ::: torchregress.test_time.select_high_confidence
+    options:
+      heading_level: 3
+
+## Small shared helpers for test-time tooling
+
+<small>`torchregress.test_time.base`</small>
+
+::: torchregress.test_time.flatten_adaptation_parameters
     options:
       heading_level: 3

@@ -1,11 +1,11 @@
 import torch
+from torch.distributions import MixtureSameFamily
 
 from torchregress.algorithms.adaptive_prior_vi import (
     AdaptivePriorGuide,
     AdaptivePriorNetwork,
     VIDSRegressor,
 )
-from torchregress.prediction import PredictiveBatch
 
 
 def test_adaptive_prior_guide_and_network() -> None:
@@ -60,13 +60,11 @@ def test_vids_regressor() -> None:
 
     # Predict
     x_test = torch.randn(5, in_features)
-    pred = model.predict_distribution(x_test, n_samples=12)
+    pred = model.distribution(x_test, n_samples=12)
 
-    assert isinstance(pred, PredictiveBatch)
-    assert pred.mean.shape == (5, target_dim)
-    assert pred.std.shape == (5, target_dim)
-    assert pred.samples.shape == (5, 12)  # [B, n_samples] for 1D targets
-    assert "epistemic_variance" in pred.extra
-    assert "aleatoric_variance" in pred.extra
-    assert pred.extra["epistemic_variance"].shape == (5, target_dim)
-    assert pred.extra["aleatoric_variance"].shape == (5, target_dim)
+    assert isinstance(pred, MixtureSameFamily)
+    assert pred.batch_shape == (5, target_dim)
+    assert pred.mixture_distribution.probs.shape == (5, target_dim, 12)
+    noise_variance = model.log_noise_var.exp().detach()
+    epistemic = pred.component_distribution.mean.var(-1, correction=0)
+    torch.testing.assert_close(pred.variance, epistemic + noise_variance)

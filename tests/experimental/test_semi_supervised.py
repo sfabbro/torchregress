@@ -9,16 +9,17 @@ from types import ModuleType
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.distributions import Distribution, Independent, Laplace, MixtureSameFamily, Normal
 from torch.utils.data import DataLoader, TensorDataset
 
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution, mixture
 from torchregress.experimental.semi_supervised import (
+    SAGERegLoss,
     TeacherStudentTrainer,
-    build_consensus_predictive_batch,
     disagreement_to_weight,
     distributional_pseudo_loss,
     predictive_agreement_score,
 )
-from torchregress.prediction import PredictiveBatch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_DIR = REPO_ROOT / "examples"
@@ -39,108 +40,64 @@ def _load_example_module(stem: str) -> ModuleType:
     return module
 
 
-def test_build_consensus_predictive_batch_for_gaussian_views() -> None:
+LEVELS = torch.tensor([0.1, 0.5, 0.9])
+
+
+def _quantiles(values: list[list[float]]) -> QuantileDistribution:
+    return QuantileDistribution(LEVELS, torch.tensor(values, dtype=torch.float32))
+
+
+def _bars(logits: list[list[float]], edges: torch.Tensor) -> Histogram:
+    return Histogram(edges, torch.tensor(logits, dtype=torch.float32).softmax(-1))
+
+
+def test_sage_consensus_is_the_mixture_of_the_views() -> None:
     mean = torch.tensor([[0.0], [1.0], [2.0]], dtype=torch.float32)
     std = torch.full_like(mean, 0.2)
-    consensus = build_consensus_predictive_batch(
-        [
-            PredictiveBatch(mean=mean - 0.1, std=std),
-            PredictiveBatch(mean=mean, std=std),
-            PredictiveBatch(mean=mean + 0.1, std=std),
-        ],
-        n_support=96,
+    views = [Normal(mean - 0.1, std), Normal(mean, std), Normal(mean + 0.1, std)]
+    agreement = SAGERegLoss(n_support=96).agreement(views)
+    consensus = agreement.consensus
+    assert isinstance(consensus, MixtureSameFamily)
+    torch.testing.assert_close(consensus.mean, mean)
+    torch.testing.assert_close(consensus.variance, std.square() + 0.02 / 3)
+
+
+def test_agreement_score_on_quantile_bar_and_independent_views() -> None:
+    quantile_views = [
+        _quantiles([[0.0, 0.4, 0.8], [0.2, 0.5, 1.0]]),
+        _quantiles([[0.05, 0.45, 0.85], [0.15, 0.55, 0.95]]),
+    ]
+    q = predictive_agreement_score(quantile_views, n_support=80)
+    assert q.shape == (2,) and bool(torch.isfinite(q).all()) and bool((q >= 0).all())
+    # views apart in location disagree more (the eps floor keeps the score finite)
+    far = predictive_agreement_score([quantile_views[0], _quantiles([[3.0, 3.4, 3.8]] * 2)])
+    assert bool(torch.isfinite(far).all()) and bool((far > q).all())
+
+    edges = torch.tensor([-1.0, -0.2, 0.4, 1.1], dtype=torch.float32)
+    bar_views = [
+        _bars([[2.5, 0.2, -1.0], [0.5, 1.0, -0.2]], edges),
+        _bars([[2.1, 0.3, -0.6], [0.2, 1.2, -0.1]], edges),
+    ]
+    b = predictive_agreement_score(bar_views, n_support=80)
+    assert b.shape == (2,) and bool(torch.isfinite(b).all())
+
+    mean, std = torch.zeros(4, 1), torch.ones(4, 1)
+    normal = predictive_agreement_score([Normal(mean, std), Normal(mean + 0.3, std)])
+    independent = predictive_agreement_score(
+        [Independent(Normal(mean, std), 1), Independent(Normal(mean + 0.3, std), 1)]
     )
-    assert consensus.support is not None
-    assert consensus.density is not None
-    assert consensus.mean is not None
-    integral = torch.trapezoid(consensus.density, consensus.support, dim=-1)
-    assert torch.allclose(integral, torch.ones_like(integral), atol=1e-3)
-    assert torch.allclose(consensus.mean, mean, atol=0.08)
-
-
-def test_build_consensus_predictive_batch_for_quantile_and_bar_views() -> None:
-    quantile_consensus = build_consensus_predictive_batch(
-        [
-            PredictiveBatch(
-                quantiles=torch.tensor([[0.0, 0.4, 0.8], [0.2, 0.5, 1.0]], dtype=torch.float32),
-                quantile_levels=[0.1, 0.5, 0.9],
-            ),
-            PredictiveBatch(
-                quantiles=torch.tensor(
-                    [[0.05, 0.45, 0.85], [0.15, 0.55, 0.95]], dtype=torch.float32
-                ),
-                quantile_levels=[0.1, 0.5, 0.9],
-            ),
-        ],
-        n_support=80,
-    )
-    assert quantile_consensus.density is not None
-    q_integral = torch.trapezoid(quantile_consensus.density, quantile_consensus.support, dim=-1)
-    assert torch.allclose(q_integral, torch.ones_like(q_integral), atol=1e-3)
-
-    bin_edges = torch.tensor([-1.0, -0.2, 0.4, 1.1], dtype=torch.float32)
-    bar_consensus = build_consensus_predictive_batch(
-        [
-            PredictiveBatch(
-                bar_logits=torch.tensor([[2.5, 0.2, -1.0], [0.5, 1.0, -0.2]], dtype=torch.float32),
-                bin_edges=bin_edges,
-            ),
-            PredictiveBatch(
-                bar_logits=torch.tensor([[2.1, 0.3, -0.6], [0.2, 1.2, -0.1]], dtype=torch.float32),
-                bin_edges=bin_edges,
-            ),
-        ],
-        n_support=80,
-    )
-    assert bar_consensus.density is not None
-    b_integral = torch.trapezoid(bar_consensus.density, bar_consensus.support, dim=-1)
-    assert torch.allclose(b_integral, torch.ones_like(b_integral), atol=1e-3)
-
-
-def test_build_consensus_predictive_batch_for_support_density_views() -> None:
-    support_a = torch.linspace(-1.0, 1.0, 32)
-    density_a = torch.exp(-0.5 * support_a.square())
-    density_a = density_a / density_a.sum()
-    support_b = torch.linspace(-0.8, 1.2, 40)
-    density_b = torch.exp(-0.5 * (support_b - 0.1).square())
-    density_b = density_b / density_b.sum()
-
-    consensus = build_consensus_predictive_batch(
-        [
-            PredictiveBatch(
-                support=support_a.unsqueeze(0).expand(2, -1),
-                density=density_a.unsqueeze(0).expand(2, -1),
-            ),
-            PredictiveBatch(
-                support=support_b.unsqueeze(0).expand(2, -1),
-                density=density_b.unsqueeze(0).expand(2, -1),
-            ),
-        ],
-        n_support=80,
-    )
-    assert consensus.support is not None
-    assert consensus.density is not None
-    integral = torch.trapezoid(consensus.density, consensus.support, dim=-1)
-    assert torch.allclose(integral, torch.ones_like(integral), atol=1e-3)
+    torch.testing.assert_close(independent, normal)
 
 
 def test_predictive_agreement_score_tracks_mismatch_and_weights() -> None:
     mean = torch.tensor([[0.0], [1.0], [2.0]], dtype=torch.float32)
     std = torch.full_like(mean, 0.2)
     identical = predictive_agreement_score(
-        [
-            PredictiveBatch(mean=mean, std=std),
-            PredictiveBatch(mean=mean, std=std),
-            PredictiveBatch(mean=mean, std=std),
-        ],
+        [Normal(mean, std), Normal(mean, std), Normal(mean, std)],
         n_support=96,
     )
     shifted = predictive_agreement_score(
-        [
-            PredictiveBatch(mean=mean - 0.5, std=std),
-            PredictiveBatch(mean=mean, std=std),
-            PredictiveBatch(mean=mean + 0.5, std=std),
-        ],
+        [Normal(mean - 0.5, std), Normal(mean, std), Normal(mean + 0.5, std)],
         n_support=96,
     )
     assert torch.allclose(identical, torch.zeros_like(identical), atol=1e-4)
@@ -159,85 +116,71 @@ def test_disagreement_to_weight_supports_tempered_and_hard_gates() -> None:
 
 
 def test_distributional_pseudo_loss_is_small_for_matching_predictions() -> None:
-    consensus = build_consensus_predictive_batch(
-        [
-            PredictiveBatch(
-                mean=torch.tensor([[0.1], [0.8]], dtype=torch.float32), std=torch.full((2, 1), 0.2)
-            ),
-            PredictiveBatch(
-                mean=torch.tensor([[0.1], [0.8]], dtype=torch.float32), std=torch.full((2, 1), 0.2)
-            ),
-        ],
-        n_support=96,
-    )
-    matching = PredictiveBatch(
-        mean=torch.tensor([[0.1], [0.8]], dtype=torch.float32),
-        std=torch.full((2, 1), 0.2),
-    )
-    mismatched = PredictiveBatch(
-        mean=torch.tensor([[0.8], [0.1]], dtype=torch.float32),
-        std=torch.full((2, 1), 0.2),
-    )
-    match_loss = distributional_pseudo_loss(matching, consensus, n_support=96)
-    mismatch_loss = distributional_pseudo_loss(mismatched, consensus, n_support=96)
+    mean = torch.tensor([[0.1], [0.8]], dtype=torch.float32)
+    std = torch.full((2, 1), 0.2)
+    consensus = mixture([Normal(mean, std), Normal(mean, std)])
+    match_loss = distributional_pseudo_loss(Normal(mean, std), consensus, n_support=96)
+    mismatch_loss = distributional_pseudo_loss(Normal(mean.flip(0), std), consensus, n_support=96)
     assert float(match_loss.item()) < float(mismatch_loss.item())
+    # a Gaussian student has the closed-form cross-entropy against the consensus moments
+    expected = 0.5 * (math.log(2 * math.pi * 0.04) + 1.0)
+    torch.testing.assert_close(match_loss, torch.tensor(expected), rtol=1e-5, atol=1e-6)
 
 
 def test_distributional_pseudo_loss_supports_quantile_density_cross_entropy() -> None:
-    consensus = build_consensus_predictive_batch(
+    consensus = mixture(
         [
-            PredictiveBatch(
-                quantiles=torch.tensor([[0.0, 0.5, 1.0], [0.2, 0.6, 1.1]], dtype=torch.float32),
-                quantile_levels=[0.1, 0.5, 0.9],
-            ),
-            PredictiveBatch(
-                quantiles=torch.tensor(
-                    [[0.05, 0.45, 0.95], [0.25, 0.65, 1.15]], dtype=torch.float32
-                ),
-                quantile_levels=[0.1, 0.5, 0.9],
-            ),
-        ],
-        n_support=96,
+            _quantiles([[0.0, 0.5, 1.0], [0.2, 0.6, 1.1]]),
+            _quantiles([[0.05, 0.45, 0.95], [0.25, 0.65, 1.15]]),
+        ]
     )
-    matching = PredictiveBatch(
-        quantiles=torch.tensor([[0.0, 0.5, 1.0], [0.2, 0.6, 1.1]], dtype=torch.float32),
-        quantile_levels=[0.1, 0.5, 0.9],
-    )
-    mismatched = PredictiveBatch(
-        quantiles=torch.tensor([[0.9, 1.4, 1.9], [-0.4, 0.0, 0.4]], dtype=torch.float32),
-        quantile_levels=[0.1, 0.5, 0.9],
-    )
+    matching = _quantiles([[0.0, 0.5, 1.0], [0.2, 0.6, 1.1]])
+    mismatched = _quantiles([[0.9, 1.4, 1.9], [-0.4, 0.0, 0.4]])
     assert float(distributional_pseudo_loss(matching, consensus, n_support=96).item()) < float(
         distributional_pseudo_loss(mismatched, consensus, n_support=96).item()
     )
+    # the expected pinball loss pulls each quantile towards the consensus quantile
+    values = torch.tensor([[0.5, 0.6, 0.7], [0.5, 0.6, 0.7]], requires_grad=True)
+    loss = distributional_pseudo_loss(QuantileDistribution(LEVELS, values), consensus)
+    (grad,) = torch.autograd.grad(loss, values)
+    target = consensus.cdf(values.detach().T).T  # consensus level of each quantile
+    expected = (target - LEVELS) / 6.0  # mean over 3 levels and 2 rows
+    torch.testing.assert_close(grad, expected, atol=2e-2, rtol=0.0)
 
 
 def test_distributional_pseudo_loss_supports_bar_pmf_cross_entropy() -> None:
     edges = torch.tensor([-1.0, -0.2, 0.4, 1.2], dtype=torch.float32)
-    consensus = build_consensus_predictive_batch(
+    consensus = mixture(
         [
-            PredictiveBatch(
-                bar_logits=torch.tensor([[2.8, 0.1, -1.0], [0.4, 1.2, -0.5]], dtype=torch.float32),
-                bin_edges=edges,
-            ),
-            PredictiveBatch(
-                bar_logits=torch.tensor([[2.4, 0.2, -0.8], [0.2, 1.3, -0.4]], dtype=torch.float32),
-                bin_edges=edges,
-            ),
-        ],
-        n_support=96,
+            _bars([[2.8, 0.1, -1.0], [0.4, 1.2, -0.5]], edges),
+            _bars([[2.4, 0.2, -0.8], [0.2, 1.3, -0.4]], edges),
+        ]
     )
-    matching = PredictiveBatch(
-        bar_logits=torch.tensor([[2.6, 0.2, -0.9], [0.3, 1.1, -0.4]], dtype=torch.float32),
-        bin_edges=edges,
-    )
-    mismatched = PredictiveBatch(
-        bar_logits=torch.tensor([[-1.0, 0.1, 2.6], [1.4, -0.5, 0.0]], dtype=torch.float32),
-        bin_edges=edges,
-    )
+    matching = _bars([[2.6, 0.2, -0.9], [0.3, 1.1, -0.4]], edges)
+    mismatched = _bars([[-1.0, 0.1, 2.6], [1.4, -0.5, 0.0]], edges)
     assert float(distributional_pseudo_loss(matching, consensus, n_support=96).item()) < float(
         distributional_pseudo_loss(mismatched, consensus, n_support=96).item()
     )
+    # the target is the consensus mass in each student bin, exact from its cdf
+    student = Histogram(edges, torch.full((2, 3), 1.0 / 3.0))
+    target = consensus.cdf(edges[:, None].expand(-1, 2)).T.diff(dim=-1)
+    expected = (target * math.log(3.0)).sum(-1).mean()
+    loss = distributional_pseudo_loss(student, consensus)
+    torch.testing.assert_close(loss, expected)
+
+
+def test_distributional_pseudo_loss_on_a_grid_without_a_cdf() -> None:
+    # A Laplace student goes through the grid; a mixture of Laplace views has a cdf.
+    loc = torch.tensor([0.0, 1.0])
+    consensus = mixture([Laplace(loc, 0.5), Laplace(loc + 0.1, 0.5)])
+    near = distributional_pseudo_loss(Laplace(loc + 0.05, 0.5), consensus)
+    far = distributional_pseudo_loss(Laplace(loc + 2.0, 0.5), consensus)
+    assert float(near) < float(far)
+    # Draws have no density: SAGE-Reg says so
+    with pytest.raises(TypeError, match="density"):
+        predictive_agreement_score([Empirical(torch.randn(50, 2)), Empirical(torch.randn(50, 2))])
+    with pytest.raises(ValueError, match="one scalar target per row"):
+        predictive_agreement_score([Normal(torch.zeros(2, 3), 1.0), Normal(torch.zeros(2, 3), 1.0)])
 
 
 class _TinyBackbone(torch.nn.Module):
@@ -310,9 +253,9 @@ def test_self_agreement_trainer_runs_all_target_backbones(backbone: str) -> None
             var = torch.exp(log_var).clamp_min(1e-5)
             return torch.nn.functional.gaussian_nll_loss(mean, y, var)
 
-        def predictive_batch_fn(model_: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
+        def predictive_fn(model_: torch.nn.Module, x: torch.Tensor) -> Distribution:
             mean, log_var = model_(x)
-            return PredictiveBatch(mean=mean, std=torch.exp(0.5 * log_var))
+            return Normal(mean, torch.exp(0.5 * log_var))
 
     elif backbone == "quantile":
         model = _TinyQuantile()
@@ -328,11 +271,8 @@ def test_self_agreement_trainer_runs_all_target_backbones(backbone: str) -> None
             )
             return torch.maximum(levels * diff, (levels - 1.0) * diff).mean()
 
-        def predictive_batch_fn(model_: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
-            return PredictiveBatch(
-                quantiles=model_(x),
-                quantile_levels=list(_TinyQuantile.levels),
-            )
+        def predictive_fn(model_: torch.nn.Module, x: torch.Tensor) -> Distribution:
+            return QuantileDistribution(torch.tensor(_TinyQuantile.levels), model_(x))
 
     else:
         bin_edges = torch.linspace(-1.5, 1.5, 9)
@@ -346,13 +286,13 @@ def test_self_agreement_trainer_runs_all_target_backbones(backbone: str) -> None
             targets = torch.bucketize(y.view(-1), bin_edges[1:-1]).long()
             return F.cross_entropy(logits, targets)
 
-        def predictive_batch_fn(model_: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
-            return PredictiveBatch(bar_logits=model_(x), bin_edges=bin_edges)
+        def predictive_fn(model_: torch.nn.Module, x: torch.Tensor) -> Distribution:
+            return Histogram(bin_edges, model_(x).softmax(-1))
 
     trainer = TeacherStudentTrainer(
         optimizer=optimizer,
         supervised_loss_fn=supervised_loss_fn,
-        predictive_batch_fn=predictive_batch_fn,
+        predictive_fn=predictive_fn,
         augment_fn=lambda x: x + 0.03 * torch.randn_like(x),
         n_views=3,
         agreement_weight=0.5,
@@ -392,17 +332,14 @@ def test_self_agreement_trainer_runs_tiny_fit_loop() -> None:
         var = std.square()
         return torch.nn.functional.gaussian_nll_loss(mean, y, var)
 
-    def predictive_batch_fn(model_: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
+    def predictive_fn(model_: torch.nn.Module, x: torch.Tensor) -> Distribution:
         raw = model_(x)
-        return PredictiveBatch(
-            mean=raw[:, :1],
-            std=torch.nn.functional.softplus(raw[:, 1:2]) + 1e-3,
-        )
+        return Normal(raw[:, :1], torch.nn.functional.softplus(raw[:, 1:2]) + 1e-3)
 
     trainer = TeacherStudentTrainer(
         optimizer=optimizer,
         supervised_loss_fn=supervised_loss_fn,
-        predictive_batch_fn=predictive_batch_fn,
+        predictive_fn=predictive_fn,
         augment_fn=lambda x: x + 0.03 * torch.randn_like(x),
         n_views=3,
         agreement_weight=0.5,
@@ -441,17 +378,14 @@ def test_self_agreement_trainer_cosine_lr_schedule_runs() -> None:
         var = std.square()
         return torch.nn.functional.gaussian_nll_loss(mean, y, var)
 
-    def predictive_batch_fn(model_: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
+    def predictive_fn(model_: torch.nn.Module, x: torch.Tensor) -> Distribution:
         raw = model_(x)
-        return PredictiveBatch(
-            mean=raw[:, :1],
-            std=torch.nn.functional.softplus(raw[:, 1:2]) + 1e-3,
-        )
+        return Normal(raw[:, :1], torch.nn.functional.softplus(raw[:, 1:2]) + 1e-3)
 
     trainer = TeacherStudentTrainer(
         optimizer=optimizer,
         supervised_loss_fn=supervised_loss_fn,
-        predictive_batch_fn=predictive_batch_fn,
+        predictive_fn=predictive_fn,
         augment_fn=lambda x: x + 0.03 * torch.randn_like(x),
         n_views=3,
         agreement_weight=0.5,
@@ -473,7 +407,7 @@ def test_self_agreement_trainer_cosine_lr_schedule_runs() -> None:
 
 def test_predictive_agreement_score_requires_multiple_views() -> None:
     with pytest.raises(ValueError):
-        predictive_agreement_score([PredictiveBatch(mean=torch.zeros(4, 1), std=torch.ones(4, 1))])
+        predictive_agreement_score([Normal(torch.zeros(4, 1), torch.ones(4, 1))])
 
 
 def test_teacher_student_trainer_modular_runs() -> None:
@@ -501,12 +435,9 @@ def test_teacher_student_trainer_modular_runs() -> None:
         pred = model_(x)[:, :1]
         return F.mse_loss(pred, y)
 
-    def predictive_batch_fn(model_, x):
+    def predictive_fn(model_, x):
         raw = model_(x)
-        return PredictiveBatch(
-            mean=raw[:, :1],
-            std=F.softplus(raw[:, 1:2]) + 1e-3,
-        )
+        return Normal(raw[:, :1], F.softplus(raw[:, 1:2]) + 1e-3)
 
     # Use a custom weight function that weights based on uncertainty
     def custom_weight_fn(views, consensus):
@@ -515,7 +446,7 @@ def test_teacher_student_trainer_modular_runs() -> None:
     trainer = TeacherStudentTrainer(
         optimizer=optimizer,
         supervised_loss_fn=supervised_loss_fn,
-        predictive_batch_fn=predictive_batch_fn,
+        predictive_fn=predictive_fn,
         sample_weight_fn=custom_weight_fn,
         n_views=2,
         agreement_weight=0.1,
@@ -553,8 +484,7 @@ def test_uncertainty_to_weight_values() -> None:
     from torchregress.experimental.semi_supervised import uncertainty_to_weight
 
     std = torch.tensor([0.1, 0.5, 1.0, 2.0], dtype=torch.float32)
-    batch = PredictiveBatch(mean=torch.zeros_like(std), std=std)
-    weights = uncertainty_to_weight(batch, tau=1.0)
+    weights = uncertainty_to_weight(Normal(torch.zeros_like(std), std), tau=1.0)
     # weights should be exp(-std / tau)
     expected = torch.exp(-std / 1.0)
     assert torch.allclose(weights, expected)
@@ -578,10 +508,7 @@ def test_conformal_width_to_weight_values() -> None:
 def test_predictive_agreement_score_values() -> None:
     mean = torch.tensor([[0.0], [1.0]], dtype=torch.float32)
     std = torch.full_like(mean, 0.2)
-    views = [
-        PredictiveBatch(mean=mean - 0.02, std=std),
-        PredictiveBatch(mean=mean + 0.02, std=std),
-    ]
+    views = [Normal(mean - 0.02, std), Normal(mean + 0.02, std)]
     score = predictive_agreement_score(views, n_support=64)
     assert score.shape == (2,)
     assert torch.all(score >= 0.0)
@@ -604,14 +531,14 @@ def _tiny_trainer_setup(lr: float = 5e-3):
         var = (F.softplus(raw[:, 1:2]) + 1e-3).square()
         return F.gaussian_nll_loss(raw[:, :1], y, var)
 
-    def predictive_batch_fn(m: torch.nn.Module, x: torch.Tensor) -> PredictiveBatch:
+    def predictive_fn(m: torch.nn.Module, x: torch.Tensor) -> Distribution:
         raw = m(x)
-        return PredictiveBatch(mean=raw[:, :1], std=F.softplus(raw[:, 1:2]) + 1e-3)
+        return Normal(raw[:, :1], F.softplus(raw[:, 1:2]) + 1e-3)
 
     trainer = TeacherStudentTrainer(
         optimizer=torch.optim.Adam(model.parameters(), lr=lr),
         supervised_loss_fn=supervised_loss_fn,
-        predictive_batch_fn=predictive_batch_fn,
+        predictive_fn=predictive_fn,
         augment_fn=lambda x: x + 0.03 * torch.randn_like(x),
         n_views=3,
         agreement_weight=0.5,

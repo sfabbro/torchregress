@@ -137,7 +137,7 @@ _Generated date_: `2026-12-21`
 | `semi_supervised` (2) | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` (2) | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `target_transform` (1) | yes | no | partial | no | no | no | partial | partial | no | no |
-| `test_time` (7) | yes | no | partial | partial | partial | partial | partial | partial | no | no |
+| `test_time` (6) | yes | no | partial | partial | partial | partial | partial | partial | no | no |
 | `tictac` (1) | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` (4) | yes | no | yes | no | no | no | partial | partial | no | no |
 | `uncertain_gt` (3) | yes | no | partial | no | no | no | partial | partial | no | no |
@@ -325,7 +325,6 @@ _Generated date_: `2026-12-21`
 | `RecursiveBayesianHead` | `test_time` | `Available` | yes | no | partial | partial | partial | partial | no |
 | `ScoreCDFReweighter` | `test_time` | `Available` | yes | no | no | no | no | partial | partial |
 | `WeightedSplitConformalAdapter` | `test_time` | `Available` | yes | no | no | no | no | partial | partial |
-| `weighted_split_classification_predictive_batch` | `test_time` | `Available` | yes | no | no | no | no | partial | partial |
 | `TaylorInducedCovarianceHead` | `tictac` | `Available` | yes | no | no | yes | no | partial | partial |
 | `CompoundPoissonLoss` | `tweedie` | `Available` | yes | no | no | no | no | partial | partial |
 | `GammaLoss` | `tweedie` | `Available` | yes | no | no | no | no | partial | partial |
@@ -378,7 +377,7 @@ Peer-method check: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 | `semi_supervised` | 2 | yes | no | partial | no | no | no | partial | partial | no | no |
 | `swag` | 2 | yes | no | partial | yes | partial | partial | partial | partial | no | no |
 | `target_transform` | 1 | yes | no | partial | no | no | no | partial | partial | no | no |
-| `test_time` | 7 | yes | no | partial | partial | partial | partial | partial | partial | no | no |
+| `test_time` | 6 | yes | no | partial | partial | partial | partial | partial | partial | no | no |
 | `tictac` | 1 | yes | no | partial | no | yes | no | partial | partial | no | no |
 | `tweedie` | 4 | yes | no | yes | no | no | no | partial | partial | no | no |
 | `uncertain_gt` | 3 | yes | no | partial | no | no | no | partial | partial | no | no |

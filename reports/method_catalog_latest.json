@@ -2,7 +2,7 @@
   "artifact": "method_catalog",
   "version": 1,
   "summary": {
-    "total_methods": 170,
+    "total_methods": 169,
     "families": {
       "bnn": 7,
       "calibration_transform": 13,
@@ -41,7 +41,7 @@
       "semi_supervised": 2,
       "swag": 2,
       "target_transform": 1,
-      "test_time": 7,
+      "test_time": 6,
       "tictac": 1,
       "tweedie": 4,
       "uncertain_gt": 3
@@ -49,7 +49,7 @@
     "maturity": {
       "Core": 7,
       "Strong": 19,
-      "Available": 144
+      "Available": 143
     },
     "peer_uq_methods_present": {
       "SWAG": true,
@@ -3275,28 +3275,6 @@
       "imbalance": "no",
       "noisy_features_eiv": "no",
       "notes": "Weighted split conformal threshold for classification-style nonconformity scores."
-    },
-    {
-      "name": "weighted_split_classification_predictive_batch",
-      "family": "test_time",
-      "public_path": "torchregress.test_time.weighted_split_classification_predictive_batch",
-      "task_tags": [
-        "distribution_shift",
-        "conformal",
-        "calibration"
-      ],
-      "maturity": "Available",
-      "multimodal": "no",
-      "multi_target": "yes",
-      "non_gaussian": "partial",
-      "epistemic": "no",
-      "aleatoric": "no",
-      "decomposition": "no",
-      "calibration": "partial",
-      "ood_support": "partial",
-      "imbalance": "no",
-      "noisy_features_eiv": "no",
-      "notes": "Builds PredictiveBatch from a calibrated WeightedSplitConformalAdapter."
     },
     {
       "name": "DelayedLabelResidualAdapter",

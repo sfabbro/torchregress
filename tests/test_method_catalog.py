@@ -310,7 +310,6 @@ _PUBLIC_SUBMODULES: dict[str, object] = {
     "torchregress.experimental.ppi_selection": tr.experimental.ppi_selection,
     "torchregress.experimental.joint_tta": tr.experimental.joint_tta,
     "torchregress.experimental.transport": tr.experimental.transport,
-    "torchregress.prediction": tr.prediction,
     "torchregress.viz": tr.viz,
     "torchregress.utils": tr.utils,
     "torchregress.comparison": tr.comparison,

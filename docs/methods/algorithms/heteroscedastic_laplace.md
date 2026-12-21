@@ -76,10 +76,10 @@ model = HeteroscedasticLaplaceRegressor(
 # 3. Fit the model and compute the Laplace posterior
 model.fit(train_loader, lr=1e-3, epochs=10)
 
-# 4. Predict a PredictiveBatch containing mean, std, samples, and epistemic/aleatoric metrics
-pred = model.predict_distribution(x_test)
-epistemic = pred.extra["epistemic_variance"]
-aleatoric = pred.extra["aleatoric_variance"]
+# 4. The predictive: a mixture of the Gaussians that posterior draws predict
+pred = model.distribution(x_test)
+epistemic = pred.component_distribution.mean.var(-1, correction=0)
+aleatoric = pred.component_distribution.variance.mean(-1)
 ```
 
 ### Parameters
@@ -128,11 +128,12 @@ regressor.fit(loader, lr=0.01, epochs=5)
 
 # Predict distribution
 x_test = torch.randn(10, 5)
-pred_batch = regressor.predict_distribution(x_test)
+pred = regressor.distribution(x_test)
+components = pred.component_distribution  # one Gaussian per posterior draw
 
-print("Mean Predictions:\n", pred_batch.mean.squeeze(-1))
-print("Epistemic Variance:\n", pred_batch.extra["epistemic_variance"].squeeze(-1))
-print("Aleatoric Variance:\n", pred_batch.extra["aleatoric_variance"].squeeze(-1))
+print("Mean Predictions:\n", pred.mean.squeeze(-1))
+print("Epistemic Variance:\n", components.mean.var(-1, correction=0).squeeze(-1))
+print("Aleatoric Variance:\n", components.variance.mean(-1).squeeze(-1))
 ```
 
 ---

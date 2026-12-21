@@ -570,6 +570,68 @@ other fitted objects that still had `calibrate` are fitted with `fit`.
 | `WaldoDensityConformal(alpha, n_samples=k).calibrate(sample_fn, ctx, y)` | `WaldoConformal(alpha, n_samples=k).fit(head.distribution(ctx), y)`, or `Empirical(sample_fn(ctx, k), sample_dim=1, event_dims=1)` |
 | `WaldoConformal(alpha, critical_bins=k)` | `WaldoConformal(alpha, critical_value_regressor=WaldoCriticalValueRegressor(alpha, n_bins=k, min_samples_per_bin=10))` |
 
+### Removed (breaking): `PredictiveBatch` (0.7, fifteenth part)
+
+Predictions are torch distributions everywhere, so the container that carried them
+between models, adapters and SAGE-Reg goes, with the `torchregress.prediction` module.
+
+- `PredictiveBatch` goes. The `distributions` module holds what it packed: `Normal` for
+  a mean and a standard deviation, `QuantileDistribution` for quantiles, `Histogram`
+  for bar logits on bin edges, `Empirical` for draws; `to_table` stores any of them.
+- `quantiles_to_density_grid`, `bars_to_density_grid`, `samples_to_density_grid` and
+  `with_density` go: those families have exact CDFs (and densities, `Empirical`
+  aside), so nothing needs a grid. The PRD-001 and PRD-002 audit tests (0.3.0) now
+  check `QuantileDistribution`, and I-ENS-003 checks `Histogram`.
+- `BayesianLinearHead.predictive_batch` is `distribution(features, include_noise=True)`,
+  a `Normal`, and `n_observations_seen` is a property. `HeteroscedasticLaplaceRegressor`
+  and `VIDSRegressor` replace `predict_distribution` with `distribution(x, n_samples=None)`,
+  the equal-weight mixture of the Gaussians that the posterior draws predict; the
+  container held one noisy draw per posterior draw, with the variance split in `extra`.
+- `SupportsPredictiveBatch`, `AdaptationBatch` and
+  `weighted_split_classification_predictive_batch` go from `test_time`.
+- SAGE-Reg views (`experimental.semi_supervised`) are distributions with one scalar
+  target per row, and their consensus is `mixture(views)`. `TeacherStudentTrainer`
+  takes `predictive_fn`, which returns a distribution, for `predictive_batch_fn`, and
+  `build_consensus_predictive_batch` goes. Quantile views are `QuantileDistribution`s,
+  whose tails end where the outer segments reach 0 and 1; the grid density continued
+  them flat to the edge of its grid, so their mass depended on the grid. A quantile
+  student now trains on the expected pinball loss of its quantiles under the
+  consensus, and a histogram student on the consensus mass of each bin (from its CDF).
+- `ShiftFactoredPredictiveTransport` (`experimental.transport`) follows the test-time
+  adapters: `fit(dist, y, x=None, representations=None)` on labelled source rows,
+  `update(dist, x=..., representations=..., predictor=...)` on unlabelled target rows
+  (EM re-estimates the label prior), and the call maps distributions. A `Normal` stays
+  a `Normal` whose moments follow the prior; any other family with a CDF or a density
+  comes back as a `Histogram` on the transport's grid. Point predictions raise: pass
+  `Normal(point, residual_std)`. The diagnostics that `extra` carried are in
+  `transport.diagnostics_`.
+- The transport's own conformal step goes: `calibrate_target`, `apply_conformal`,
+  `predict(apply_conformal=...)`, the config's `alpha` and
+  `gaussian_conformal_uses_native_interval`, and the state's `conformal_method`. A
+  conformal predictor fitted on transported calibration rows replaces it (`CQR` for
+  the central interval of any family, `CTI` for density level sets), and one fitted on
+  the transport's own source rows raises. The TT-005 audit tests (its order statistic)
+  go with it; TT-007 checks that the call keeps float64.
+
+| Old (0.6) | New (0.7) |
+|-----------|-----------|
+| `PredictiveBatch(mean=m, std=s)` | `Normal(m, s)` |
+| `PredictiveBatch(quantiles=q, quantile_levels=levels)` | `QuantileDistribution(levels, q)` |
+| `PredictiveBatch(bar_logits=l, bin_edges=e)` | `Histogram(e, l.softmax(-1))` |
+| `PredictiveBatch(samples=s)`, `s` of shape `[n, S]` | `Empirical(s, sample_dim=1)` |
+| `batch.with_density(n_support=k)`, `quantiles_to_density_grid(q, levels)` | `dist.cdf(y)`, `dist.log_prob(y)` |
+| `head.predictive_batch(phi)` | `head.distribution(phi)` |
+| `head.predictive_batch(phi).extra["epistemic_variance"]` | `head.distribution(phi, include_noise=False).variance` |
+| `model.predict_distribution(x)` (Laplace, VIDS) | `model.distribution(x)` |
+| `model.predict_distribution(x).extra["epistemic_variance"]` | `model.distribution(x).component_distribution.mean.var(-1, correction=0)` |
+| `weighted_split_classification_predictive_batch(adapter, scores)` | `adapter.predict_from_test_scores(scores)` (label sets), `adapter.threshold_` |
+| `TeacherStudentTrainer(predictive_batch_fn=f, ...)` | `TeacherStudentTrainer(predictive_fn=f, ...)`, with `f(model, x)` a distribution |
+| `build_consensus_predictive_batch(views)` | `mixture(views)` |
+| `transport.fit_source(pb, y, source_inputs=x, source_representations=r)` | `transport.fit(dist, y, x=x, representations=r)` |
+| `transport.adapt_unlabeled_target(target_predictions=pb, target_inputs=x)` | `transport.update(dist, x=x)(dist, x=x)` |
+| `transport.calibrate_target(pb_cal, y_cal)`; `transport.predict(target_predictions=pb)` | `cp = CQR(alpha).fit(transport(dist_cal), y_cal)`; `interval(cp(transport(dist)))` |
+| `batch.extra["target_prior"]` | `transport.diagnostics_["target_prior"]` |
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

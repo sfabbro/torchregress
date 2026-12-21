@@ -2018,15 +2018,6 @@ _METHODS: tuple[MethodMetadata, ...] = (
         notes="Weighted split conformal threshold for classification-style nonconformity scores.",
     ),
     MethodMetadata(
-        name="weighted_split_classification_predictive_batch",
-        family="test_time",
-        public_path="torchregress.test_time.weighted_split_classification_predictive_batch",
-        task_tags=("distribution_shift", "conformal", "calibration"),
-        maturity="Available",
-        calibration="partial",
-        notes="Builds PredictiveBatch from a calibrated WeightedSplitConformalAdapter.",
-    ),
-    MethodMetadata(
         name="DelayedLabelResidualAdapter",
         family="test_time",
         public_path="torchregress.test_time.DelayedLabelResidualAdapter",

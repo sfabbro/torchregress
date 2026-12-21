@@ -9,15 +9,14 @@ Modes (``--mode``):
     known weight vector, and prints a Gaussian predictive-interval coverage check on
     held-out points. Defaults: ``--n-train 200 --n-test 500 --dim 5 --noise 0.35``.
 
-``adapter``
-    A thin wrapper over ``BayesianLinearHead`` that satisfies
-    ``torchregress.test_time.SupportsPredictiveBatch``, reusing BLR predictive moments
-    for adaptation pipelines that consume ``PredictiveBatch``.
-    Defaults: ``--n-train 96 --n-test 24 --dim 4``.
+``distribution``
+    Uses ``BayesianLinearHead.distribution``, the Gaussian posterior predictive, with
+    ``torchregress.distributions.interval``, and splits its variance into the
+    epistemic part and the noise. Defaults: ``--n-train 96 --n-test 24 --dim 4``.
 
 ``all`` (default)
-    Runs ``exactness`` then ``adapter``, each with its own defaults unless a size flag
-    is given explicitly (then it applies to both). Each mode seeds itself.
+    Runs ``exactness`` then ``distribution``, each with its own defaults unless a size
+    flag is given explicitly (then it applies to both). Each mode seeds itself.
 """
 
 from __future__ import annotations
@@ -27,13 +26,13 @@ import argparse
 import numpy as np
 import torch
 
-from torchregress.prediction import PredictiveBatch
+from torchregress.distributions import interval
 from torchregress.test_time import BayesianLinearHead, RecursiveBayesianHead
 
-MODES = ("exactness", "adapter")
+MODES = ("exactness", "distribution")
 MODE_DEFAULTS: dict[str, dict[str, int]] = {
     "exactness": {"n_train": 200, "n_test": 500, "dim": 5},
-    "adapter": {"n_train": 96, "n_test": 24, "dim": 4},
+    "distribution": {"n_train": 96, "n_test": 24, "dim": 4},
 }
 
 
@@ -74,17 +73,6 @@ def run_exactness(*, n_train: int, n_test: int, dim: int, noise: float, seed: in
     print("empirical 95% Gaussian interval coverage (held-out):", round(coverage_95, 3))
 
 
-class BLRPredictiveAdapter:
-    """Minimal adapter implementing SupportsPredictiveBatch."""
-
-    def __init__(self, head: BayesianLinearHead) -> None:
-        self.head = head
-
-    def predict_distribution(self, X: np.ndarray, **kwargs: object) -> PredictiveBatch:
-        include_noise = bool(kwargs.get("include_noise", True))
-        return self.head.predictive_batch(X, include_noise=include_noise)
-
-
 def _make_toy(n: int, d: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=(n, d)).astype(np.float32)
@@ -93,8 +81,8 @@ def _make_toy(n: int, d: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
-def run_adapter(*, n_train: int, n_test: int, dim: int, seed: int) -> None:
-    """Fit a BLR head and query it through the PredictiveBatch adapter."""
+def run_distribution(*, n_train: int, n_test: int, dim: int, seed: int) -> None:
+    """Fit a BLR head and use its Gaussian posterior predictive."""
     x_train, y_train = _make_toy(n_train, dim, seed)
     x_test, y_test = _make_toy(n_test, dim, seed + 1)
 
@@ -106,13 +94,15 @@ def run_adapter(*, n_train: int, n_test: int, dim: int, seed: int) -> None:
         noise_variance=0.2**2,
     ).fit(x_train, y_train)
 
-    adapter = BLRPredictiveAdapter(head)
-
-    pb = adapter.predict_distribution(x_test, include_noise=True)
-    rmse = float(np.sqrt(np.mean((pb.mean.detach().cpu().numpy() - y_test) ** 2)))
-    mean_std = float(pb.std.detach().mean().item())
-    print(f"BLR adapter RMSE={rmse:.4f}, mean predictive std={mean_std:.4f}")
-    print("PredictiveBatch extra keys:", sorted(pb.extra.keys()))
+    dist = head.distribution(x_test)
+    lower, upper = interval(dist, alpha=0.1)
+    y = torch.as_tensor(y_test)
+    rmse = float((dist.mean - y).square().mean().sqrt())
+    coverage = float(((y >= lower) & (y <= upper)).float().mean())
+    epistemic = head.distribution(x_test, include_noise=False).variance.mean()
+    print(f"BLR RMSE={rmse:.4f}, mean predictive std={float(dist.stddev.mean()):.4f}")
+    print(f"90% interval coverage={coverage:.3f}")
+    print(f"mean epistemic variance={float(epistemic):.5f}, noise variance={head.noise_variance}")
 
 
 def main() -> None:
@@ -138,7 +128,7 @@ def main() -> None:
         if mode == "exactness":
             run_exactness(**sizes, noise=args.noise, seed=args.seed)
         else:
-            run_adapter(**sizes, seed=args.seed)
+            run_distribution(**sizes, seed=args.seed)
 
 
 if __name__ == "__main__":

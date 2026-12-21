@@ -58,7 +58,7 @@ Optional dependencies are noted where a script needs one (`zuko` for flows,
 | `ot_shift_conformal_demo.py` | tutorial | Score-CDF gap, OT-style reweighting, weighted split conformal (`--seed`). | fast |
 | `eiv_algorithms_demo.py` | tutorial | Errors-in-variables input-noise correction algorithms. | fast (about 50 s) |
 | `gaussian_wasserstein_bound_demo.py` | tutorial | `--mode loss`: `GaussianWassersteinBoundLoss` with mean plus covariance targets; `--mode hybrid`: Wasserstein-bound pretraining then Gaussian NLL fine-tuning (default `all`). | fast |
-| `test_time_bayesian_linear_head_demo.py` | tutorial | `--mode exactness`: exact conjugate `BayesianLinearHead` vs `RecursiveBayesianHead` on fixed features; `--mode adapter`: `SupportsPredictiveBatch` adapter around `BayesianLinearHead` (default `all`). | fast |
+| `test_time_bayesian_linear_head_demo.py` | tutorial | `--mode exactness`: exact conjugate `BayesianLinearHead` vs `RecursiveBayesianHead` on fixed features; `--mode distribution`: its Gaussian posterior predictive, intervals and variance split (default `all`). | fast |
 | `test_time_adaptation_suite.py` | tutorial | Covariate-shift alignment, label-shift correction, sample selection. | fast |
 | `ppi_calibrated_mean.py` | tutorial | Standard vs affine-calibrated prediction-powered inference for a mean. | fast |
 | `drift_robust_conformal.py` | tutorial + comparison | Plain, weighted and drift-budgeted split conformal (`torchregress.experimental.drift`, research track) under a drift of p(y \| x), the width cost, and checking a budget with a few target labels (`--dataset synthetic\|diabetes`). | fast |

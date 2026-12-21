@@ -85,13 +85,13 @@ def main():
 
     # Predict distribution on test set
     print("Predicting Distribution & Decomposing Uncertainty...")
-    pred_dist = laplace_reg.predict_distribution(x_test)
+    pred_dist = laplace_reg.distribution(x_test)  # mixture over posterior draws
 
-    # Extract decomposed uncertainties
+    # Decompose the variance (law of total variance over the mixture components)
+    components = pred_dist.component_distribution
     pred_mean = pred_dist.mean.squeeze(1)
-    epistemic_var = pred_dist.extra["epistemic_variance"].squeeze(1)
-    aleatoric_var = pred_dist.extra["aleatoric_variance"].squeeze(1)
-    pred_dist.std.squeeze(1)
+    epistemic_var = components.mean.var(-1, correction=0).squeeze(1)
+    aleatoric_var = components.variance.mean(-1).squeeze(1)
 
     print("\n--- Predictions & Uncertainty Metrics on Test Set ---")
     print(

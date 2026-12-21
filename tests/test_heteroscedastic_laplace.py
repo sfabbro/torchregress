@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from torch.distributions import MixtureSameFamily
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.algorithms.heteroscedastic_laplace import (
@@ -7,7 +8,6 @@ from torchregress.algorithms.heteroscedastic_laplace import (
     NaturalHeteroscedasticHead,
     NaturalReparamHead,
 )
-from torchregress.prediction import PredictiveBatch
 
 
 class SimpleModel(nn.Module):
@@ -77,13 +77,13 @@ def test_heteroscedastic_laplace_regressor() -> None:
 
     # Inference
     x_test = torch.randn(8, in_features)
-    pred = reg.predict_distribution(x_test, n_samples=15)
+    pred = reg.distribution(x_test, n_samples=15)
 
-    assert isinstance(pred, PredictiveBatch)
-    assert pred.mean.shape == (8, target_dim)
-    assert pred.std.shape == (8, target_dim)
-    assert pred.samples.shape == (8, 15)  # [B, n_samples] for 1D targets
-    assert "epistemic_variance" in pred.extra
-    assert "aleatoric_variance" in pred.extra
-    assert pred.extra["epistemic_variance"].shape == (8, target_dim)
-    assert pred.extra["aleatoric_variance"].shape == (8, target_dim)
+    assert isinstance(pred, MixtureSameFamily)
+    assert pred.batch_shape == (8, target_dim)
+    assert pred.mixture_distribution.probs.shape == (8, target_dim, 15)
+    components = pred.component_distribution
+    epistemic = components.mean.var(-1, correction=0)
+    aleatoric = components.variance.mean(-1)
+    torch.testing.assert_close(pred.variance, epistemic + aleatoric)
+    assert pred.sample().shape == (8, target_dim)

@@ -63,18 +63,20 @@ def test_sample_weights_mean_matches_posterior_mean():
     torch.testing.assert_close(mc_mean, head.posterior_mean, rtol=0.02, atol=0.02)
 
 
-def test_predictive_batch_extra_fields():
+def test_distribution_is_the_gaussian_posterior_predictive():
     torch.manual_seed(4)
     n, d = 30, 2
     x = torch.randn(n, d)
     y = torch.randn(n, 1)
     head = BayesianLinearHead(in_features=d, fit_intercept=True, noise_variance=1.0).fit(x, y)
-    pb = head.predictive_batch(x[:5], include_noise=True)
-    assert pb.mean is not None and pb.std is not None and pb.point is not None
-    assert pb.extra is not None
-    for k in ("epistemic_variance", "aleatoric_variance", "posterior_trace", "n_observations_seen"):
-        assert k in pb.extra
-    assert pb.extra["n_observations_seen"].shape == pb.mean.shape
+    pred = head.predict(x[:5], return_std=True)
+    dist = head.distribution(x[:5])
+    assert dist.batch_shape == (5, 1)
+    torch.testing.assert_close(dist.mean, pred["mean"])
+    torch.testing.assert_close(dist.stddev, pred["std"])
+    epistemic = head.distribution(x[:5], include_noise=False).variance
+    torch.testing.assert_close(dist.variance, epistemic + head.noise_variance)
+    assert head.n_observations_seen == n
 
 
 def test_weight_equivalent_to_replication():

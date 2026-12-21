@@ -224,7 +224,6 @@ nav = [
     { "Estimators" = "api/estimators.md" },
     { "Constraints" = "api/constraints.md" },
     { "Causal" = "api/causal.md" },
-    { "Prediction containers" = "api/prediction.md" },
     { "Visualisation" = "api/viz.md" },
     { "Utilities" = "api/utils.md" },
     { "Comparison helpers" = "api/comparison.md" },

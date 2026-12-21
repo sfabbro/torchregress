@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 import scipy.stats as st
 import torch
+from torch.distributions import Normal
 
 from torchregress.experimental.transport import (
     ShiftFactoredPredictiveTransport,
@@ -27,7 +28,6 @@ from torchregress.experimental.transport import (
 )
 from torchregress.losses import SkewTLoss, skew_t_nll
 from torchregress.losses.families import _student_t_log_cdf_vec
-from torchregress.prediction import PredictiveBatch
 from torchregress.test_time import (
     LabelShiftEMConfig,
     estimate_target_prior_em,
@@ -158,9 +158,9 @@ def _gaussian_regression(
     return x, y
 
 
-def _batch(x: np.ndarray) -> PredictiveBatch:
+def _batch(x: np.ndarray) -> Normal:
     m = torch.from_numpy(x)
-    return PredictiveBatch(point=m, mean=m, std=torch.full_like(m, _NOISE))
+    return Normal(m, torch.full_like(m, _NOISE))
 
 
 def _transport(
@@ -175,14 +175,11 @@ def _transport(
     xt, yt = _gaussian_regression(rng, 2000, shift)
     transport = ShiftFactoredPredictiveTransport(
         ShiftFactoredTransportConfig(n_support=n_support, top_fraction=top_fraction)
-    ).fit_source(_batch(xs), torch.from_numpy(ys), source_inputs=torch.from_numpy(xs)[:, None])
-    out = transport.adapt_unlabeled_target(
-        target_predictions=_batch(xt),
-        target_inputs=torch.from_numpy(xt)[:, None] if features else None,
-    )
+    ).fit(_batch(xs), torch.from_numpy(ys), x=torch.from_numpy(xs)[:, None])
+    transport.update(_batch(xt), x=torch.from_numpy(xt)[:, None] if features else None)
     assert transport.state_ is not None
     support = transport.state_.source_support.numpy()
-    return dict(out.extra or {}), support, ys, yt
+    return dict(transport.diagnostics_), support, ys, yt
 
 
 @pytest.mark.parametrize("n_support", [16, 64, 256])
@@ -264,19 +261,15 @@ def test_H_002_in_grid_mass_matches_closed_form_for_every_family() -> None:
     expected = st.norm.cdf(float(edges[-1]), mean.numpy(), std.numpy()) - st.norm.cdf(
         float(edges[0]), mean.numpy(), std.numpy()
     )
-    batch = PredictiveBatch(point=mean, mean=mean, std=std)
-    _, meta = tt._batch_to_support_density(batch, support, 1e-8)
-    np.testing.assert_allclose(meta["in_grid_mass"].numpy(), expected, atol=1e-9)
-    assert meta["in_grid_mass"][0] > 0.999 and meta["in_grid_mass"][3] < 0.01
+    _, inside = tt._grid_probabilities(Normal(mean, std), support, 1e-8)
+    np.testing.assert_allclose(inside.numpy(), expected, atol=1e-9)
+    assert inside[0] > 0.999 and inside[3] < 0.01
 
-    # A density on a wider grid gives the same mass (trapezoid error only).
-    wide = torch.linspace(-6.0, 6.0, 4001, dtype=F64)
-    dens = torch.as_tensor(
-        st.norm.pdf(wide.numpy()[None], mean.numpy()[:, None], std.numpy()[:, None])
-    )
-    dbatch = PredictiveBatch(point=mean, support=wide, density=dens)
-    _, dmeta = tt._batch_to_support_density(dbatch, support, 1e-8)
-    np.testing.assert_allclose(dmeta["in_grid_mass"].numpy(), expected, atol=5e-3)
+    # A family without a CDF (StudentT with a huge df) uses its density on the grid:
+    # the same mass up to the cell sum (midpoint rule).
+    student = torch.distributions.StudentT(torch.tensor(1e6, dtype=F64), mean, std)
+    _, s_inside = tt._grid_probabilities(student, support, 1e-8)
+    np.testing.assert_allclose(s_inside.numpy(), expected, atol=5e-3)
 
 
 @pytest.mark.parametrize("n_support", [16, 256])

@@ -30,12 +30,11 @@ from torchregress.algorithms import (
 )
 from torchregress.algorithms.irls import huber_weights, reweight_fixed_predictions
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import contains, interval
+from torchregress.distributions import Histogram, contains, interval
 from torchregress.experimental.transport import (
     ShiftFactoredPredictiveTransport,
     ShiftFactoredTransportConfig,
 )
-from torchregress.prediction import PredictiveBatch
 from torchregress.test_time import (
     BayesianLinearHead,
     DelayedLabelResidualAdapter,
@@ -347,8 +346,8 @@ def test_ALG_009_laplace_plain_linear_head_trains() -> None:
     X, dl = _laplace_loader()
     torch.manual_seed(0)
     reg = HeteroscedasticLaplaceRegressor(nn.Identity(), nn.Linear(3, 2)).fit(dl, epochs=1)
-    pred = reg.predict_distribution(X[:4], n_samples=8)
-    assert pred.mean is not None and pred.mean.shape == (4, 1)
+    pred = reg.distribution(X[:4], n_samples=8)
+    assert pred.mean.shape == (4, 1)
 
 
 def test_ALG_010_laplace_single_sample_finite() -> None:
@@ -356,13 +355,13 @@ def test_ALG_010_laplace_single_sample_finite() -> None:
     torch.manual_seed(0)
     reg = HeteroscedasticLaplaceRegressor(nn.Identity(), NaturalHeteroscedasticHead(3, 1))
     reg.fit(dl, epochs=1)
-    pred = reg.predict_distribution(X[:4], n_samples=1)
-    assert pred.std is not None and torch.isfinite(pred.std).all()
-    assert pred.extra is not None
-    assert (pred.extra["epistemic_variance"] == 0).all()
+    pred = reg.distribution(X[:4], n_samples=1)
+    assert torch.isfinite(pred.stddev).all()
+    # one draw: the mixture is that draw's Gaussian, with no epistemic spread
+    torch.testing.assert_close(pred.variance, pred.component_distribution.variance[..., 0])
     # two or more draws keep a genuine (non-negative, finite) epistemic variance
-    pred2 = reg.predict_distribution(X[:4], n_samples=2)
-    assert pred2.extra is not None and torch.isfinite(pred2.extra["epistemic_variance"]).all()
+    pred2 = reg.distribution(X[:4], n_samples=2)
+    assert torch.isfinite(pred2.variance).all()
 
 
 # ---------------------------------------------------------------------------
@@ -595,77 +594,35 @@ def test_TT_004_cosa_calibrated_base_keeps_unit_inflation_on_average() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _transport_q_hat(n: int, alpha: float) -> tuple[float, float, PredictiveBatch]:
-    cfg = ShiftFactoredTransportConfig(
-        alpha=alpha, enable_alignment=False, enable_uncertainty_inflation=False
-    )
-    y = torch.arange(1.0, n + 1.0, dtype=torch.float64)
-    tr = ShiftFactoredPredictiveTransport(cfg).fit_source(PredictiveBatch(point=y), y)
-    zeros = torch.zeros(n, dtype=torch.float64)
-    cal = PredictiveBatch(point=zeros, mean=zeros, std=torch.full((n,), 1e-3, dtype=torch.float64))
-    tr.calibrate_target(cal, y, method="interval")
-    one = torch.zeros(1, dtype=torch.float64)
-    out = tr.apply_conformal(
-        PredictiveBatch(point=one, mean=one, std=torch.full((1,), 1e-3, dtype=torch.float64))
-    )
-    assert out.extra is not None
-    upper_native = 1e-3 * norm.ppf(0.95)  # native 90% interval half-width of N(0, 1e-3^2)
-    return out.extra["conformal_q_hat"], upper_native, out
-
-
-def test_TT_005_transport_conformal_quantile_is_kth_order_statistic() -> None:
-    n, alpha = 19, 0.1
-    k = math.ceil((n + 1) * (1 - alpha))  # 18
-    q, u, _ = _transport_q_hat(n, alpha)
-    assert abs(q - (k - u)) < 1e-9, (q, k - u)  # scores are y - u, y = 1..19
-
-
-def test_TT_005_transport_conformal_quantile_inf_when_k_exceeds_n() -> None:
-    q, _, out = _transport_q_hat(5, 0.1)  # k = ceil(5.4) = 6 > 5
-    assert math.isinf(q)
-    assert out.extra is not None
-    assert out.extra["interval_lower"] == [-math.inf]
-    assert out.extra["interval_upper"] == [math.inf]
-
-
-def test_TT_007_adapt_keeps_float64() -> None:
+def test_TT_007_transport_keeps_float64() -> None:
     g = torch.Generator().manual_seed(0)
     n = 200
     y = 3.0e5 + torch.randn(n, dtype=torch.float64, generator=g)
     mean = y + 0.3 * torch.randn(n, dtype=torch.float64, generator=g)
     std = torch.full((n,), 0.3, dtype=torch.float64)
     cfg = ShiftFactoredTransportConfig(enable_alignment=False, enable_uncertainty_inflation=False)
-    tr = ShiftFactoredPredictiveTransport(cfg).fit_source(PredictiveBatch(point=mean), y)
-    out = tr.adapt_unlabeled_target(
-        target_predictions=PredictiveBatch(point=mean, mean=mean, std=std)
-    )
-    assert out.mean is not None and out.std is not None
-    assert out.mean.dtype == torch.float64 and out.std.dtype == torch.float64
+    tr = ShiftFactoredPredictiveTransport(cfg).fit(Normal(mean, std), y)
+    out = tr.update(Normal(mean, std))(Normal(mean, std))
+    assert out.mean.dtype == torch.float64 and out.stddev.dtype == torch.float64
     # float32 predictions keep float32
-    mean32, std32 = mean.float(), std.float()
-    out32 = tr.adapt_unlabeled_target(
-        target_predictions=PredictiveBatch(point=mean32, mean=mean32, std=std32)
-    )
-    assert out32.mean is not None and out32.mean.dtype == torch.float32
+    out32 = tr(Normal(mean.float(), std.float()))
+    assert out32.mean.dtype == torch.float32
 
 
-def test_TT_007_adapt_density_family_keeps_float64() -> None:
-    """Non-Gaussian path (density input) goes through ``_probability_moments`` / quantiles."""
+def test_TT_007_transport_grid_output_keeps_float64() -> None:
+    """Non-Gaussian path (a histogram input) returns a float64 Histogram on the grid."""
     g = torch.Generator().manual_seed(1)
     n = 40
     y = torch.randn(n, dtype=torch.float64, generator=g)
     cfg = ShiftFactoredTransportConfig(enable_alignment=False, enable_uncertainty_inflation=False)
-    tr = ShiftFactoredPredictiveTransport(cfg).fit_source(PredictiveBatch(point=y), y)
-    support = torch.linspace(-4, 4, 81, dtype=torch.float64)
-    density = torch.exp(-0.5 * (support[None, :] - y[:, None]) ** 2) / math.sqrt(2 * math.pi)
-    out = tr.adapt_unlabeled_target(
-        target_predictions=PredictiveBatch(
-            point=y, mean=y, support=support, density=density.to(torch.float64)
-        )
-    )
-    assert out.mean is not None and out.std is not None
-    assert out.mean.dtype == torch.float64 and out.std.dtype == torch.float64
-    assert out.density is not None and out.density.dtype == torch.float64
+    tr = ShiftFactoredPredictiveTransport(cfg).fit(Normal(y, 0.3), y)
+    edges = torch.linspace(-4, 4, 82, dtype=torch.float64)
+    mids = 0.5 * (edges[1:] + edges[:-1])
+    probs = torch.softmax(-0.5 * (mids[None, :] - y[:, None]) ** 2, dim=-1)
+    out = tr.update(Histogram(edges, probs))(Histogram(edges, probs))
+    assert isinstance(out, Histogram)
+    assert out.mean.dtype == torch.float64 and out.stddev.dtype == torch.float64
+    assert out.probs.dtype == torch.float64
 
 
 # ---------------------------------------------------------------------------

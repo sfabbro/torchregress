@@ -28,7 +28,6 @@ torchregress.
 | `ScoreCDFReweighter` | Fit simplex weights ``weights_`` by CDF matching + entropy regularisation |
 | `WeightedSplitConformalAdapter` | `fit` a scalar threshold on weighted calibration scores; build label sets from per-class scores |
 | `WeightedSplitConformalAdapter.coverage_diagnostics` | Weighted empirical calibration coverage vs ``1 - alpha``, ESS proxy |
-| `weighted_split_classification_predictive_batch` | Wrap scores + adapter into ``PredictiveBatch`` with ``extra`` (mask, threshold, optional gap / ESS) |
 
 Imports:
 
@@ -44,19 +43,8 @@ ad = tr.test_time.WeightedSplitConformalAdapter(alpha=0.1)
 ad.fit(cal_scores, rw.weights_)
 diag = ad.coverage_diagnostics(cal_scores, rw.weights_)
 sets = ad.predict_from_test_scores(test_scores_bk)  # [B, K] bool
-pb = tr.test_time.weighted_split_classification_predictive_batch(
-    ad, test_scores_bk, gap_diagnostics=gap, calibration_ess_inv_square=diag["calibration_ess_inv_square"]
-)
+set_sizes = sets.sum(-1)
 ```
-
----
-
-## ``PredictiveBatch`` bridge
-
-Use ``weighted_split_classification_predictive_batch`` when downstream tooling expects a
-``PredictiveBatch``: ``point`` / ``mean`` hold **per-row set size**
-(float), ``std`` is zero, and ``extra`` carries ``label_inclusion_mask``, ``alpha``,
-``threshold``, plus optional ``shift_gap_diagnostics`` and ``calibration_ess_inv_square``.
 
 ---
 
@@ -91,7 +79,7 @@ over $w = \mathrm{softmax}(z)$ with Adam (implementation detail).
 
 | # | Reference |
 |:-:|:----------|
-| 1 | Non-exchangeable conformal prediction with optimal transport (see `torchregress.test_time.ot_conformal_predictive`). |
+| 1 | Non-exchangeable conformal prediction with optimal transport (see `torchregress.test_time.ot_conformal`). |
 
 ---
 

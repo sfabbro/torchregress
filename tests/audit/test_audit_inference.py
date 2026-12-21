@@ -20,10 +20,12 @@ import torch
 from scipy.stats import norm
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from torch import nn
+from torch.distributions import Normal
 from torch.utils.data import DataLoader, TensorDataset
 
 import torchregress.inference.ppi as ppi_mod
 from torchregress.causal import dr_ate
+from torchregress.distributions import Histogram
 from torchregress.ensemble import (
     BaseEnsembleModel,
     BatchEnsembleRegressor,
@@ -49,7 +51,6 @@ from torchregress.inference import (
     ppi_quantile_ci,
 )
 from torchregress.losses import GaussianNLLLoss
-from torchregress.prediction import PredictiveBatch, bars_to_density_grid
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 
@@ -171,13 +172,11 @@ def test_I_INF_002_ppi_keeps_dtype_in_quantile_and_ols() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _views() -> list[PredictiveBatch]:
+def _views() -> list[Normal]:
     g = torch.Generator().manual_seed(0)
     mu = torch.randn(8, 1, generator=g)
     return [
-        PredictiveBatch(
-            mean=mu + 0.3 * k * torch.randn(8, 1, generator=g), std=torch.full((8, 1), 0.5)
-        )
+        Normal(mu + 0.3 * k * torch.randn(8, 1, generator=g), torch.full((8, 1), 0.5))
         for k in range(3)
     ]
 
@@ -187,7 +186,7 @@ def _trainer(**kw) -> TeacherStudentTrainer:
     return TeacherStudentTrainer(
         optimizer=torch.optim.SGD([p], lr=0.1),
         supervised_loss_fn=lambda m, x, y: torch.zeros(()),
-        predictive_batch_fn=lambda m, x: _views()[0],
+        predictive_fn=lambda m, x: _views()[0],
         **kw,
     )
 
@@ -541,30 +540,23 @@ def test_I_ENS_002_heteroscedastic_predict_deterministic() -> None:
 
 
 # ---------------------------------------------------------------------------
-# I-ENS-003: bars_to_density_grid has no mass outside the bin edges
+# I-ENS-003: bar (histogram) predictions have no mass outside the bin edges
 # ---------------------------------------------------------------------------
 
 
-def _bars():
-    probs = torch.tensor([[0.9, 0.1]])
-    return probs.log(), torch.tensor([0.0, 1.0, 10.0])
+def _bars() -> Histogram:
+    return Histogram(torch.tensor([0.0, 1.0, 10.0]), torch.tensor([[0.9, 0.1]]))
 
 
 def test_I_ENS_003_density_zero_outside_edges_and_mass_preserved() -> None:
-    logits, edges = _bars()
-    support, density = bars_to_density_grid(logits, edges, n_support=4001)
-    outside = (support < 0.0) | (support > 10.0)
-    assert outside.any() and float(density[outside].abs().max()) == 0.0
-    s, d = support[0], density[0]
-    m = s < 1.0
-    assert float(torch.trapezoid(d[m], s[m])) == pytest.approx(0.9, abs=0.01)
+    d = _bars()
+    outside = torch.tensor([[-1.0], [-1e-3], [10.001], [20.0]])
+    assert torch.isneginf(d.log_prob(outside)).all()
+    assert float(d.cdf(torch.tensor([1.0]))) == pytest.approx(0.9, abs=1e-6)
 
 
-def test_I_ENS_003_predictive_batch_with_density_mean() -> None:
-    logits, edges = _bars()
-    pb = PredictiveBatch(bar_logits=logits, bin_edges=edges).with_density(n_support=4001)
-    s, d = torch.as_tensor(pb.support), torch.as_tensor(pb.density)[0]
-    assert float(torch.trapezoid(d * s, s)) == pytest.approx(0.9 * 0.5 + 0.1 * 5.5, abs=0.02)
+def test_I_ENS_003_histogram_mean() -> None:
+    assert float(_bars().mean) == pytest.approx(0.9 * 0.5 + 0.1 * 5.5, abs=1e-6)
 
 
 # ---------------------------------------------------------------------------

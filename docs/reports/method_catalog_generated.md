@@ -8,7 +8,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 
 ## Summary
 
-- Total methods: `170`
+- Total methods: `169`
 - Peer methods present: `SWAG`, `BayesianNeuralNetwork`, `MixtureDensityLoss`
 
 ### By Family
@@ -52,7 +52,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 | `semi_supervised` | 2 |
 | `swag` | 2 |
 | `target_transform` | 1 |
-| `test_time` | 7 |
+| `test_time` | 6 |
 | `tictac` | 1 |
 | `tweedie` | 4 |
 | `uncertain_gt` | 3 |
@@ -63,7 +63,7 @@ It is a code-backed snapshot used to reduce docs drift in the task-first matrix.
 |---|---:|
 | `Core` | 7 |
 | `Strong` | 19 |
-| `Available` | 144 |
+| `Available` | 143 |
 
 ## Method Rows
 
@@ -232,7 +232,6 @@ Legend: `*` suffix means partial support. This snapshot is for discovery and com
 | `RecursiveBayesianHead` | `test_time` | `Available` | `low_shot`, `test_time_adaptation`, `last_layer`, `streaming` | `epistemic*`, `aleatoric*`, `decomposition*`, `calibration*` | `torchregress.test_time.RecursiveBayesianHead` |
 | `ScoreCDFReweighter` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.ScoreCDFReweighter` |
 | `WeightedSplitConformalAdapter` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.WeightedSplitConformalAdapter` |
-| `weighted_split_classification_predictive_batch` | `test_time` | `Available` | `distribution_shift`, `conformal`, `calibration` | `calibration*`, `ood*` | `torchregress.test_time.weighted_split_classification_predictive_batch` |
 | `TaylorInducedCovarianceHead` | `tictac` | `Available` | `heteroscedastic_noise`, `multivariate_targets`, `gradient_curvature_parameterization` | `aleatoric`, `calibration*`, `ood*` | `torchregress.algorithms.TaylorInducedCovarianceHead` |
 | `CompoundPoissonLoss` | `tweedie` | `Available` | `tweedie`, `non_gaussian`, `zero_inflated`, `positive_targets` | `calibration*`, `ood*` | `torchregress.losses.CompoundPoissonLoss` |
 | `GammaLoss` | `tweedie` | `Available` | `tweedie`, `non_gaussian`, `positive_targets`, `right_skewed` | `calibration*`, `ood*` | `torchregress.losses.GammaLoss` |

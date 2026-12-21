@@ -2,7 +2,8 @@
 
 Each test reproduces one audit finding and pins the fixed behaviour. References come from
 closed forms, :mod:`scipy` (core) or :mod:`sklearn` / :mod:`matplotlib` (``test`` / ``viz``
-extras).  PRD-001 (truncation semantics) is resolved: tail mass is kept on the grid margins.
+extras).  PRD-001 and PRD-002 found in the 0.3 quantile-to-grid helper now pin
+:class:`~torchregress.distributions.QuantileDistribution`, which replaced it in 0.7.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from scipy import special, stats  # noqa: E402
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score  # noqa: E402
 
 from torchregress.comparison import compute_point_metrics  # noqa: E402
-from torchregress.prediction import quantiles_to_density_grid  # noqa: E402
+from torchregress.distributions import QuantileDistribution  # noqa: E402
 from torchregress.utils import (  # noqa: E402
     BoxCoxTransform,
     BSplineDensityBasis,
@@ -70,55 +71,51 @@ def _close_figures():
 
 
 # ---------------------------------------------------------------------- PRD-001
-# PRD-001: quantiles_to_density_grid does not preserve the CDF at the quantile knots.
-
-
-def _cdf_at(support, density, x):
-    s = support.numpy()
-    d = density.numpy()
-    F = np.concatenate([[0.0], np.cumsum(0.5 * (d[1:] + d[:-1]) * np.diff(s))])
-    return np.interp(x, s, F)
+# PRD-001: the quantile-to-density conversion did not preserve the CDF at the quantile
+# knots. QuantileDistribution (which replaced it) puts each level exactly on its knot.
 
 
 def test_PRD_001_cdf_preserved_at_knots_asymmetric_levels():
-    levels = [0.05, 0.5, 0.75]
-    q = torch.tensor([[stats.norm.ppf(t) for t in levels]], dtype=torch.float64)
-    s, d = quantiles_to_density_grid(q, levels, n_support=4001, range_margin=0.5)
-    np.testing.assert_allclose(_cdf_at(s[0], d[0], q[0].numpy()), levels, atol=0.01)
+    levels = torch.tensor([0.05, 0.5, 0.75], dtype=torch.float64)
+    q = torch.tensor([[stats.norm.ppf(float(t)) for t in levels]], dtype=torch.float64)
+    d = QuantileDistribution(levels, q)
+    torch.testing.assert_close(d.cdf(q[0]), levels.expand(1, 3)[0], atol=1e-12, rtol=0)
 
 
-def test_PRD_001_tail_mass_on_margins():
-    # Resolved: tau_0 and 1 - tau_K sit uniformly on the margins (no truncation).
-    levels = [0.05, 0.5, 0.75]
-    q = torch.tensor([[stats.norm.ppf(t) for t in levels]], dtype=torch.float64)
-    s, d = quantiles_to_density_grid(q, levels, n_support=4001, range_margin=0.5)
-    F = _cdf_at(s[0], d[0], s[0].numpy())
-    np.testing.assert_allclose(F[-1], 1.0, atol=1e-6)
-    np.testing.assert_allclose(_cdf_at(s[0], d[0], q[0, 0].item()), 0.05, atol=0.01)
-    assert "truncated" not in (quantiles_to_density_grid.__doc__ or "")
+def test_PRD_001_tail_mass_beyond_outer_knots():
+    # tau_0 and 1 - tau_K sit beyond the outer quantiles (no truncation).
+    levels = torch.tensor([0.05, 0.5, 0.75], dtype=torch.float64)
+    q = torch.tensor([[stats.norm.ppf(float(t)) for t in levels]], dtype=torch.float64)
+    d = QuantileDistribution(levels, q)
+    assert float(d.cdf(q[0, :1])) == pytest.approx(0.05, abs=1e-12)
+    assert float(d.cdf(q[0, -1:])) == pytest.approx(0.75, abs=1e-12)
+    assert float(d.cdf(torch.tensor([50.0], dtype=torch.float64))) == 1.0
+    assert float(d.cdf(torch.tensor([-50.0], dtype=torch.float64))) == 0.0
+    assert "truncated" not in (QuantileDistribution.__doc__ or "")
 
 
 def test_PRD_001_density_matches_piecewise_uniform_value():
     # Linear-interpolated quantile function -> density (tau_{k+1}-tau_k)/(q_{k+1}-q_k).
-    levels = [0.1, 0.5, 0.9]
+    levels = torch.tensor([0.1, 0.5, 0.9], dtype=torch.float64)
     q = torch.tensor([[0.0, 1.0, 2.0]], dtype=torch.float64)
-    s, d = quantiles_to_density_grid(q, levels, n_support=2001)
-    inside = (s[0] > 0.1) & (s[0] < 1.9)
-    torch.testing.assert_close(d[0][inside], torch.full_like(d[0][inside], 0.4), rtol=1e-2, atol=0)
+    d = QuantileDistribution(levels, q)
+    x = torch.linspace(0.1, 1.9, 19, dtype=torch.float64)[:, None]
+    torch.testing.assert_close(d.log_prob(x).exp(), torch.full_like(x, 0.4))
 
 
 # ---------------------------------------------------------------------- PRD-002
-# PRD-002: quantiles_to_density_grid repairs crossing quantiles with cummax instead of the
+# PRD-002: crossing quantiles were repaired with cummax instead of the monotone
+# rearrangement. QuantileDistribution sorts them, which is the rearrangement.
 
 
 def test_PRD_002_crossing_quantiles_equal_sorted_quantiles():
-    levels = [0.1, 0.3, 0.5, 0.7, 0.9]
+    levels = torch.tensor([0.1, 0.3, 0.5, 0.7, 0.9], dtype=torch.float64)
     crossed = torch.tensor([[0.0, 1.0, 3.0, 2.0, 4.0]], dtype=torch.float64)
     rearranged = torch.sort(crossed, dim=1).values
-    s1, d1 = quantiles_to_density_grid(crossed, levels, n_support=501)
-    s2, d2 = quantiles_to_density_grid(rearranged, levels, n_support=501)
-    torch.testing.assert_close(s1, s2)
-    torch.testing.assert_close(d1, d2)
+    x = torch.linspace(-1.0, 5.0, 61, dtype=torch.float64)[:, None]
+    d1, d2 = QuantileDistribution(levels, crossed), QuantileDistribution(levels, rearranged)
+    torch.testing.assert_close(d1.cdf(x), d2.cdf(x))
+    torch.testing.assert_close(d1.log_prob(x), d2.log_prob(x))
 
 
 # ---------------------------------------------------------------------- PRD-003

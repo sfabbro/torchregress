@@ -1,10 +1,6 @@
 """Reusable test-time adaptation utilities without owning model architectures."""
 
-from .base import (
-    AdaptationBatch,
-    SupportsPredictiveBatch,
-    flatten_adaptation_parameters,
-)
+from .base import flatten_adaptation_parameters
 from .bayes import BayesianLinearHead, RecursiveBayesianHead
 from .benchmark import CausalTTAHarness
 from .cosa import DelayedLabelResidualAdapter
@@ -27,7 +23,6 @@ from .ot_conformal import (
     ScoreCDFReweighter,
     WeightedSplitConformalAdapter,
 )
-from .ot_conformal_predictive import weighted_split_classification_predictive_batch
 from .selection import (
     LocalConsistencyConfig,
     confidence_scores,
@@ -48,7 +43,6 @@ from .shift_weights import (
 from .subspace import FeatureStatNormalizer, SubspaceAlignmentState, WeightedSubspaceMomentAligner
 
 __all__ = [
-    "AdaptationBatch",
     "BayesianLinearHead",
     "DomainClassifierRatioEstimator",
     "estimate_label_shift_weights",
@@ -66,9 +60,7 @@ __all__ = [
     "RecursiveBayesianHead",
     "WeightedSubspaceMomentAligner",
     "SubspaceAlignmentState",
-    "SupportsPredictiveBatch",
     "WeightedSplitConformalAdapter",
-    "weighted_split_classification_predictive_batch",
     "apply_label_shift_correction",
     "confidence_scores",
     "correct_gaussian_predictions_for_label_shift",

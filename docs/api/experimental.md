@@ -64,7 +64,7 @@ Prediction-powered inference when the gold labels were selected on the label its
 
 ## `experimental.semi_supervised`
 
-Modular semi-supervised regression and teacher-student consistency workflows.
+Semi-supervised regression: teacher-student consistency on predictive distributions.
 
 ::: torchregress.experimental.semi_supervised
     options:
@@ -74,7 +74,7 @@ Modular semi-supervised regression and teacher-student consistency workflows.
 
 ## `experimental.transport`
 
-Shift-factored predictive transport orchestration for regression test-time adaptation.
+Shift-factored predictive transport: label-shift adaptation of predictive distributions.
 
 ::: torchregress.experimental.transport
     options:

@@ -1,20 +1,48 @@
-"""Shift-factored predictive transport orchestration for regression test-time adaptation."""
+"""Shift-factored predictive transport: label-shift adaptation of predictive distributions.
+
+The transport follows the protocol of the test-time adapters: ``fit`` on labelled source
+rows, ``update`` on unlabelled target rows, then call it on any target rows::
+
+    transport = ShiftFactoredPredictiveTransport().fit(model.distribution(x_s), y_s, x=x_s)
+    transport.update(model.distribution(x_t), x=x_t)
+    adapted = transport(model.distribution(x_t), x=x_t)
+
+``fit`` lays a grid over the source label range and takes the source label prior as the
+mean source predictive on it, the marginal that calibrated predictive posteriors
+integrate to (Saerens, Latinne and Decaestecker 2002). ``update`` estimates the target
+label prior by EM on the confident target rows and shrinks it toward the source prior.
+A call reweights each row's predictive by the ratio of the two priors: a ``Normal``
+predictive stays ``Normal`` (its mean and scale move by the change of its grid
+moments), and any other predictive with a CDF or a density comes back as a
+:class:`~torchregress.distributions.Histogram` on the grid. Optional steps align the
+target inputs to the source (weighted subspace moment matching) and widen the
+predictive with the representation shift.
+
+The same map transports every row, so a conformal predictor fitted on transported
+labelled target rows gives sets for transported test rows:
+``cp = CQR(alpha=0.1).fit(transport(pred_cal, x=x_cal), y_cal)``, then
+``interval(cp(transport(pred_test, x=x_test)))``.
+"""
 
 from __future__ import annotations
 
+import math
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from statistics import NormalDist
-from typing import Any, Sequence, cast
+from typing import Any, Optional, Sequence, cast
 
 import numpy as np
 import torch
 from torch import Tensor
+from torch.distributions import Distribution, Independent, Normal
 
+from torchregress._rows import _FIT, RowLog, mark, records_fit, row_keys
 from torchregress.calibration.shift import RepresentationShiftInflator
-from torchregress.conformal.predictors import finite_sample_quantile
+from torchregress.distributions import Histogram, tree_map
+from torchregress.distributions.intervals import _quantile
+from torchregress.distributions.pytree import _reference_tensor
 from torchregress.inference import PPIConfig, ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
-from torchregress.prediction import PredictiveBatch
 from torchregress.test_time.label_shift import (
     LabelShiftEMConfig,
     apply_label_shift_correction,
@@ -26,7 +54,6 @@ from torchregress.test_time.selection import (
     select_high_confidence,
 )
 from torchregress.test_time.subspace import WeightedSubspaceMomentAligner
-from torchregress.utils.tensor_ops import float_dtype
 
 ArrayLike = np.ndarray | Tensor | Sequence[float]
 
@@ -61,12 +88,6 @@ def _to_numpy(x: ArrayLike) -> "np.ndarray":
     return np.asarray(x)
 
 
-def _batch_float_dtype(batch: PredictiveBatch) -> torch.dtype:
-    """Floating dtype of a predictive batch's numeric fields (float64 stays float64)."""
-    fields = (batch.point, batch.mean, batch.std, batch.quantiles, batch.density, batch.support)
-    return float_dtype(*(torch.as_tensor(f) if isinstance(f, np.ndarray) else f for f in fields))
-
-
 def _as_1d(x: ArrayLike) -> Tensor:
     return _to_tensor(x).reshape(-1)
 
@@ -76,37 +97,6 @@ def _as_2d(x: ArrayLike) -> Tensor:
     if arr.ndim == 1:
         return arr.reshape(-1, 1)
     return arr
-
-
-def _interp_np(
-    x: Tensor,
-    xp: Tensor,
-    fp: Tensor,
-    left: float | Tensor | None = None,
-    right: float | Tensor | None = None,
-) -> Tensor:
-    """torch equivalent of np.interp(x, xp, fp, left, right)."""
-    if left is None:
-        left = float(fp[0].item()) if fp.numel() > 0 else 0.0
-    if right is None:
-        right = float(fp[-1].item()) if fp.numel() > 0 else 0.0
-    idx = torch.searchsorted(xp, x)
-    idx = idx.clamp(1, len(xp) - 1)
-    x0 = xp[idx - 1]
-    x1 = xp[idx]
-    y0 = fp[idx - 1]
-    y1 = fp[idx]
-    t = ((x - x0) / (x1 - x0).clamp_min(1e-12)).clamp(0.0, 1.0)
-    result = y0 + t * (y1 - y0)
-    result = torch.where(x < xp[0], torch.tensor(left, dtype=result.dtype), result)
-    result = torch.where(x > xp[-1], torch.tensor(right, dtype=result.dtype), result)
-    return result
-
-
-def _to_numpy_if_inputs_were(result: Tensor, *inputs: Any) -> Tensor | np.ndarray:
-    if any(isinstance(x, np.ndarray) for x in inputs):
-        return result.numpy()
-    return result
 
 
 def _support_grid_from_targets(
@@ -146,82 +136,6 @@ def _uniform_dx(support: Tensor) -> float:
     return float(max(float(supp.diff().mean()), 1.0e-8))
 
 
-def _normalize_density(support: Tensor, density: Tensor, eps: float) -> Tensor:
-    dens = _to_tensor(density).double().clamp(0.0, None)
-    integral = torch.trapezoid(dens, _to_tensor(support).double(), dim=-1)
-    integral = integral.clamp(eps, None)
-    return dens / integral.unsqueeze(-1)
-
-
-def _density_to_probabilities(support: Tensor, density: Tensor, eps: float) -> Tensor:
-    dx = _uniform_dx(support)
-    probs = _to_tensor(density).double().clamp(0.0, None) * dx
-    row_sum = probs.sum(dim=-1, keepdim=True)
-    degenerate = row_sum.reshape(-1) < eps
-    n_cols = probs.shape[-1]
-    if degenerate.any():
-        probs[degenerate] = 1.0 / n_cols
-        row_sum[degenerate] = 1.0
-    result = probs / row_sum.clamp(eps, None)
-    return cast(Tensor, _to_numpy_if_inputs_were(result, support, density))
-
-
-def _probabilities_to_density(support: Tensor, probabilities: ArrayLike, eps: float) -> Tensor:
-    dx = _uniform_dx(support)
-    density = _to_tensor(probabilities).double() / max(dx, eps)
-    return _normalize_density(support, density, eps)
-
-
-def _gaussian_density_on_support(mean: Tensor, std: Tensor, support: Tensor, eps: float) -> Tensor:
-    mu = _to_tensor(mean).double().reshape(-1, 1)
-    sigma = _to_tensor(std).double().reshape(-1, 1).clamp(eps, None)
-    supp = _to_tensor(support).double().reshape(1, -1)
-    z = (supp - mu) / sigma
-    dens = torch.exp(-0.5 * z**2) / (sigma * torch.sqrt(torch.tensor(2.0 * torch.pi)))
-    result = _normalize_density(support, dens, eps)
-    return cast(Tensor, _to_numpy_if_inputs_were(result, mean, std, support))
-
-
-def _gaussian_in_grid_mass(mean: Tensor, std: Tensor, edges: Tensor, eps: float) -> Tensor:
-    """Probability mass of ``N(mean, std)`` between the outer edges of the support grid."""
-    mu = _to_tensor(mean).double().reshape(-1)
-    sigma = _to_tensor(std).double().reshape(-1).clamp(eps, None)
-    lower = torch.special.ndtr((edges[0] - mu) / sigma)
-    upper = torch.special.ndtr((edges[-1] - mu) / sigma)
-    return (upper - lower).clamp(0.0, 1.0)
-
-
-def _resample_density(
-    support_in: Tensor,
-    density_in: Tensor,
-    support_out: Tensor,
-    eps: float,
-    mass: list[Tensor] | None = None,
-) -> Tensor:
-    """Resample densities onto ``support_out`` and renormalise.
-
-    If ``mass`` is a list, the fraction of each input density's integral that
-    falls on the output grid (before renormalisation) is appended to it.
-    """
-    supp_out = _to_tensor(support_out).double().reshape(-1)
-    supp_in = _to_tensor(support_in).double()
-    dens_in = _to_tensor(density_in).double()
-    out = torch.empty(dens_in.shape[0], supp_out.numel(), dtype=torch.float64)
-    if supp_in.ndim == 1:
-        for idx in range(dens_in.shape[0]):
-            out[idx] = _interp_np(supp_out, supp_in, dens_in[idx], left=0.0, right=0.0)
-    else:
-        for idx in range(dens_in.shape[0]):
-            out[idx] = _interp_np(supp_out, supp_in[idx], dens_in[idx], left=0.0, right=0.0)
-    if mass is not None:
-        total = torch.trapezoid(dens_in.clamp(0.0, None), supp_in, dim=-1)
-        # Riemann sum over the grid cells (width dx), matching _density_to_probabilities.
-        inside = out.clamp(0.0, None).sum(dim=-1) * _uniform_dx(supp_out)
-        mass.append((inside / total.clamp(eps, None)).clamp(0.0, 1.0))
-    result = _normalize_density(supp_out, out, eps)
-    return cast(Tensor, _to_numpy_if_inputs_were(result, density_in))
-
-
 def _probability_moments(
     support: Tensor,
     probabilities: ArrayLike,
@@ -240,196 +154,92 @@ def _probability_moments(
     return mean, std
 
 
-def _probability_quantiles(
-    support: Tensor, probabilities: ArrayLike, quantile_levels: Sequence[float]
-) -> Tensor:
-    supp = _to_tensor(support).double().reshape(-1)
-    probs = _to_tensor(probabilities).double()
-    cdf = probs.cumsum(dim=-1)
-    cdf[:, -1] = 1.0
-    levels_t = torch.tensor(list(quantile_levels), dtype=torch.float64)
-    out = torch.empty(probs.shape[0], len(quantile_levels), dtype=torch.float64)
-    for idx in range(probs.shape[0]):
-        out[idx] = _interp_np(levels_t, cdf[idx], supp, left=supp[0], right=supp[-1])
+def _scalar_base(dist: Any, who: str) -> tuple[Distribution, int]:
+    """``dist`` without its ``Independent`` wrappers, and its number of rows.
+
+    The transport takes one scalar target per row: batch shape ``[n]`` or ``[n, 1]``,
+    or ``Independent`` over ``[n, 1]``.
+    """
+    if not isinstance(dist, Distribution):
+        raise TypeError(
+            f"{who} takes a predictive distribution, got {type(dist).__name__}; for point "
+            "predictions pass one with their spread, e.g. Normal(point, residual_std)"
+        )
+    shape = tuple(dist.batch_shape) + tuple(dist.event_shape)
+    if not shape or math.prod(shape[1:]) != 1:
+        raise ValueError(
+            f"{who} takes one scalar target per row (batch shape [n] or [n, 1]), got batch "
+            f"shape {tuple(dist.batch_shape)} and event shape {tuple(dist.event_shape)}"
+        )
+    base = dist
+    while isinstance(base, Independent):
+        base = base.base_dist
+    return base, shape[0]
+
+
+def _rewrap(out: Distribution, like: Distribution) -> Distribution:
+    """``out`` inside the ``Independent`` wrappers of ``like``."""
+    if isinstance(like, Independent):
+        return Independent(_rewrap(out, like.base_dist), like.reinterpreted_batch_ndims)
     return out
 
 
-def _point_density_on_support(point: Tensor, support: Tensor, eps: float) -> Tensor:
-    pts = _to_tensor(point).double().reshape(-1)
-    dx = _uniform_dx(support)
-    std = torch.full_like(pts, fill_value=max(2.0 * dx, eps))
-    result = _gaussian_density_on_support(pts, std, support, eps)
-    return cast(Tensor, _to_numpy_if_inputs_were(result, point, support))
+def _float_dtype(dist: Distribution) -> torch.dtype:
+    """The floating dtype of a distribution's parameters (the default dtype if none)."""
+    try:
+        ref = _reference_tensor(dist)
+    except Exception:  # a distribution that exposes no tensor
+        return torch.get_default_dtype()
+    return ref.dtype if ref.is_floating_point() else torch.get_default_dtype()
 
 
-def _batch_to_support_density(
-    batch: PredictiveBatch,
-    support: Tensor,
-    eps: float,
-) -> tuple[Tensor, dict[str, Any]]:
-    metadata: dict[str, Any] = {}
-    mass_parts: list[Tensor] = []
-    hinted_family = None
-    if batch.extra is not None:
-        raw_family = batch.extra.get("family")
-        if isinstance(raw_family, str):
-            hinted_family = raw_family
-    if batch.support is not None and batch.density is not None:
-        density = _resample_density(
-            _to_tensor(batch.support),
-            _to_tensor(batch.density),
-            support,
-            eps,
-            mass_parts,
-        )
-        metadata["family"] = hinted_family or "density"
-        metadata["in_grid_mass"] = mass_parts[0]
-        return density, metadata
-    if batch.bar_logits is not None and batch.bin_edges is not None:
-        converted = batch.with_density(n_support=len(support))
-        assert converted.support is not None
-        assert converted.density is not None
-        density = _resample_density(
-            _to_tensor(converted.support),
-            _to_tensor(converted.density),
-            support,
-            eps,
-            mass_parts,
-        )
-        metadata["family"] = "bar"
-        metadata["in_grid_mass"] = mass_parts[0]
-        return density, metadata
-    if batch.quantiles is not None and batch.quantile_levels is not None:
-        converted = batch.with_density(n_support=len(support))
-        assert converted.support is not None
-        assert converted.density is not None
-        density = _resample_density(
-            _to_tensor(converted.support),
-            _to_tensor(converted.density),
-            support,
-            eps,
-            mass_parts,
-        )
-        metadata["family"] = "quantile"
-        metadata["quantile_levels"] = list(batch.quantile_levels)
-        metadata["in_grid_mass"] = mass_parts[0]
-        return density, metadata
-    if batch.samples is not None:
-        converted = batch.with_density(n_support=len(support))
-        assert converted.support is not None
-        assert converted.density is not None
-        density = _resample_density(
-            _to_tensor(converted.support),
-            _to_tensor(converted.density),
-            support,
-            eps,
-            mass_parts,
-        )
-        metadata["family"] = hinted_family or "samples"
-        metadata["in_grid_mass"] = mass_parts[0]
-        return density, metadata
-    if batch.mean is not None and batch.std is not None:
-        density = _gaussian_density_on_support(
-            _to_tensor(batch.mean),
-            _to_tensor(batch.std),
-            support,
-            eps,
-        )
-        metadata["family"] = "gaussian"
-        edges = _support_edges(support)
-        metadata["in_grid_mass"] = _gaussian_in_grid_mass(
-            _to_tensor(batch.mean), _to_tensor(batch.std), edges, eps
-        )
-        return density, metadata
-    if batch.point is not None:
-        density = _point_density_on_support(_to_tensor(batch.point), support, eps)
-        metadata["family"] = "point"
-        return density, metadata
-    raise ValueError("Unsupported PredictiveBatch representation for transport")
+def _float64(dist: Distribution) -> Distribution:
+    """``dist`` with float64 parameters, or ``dist`` itself when they cannot be cast."""
+    try:
+        return tree_map(lambda t: t.double() if t.is_floating_point() else t, dist)
+    except Exception:  # a family that is not a pytree node (e.g. holds modules)
+        return dist
 
 
-def _log_density_at_targets(
-    support: Tensor, density: Tensor, targets: Tensor, eps: float
-) -> Tensor:
-    targ = _to_tensor(targets).double().reshape(-1)
-    supp = _to_tensor(support).double().reshape(-1)
-    dens = _to_tensor(density).double()
-    values = torch.empty(targ.shape[0], dtype=torch.float64)
-    for idx, target in enumerate(targ):
-        values[idx] = _interp_np(target.unsqueeze(0), supp, dens[idx], left=eps, right=eps)
-    log_dens = values.clamp(eps, None).log()
-    return cast(Tensor, _to_numpy_if_inputs_were(log_dens, support, density, targets))
+def _grid_probabilities(dist: Distribution, support: Tensor, eps: float) -> tuple[Tensor, Tensor]:
+    """Mass of each row in the cells around ``support``, renormalised to the grid
+    ``[n, K]``, and the mass that falls inside the grid ``[n]``, both float64.
 
-
-def _finite_sample_quantile(scores: Tensor, alpha: float) -> float:
-    """Split-conformal threshold: the ``k``-th smallest score, ``k = ceil((n+1)(1-alpha))``.
-
-    ``+inf`` when ``k > n`` (too few calibration scores for the requested ``alpha``).
+    The cell masses are differences of the CDF at the cell edges. A family without a
+    CDF (``StudentT``, flows) uses its density at the grid points instead.
     """
-    s = _to_tensor(scores).double().reshape(-1)
-    return float(finite_sample_quantile(s, alpha).item())
+    base, n = _scalar_base(dist, "ShiftFactoredPredictiveTransport")
+    base = _float64(base)
+    dtype = _float_dtype(base)
+    edges = _support_edges(support)
+    batch = tuple(base.batch_shape)
 
+    def on(points: Tensor) -> Tensor:
+        values = points.to(dtype).reshape((-1,) + (1,) * len(batch))
+        return values.expand((-1,) + batch)
 
-def _native_interval(
-    batch: PredictiveBatch,
-    *,
-    alpha: float,
-    eps: float,
-    family_hint: str | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    levels = (alpha / 2.0, 1.0 - alpha / 2.0)
-    family = family_hint
-    if family is None and batch.extra is not None:
-        raw_family = batch.extra.get("family")
-        if isinstance(raw_family, str):
-            family = raw_family
-
-    if batch.quantiles is not None and batch.quantile_levels is not None:
-        values = _to_tensor(batch.quantiles)
-        known = torch.tensor(batch.quantile_levels, dtype=torch.float64)
-        lower = torch.stack(
-            [
-                _interp_np(torch.tensor([levels[0]]), known, values[i])[0]
-                for i in range(values.shape[0])
-            ],
-            dim=0,
-        )
-        upper = torch.stack(
-            [
-                _interp_np(torch.tensor([levels[1]]), known, values[i])[0]
-                for i in range(values.shape[0])
-            ],
-            dim=0,
-        )
-        return lower.numpy(), upper.numpy()
-
-    z = float(NormalDist().inv_cdf(1.0 - alpha / 2.0))
-
-    if family in {"gaussian", "point"}:
-        mean = _as_1d(cast(ArrayLike, batch.mean if batch.mean is not None else batch.point))
-        std = (
-            _as_1d(cast(ArrayLike, batch.std)).clamp(eps, None)
-            if batch.std is not None
-            else torch.full_like(mean, eps)
-        )
-        lower, upper = mean - z * std, mean + z * std
-        return lower.numpy(), upper.numpy()
-    if batch.support is not None and batch.density is not None:
-        support = _to_tensor(batch.support).reshape(-1)
-        density = _to_tensor(batch.density)
-        probs = _density_to_probabilities(support, density, eps)
-        quantiles = _probability_quantiles(support, probs, levels)
-        return quantiles[:, 0].numpy(), quantiles[:, 1].numpy()
-    mean = _as_1d(cast(ArrayLike, batch.mean if batch.mean is not None else batch.point))
-    std = (
-        _as_1d(cast(ArrayLike, batch.std)).clamp(eps, None)
-        if batch.std is not None
-        else torch.full_like(mean, eps)
-    )
-    lower, upper = mean - z * std, mean + z * std
-    return lower.numpy(), upper.numpy()
+    try:
+        with torch.no_grad():
+            cdf = base.cdf(on(edges)).reshape(edges.numel(), n).T.double()
+        masses = cdf.diff(dim=-1).clamp_min(0.0)
+        inside = (cdf[:, -1] - cdf[:, 0]).clamp(0.0, 1.0)
+    except NotImplementedError:
+        try:
+            with torch.no_grad():
+                log_p = base.log_prob(on(support)).reshape(support.numel(), n).T.double()
+        except NotImplementedError as err:
+            raise TypeError(
+                f"ShiftFactoredPredictiveTransport needs the CDF or the density of "
+                f"{type(base).__name__}, which has neither; for draws pass a Histogram of them"
+            ) from err
+        masses = log_p.exp().nan_to_num(0.0) * _uniform_dx(support)
+        inside = masses.sum(dim=-1).clamp(0.0, 1.0)
+    total = masses.sum(dim=-1, keepdim=True)
+    degenerate = total.reshape(-1) < eps
+    probs = masses / total.clamp_min(eps)
+    if degenerate.any():
+        probs[degenerate] = 1.0 / probs.shape[-1]
+    return probs, inside
 
 
 def _discrete_tv(p: ArrayLike, q: ArrayLike) -> float:
@@ -492,7 +302,6 @@ def _stabilize_target_prior(
 class ShiftFactoredTransportConfig:
     n_support: int = 256
     support_margin: float = 0.05
-    alpha: float = 0.1
     top_fraction: float = 0.5
     min_selection_count: int = 16
     local_consistency_k: int = 5
@@ -510,7 +319,6 @@ class ShiftFactoredTransportConfig:
     uncertainty_slope: float = 0.2
     uncertainty_max_temperature: float = 2.0
     uncertainty_clip_quantile: float | None = 0.05
-    gaussian_conformal_uses_native_interval: bool = True
     eps: float = 1.0e-8
 
     def __post_init__(self) -> None:
@@ -518,8 +326,6 @@ class ShiftFactoredTransportConfig:
             raise ValueError("n_support must be at least 16")
         if self.support_margin < 0.0:
             raise ValueError("support_margin must be non-negative")
-        if not 0.0 < self.alpha < 1.0:
-            raise ValueError("alpha must lie in (0, 1)")
         if not 0.0 < self.top_fraction <= 1.0:
             raise ValueError("top_fraction must lie in (0, 1]")
         if self.min_selection_count < 1:
@@ -567,28 +373,108 @@ class ShiftFactoredTransportState:
     source_inputs: Tensor | None = None
     source_representations: Tensor | None = None
     last_target_prior: Tensor | None = None
-    conformal_method: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class ShiftFactoredPredictiveTransport:
+    r"""Label-shift transport of predictive distributions, with optional input alignment
+    and shift-aware widening.
+
+    Under label shift the law of the inputs given the label is shared and only the label
+    marginal moves, from the source prior :math:`\pi` to a target prior :math:`q`, so
+    the target predictive is :math:`p_t(y \mid x) \propto p_s(y \mid x)\,q(y)/\pi(y)`.
+    The transport works on a grid over the source label range (see the module
+    docstring for the workflow):
+
+    * :meth:`fit` takes labelled source rows ``(dist, y)``: the grid, the source prior
+      (the mean source predictive on the grid), and, given ``x=`` or
+      ``representations=``, the subspace aligner and the shift widening.
+    * :meth:`update` takes a batch of unlabelled target rows and estimates :math:`q`
+      by EM on its most confident rows (Saerens et al. 2002), weighted by local
+      consistency in feature space, then shrinks it toward :math:`\pi` by the EM
+      confidence and convergence and clips the ratio :math:`q/\pi`. Each update
+      replaces the previous estimate.
+    * Calling the transport reweights each row by :math:`q/\pi`. A ``Normal``
+      predictive stays ``Normal``: its mean and scale move by the change of its grid
+      mean and standard deviation, scaled by its mass on the grid (rows off the grid
+      pass through). Any other predictive with a CDF or a density becomes a
+      :class:`~torchregress.distributions.Histogram` on the grid cells. Until an
+      update :math:`q = \pi`: a ``Normal`` passes through (widened, if set up) and
+      other families are only put on the grid.
+
+    Predictions take one scalar target per row: batch shape ``[n]`` or ``[n, 1]``, or
+    ``Independent`` over ``[n, 1]``. The labelled rows of :meth:`fit` are recorded for
+    the calibration-row guard, so that a conformal step downstream refuses to reuse
+    them; ``cv=`` on that step cannot refit a transport that has been updated.
+
+    Args:
+        config: Grid, selection, EM stabilisation, alignment and widening settings.
+
+    Attributes:
+        state_: The source grid and priors from :meth:`fit`, and the last target prior.
+        diagnostics_: What the last :meth:`update` found: ``source_prior``,
+            ``target_prior_raw`` (EM), ``target_prior`` (stabilised),
+            ``transport_applied``, ``selected_rows``, ``estimate_converged``,
+            ``estimate_iterations``, ``alignment_applied`` and the ``prior_*`` terms of
+            the stabiliser.
+
+    References
+    ----------
+    .. [1] Saerens, M., Latinne, P., & Decaestecker, C. (2002). Adjusting the outputs
+       of a classifier to new a priori probabilities: a simple procedure. *Neural
+       Computation*, 14(1), 21-41.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from torch.distributions import Normal
+    >>> from torchregress.experimental.transport import (
+    ...     ShiftFactoredPredictiveTransport,
+    ...     ShiftFactoredTransportConfig,
+    ... )
+    >>> _ = torch.manual_seed(0)
+    >>> y_s, y_t = torch.randn(600), torch.randn(400) + 0.8  # the target labels move up
+    >>> x_s = y_s + 0.5 * torch.randn(600)
+    >>> x_t = y_t + 0.5 * torch.randn(400)
+    >>> def model(x):  # E[y | x] and its spread under the source prior
+    ...     return Normal(0.8 * x, torch.full_like(x, 0.45))
+    >>> config = ShiftFactoredTransportConfig(enable_uncertainty_inflation=False)
+    >>> transport = ShiftFactoredPredictiveTransport(config).fit(model(x_s), y_s)
+    >>> adapted = transport.update(model(x_t))(model(x_t))
+    >>> bool(adapted.mean.mean() > model(x_t).mean.mean())
+    True
+    """
+
     def __init__(self, config: ShiftFactoredTransportConfig | None = None) -> None:
         self.config = config or ShiftFactoredTransportConfig()
         self.state_: ShiftFactoredTransportState | None = None
+        self.diagnostics_: dict[str, Any] = {}
         self._subspace_aligner: WeightedSubspaceMomentAligner | None = None
         self._shift_calibrator: RepresentationShiftInflator | None = None
-        self._conformal_state: dict[str, Any] | None = None
+        self._transport_applied = False
+        self._log = RowLog()
 
-    def fit_source(
+    @property
+    def _rows(self) -> tuple[Optional[Tensor], Optional[Tensor]]:
+        return self._log.rows
+
+    @records_fit
+    def fit(
         self,
-        source_predictions: PredictiveBatch,
-        source_targets: Tensor | Sequence[float],
+        dist: Distribution,
+        y: Tensor | Sequence[float],
         *,
-        source_inputs: Tensor | None = None,
-        source_representations: Tensor | None = None,
-    ) -> "ShiftFactoredPredictiveTransport":
+        x: Tensor | None = None,
+        representations: Tensor | None = None,
+        rows: Tensor | None = None,
+    ) -> ShiftFactoredPredictiveTransport:
+        """Fit on labelled source rows: predictive distributions ``dist`` and labels
+        ``y`` (one per row). ``x`` (inputs) or ``representations`` (features, used
+        instead of ``x`` when both are given) set up the subspace aligner and the
+        shift widening. ``rows`` are optional integer row ids for the calibration-row
+        guard."""
         cfg = self.config
-        targets = _as_1d(source_targets)
+        targets = _as_1d(y)
         support = _support_grid_from_targets(
             targets,
             n_support=cfg.n_support,
@@ -601,17 +487,21 @@ class ShiftFactoredPredictiveTransport:
         # noisy on a fine grid and empty on the margins, where the predictive
         # still has mass: q / pi blew up there and EM collapsed onto empty bins
         # (prior TV ~1 with no shift).
-        source_density, _ = _batch_to_support_density(source_predictions, support, cfg.eps)
-        source_prior = _to_tensor(_density_to_probabilities(support, source_density, cfg.eps)).mean(
-            dim=0
-        )
-        source_prior = source_prior.clamp(cfg.eps, None)
+        probabilities, _ = _grid_probabilities(dist, support, cfg.eps)
+        if probabilities.shape[0] != targets.numel():
+            raise ValueError(
+                f"ShiftFactoredPredictiveTransport.fit: {probabilities.shape[0]} predictions "
+                f"for {targets.numel()} labels (one label per row)"
+            )
+        source_prior = probabilities.mean(dim=0).clamp(cfg.eps, None)
         source_prior = source_prior / source_prior.sum()
 
-        source_inputs_t = None if source_inputs is None else _as_2d(source_inputs)
-        source_repr_t = None if source_representations is None else _as_2d(source_representations)
+        source_inputs_t = None if x is None else _as_2d(x)
+        source_repr_t = None if representations is None else _as_2d(representations)
         source_features = source_repr_t if source_repr_t is not None else source_inputs_t
 
+        self._subspace_aligner = None
+        self._shift_calibrator = None
         if cfg.enable_alignment and source_features is not None:
             self._subspace_aligner = WeightedSubspaceMomentAligner(
                 random_state=cfg.random_state,
@@ -633,51 +523,66 @@ class ShiftFactoredPredictiveTransport:
             source_representations=source_repr_t,
             metadata={"n_support": int(support.numel())},
         )
+        self.diagnostics_ = {}
+        self._transport_applied = False
+        self._log = RowLog()
+        self._log.add(*row_keys(dist, targets, rows))
         return self
 
-    def adapt_unlabeled_target(
-        self,
-        *,
-        target_predictions: PredictiveBatch | None = None,
-        target_inputs: Tensor | None = None,
-        target_representations: Tensor | None = None,
-        predictor: Any | None = None,
-    ) -> PredictiveBatch:
+    def _fitted(self, who: str) -> ShiftFactoredTransportState:
         if self.state_ is None:
-            raise RuntimeError("call fit_source() before adapt_unlabeled_target()")
+            raise RuntimeError(
+                f"{who} needs a fitted transport: call fit(dist, y) on labelled source rows"
+            )
+        return self.state_
 
-        cfg = self.config
-        target_inputs_t = None if target_inputs is None else _as_2d(target_inputs)
-        target_repr_t = None if target_representations is None else _as_2d(target_representations)
-
-        alignment_applied = False
-        effective_predictions = target_predictions
+    def _predictions(
+        self,
+        dist: Distribution | None,
+        x: Tensor | None,
+        predictor: Callable[[Any], Distribution] | None,
+        who: str,
+    ) -> tuple[Distribution, bool]:
+        """The target predictions: ``dist``, or ``predictor`` on the inputs (aligned to
+        the source first when ``allow_input_alignment_rerun`` is set)."""
+        state, cfg = self._fitted(who), self.config
         if (
             predictor is not None
             and self._subspace_aligner is not None
-            and self.state_.source_inputs is not None
-            and target_inputs_t is not None
+            and state.source_inputs is not None
+            and x is not None
             and cfg.enable_alignment
             and cfg.allow_input_alignment_rerun
         ):
-            aligned_inputs = self._subspace_aligner.transform(cast(np.ndarray, target_inputs_t))
-            effective_predictions = predictor.predict_distribution(aligned_inputs)
-            alignment_applied = True
-        elif (
-            predictor is not None and target_inputs_t is not None and effective_predictions is None
-        ):
-            effective_predictions = predictor.predict_distribution(target_inputs_t)
+            aligned = self._subspace_aligner.transform(cast(np.ndarray, x))
+            return predictor(aligned), True
+        if dist is None and predictor is not None and x is not None:
+            return predictor(x), False
+        if dist is None:
+            raise ValueError(f"{who} needs predictions, or a predictor and x to make them")
+        return dist, False
 
-        if effective_predictions is None:
-            raise ValueError("target_predictions are required unless predictor can recompute them")
+    def update(
+        self,
+        dist: Distribution | None = None,
+        *,
+        x: Tensor | None = None,
+        representations: Tensor | None = None,
+        predictor: Callable[[Any], Distribution] | None = None,
+    ) -> ShiftFactoredPredictiveTransport:
+        """Estimate the target label prior from a batch of unlabelled target rows.
 
-        out_dtype = _batch_float_dtype(effective_predictions)
-        density, metadata = _batch_to_support_density(
-            effective_predictions,
-            self.state_.source_support,
-            cfg.eps,
-        )
-        probabilities = _density_to_probabilities(self.state_.source_support, density, cfg.eps)
+        ``dist`` holds their predictive distributions; or pass ``predictor`` (e.g.
+        ``model.distribution``) and ``x``, and the transport makes them, on inputs
+        aligned to the source when ``allow_input_alignment_rerun`` is set. ``x`` or
+        ``representations`` also weight the EM rows by local consistency.
+        """
+        who = "ShiftFactoredPredictiveTransport.update"
+        state, cfg = self._fitted(who), self.config
+        target_inputs_t = None if x is None else _as_2d(x)
+        target_repr_t = None if representations is None else _as_2d(representations)
+        effective, alignment_applied = self._predictions(dist, target_inputs_t, predictor, who)
+        probabilities, in_grid_mass = _grid_probabilities(effective, state.source_support, cfg.eps)
 
         target_features = target_repr_t if target_repr_t is not None else target_inputs_t
         sample_weights = None
@@ -700,10 +605,8 @@ class ShiftFactoredPredictiveTransport:
         # renormalisation a predictive that is cut by the grid edge has an inflated
         # peak, so ranking on ``probabilities.max()`` favours truncated rows and
         # biases the EM prior estimate toward the edges on fine grids.
-        in_grid_mass = metadata.get("in_grid_mass")
         confidence = np.asarray(_to_numpy(probabilities), dtype=float).max(axis=1)
-        if in_grid_mass is not None:
-            confidence = confidence * _to_numpy(in_grid_mass).astype(float)
+        confidence = confidence * _to_numpy(in_grid_mass).astype(float)
         mask = torch.as_tensor(
             select_high_confidence(
                 cast(np.ndarray, probabilities),
@@ -715,7 +618,7 @@ class ShiftFactoredPredictiveTransport:
 
         estimate = estimate_target_prior_em(
             cast(np.ndarray, probabilities[mask]),
-            source_prior=self.state_.source_prior,
+            source_prior=state.source_prior,
             sample_weights=sample_weights[mask] if sample_weights is not None else None,
             sample_size=cfg.prior_estimation_rows,
             random_state=cfg.random_state,
@@ -745,8 +648,8 @@ class ShiftFactoredPredictiveTransport:
         # ``support_margin`` bins past the source label range means the target
         # predictives sit beyond the source labels: the prior ratio there is
         # extrapolated from the source predictive tails, not estimated.
-        support_values = self.state_.source_support.double()
-        src_targets = self.state_.source_targets.double()
+        support_values = state.source_support.double()
+        src_targets = state.source_targets.double()
         outside_range = (support_values < src_targets.min()) | (support_values > src_targets.max())
         raw_prior = _to_tensor(estimate.target_prior).double().reshape(-1)
         outside_mass = float(raw_prior[outside_range].sum().item())
@@ -756,8 +659,8 @@ class ShiftFactoredPredictiveTransport:
                 "of its mass on support bins outside the source label range, which hold no "
                 "source labels. Either the target labels extend past the source label range "
                 "(label shift assumes they do not) or the EM estimate is unreliable; the prior "
-                "correction is extrapolated there, so check the transported predictive (metadata "
-                "'prior_mass_outside_source_range', 'target_prior_raw').",
+                "correction is extrapolated there, so check the transported predictive "
+                "(diagnostics_ 'prior_mass_outside_source_range', 'target_prior_raw').",
                 UserWarning,
                 stacklevel=2,
             )
@@ -769,129 +672,15 @@ class ShiftFactoredPredictiveTransport:
         }
         if skip_reason is not None:
             prior_meta["prior_transport_skip_reason"] = skip_reason
-        transport_applied = not torch.allclose(
+        self._transport_applied = not torch.allclose(
             stabilized_prior.double(),
             _to_tensor(estimate.source_prior).double(),
             atol=max(cfg.eps * 10.0, 1.0e-6),
             rtol=0.0,
         )
-        transported = apply_label_shift_correction(
-            cast(np.ndarray, probabilities),
-            source_prior=self.state_.source_prior,
-            target_prior=cast(np.ndarray, stabilized_prior),
-            eps=cfg.eps,
-        )
-
-        if (
-            metadata.get("family") == "gaussian"
-            and not transport_applied
-            and effective_predictions.mean is not None
-            and effective_predictions.std is not None
-        ):
-            mean = _as_1d(effective_predictions.mean).to(out_dtype)
-            std = _as_1d(effective_predictions.std).clamp(cfg.eps, None).to(out_dtype)
-            if (
-                self._shift_calibrator is not None
-                and target_features is not None
-                and cfg.enable_uncertainty_inflation
-            ):
-                std = cast(Tensor, self._shift_calibrator.calibrate_std(std, target_features)).to(
-                    out_dtype
-                )
-            adapted_density = _gaussian_density_on_support(
-                mean,
-                std,
-                self.state_.source_support,
-                cfg.eps,
-            )
-            transported = _density_to_probabilities(
-                self.state_.source_support,
-                adapted_density,
-                cfg.eps,
-            )
-        elif (
-            metadata.get("family") == "gaussian"
-            and effective_predictions.mean is not None
-            and effective_predictions.std is not None
-        ):
-            # Gaussian predictive: apply the prior correction as a moment change
-            # (transported minus untransported grid moments) to the native
-            # mean / std. Reading the moments of the transported grid directly
-            # also applied the discretisation and the truncation at the grid
-            # edge, so a near-identity prior change moved the predictive and a
-            # target predictive past the source label range collapsed onto the
-            # edge bin (std ~ grid step, NLL in the thousands). The prior ratio
-            # is defined on the source support only: the change is weighted by
-            # each row's in-grid predictive mass (rows off the grid pass through).
-            m0, s0 = _probability_moments(self.state_.source_support, probabilities, cfg.eps)
-            m1, s1 = _probability_moments(self.state_.source_support, transported, cfg.eps)
-            native_mean = _as_1d(effective_predictions.mean).double()
-            native_std = _as_1d(effective_predictions.std).double().clamp(cfg.eps, None)
-            in_grid = in_grid_mass if in_grid_mass is not None else torch.ones_like(m0)
-            in_grid = _to_tensor(in_grid).double().reshape(-1).clamp(0.0, 1.0)
-            mean = (native_mean + in_grid * (m1 - m0)).to(out_dtype)
-            std_ratio = 1.0 + in_grid * (s1 / s0.clamp(cfg.eps, None) - 1.0)
-            std = (native_std * std_ratio).clamp(cfg.eps, None).to(out_dtype)
-            if (
-                self._shift_calibrator is not None
-                and target_features is not None
-                and cfg.enable_uncertainty_inflation
-            ):
-                std = cast(Tensor, self._shift_calibrator.calibrate_std(std, target_features)).to(
-                    out_dtype
-                )
-            adapted_density = _gaussian_density_on_support(
-                mean,
-                std,
-                self.state_.source_support,
-                cfg.eps,
-            )
-            transported = _density_to_probabilities(
-                self.state_.source_support,
-                adapted_density,
-                cfg.eps,
-            )
-        else:
-            mean, std = _probability_moments(
-                self.state_.source_support, transported, cfg.eps, out_dtype
-            )
-            if (
-                self._shift_calibrator is not None
-                and target_features is not None
-                and cfg.enable_uncertainty_inflation
-            ):
-                transported = self._shift_calibrator.calibrate_probabilities(
-                    transported,
-                    target_features,
-                )
-                adapted_density = _probabilities_to_density(
-                    self.state_.source_support,
-                    transported,
-                    cfg.eps,
-                )
-                mean, std = _probability_moments(
-                    self.state_.source_support, transported, cfg.eps, out_dtype
-                )
-            else:
-                adapted_density = _probabilities_to_density(
-                    self.state_.source_support,
-                    transported,
-                    cfg.eps,
-                )
-
-        quantile_levels = metadata.get("quantile_levels")
-        quantiles = None
-        if quantile_levels is not None:
-            quantiles = _probability_quantiles(
-                self.state_.source_support,
-                transported,
-                quantile_levels,
-            ).to(out_dtype)
-
-        extra: dict[str, Any] = {
-            "family": metadata.get("family"),
+        self.diagnostics_ = {
             "alignment_applied": alignment_applied,
-            "transport_applied": transport_applied,
+            "transport_applied": self._transport_applied,
             "selected_rows": int(mask.sum().item()),
             "target_prior": stabilized_prior.tolist(),
             "target_prior_raw": _to_tensor(estimate.target_prior).tolist(),
@@ -900,204 +689,102 @@ class ShiftFactoredPredictiveTransport:
             "estimate_iterations": int(estimate.iterations),
             **prior_meta,
         }
-
         self.state_ = replace(
-            self.state_,
+            state,
             last_target_prior=stabilized_prior,
-            metadata={**self.state_.metadata, "last_alignment_applied": alignment_applied},
+            metadata={**state.metadata, "last_alignment_applied": alignment_applied},
         )
-        output_support = self.state_.source_support.to(out_dtype)
-        output_density = adapted_density.to(out_dtype)
-        if metadata.get("family") == "gaussian":
-            output_support = None
-            output_density = None
-        return PredictiveBatch(
-            point=mean,
-            mean=mean,
-            std=std,
-            quantiles=quantiles,
-            quantile_levels=quantile_levels,
-            support=output_support,
-            density=output_density,
-            extra=extra,
-        )
-
-    def calibrate_target(
-        self,
-        calibration_predictions: PredictiveBatch,
-        calibration_targets: Tensor | Sequence[float],
-        *,
-        method: str | None = None,
-    ) -> "ShiftFactoredPredictiveTransport":
-        if self.state_ is None:
-            raise RuntimeError("call fit_source() before calibrate_target()")
-        cfg = self.config
-        targets = _as_1d(calibration_targets)
-        density, metadata = _batch_to_support_density(
-            calibration_predictions,
-            self.state_.source_support,
-            cfg.eps,
-        )
-        probabilities = _density_to_probabilities(self.state_.source_support, density, cfg.eps)
-        mean, std = _probability_moments(self.state_.source_support, probabilities, cfg.eps)
-
-        chosen_method = method
-        if chosen_method is None:
-            if metadata.get("family") == "quantile":
-                chosen_method = "cqr"
-            elif metadata.get("family") in {"density", "bar", "samples", "mdn"}:
-                chosen_method = "cti"
-            elif (
-                metadata.get("family") == "gaussian" and cfg.gaussian_conformal_uses_native_interval
-            ):
-                chosen_method = "interval"
-            else:
-                chosen_method = "split"
-
-        if chosen_method == "cqr":
-            quantiles = calibration_predictions.quantiles
-            if quantiles is None:
-                quantiles = _probability_quantiles(
-                    self.state_.source_support,
-                    probabilities,
-                    [cfg.alpha / 2.0, 1.0 - cfg.alpha / 2.0],
-                )
-            q = _to_tensor(quantiles)
-            lower = q[:, 0]
-            upper = q[:, -1]
-            scores = torch.maximum(
-                torch.maximum(lower - targets, targets - upper), torch.tensor(0.0)
-            )
-        elif chosen_method == "cti":
-            scores = -_log_density_at_targets(
-                self.state_.source_support,
-                density,
-                targets,
-                cfg.eps,
-            )
-        elif chosen_method == "split":
-            scores = (targets - mean).abs() / std.clamp(cfg.eps, None)
-        elif chosen_method == "interval":
-            lower, upper = _native_interval(
-                calibration_predictions,
-                alpha=cfg.alpha,
-                eps=cfg.eps,
-                family_hint=metadata.get("family"),
-            )
-            lower, upper = _to_tensor(lower), _to_tensor(upper)
-            scores = torch.maximum(
-                torch.maximum(lower - targets, targets - upper), torch.tensor(0.0)
-            )
-        else:
-            raise ValueError(f"Unsupported conformal method: {chosen_method}")
-
-        q_hat = _finite_sample_quantile(scores.double(), cfg.alpha)
-        self._conformal_state = {
-            "method": chosen_method,
-            "alpha": cfg.alpha,
-            "q_hat": q_hat,
-        }
-        self.state_ = replace(self.state_, conformal_method=chosen_method)
+        try:  # its state no longer follows from its fit alone
+            setattr(self, _FIT, None)
+        except AttributeError:
+            pass
         return self
 
-    def predict(
+    def __call__(
         self,
+        dist: Distribution | None = None,
         *,
-        target_predictions: PredictiveBatch | None = None,
-        target_inputs: Tensor | None = None,
-        target_representations: Tensor | None = None,
-        predictor: Any | None = None,
-        apply_conformal: bool = True,
-    ) -> PredictiveBatch:
-        batch = self.adapt_unlabeled_target(
-            target_predictions=target_predictions,
-            target_inputs=target_inputs,
-            target_representations=target_representations,
-            predictor=predictor,
-        )
-        return self.apply_conformal(batch) if apply_conformal else batch
-
-    def apply_conformal(self, batch: PredictiveBatch) -> PredictiveBatch:
-        if self._conformal_state is None:
-            return batch
-
-        method = str(self._conformal_state["method"])
-        q_hat = float(self._conformal_state["q_hat"])
-        extra = dict(batch.extra or {})
-        if method == "split":
-            scale = _to_tensor(cast(ArrayLike, batch.std)).clamp(self.config.eps, None)
-            center = _to_tensor(cast(ArrayLike, batch.mean))
-            lower = center - q_hat * scale
-            upper = center + q_hat * scale
-        elif method == "interval":
-            lower, upper = _native_interval(
-                batch,
-                alpha=self.config.alpha,
-                eps=self.config.eps,
-                family_hint=extra.get("family") if isinstance(extra.get("family"), str) else None,
+        x: Tensor | None = None,
+        representations: Tensor | None = None,
+        predictor: Callable[[Any], Distribution] | None = None,
+    ) -> Distribution:
+        """The transported predictive of target rows: ``dist``, or ``predictor`` on
+        ``x`` as in :meth:`update`. ``x`` or ``representations`` drive the shift
+        widening when it is set up. Returns a ``Normal`` for a ``Normal`` input, else a
+        :class:`~torchregress.distributions.Histogram` on the grid, inside the same
+        ``Independent`` wrappers as the input."""
+        who = "ShiftFactoredPredictiveTransport"
+        state, cfg = self._fitted(who), self.config
+        target_inputs_t = None if x is None else _as_2d(x)
+        target_repr_t = None if representations is None else _as_2d(representations)
+        effective, _ = self._predictions(dist, target_inputs_t, predictor, who)
+        base, _ = _scalar_base(effective, who)
+        out_dtype = _float_dtype(base)
+        support = state.source_support
+        probabilities, in_grid = _grid_probabilities(effective, support, cfg.eps)
+        target_prior = state.last_target_prior
+        transported = _to_tensor(
+            apply_label_shift_correction(
+                cast(np.ndarray, probabilities),
+                source_prior=state.source_prior,
+                target_prior=cast(
+                    np.ndarray, state.source_prior if target_prior is None else target_prior
+                ),
+                eps=cfg.eps,
             )
-            lower = lower - q_hat
-            upper = upper + q_hat
-        elif method == "cqr":
-            quantiles = batch.quantiles
-            if quantiles is None:
-                probs = _density_to_probabilities(
-                    _to_tensor(cast(ArrayLike, batch.support)),
-                    _to_tensor(cast(ArrayLike, batch.density)),
-                    self.config.eps,
-                )
-                quantiles = _probability_quantiles(
-                    _to_tensor(cast(ArrayLike, batch.support)),
-                    probs,
-                    [self.config.alpha / 2.0, 1.0 - self.config.alpha / 2.0],
-                )
-            q = _to_tensor(quantiles)
-            lower = q[:, 0] - q_hat
-            upper = q[:, -1] + q_hat
-        elif method == "cti":
-            density = _to_tensor(cast(ArrayLike, batch.density))
-            support_arr = _to_tensor(cast(ArrayLike, batch.support))
-            lower = torch.empty(density.shape[0], dtype=torch.float64)
-            upper = torch.empty(density.shape[0], dtype=torch.float64)
-            if support_arr.ndim == 1:
-                support = support_arr.reshape(-1)
-                neg_log = -(density.clamp(self.config.eps, None)).log()
-                mask = neg_log <= q_hat
-                lower.fill_(support[0].item())
-                upper.fill_(support[-1].item())
-                for idx in range(density.shape[0]):
-                    if mask[idx].any():
-                        valid = support[mask[idx]]
-                        lo, hi = valid[0], valid[-1]
-                        lower[idx] = lo
-                        upper[idx] = hi
-            else:
-                for idx in range(density.shape[0]):
-                    sup = support_arr[idx]
-                    neg_log = -(density[idx].clamp(self.config.eps, None)).log()
-                    mask = neg_log <= q_hat
-                    if mask.any():
-                        valid = sup[mask]
-                        lower[idx] = valid[0]
-                        upper[idx] = valid[-1]
-                    else:
-                        lower[idx] = sup[0]
-                        upper[idx] = sup[-1]
-        else:
-            raise ValueError(f"Unsupported conformal method: {method}")
+        ).double()
+        target_features = target_repr_t if target_repr_t is not None else target_inputs_t
+        widen = (
+            self._shift_calibrator is not None
+            and target_features is not None
+            and cfg.enable_uncertainty_inflation
+        )
 
-        extra["interval_lower"] = [float(v) for v in lower]
-        extra["interval_upper"] = [float(v) for v in upper]
-        extra["conformal_method"] = method
-        extra["conformal_q_hat"] = q_hat
-        return replace(batch, extra=extra)
+        out: Distribution
+        if isinstance(base, Normal):
+            native_mean = base.mean.reshape(-1).double()
+            native_std = base.stddev.reshape(-1).double().clamp(cfg.eps, None)
+            if self._transport_applied:
+                # Gaussian predictive: apply the prior correction as a moment change
+                # (transported minus untransported grid moments) to the native
+                # mean / std. Reading the moments of the transported grid directly
+                # also applied the discretisation and the truncation at the grid
+                # edge, so a near-identity prior change moved the predictive and a
+                # target predictive past the source label range collapsed onto the
+                # edge bin (std ~ grid step, NLL in the thousands). The prior ratio
+                # is defined on the source support only: the change is weighted by
+                # each row's in-grid predictive mass (rows off the grid pass through).
+                m0, s0 = _probability_moments(support, probabilities, cfg.eps)
+                m1, s1 = _probability_moments(support, transported, cfg.eps)
+                in_grid = in_grid.clamp(0.0, 1.0)
+                mean = native_mean + in_grid * (m1 - m0)
+                std_ratio = 1.0 + in_grid * (s1 / s0.clamp(cfg.eps, None) - 1.0)
+                std = (native_std * std_ratio).clamp(cfg.eps, None)
+            else:
+                mean, std = native_mean, native_std
+            mean, std = mean.to(out_dtype), std.to(out_dtype)
+            if widen:
+                assert self._shift_calibrator is not None and target_features is not None
+                std = _to_tensor(self._shift_calibrator.calibrate_std(std, target_features))
+                std = std.to(out_dtype)
+            shape = base.batch_shape
+            out = Normal(mean.reshape(shape), std.reshape(shape), validate_args=False)
+        else:
+            if widen:
+                assert self._shift_calibrator is not None and target_features is not None
+                transported = _to_tensor(
+                    self._shift_calibrator.calibrate_probabilities(transported, target_features)
+                ).double()
+            probs = transported.to(out_dtype).reshape(tuple(base.batch_shape) + (-1,))
+            out = Histogram(_support_edges(support).to(out_dtype), probs, validate_args=False)
+        return mark(_rewrap(out, effective), effective, self, x=x, representations=representations)
 
     def ppi_target_ci(
         self,
         estimand: str,
         labeled_targets: Tensor | Sequence[float],
-        labeled_predictions: PredictiveBatch | Tensor | Sequence[float],
-        unlabeled_predictions: PredictiveBatch | Tensor | Sequence[float],
+        labeled_predictions: Distribution | Tensor | Sequence[float],
+        unlabeled_predictions: Distribution | Tensor | Sequence[float],
         *,
         x_labeled: Tensor | None = None,
         x_unlabeled: Tensor | None = None,
@@ -1106,6 +793,13 @@ class ShiftFactoredPredictiveTransport:
         n_boot: int = 2000,
         seed: int | None = None,
     ) -> dict[str, Any]:
+        """Prediction-powered confidence interval for a target-domain estimand.
+
+        ``estimand`` is ``"mean"``, ``"quantile"`` (level ``q``) or ``"ols"`` (with
+        ``x_labeled`` and ``x_unlabeled``). Predictions are point predictions, or
+        distributions summarised by their mean (their ``q`` quantile for
+        ``"quantile"``), e.g. transported predictives.
+        """
         y_l = _floating(_as_1d(labeled_targets))
         pred_l = _floating(_as_1d(self._ppi_vector(labeled_predictions, q=q)))
         pred_u = _floating(_as_1d(self._ppi_vector(unlabeled_predictions, q=q)))
@@ -1135,59 +829,20 @@ class ShiftFactoredPredictiveTransport:
             )
         raise ValueError(f"Unsupported estimand: {estimand}")
 
+    @staticmethod
     def _ppi_vector(
-        self,
-        predictions: PredictiveBatch | Tensor | Sequence[float],
+        predictions: Distribution | Tensor | Sequence[float],
         *,
         q: float | None,
     ) -> Tensor:
-        if isinstance(predictions, PredictiveBatch):
-            if q is None:
-                if predictions.mean is not None:
-                    return _as_1d(predictions.mean)
-                if predictions.point is not None:
-                    return _as_1d(predictions.point)
-            else:
-                if predictions.quantiles is not None and predictions.quantile_levels is not None:
-                    levels = torch.tensor(predictions.quantile_levels, dtype=torch.float64)
-                    values = _to_tensor(predictions.quantiles)
-                    return torch.stack(
-                        [
-                            _interp_np(torch.tensor([q]), levels, values[idx])[0]
-                            for idx in range(values.shape[0])
-                        ],
-                        dim=0,
-                    ).reshape(-1)
-                if predictions.support is not None and predictions.density is not None:
-                    probs = _density_to_probabilities(
-                        _to_tensor(predictions.support),
-                        _to_tensor(predictions.density),
-                        self.config.eps,
-                    )
-                    return _probability_quantiles(
-                        _to_tensor(predictions.support),
-                        probs,
-                        [q],
-                    ).reshape(-1)
-                if predictions.mean is not None and predictions.std is not None:
-                    z = float(NormalDist().inv_cdf(float(q)))
-                    return _as_1d(predictions.mean) + z * _as_1d(predictions.std).clamp(
-                        self.config.eps, None
-                    )
-            if predictions.support is not None and predictions.density is not None:
-                probs = _density_to_probabilities(
-                    _to_tensor(predictions.support),
-                    _to_tensor(predictions.density),
-                    self.config.eps,
-                )
-                mean, _ = _probability_moments(
-                    _to_tensor(predictions.support),
-                    probs,
-                    self.config.eps,
-                    _batch_float_dtype(predictions),
-                )
-                return mean.reshape(-1)
-            raise ValueError("Unsupported PredictiveBatch for PPI summary extraction")
+        """One summary per row: a distribution's mean (its ``q`` quantile when ``q`` is
+        given), or point predictions as they are."""
+        if isinstance(predictions, Distribution):
+            base, _ = _scalar_base(predictions, "ppi_target_ci")
+            with torch.no_grad():
+                if q is None:
+                    return base.mean.reshape(-1)
+                return _quantile(base, float(q)).reshape(-1)
         return _as_1d(predictions)
 
 
