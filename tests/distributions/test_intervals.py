@@ -163,7 +163,7 @@ def test_student_t_component_mixture_by_bisection_matches_scipy() -> None:
 
 def test_joint_predictives_larger_events_and_bad_alpha_raise() -> None:
     joint = GaussianJoint.from_covariance(
-        torch.zeros(2, 3), torch.eye(3, dtype=torch.float32).expand(2, 3, 3)
+        torch.zeros(2, 3), torch.eye(3, dtype=torch.get_default_dtype()).expand(2, 3, 3)
     )
     with pytest.raises(TypeError, match="joint region"):
         interval(joint)
