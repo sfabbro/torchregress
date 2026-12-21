@@ -750,8 +750,11 @@ class TestPrevalenceAdjustedCP:
         target = pred + 0.5 * torch.randn(109, generator=g, dtype=torch.float64)
         groups = torch.cat([torch.zeros(100), torch.ones(9)]).long()
         cp = PrevalenceAdjustedCP(alpha=0.1)
-        cp.calibrate(pred, target, groups=groups)
-        lower, upper = cp.predict_interval(pred, groups=groups)
+        # the private hooks: fit refuses a group whose threshold is infinite
+        with pytest.raises(ValueError, match="needs at least"):
+            PrevalenceAdjustedCP(alpha=0.1).fit(pred, target, groups=groups)
+        cp._calibrate(pred, target, groups=groups)
+        lower, upper = cp._predict_interval(pred, groups=groups)
         assert torch.isfinite(upper[:100] - lower[:100]).all()
         assert torch.isinf(upper[100:]).all()
 
