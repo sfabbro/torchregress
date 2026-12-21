@@ -52,6 +52,7 @@ nav = [
   { "Cookbook" = "cookbook.md" },
   { "Guide" = [
     "guide/index.md",
+    { "Compose predictions" = "guide/compose.md" },
     { "Predictive distributions" = [
       { "Gaussian" = "losses/gaussian.md" },
       { "Faithful and CRPS Gaussian" = "losses/faithful_gaussian.md" },

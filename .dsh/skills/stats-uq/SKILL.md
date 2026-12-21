@@ -32,25 +32,31 @@ Rules:
 
 - The calibration split is held out; tuning `alpha` on the test set is
   leakage and must never happen.
-- Use `normalize_fn` (per-sample difficulty) for adaptive intervals when
-  heteroscedasticity is real — and document why.
-- For multimodal predictive densities, `LevelSetConformalPredictor` beats
+- Predictions are `torch.distributions` objects. `CQR` takes any predictive
+  (its central interval) and adapts the width to it, which is what
+  heteroscedastic data need; `SplitConformal` on point predictions gives one
+  width for all rows.
+- For multimodal predictive densities, `CTI` (density level sets) beats
   interval CQR; read its docstring before defaulting to interval form.
+- Post-hoc steps chain as calls (`cp(vts(pred))`), and a conformal fit refuses
+  rows that a step upstream was fitted on. Fit each step on its own rows, or
+  pass `cv=K` to the conformal fit to cross-fit the steps upstream (CV+).
 
 ## 2. Coverage checks (non-negotiable)
 
 Verify on the TEST set, never the calibration set:
 
 ```python
-from torchregress.metrics.interval import (
+from torchregress.metrics import (
+    coverage,                                    # fraction of rows inside the interval
     interval_score,                              # Winkler score (sharpness + coverage penalty)
-    prediction_interval_coverage_probability,
-    interval_metrics_report,
-)
-from torchregress.metrics.distribution import (
-    probability_integral_transform,
+    interval_width,
     kolmogorov_smirnov_uniform_statistic,
+    pit,                                         # F(y) per row
 )
+
+coverage(pred, y_test)                           # a conformal output: its calibrated level
+coverage(dist, y_test, alpha=0.1)                # any distribution: its central 90% interval
 ```
 
 - Empirical coverage must match the stated alpha within sampling error.
@@ -62,26 +68,39 @@ from torchregress.metrics.distribution import (
 
 ## 3. Proper scoring rules
 
-- Full predictive distribution: CRPS (`ContinuousRankedProbabilityScore`
-  metric, or closed-form `crps_gaussian(mean, y_true, std)`) and NLL
-  (`gaussian_nll(mean, y_true, var)`).
+- Full predictive distribution: `crps(dist, y)` (closed form for Normal,
+  Gaussian mixtures, quantile and histogram predictives) and `nll(dist, y)`,
+  from `torchregress.metrics`; `ContinuousRankedProbabilityScore` and
+  `NLLScore` accumulate over batches.
 - Quantile heads: `MultiQuantileLoss` for training, paired with
   `QuantileCrossoverLoss` to prevent quantile crossing.
 - A point metric (MSE/MAE) is never the headline for a science claim.
 
 ## 4. Calibration diagnostics and plots
 
-- Metrics: `ExpectedCalibrationError(n_bins=10)` (update with
-  `y_pred_quantiles: Dict[float, Tensor]`, `y_true`) and
+- Metrics (`torchregress.calibration`): `ExpectedCalibrationError()` (update
+  with `y_pred_quantiles: Dict[float, Tensor]`, `y_true`) and
   `MarginalCalibrationError(n_bins=20)` (update with samples).
 - Plots (`torchregress.viz.diagnostic`): `plot_reliability_diagram`,
   `plot_qq_plot`, `plot_residuals`, `plot_prediction_intervals`,
   `plot_residual_histogram` — check docstrings for expected argument shapes.
 - Post-hoc fixes (fit on the CALIBRATION split, apply to test — never refit
   on test): `VarianceTemperatureScaler`, `IsotonicMeanCalibrator`,
-  `PITCalibrator`.
+  `PITCalibrator`. Each is `fit(pred_cal, y_cal)`, then called on test
+  predictions, and returns a distribution.
 
-## 5. Semi-supervised and shift-aware calibration
+## 5. Measurement errors, upper limits and storage
+
+- Known label errors: train on `nll(convolve(pred, Normal(0, err)), y)`, so
+  the model fits the noise-free target (`torchregress.distributions`).
+- Upper limits: `censor(pred, low=limits)` scores a row with `y = limit` by
+  `F(limit)`; combine with `convolve` for limits on noisy measurements.
+- Ensembles: `mixture(member_predictives, dim=0)`.
+- Store predictions with `to_table(dist, kind)` and read them back with
+  `from_table`; torchfits writes the columns and metadata to FITS as they are.
+- Worked example: `docs/guide/compose.md`.
+
+## 6. Semi-supervised and shift-aware calibration
 
 - Covariate shift with unlabelled target inputs: estimate density ratios
   (`DomainClassifierRatioEstimator`, test_time/) and pass them to the conformal

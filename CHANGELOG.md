@@ -632,6 +632,17 @@ between models, adapters and SAGE-Reg goes, with the `torchregress.prediction` m
 | `transport.calibrate_target(pb_cal, y_cal)`; `transport.predict(target_predictions=pb)` | `cp = CQR(alpha).fit(transport(dist_cal), y_cal)`; `interval(cp(transport(dist)))` |
 | `batch.extra["target_prior"]` | `transport.diagnostics_["target_prior"]` |
 
+### Added: composition recipes (0.7, sixteenth part)
+
+- A Guide page, [Compose predictions](docs/guide/compose.md), builds one model from
+  the 0.7 pieces and runs top to bottom in the docs tests: labels with known errors
+  and upper limits (`convolve`, `censor`), hard and soft constraints
+  (`transform_to`, a penalty on slopes), an ensemble from `torch.func.vmap` and
+  `mixture`, a recalibrated conformal chain with `cv=`, and tables in FITS
+  (torchfits) and Parquet (pyarrow) through `to_table`. Neither file format is a
+  dependency: those blocks run where the package is installed.
+- The agent skills in `.dsh/skills` use the 0.7 calls.
+
 ### Fixed: conformal coverage (0.7, fifth part)
 
 - `MonteCarloConformal`, and any `normalize_fn` that returns one difficulty per

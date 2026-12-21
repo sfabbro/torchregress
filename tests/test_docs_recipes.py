@@ -2,7 +2,8 @@
 
 The torchregress block of each tab group runs; blocks for other libraries run
 when their package is importable and are only compiled otherwise. This covers
-the home page, the Quick start and the Cookbook (``docs/cookbook.md``).
+the home page, the Quick start, the Cookbook (``docs/cookbook.md``) and the
+composition recipes (``docs/guide/compose.md``).
 """
 
 from __future__ import annotations
@@ -18,9 +19,15 @@ import pytest
 matplotlib.use("Agg", force=True)
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
-PAGES = ("index.md", "getting-started/quickstart.md", "cookbook.md")
+PAGES = ("index.md", "getting-started/quickstart.md", "cookbook.md", "guide/compose.md")
 # A tab label maps to the package its blocks need; unlisted labels need nothing extra.
-TAB_PACKAGES = {"scikit-learn": "sklearn", "MAPIE": "mapie", "torchmetrics": "torchmetrics"}
+TAB_PACKAGES = {
+    "scikit-learn": "sklearn",
+    "MAPIE": "mapie",
+    "torchmetrics": "torchmetrics",
+    "FITS": "torchfits",
+    "Parquet": "pyarrow",
+}
 _BLOCK = re.compile(
     r"^(?P<indent>[ ]*)```python\n(?P<code>.*?)^(?P=indent)```", re.DOTALL | re.MULTILINE
 )

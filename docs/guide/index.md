@@ -10,6 +10,13 @@ links to the math and the API entry. To pick a task, see
 
 <div class="grid cards" markdown>
 
+-   :lucide-blocks:{ .lg .middle } **Compose predictions**
+
+    ---
+
+    [Known label errors, upper limits, constraints, ensembles, post-hoc chains
+    and tables](compose.md), as one runnable page.
+
 -   :lucide-waves:{ .lg .middle } **Predictive distributions**
 
     ---

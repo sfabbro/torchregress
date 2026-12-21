@@ -32,6 +32,15 @@ messy real-world data. Library name is lowercase "torchregress".
 - Do NOT add SAGE/SPT parity suites to `torchregress-harness`; that repo is for
   external-software parity.
 
+## Conventions (0.7)
+
+- Predictions are `torch.distributions` objects; models return them with
+  `distribution(x)`. Losses and metrics take `(pred, y)`.
+- Post-hoc objects (calibrators, conformal predictors, test-time adapters) are
+  `fit(pred, y)`, then called on predictions, and return distributions.
+- Before 1.0 a breaking change has no shims, aliases or deprecation warnings;
+  it adds an old-to-new table to the CHANGELOG.
+
 ## Gates
 
 - `pixi run format`, `pixi run lint`, `pixi run typecheck`
