@@ -149,18 +149,11 @@ predictably:
 - **Soft line wraps** in guide prose are fine — consecutive non-blank lines render
   as one paragraph; do not reflow them unnecessarily.
 
-Before docs PRs, run the quality audit:
+Before docs PRs, build the site and run the docs tests:
 
 ```bash
-pixi run python tools/audit_docs_quality.py
-pixi run zensical build --strict
-```
-
-Tracker state lives in `reports/docs_quality_audit.json`; regenerate the
-human-readable table with:
-
-```bash
-pixi run python tools/audit_docs_quality.py --markdown-out docs/reports/docs_quality_audit.md
+pixi run docs
+pixi run pytest tests/test_docs_math_delimiters.py tests/test_docs_api_reference.py
 ```
 
 ## Releasing

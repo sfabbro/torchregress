@@ -234,7 +234,7 @@ class WeightedSplitConformalAdapter:
         if weights.shape != scores.shape:
             raise ValueError("calibration_weights must match calibration_scores shape")
         # The (n+1) test-point mass is supplied by ``_weighted_quantile``'s
-        # augmented distribution; pass the raw target level (TR-COR-05).
+        # augmented distribution; pass the raw target level.
         q_level = 1.0 - self.alpha
         self.threshold_ = _weighted_quantile(scores, q_level, weights)
         return self

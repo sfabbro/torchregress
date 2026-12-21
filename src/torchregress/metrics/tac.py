@@ -96,7 +96,7 @@ class TaskAgnosticCorrelations(Metric):
         device = y_pred.device
         dtype = y_pred.dtype
 
-        # Relative jitter (M-MET-011): eps * mean(diag(cov_b)) per matrix keeps the
+        # Relative jitter: eps * mean(diag(cov_b)) per matrix keeps the
         # metric scale-equivariant; an absolute 1e-6 swamps small-variance targets.
         level = self.jitter * covariance.diagonal(dim1=-2, dim2=-1).mean(-1).abs()
         level = level.clamp_min(torch.finfo(dtype).tiny).view(B, 1, 1)

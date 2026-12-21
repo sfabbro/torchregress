@@ -79,10 +79,8 @@ pixi run python examples/benchmarks/bayesian_linear_head_lowshot_adaptation.py -
 pixi run python examples/benchmarks/bayesian_linear_head_online_drift.py --seed 1
 ```
 
-## Catalogue maturity (recommendation level)
+## When to use it
 
-Both heads are registered in the [Method Catalog](../../reports/method_catalog_generated.md) with maturity **Available**: they are maintained, documented, and backed by the synthetic benchmarks above, but they are **not** positioned as decision-grade alternatives to ensembles, `SWAG`, or BNNs for nonlinear epistemic uncertainty. Use them when the modelling assumption—linear Gaussian readout on **fixed** features—is acceptable, and validate on domain metrics before deployment.
-
-The [comparative evidence matrix](../../reports/comparative_evidence_matrix.md) includes a **Strong** (synthetic-scope) row for *low-shot linear adaptation on fixed features (last layer)* pointing at the benchmark scripts above; gaps there call out the lack of real frozen-backbone protocols.
+Use these heads when a linear Gaussian readout on **fixed** features is a fair model of the last layer. They do not replace ensembles, SWAG or a BNN for epistemic uncertainty that is nonlinear in the inputs. The benchmarks above are synthetic: check on data from your own domain first.
 
 See also: module `torchregress.test_time.bayes`.

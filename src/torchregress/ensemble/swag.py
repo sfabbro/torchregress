@@ -104,7 +104,7 @@ class SWAG(nn.Module):
                 self.register_buffer(f"{name_cleaned}_mean", torch.zeros_like(param))
                 self.register_buffer(f"{name_cleaned}_sq_mean", torch.zeros_like(param))
 
-        # TR-ENS-01: Do NOT place posterior over BatchNorm running stats. They are
+        # Do NOT place posterior over BatchNorm running stats. They are
         # deterministic population estimates, not weights; sampling them breaks
         # equivariance (Maddox Alg.1 keeps BN in train+recalibrate, not Gaussian).
         # Only floating buffers >1 element that are NOT BN running buffers are tracked
@@ -130,7 +130,7 @@ class SWAG(nn.Module):
             self._buffer_name_map[name] = name_cleaned
             self.register_buffer(f"{name_cleaned}_mean", torch.zeros_like(buf))
             self.register_buffer(f"{name_cleaned}_sq_mean", torch.zeros_like(buf))
-        # TR-ENS-02: low-rank deviations are persistent registered buffers
+        # Low-rank deviations are persistent registered buffers
         # (created lazily on first collect on the model's device) so they are
         # included in state_dict and never pay per-sample H2D copies.
 
@@ -227,7 +227,7 @@ class SWAG(nn.Module):
             else:
                 param.data.copy_(mean)
 
-        # TR-ENS-01: sampled buffers (e.g. BN running stats) are written back
+        # Sampled buffers (e.g. BN running stats) are written back
         # into the base model so forward passes use posterior buffer draws.
         for name, buf in self.base_model.named_buffers():
             if name not in self._buffer_name_map:
@@ -255,7 +255,7 @@ class SWAG(nn.Module):
                 if not param.requires_grad:
                     continue
 
-                # TR-ENS-02: deviations live in registered buffers on-device.
+                # Deviations live in registered buffers on-device.
                 dev_stack = getattr(self, f"{self._name_map[name]}_devs")[:num_deviations]
 
                 # Calculate low-rank sample with efficient tensor dot product
@@ -273,7 +273,7 @@ class SWAG(nn.Module):
 
         Deviation buffers are created on first collect; a freshly constructed
         SWAG does not have them yet, so register any missing ones from the
-        incoming checkpoint first (TR-ENS-02 round-trip guarantee).
+        incoming checkpoint first.
         """
         for name in list(state_dict):
             if name.endswith("_devs") and not hasattr(self, name):

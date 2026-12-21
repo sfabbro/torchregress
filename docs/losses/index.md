@@ -249,7 +249,7 @@ For **arbitrarily complex** conditional distributions:
 | `NeuralRatioLoss` | Classifier-based neural ratio estimation (binary/multiclass) for parameter inference |
 | `create_flow_model()` / `create_flow_loss()` / `create_contrastive_flow_loss()` | Factory functions |
 
-Read the full [Normalizing flows guide](nflows.md) — NSF/cNSF, cINN/RealNVP, BPF, contrastive flow variant, inference sampling — and the [neural ratio estimation guide](nre.md) for the classifier-based likelihood-ratio estimator, posterior-weight utilities and SBI calibration diagnostics. The [flow design notes](flow_research.md) record why exact conditional likelihood is the default for low-dimensional tabular regression and when flow matching or diffusion is the better fit.
+Read the full [Normalizing flows guide](nflows.md) — NSF/cNSF, cINN/RealNVP, BPF, contrastive flow variant, inference sampling — and the [neural ratio estimation guide](nre.md) for the classifier-based likelihood-ratio estimator, posterior-weight utilities and SBI calibration diagnostics.
 
 ---
 

@@ -707,7 +707,7 @@ def ppi_pp_mean_ci(  # noqa: PLR0912
     cross_fits: int = 0,
     alpha: float = 0.05,
 ) -> dict[str, Any]:
-    """PPI++ confidence interval for a population mean (TR-INF-02).
+    """PPI++ confidence interval for a population mean.
 
     Selects the power-tuning parameter :math:`\\lambda` minimizing the PPI++
     first-order variance
@@ -790,7 +790,7 @@ def ppi_pp_mean_ci(  # noqa: PLR0912
     big_n = float(p_u_eff.numel())
 
     # Unbiased PPI++ family: theta(lam) = mean_l(y) + lam*(mean_u(f_u) - mean_l(f_l)).
-    # First-order variance of that linear combination (TR-INF-02):
+    # First-order variance of that linear combination:
     #   V(lam) = Var_l(y)/n + lam^2*(Var_u(f)/N + Var_l(f)/n) - 2*lam*Cov_l(y, f)/n
     var_y = _var(y_l)
     var_pl = _var(p_l_eff)

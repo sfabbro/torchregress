@@ -39,7 +39,7 @@ def _module_mode(model: nn.Module, dropout_train: bool) -> Iterator[None]:
 
     ``dropout_train=True`` puts Dropout layers in train mode (stochastic passes)
     while keeping BatchNorm-family modules in eval mode so running statistics
-    are not mutated during "inference" (TR-ENS-03). ``dropout_train=False``
+    are not mutated during "inference". ``dropout_train=False``
     puts everything in eval mode. The snapshot is always restored on exit.
     """
     snapshot = {m: m.training for m in model.modules()}
@@ -126,7 +126,7 @@ class MCDropoutWrapper(nn.Module):
         """
         n = n_samples or self.n_samples
 
-        # TR-ENS-03: dropout active but BatchNorm kept in eval so batch stats
+        # Dropout active but BatchNorm kept in eval so batch stats
         # and running statistics are untouched; original module modes restored.
         with torch.no_grad(), _module_mode(self.model, dropout_train=True):
             repeat_dims = [n] + [1] * (x.dim() - 1)

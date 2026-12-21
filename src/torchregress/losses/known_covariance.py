@@ -178,7 +178,7 @@ def _total_covariance(
         diag = diag + _rows("known_variance", known_variance, batch, (dims,)).to(like)
     if model_variance is not None:
         diag = diag + model_variance.to(like)
-    cov = cov + torch.diag_embed(diag).to(device=like.device, dtype=like.dtype)
+    cov = cov + torch.diag_embed(diag)
     if model_factor is not None:
         u = model_factor.to(like)
         cov = cov + u @ u.mT
@@ -288,7 +288,7 @@ def _evaluate(
                 cov = cov + uf @ uf.mT
         diag_total = diag + (1.0 - maskf) if masked_any else diag
         if cov is None:
-            cov = torch.diag_embed(diag_total).to(device=device, dtype=work)
+            cov = torch.diag_embed(diag_total)
         else:
             cov = torch.diagonal_scatter(
                 cov.expand(batch, dims, dims),
@@ -310,7 +310,7 @@ def _evaluate(
         # the correlation structure only, not on the units of the features.
         corr = cov * q.unsqueeze(-1) * q.unsqueeze(-2)
         if jitter > 0:
-            corr_j = corr + torch.diag_embed(maskf * jitter).to(device=device, dtype=work)
+            corr_j = corr + torch.diag_embed(maskf * jitter)
             applied = applied + jitter * observed.any(-1).to(work)
         else:
             corr_j = corr
@@ -329,9 +329,7 @@ def _evaluate(
                 )
             amounts = _retry_jitter(corr, maskf, failed, jitter, max_jitter)
             applied = torch.where(failed, amounts, applied)
-            corr_j = corr + torch.diag_embed(maskf * applied.unsqueeze(-1)).to(
-                device=device, dtype=work
-            )
+            corr_j = corr + torch.diag_embed(maskf * applied.unsqueeze(-1))
             factor, info = torch.linalg.cholesky_ex(corr_j)
             if bool((info != 0).any()):
                 raise ValueError("total covariance could not be factorised within max_jitter")
@@ -381,7 +379,7 @@ def _retry_jitter(
             if amount >= max_jitter:
                 raise ValueError("total covariance could not be factorised within max_jitter")
             amount = min(max_jitter, max(16.0 * eps, amount * 10.0))
-            trial = base + torch.diag_embed(maskf * amount).to(device=base.device, dtype=base.dtype)
+            trial = base + torch.diag_embed(maskf * amount)
             _, info = torch.linalg.cholesky_ex(trial)
             ok = pending & (info == 0)
             amounts = torch.where(ok, torch.full_like(amounts, amount), amounts)

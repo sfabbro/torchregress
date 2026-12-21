@@ -19,7 +19,7 @@ except ImportError as exc:  # pragma: no cover - hit only without the viz extra
 import numpy as np
 from matplotlib.figure import Figure
 
-# Metric-name terms whose lower value indicates a better model (TR-VIZ-01).
+# Metric-name terms whose lower value indicates a better model.
 LOWER_IS_BETTER_TERMS = (
     "error",
     "loss",
@@ -359,7 +359,7 @@ def create_color_palette(
 
     def _sample(i: int) -> Any:
         # Qualitative (ListedColormap) palettes have discrete slots; sample them
-        # directly instead of interpolating between neighbouring colours (TR-VIZ-06..21).
+        # directly instead of interpolating between neighbouring colours.
         if isinstance(cmap, mpl.colors.ListedColormap):
             return cmap(i % cmap.N)
         if n_colors == 1:

@@ -263,7 +263,7 @@ def _variogram_from_moments(dist: Distribution, y: Tensor, p: float) -> Optional
     elif isinstance(dist, Independent) and isinstance(dist.base_dist, Normal):
         marg_var = dist.variance
         mean = dist.mean
-        cov = torch.diag_embed(marg_var).to(device=marg_var.device, dtype=marg_var.dtype)
+        cov = torch.diag_embed(marg_var)
     else:
         return None
     dm = mean.unsqueeze(-1) - mean.unsqueeze(-2)
@@ -618,7 +618,7 @@ def _gaussian_moments(d: Distribution) -> Tuple[Tensor, Tensor, bool]:
         return d.mean, d.variance, False
     if isinstance(d, Independent) and isinstance(d.base_dist, Normal):
         var = d.variance
-        return d.mean, torch.diag_embed(var).to(device=var.device, dtype=var.dtype), True
+        return d.mean, torch.diag_embed(var), True
     if isinstance(d, (MultivariateNormal, LowRankMultivariateNormal)):
         return d.mean, d.covariance_matrix, True
     raise TypeError(f"wasserstein2 needs Gaussians, got {type(d).__name__}")

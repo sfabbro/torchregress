@@ -193,7 +193,7 @@ class BaseLoss(nn.Module):
 
         # 'mean'
         if weights is not None:
-            # TR-COR-01: sample weights broadcast over trailing dims, so the
+            # Sample weights broadcast over trailing dims, so the
             # denominator must count every weighted element (all-ones weights
             # must never change the scale vs. the unweighted mean).
             w_sum = weights.expand_as(loss).sum()

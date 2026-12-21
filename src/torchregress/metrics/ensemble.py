@@ -26,7 +26,7 @@ def _variance_floor(var: torch.Tensor, min_variance: Optional[float]) -> torch.T
     """Clamp ``var`` below at ``min_variance`` (default: ``finfo(dtype).tiny``).
 
     An absolute floor such as ``1e-6`` silently rescales targets whose natural
-    variance is below it (M-MET-010); the dtype ``tiny`` only prevents division
+    variance is below it; the dtype ``tiny`` only prevents division
     by zero.
     """
     floor = torch.finfo(var.dtype).tiny if min_variance is None else float(min_variance)
@@ -172,7 +172,7 @@ class EnsembleIntervalMetrics(Metric):
     def reset(self) -> None:
         """Reset the state, including the child interval-score and coverage metrics."""
         super().reset()
-        # M-MET-009: torchmetrics does not reset metrics held as attributes.
+        # Torchmetrics does not reset metrics held as attributes.
         self.interval_score.reset()
         self.coverage.reset()
 

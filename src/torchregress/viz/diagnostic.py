@@ -22,7 +22,7 @@ from torchregress.viz.utils import add_annotations, add_identity_line, add_zero_
 
 
 def _validate_finite_pair(y_pred: np.ndarray, y_true: np.ndarray) -> None:
-    """Numpy fast-path validation — skips the torch round-trip (TR-VIZ-06..21)."""
+    """Numpy fast-path validation — skips the torch round-trip."""
     if not np.isfinite(y_pred).all():
         raise ValueError("y_pred contains NaN or infinite values")
     if not np.isfinite(y_true).all():
@@ -121,7 +121,7 @@ def plot_reliability_diagram(
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -429,7 +429,7 @@ def plot_residuals(
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -604,7 +604,7 @@ def plot_prediction_intervals(
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -690,7 +690,7 @@ def plot_qq_plot(
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -804,7 +804,7 @@ def plot_residual_histogram(
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -1092,7 +1092,7 @@ def plot_distribution_comparison(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -1250,7 +1250,7 @@ def plot_calibration_curve(
     # Add diagonal reference line
     add_identity_line(ax, label="Perfectly Calibrated")
 
-    # TR-VIZ-02: sample-weighted ECE over non-empty bins,
+    # Sample-weighted ECE over non-empty bins,
     #   sum_b (n_b / N) * |acc_b - conf_b| — empty bins must not dilute the error.
     nonempty = bin_counts > 0
     n_total = int(bin_counts[nonempty].sum())
@@ -1322,14 +1322,14 @@ def plot_calibration_curve(
         if created_fig:
             fig.tight_layout()
             plt.show()
-            plt.close(fig)  # TR-VIZ-05: close figures we created
+            plt.close(fig)  # Close figures we created
         return cast(Dict[str, Any], diagnostics)
     elif return_figure:
         return fig
     elif created_fig:  # Only show if we created the figure here
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -1429,7 +1429,7 @@ def plot_pit_histogram(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -1484,7 +1484,7 @@ def plot_uncertainty_vs_error(
         If return_figure=True, returns matplotlib Figure object
         If return_correlation=True (and return_figure=False), returns the Spearman
         correlation coefficient; with return_figure=True it returns
-        (figure, correlation). Default path returns None — TR-VIZ-06..21.
+        (figure, correlation). Default path returns None.
 
     Examples:
         >>> import numpy as np
@@ -1596,7 +1596,7 @@ def plot_uncertainty_vs_error(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05
+        plt.close(fig)
 
     if return_correlation:
         return float(correlation)
@@ -1613,7 +1613,7 @@ def _compute_binned_metrics(
     from scipy import stats
 
     bin_edges = np.quantile(y_true, np.linspace(0, 1, n_bins + 1))
-    # TR-VIZ-06..21: degenerate targets collapse quantile edges; duplicated bins
+    # Degenerate targets collapse quantile edges; duplicated bins
     # would silently share a key and drop metrics.
     if len(np.unique(bin_edges)) < len(bin_edges):
         warnings.warn(
@@ -1664,7 +1664,7 @@ def _compute_binned_metrics(
         # Mean prediction interval width
         mpiw = np.mean(upper - lower)
 
-        # TR-VIZ-06..21: the last bin includes its right edge — label it honestly.
+        # The last bin includes its right edge — label it honestly.
         bin_name = (
             f"[{low:.3f}, {high:.3f})" if i < len(bin_edges) - 2 else f"({low:.3f}, {high:.3f}]"
         )
@@ -1791,7 +1791,7 @@ def plot_binned_metrics(
         return fig
     elif created_ax:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     if return_metrics:
         return binned_metrics
@@ -1909,7 +1909,7 @@ def plot_gaussian_reliability_diagram(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -2037,7 +2037,7 @@ def plot_target_density_error_overlap(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None
 
 
@@ -2119,7 +2119,7 @@ def plot_conditional_density_slices(
     else:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None
 
 
@@ -2164,7 +2164,7 @@ def plot_censored_survival_curves(
     censoring_indicators = convert_to_tensor(censoring_indicators).detach().cpu().numpy().flatten()
 
     # 1. Native Kaplan-Meier Estimator computation
-    # TR-VIZ-06..21: sort times once, then use searchsorted for d(t)/n(t) —
+    # Sort times once, then use searchsorted for d(t)/n(t) —
     # avoids the O(unique_times x N) rescan of the full arrays per event time.
     order = np.argsort(observed_times)
     times_sorted = observed_times[order]
@@ -2235,5 +2235,5 @@ def plot_censored_survival_curves(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None

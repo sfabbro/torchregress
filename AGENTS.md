@@ -123,8 +123,6 @@ All documentation must stay **synchronized with the codebase**. When modifying c
 - Reference tables must have a proper markdown header row (not `...` or bare rows).
 - LaTeX: use `$$...$$` for display math, `$...$` for inline math. Verify formulas render correctly.
 - Build must pass `zensical build` with zero errors before commit.
-- Run `pixi run python tools/audit_docs_quality.py` before docs changes land (see
-  `reports/docs_quality_audit.json` and CONTRIBUTING.md “Math and document structure”).
 - Target audience: both ML practitioners and statisticians. Be rigorous but accessible.
 
 ### Build & Publish
@@ -232,11 +230,9 @@ EIV losses treat `y_pred` as noisy inputs (`x_obs`) and require a model referenc
 
 ### Uncertainty Decomposition
 
-Detailed semantics belong in docs, not in agent instructions. Keep
-`_method_catalog.py` conservative and aligned with
-`docs/guide/uncertainty-decomposition.md`: conformal coverage, predictive
-spread, ensemble disagreement, and epistemic/aleatoric decomposition are
-different contracts. Single-model quantile/MDN/flow losses are not epistemic
+Detailed semantics belong in `docs/guide/uncertainty-decomposition.md`:
+conformal coverage, predictive spread, ensemble disagreement, and
+epistemic/aleatoric decomposition are different contracts. Single-model quantile/MDN/flow losses are not epistemic
 decomposition APIs; ensembles of those heads can expose epistemic disagreement,
 and full variance decomposition requires per-member variance or distributional
 spread plus member disagreement.
@@ -351,33 +347,7 @@ Default to wrapping/using native primitives unless custom logic adds clear value
   - EIV objectives
   - multimodal/task-specific outputs
   - uncertainty decomposition/reporting contracts
-- Maintain parity and divergence evidence in:
-  - `reports/native_pytorch_leverage_matrix_2026-02-26.json`
-  - `tests/test_native_leverage_matrix_contracts.py`
-  - `tests/test_native_parity.py`
-
-Each matrix row must carry `coverage_evidence` with:
-
-- `parity_tests`
-- `known_divergences`
-
-## Method catalog and docs refresh
-
-When adding or changing exported methods, update `src/torchregress/_method_catalog.py` (private) and regenerate docs artifacts:
-
-```bash
-pixi run python tools/render_method_catalog.py \
-  --markdown-out docs/reports/method_catalog_generated.md \
-  --json-out reports/method_catalog_latest.json \
-  --update-method-matrix docs/reports/method_selection_matrix.md \
-  --comparative-evidence-md-out docs/reports/comparative_evidence_matrix.md \
-  --comparative-evidence-json-out reports/comparative_evidence_matrix_latest.json
-pixi run python -m tools.render_realdata_recommendation_guide \
-  --doc docs/reports/real_data_recommendation_guide.md \
-  --comparative-json reports/comparative_evidence_matrix_latest.json
-```
-
-Optional scheduled refresh: `.github/workflows/docs-refresh.yml` (manual or weekly).
+- Native parity is tested in `tests/test_native_parity.py`.
 
 ## Agent PR hygiene and lint gates
 

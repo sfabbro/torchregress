@@ -55,7 +55,7 @@ def observed_mae(y_pred: Tensor, target: Tensor, censoring: Tensor | None = None
 
 
 def concordance_index(y_pred: Tensor, target: Tensor, censoring: Tensor | None = None) -> Tensor:
-    """Harrell-style concordance index under right-censoring semantics (TR-MET-18).
+    """Harrell-style concordance index under right-censoring semantics.
 
     Censoring codes follow the library convention:
       - ``0``: observed (event time known exactly)

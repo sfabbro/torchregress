@@ -238,7 +238,7 @@ class _GaussianHead(_Head):
         mean = out[:, :d]
         diag = nn.functional.softplus(out[:, d : 2 * d] + self._diag_shift) + 1e-4
         if self.rank is None:
-            tril = torch.diag_embed(diag).to(device=out.device, dtype=out.dtype)
+            tril = torch.diag_embed(diag)
             rows, cols = self._rows, self._cols
             assert isinstance(rows, Tensor) and isinstance(cols, Tensor)
             tril = tril.index_put(
@@ -247,9 +247,7 @@ class _GaussianHead(_Head):
             )
             return mean, tril
         factor = out[:, 2 * d :].reshape(-1, d, self.rank)
-        cov = factor @ factor.mT + torch.diag_embed(diag.square()).to(
-            device=out.device, dtype=out.dtype
-        )
+        cov = factor @ factor.mT + torch.diag_embed(diag.square())
         return mean, safe_cholesky(cov)
 
     def predictive(self, x: Tensor) -> GaussianJoint:

@@ -279,11 +279,7 @@ class MixtureDensityLoss(DistributionLoss):
             diag_in_tril = k_diag * (k_diag + 3) // 2
             raw_diag = tril_values.index_select(-1, diag_in_tril)  # (*batch, C, F)
             softplus_diag = F.softplus(raw_diag) + self.min_std  # (*batch, C, F)
-            # Coverage invariants (TOR003): chain .to() on torch.diag_embed
-            # because torch.diag_embed does not accept device=/dtype= kwargs natively.
-            L_diag = torch.diag_embed(softplus_diag, dim1=-2, dim2=-1).to(
-                device=softplus_diag.device, dtype=softplus_diag.dtype
-            )
+            L_diag = torch.diag_embed(softplus_diag, dim1=-2, dim2=-1)
 
             diag_mask = torch.eye(
                 self.n_features,

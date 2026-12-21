@@ -27,7 +27,7 @@ def _kernel_density_blocked(
     block = max(1, _BLOCK_ELEMS // max(1, n_ref))
     out = []
     for start in range(0, max(1, x_test.shape[0]), block):
-        # M-MET-003: direct differences; the matmul path loses float32 precision.
+        # Direct differences; the matmul path loses float32 precision.
         dists = torch.cdist(
             x_test[start : start + block],
             x_reference,
@@ -42,7 +42,7 @@ def _kernel_density_blocked(
 def _mahalanobis(
     x: torch.Tensor, mean: torch.Tensor, cov: torch.Tensor, jitter: float
 ) -> torch.Tensor:
-    """Per-row Mahalanobis distance with a covariance-relative jitter (M-MET-011)."""
+    """Per-row Mahalanobis distance with a covariance-relative jitter."""
     dtype = torch.promote_types(torch.promote_types(x.dtype, mean.dtype), cov.dtype)
     if not dtype.is_floating_point:
         dtype = torch.get_default_dtype()
@@ -58,11 +58,7 @@ def _mahalanobis(
     except RuntimeError:
         eigenvalues, eigenvectors = torch.linalg.eigh(cov)
         eigenvalues = torch.clamp(eigenvalues, min=level)
-        # Coverage invariants (TOR003): chain .to() on torch.diag because
-        # torch.diag does not accept device=/dtype= kwargs natively.
-        inv_sqrt = torch.diag(1.0 / torch.sqrt(eigenvalues)).to(
-            device=eigenvalues.device, dtype=eigenvalues.dtype
-        )
+        inv_sqrt = torch.diag(1.0 / torch.sqrt(eigenvalues))
         scaled_diff = diff @ eigenvectors @ inv_sqrt @ eigenvectors.T
         return torch.sqrt(torch.sum(scaled_diff**2, dim=1))
 
@@ -153,7 +149,7 @@ class TypicalityScore(Metric):
             raise ValueError(
                 "model_output must be a tuple (mean, var) or a dict with 'mean'/'variance' keys"
             )
-        # TR-MET-16: guard against non-finite inputs and var <= 0 (silent NaN).
+        # Guard against non-finite inputs and var <= 0 (silent NaN).
         mean = torch.as_tensor(mean)
         var = torch.as_tensor(var)
         if torch.isnan(mean).any() or torch.isinf(mean).any():
@@ -337,7 +333,7 @@ def typicality_score(
             "model_output must be a tuple (mean, var) or a dict with 'mean'/'variance' keys"
         )
 
-    # TR-MET-16: guard against non-finite inputs and var <= 0 (silent NaN).
+    # Guard against non-finite inputs and var <= 0 (silent NaN).
     mean = convert_to_tensor(mean)
     var = convert_to_tensor(var)
     if torch.isnan(mean).any() or torch.isinf(mean).any():

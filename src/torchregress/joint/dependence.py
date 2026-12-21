@@ -399,12 +399,12 @@ def _low_rank_correlation(corr: Tensor, rank: int, n_iter: int = 50) -> Tensor:
     psi = torch.zeros(d, dtype=corr.dtype, device=corr.device)
     factor = corr.new_zeros(d, rank)
     for _ in range(n_iter):
-        reduced = corr - torch.diag(psi).to(device=corr.device, dtype=corr.dtype)
+        reduced = corr - torch.diag(psi)
         vals, vecs = torch.linalg.eigh(reduced)
         top_vals = vals[-rank:].clamp(min=0.0)
         factor = vecs[:, -rank:] * top_vals.sqrt()
         psi = (1.0 - factor.square().sum(-1)).clamp(min=1e-3)
-    approx = factor @ factor.mT + torch.diag(psi).to(device=corr.device, dtype=corr.dtype)
+    approx = factor @ factor.mT + torch.diag(psi)
     inv_sd = approx.diagonal().rsqrt()
     return approx * inv_sd.unsqueeze(0) * inv_sd.unsqueeze(1)
 
@@ -505,7 +505,7 @@ class GaussianCopula(Dependence):
         corr = (1.0 - lam) * sample + lam * eye
         # A constant score column has zero sample variance; a correlation matrix
         # has a unit diagonal whatever the data.
-        corr = corr - torch.diag_embed(corr.diagonal()).to(device=z.device, dtype=z.dtype) + eye
+        corr = corr - torch.diag_embed(corr.diagonal()) + eye
         if self.rank is not None and self.rank < d:
             corr = _low_rank_correlation(corr, self.rank)
         self.shrinkage_ = lam

@@ -149,7 +149,7 @@ def _normal_ci(estimate: float, se: float, *, alpha: float) -> Tuple[float, floa
 
 
 def _trim_scores(dr: Tensor, e_hat: Tensor, trim_threshold: float) -> Tuple[Tensor, int]:
-    """Apply propensity trimming to the estimator (TR-CAU-01): drop scores
+    """Apply propensity trimming to the estimator: drop scores
     whose cross-fitted propensity falls outside [trim_threshold, 1 - trim_threshold]."""
     keep = (e_hat >= trim_threshold) & (e_hat <= 1.0 - trim_threshold)
     n_kept = int(keep.sum().item())
@@ -172,7 +172,7 @@ def _fold_bootstrap_se(
     seed: int,
     max_elements: int = 2**22,
 ) -> float:
-    """Fold-stratified bootstrap SE of the DR mean (TR-CAU-02).
+    """Fold-stratified bootstrap SE of the DR mean.
 
     Resamples the kept DR scores with replacement *within* each cross-fit fold
     (fold sizes fixed) B times and returns the standard deviation of the pooled
@@ -221,12 +221,12 @@ def dr_ate(
 ) -> Dict[str, Any]:
     """Cross-fitted doubly-robust ATE with robust SE/CI and overlap diagnostics.
 
-    Propensity trimming acts on the estimator (TR-CAU-01): DR scores whose
+    Propensity trimming acts on the estimator: DR scores whose
     cross-fitted propensity lies outside ``[trim_threshold, 1 - trim_threshold]``
     are excluded before estimate/SE/CI are computed; the count is reported in
     ``diagnostics["n_trimmed"]``. A ``ValueError`` is raised if fewer than two
     units survive trimming. ``se_method="fold_bootstrap"`` uses a seeded B=500
-    bootstrap of the individual DR scores, stratified by cross-fit fold (TR-CAU-02).
+    bootstrap of the individual DR scores, stratified by cross-fit fold.
     Floating inputs keep their dtype (float64 stays float64); integer/bool inputs
     use the default dtype.
 
@@ -321,11 +321,11 @@ def dr_cate(
 ) -> Dict[str, Any]:
     """Cross-fitted DR CATE via pseudo-outcome regression.
 
-    Trimming semantics match :func:`dr_ate` (TR-CAU-01): the pseudo-outcome
+    Trimming semantics match :func:`dr_ate`: the pseudo-outcome
     regression and ATE/SE/CI use only scores kept by the propensity trim;
     ``diagnostics["n_trimmed"]`` reports the dropped count, and a ``ValueError``
     is raised if fewer than two units survive. ``se_method="fold_bootstrap"`` uses
-    the same fold-stratified bootstrap of individual DR scores (TR-CAU-02).
+    the same fold-stratified bootstrap of individual DR scores.
 
     References
     ----------

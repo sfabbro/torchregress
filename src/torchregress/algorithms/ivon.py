@@ -168,7 +168,7 @@ class IVON(torch.optim.Optimizer):
 
     def load_state_dict(self, state_dict: Any, strict: bool = True) -> None:
         """Load optimizer state, migrating tensor-valued group entries to this
-        optimizer's device/dtype (TR-TT-01: ``optimizer.to(device)`` does not
+        optimizer's device/dtype (``optimizer.to(device)`` does not
         touch tensors stored inside ``param_groups``).  Restores ``current_step``
         when present (checkpoints written before it was saved keep the current value)."""
         # torch.optim.Optimizer.load_state_dict has no ``strict`` parameter.

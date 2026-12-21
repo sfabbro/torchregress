@@ -681,5 +681,5 @@ def plot_joint_diagnostics(
     if return_figure:
         return fig
     plt.show()
-    plt.close(fig)  # TR-VIZ-05: close figures we created
+    plt.close(fig)  # Close figures we created
     return None

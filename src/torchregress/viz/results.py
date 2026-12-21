@@ -123,7 +123,7 @@ def plot_performance_comparison(
     if higher_is_better is None:
         higher_is_better = {}
         for metric in metrics_to_include:
-            # TR-VIZ-01: single shared direction registry instead of per-file term lists
+            # Single shared direction registry instead of per-file term lists
             higher_is_better[metric] = not is_lower_better(metric)
 
     # Build numpy arrays for easier manipulation
@@ -355,7 +355,7 @@ def _plot_performance_bar(
         return fig
     elif created_fig:  # Only show if we created the figure here
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -427,7 +427,7 @@ def _plot_performance_radar(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
         return None
 
 
@@ -515,7 +515,7 @@ def _plot_performance_heatmap(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
         return None
 
 
@@ -563,7 +563,7 @@ def plot_parameter_sensitivity(
     if higher_is_better is None:
         higher_is_better = {}
         for metric in metric_values:
-            # TR-VIZ-01: single shared direction registry instead of per-file term lists
+            # Single shared direction registry instead of per-file term lists
             higher_is_better[metric] = not is_lower_better(metric)
 
     # Create grid of subplots
@@ -626,7 +626,7 @@ def plot_parameter_sensitivity(
                         label=f"Best: {sorted_params[best_idx]}",
                     )
             else:  # bar plot
-                # TR-VIZ-06..21: group bars per parameter instead of overlaying them
+                # Group bars per parameter instead of overlaying them
                 x_pos = np.arange(len(sorted_params))
                 n_params = max(len(parameter_values), 1)
                 bar_width = 0.8 / n_params
@@ -655,7 +655,7 @@ def plot_parameter_sensitivity(
             ax.set_ylabel("Metric Value")
             ax.legend(loc="best")
         else:  # bar plot
-            # TR-VIZ-06..21: label every parameter iterated on this subplot,
+            # Label every parameter iterated on this subplot,
             # not just whichever happened to be last in the loop.
             ax.set_xlabel(" / ".join(parameter_values.keys()))
             ax.set_ylabel("Metric Value")
@@ -676,7 +676,7 @@ def plot_parameter_sensitivity(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
         return None
 
 
@@ -882,7 +882,7 @@ def plot_feature_importance(
         return fig
     elif created_fig:  # Only show if we created the figure here
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -968,7 +968,7 @@ def plot_model_ensemble_contributions(
         return fig
     elif created_fig:  # Only show if we created the figure here
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
 
     return None
 
@@ -1082,7 +1082,7 @@ def plot_simex_extrapolation(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None
 
 
@@ -1198,7 +1198,7 @@ def plot_risk_coverage_curve(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None
 
 
@@ -1258,7 +1258,7 @@ def plot_causal_uplift_qini(
         qini_y = cum_y_treated - cum_y_control * (
             cum_treated / np.where(cum_control == 0, 1.0, cum_control)
         )
-    # TR-VIZ-06..21: prefixes that contain only one arm have no defined uplift —
+    # Prefixes that contain only one arm have no defined uplift —
     # mask them as NaN so the curve splits instead of fabricating values.
     no_arm = (cum_treated == 0) | (cum_control == 0)
     qini_y = np.where(no_arm, np.nan, qini_y)
@@ -1314,14 +1314,14 @@ def plot_causal_uplift_qini(
     elif created_fig:
         fig.tight_layout()
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: close figures we created
+        plt.close(fig)  # Close figures we created
     return None
 
 
 def _mass_contour_levels(
     density: np.ndarray, masses: Tuple[float, ...] = (0.393, 0.865)
 ) -> List[float]:
-    """Density contour levels enclosing the given probability masses (TR-VIZ-06..21).
+    """Density contour levels enclosing the given probability masses.
 
     Sorts densities descending and picks the density value where the normalized
     cumulative mass first reaches each target. The defaults correspond to the
@@ -1919,7 +1919,7 @@ def plot_corner_plot(
     if return_figure:
         return fig
     plt.show()
-    plt.close(fig)  # TR-VIZ-05: close figures we created
+    plt.close(fig)  # Close figures we created
     return None
 
 

@@ -235,19 +235,6 @@ nav = [
     { "Roadmap" = "project/roadmap.md" },
     { "Contributing" = "project/contributing.md" },
     { "Releasing" = "project/releasing.md" },
-    { "Reports" = [
-      "reports/index.md",
-      { "Benchmark results (0.3)" = "reports/results.md" },
-      { "Method selection matrix" = "reports/method_selection_matrix.md" },
-      { "Method catalog" = "reports/method_catalog_generated.md" },
-      { "Comparative evidence" = "reports/comparative_evidence_matrix.md" },
-      { "Real-data recommendations" = "reports/real_data_recommendation_guide.md" },
-      { "Flow research notes" = "losses/flow_research.md" },
-      { "Docs quality audit" = "reports/docs_quality_audit.md" },
-      { "0.3.0 release audit" = "reports/audit_0.3.0.md" },
-      { "0.3.0 API review" = "reports/api_review_0.3.0.md" },
-      { "Loss test coverage map" = "project/loss_test_coverage.md" },
-    ] },
   ] },
 ]
 

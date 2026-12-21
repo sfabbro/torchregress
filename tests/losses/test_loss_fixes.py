@@ -299,10 +299,7 @@ class TestMixtureDensityLossFullCovBackward:
         assert torch.isfinite(param).all(), "param diverged after step."
 
     def test_full_covariance_L_version_zero(self) -> None:
-        """Runtime discriminator for the pre-fix H2 in-place bug surface,
-        applying recipe steps 1-3 of the docs/project/loss_test_coverage.md 4-step
-        recipe (``L._version`` snapshot before vs after the in-place
-        scatter).
+        """The covariance factor is built without in-place writes.
 
         We wrap ``MixtureDensityLoss._extract_distribution_parameters`` so
         that we can read ``L_matrices._version`` immediately after

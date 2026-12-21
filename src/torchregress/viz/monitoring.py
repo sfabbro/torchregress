@@ -121,7 +121,7 @@ def plot_learning_curves(
     # Ensure axes is always a 1D array
     axes = axes.flatten()
 
-    # Recency-weighted exponential moving average (TR-VIZ-06..21):
+    # Recency-weighted exponential moving average:
     #   s_t = alpha * x_t + (1 - alpha) * s_{t-1},  s_0 = x_0
     def smooth(values: Any, alpha: float = 0.1) -> Any:
         if alpha <= 0:
@@ -234,7 +234,7 @@ def plot_learning_curves(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05: figures created here are ours to close
+        plt.close(fig)  # Figures created here are ours to close
         return None
 
 
@@ -372,7 +372,7 @@ def plot_validation_metrics(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05
+        plt.close(fig)
         return None
 
 
@@ -522,12 +522,12 @@ def plot_early_stopping(
         return fig
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05
+        plt.close(fig)
         return None
 
 
 def _smooth_losses(losses_arr: np.ndarray, smoothing: float) -> np.ndarray:
-    """Recency-weighted EMA smoothing (TR-VIZ-06..21).
+    """Recency-weighted EMA smoothing.
 
     ``s_t = alpha * x_t + (1 - alpha) * s_{t-1}`` with ``s_0 = x_0``, matching the
     learning-curve smoothing convention. ``smoothing`` is used directly as EMA
@@ -570,7 +570,7 @@ def _filter_lr_find_data(
 def _suggest_learning_rate(
     lrs_arr: np.ndarray, smooth_losses: np.ndarray, suggestion_method: str
 ) -> Optional[float]:
-    """Suggest optimal learning rate based on loss curve (TR-VIZ-06..21).
+    """Suggest optimal learning rate based on loss curve.
 
     The suggestion is the LR at the located index, verbatim — no ``x0.1`` fudge.
     Falls back to the valley minimum (global minimum of the smoothed curve).
@@ -704,9 +704,9 @@ def plot_lr_find_results(
     fig = _create_lr_plot(lrs_arr, losses_arr, smooth_losses, suggested_lr, figsize, title)
 
     if return_figure:
-        # TR-VIZ-06..21: undetermined suggestion is None, not NaN
+        # Undetermined suggestion is None, not NaN
         return fig, float(suggested_lr) if suggested_lr is not None else None
     else:
         plt.show()
-        plt.close(fig)  # TR-VIZ-05
+        plt.close(fig)
         return None

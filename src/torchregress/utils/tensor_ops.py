@@ -20,7 +20,7 @@ def _median(values: torch.Tensor, dim: Optional[int] = None, keepdim: bool = Fal
     """Median that averages the two middle values for even counts.
 
     ``torch.median`` returns the *lower* median, which differs from
-    ``numpy.median`` / ``scipy`` / ``sklearn`` for even sample sizes (M-MET-007).
+    ``numpy.median`` / ``scipy`` / ``sklearn`` for even sample sizes.
 
     Parameters
     ----------
@@ -65,7 +65,7 @@ def convert_to_tensor(
 ) -> torch.Tensor:
     """Convert common array-like inputs to tensors without silent downcasting.
 
-    Policy (TR-MET-14):
+    Policy:
     - numpy arrays are **copied** (never aliased) and keep their dtype;
     - floating-point inputs keep their precision (float64 stays float64);
       only integer/boolean inputs are promoted to float32;

@@ -171,7 +171,7 @@ def _weighted_quantile(
     weights are normalised to mean one and the test-point weight
     ``w_{n+1}`` defaults to the mean calibration weight, so the result is
     invariant to rescaling ``weights`` and constant weights reproduce
-    :func:`finite_sample_quantile` exactly (TR-COR-05).  If the cumulative
+    :func:`finite_sample_quantile` exactly.  If the cumulative
     calibration mass never reaches ``q`` (the level falls on the test-point
     atom), the quantile is ``+inf``.
 
@@ -254,7 +254,7 @@ def _weighted_conformal_threshold(
 
     Delegates to the Tibshirani augmented ECDF (see
     :func:`_weighted_conformal_thresholds`) so uniform and non-uniform
-    weights share one implementation (NEW-HIGH-01).  Returns a scalar when
+    weights share one implementation.  Returns a scalar when
     ``test_weights`` is ``None`` and a ``[m]`` tensor of per-test-point
     thresholds otherwise; ``+inf`` where the level falls on the test atom.
     """

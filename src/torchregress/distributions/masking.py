@@ -74,7 +74,7 @@ def _decoupled_gaussian(dist: Distribution, target: Tensor, mask: Tensor) -> Ten
         root = torch.cat(
             [
                 dist.scale_tril * m.unsqueeze(-1),
-                torch.diag_embed(1.0 - m).to(device=m.device, dtype=m.dtype),
+                torch.diag_embed(1.0 - m),
             ],
             dim=-1,
         )

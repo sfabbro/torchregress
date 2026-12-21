@@ -375,9 +375,7 @@ class StudentTMixture(Distribution):
         if self._form == "scale_tril":
             return self._factor
         if self._form == "diag":
-            return torch.diag_embed(self._factor).to(
-                device=self._factor.device, dtype=self._factor.dtype
-            )
+            return torch.diag_embed(self._factor)
         inv = self._precision_inverse()
         r = torch.linalg.qr(inv, mode="r")[1]
         sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
@@ -417,9 +415,7 @@ class StudentTMixture(Distribution):
     def _sqrt_matrix(self) -> Tensor:
         """A square root ``S_k`` of ``Σ_k`` (not necessarily triangular) ``[..., K, P, P]``."""
         if self._form == "diag":
-            return torch.diag_embed(self._factor).to(
-                device=self._factor.device, dtype=self._factor.dtype
-            )
+            return torch.diag_embed(self._factor)
         if self._form == "scale_tril":
             return self._factor
         return self._precision_inverse().mT
@@ -499,7 +495,7 @@ class StudentTMixture(Distribution):
         # add exactly nothing to the quadratic form or the log-determinant.
         mf = m.to(resid.dtype)
         rows = mf.unsqueeze(-1) * self._sqrt_matrix()
-        cov = rows @ rows.mT + torch.diag_embed(1.0 - mf).to(device=rows.device, dtype=rows.dtype)
+        cov = rows @ rows.mT + torch.diag_embed(1.0 - mf)
         return self._gaussian_form_terms(resid, cov, dim)
 
     def _gaussian_form_terms(self, resid: Tensor, cov: Tensor, dim: Tensor) -> Tensor:
@@ -588,7 +584,7 @@ class StudentTMixture(Distribution):
             vf = v.to(rows.dtype)
             rows = rows * vf.unsqueeze(-1)
             diag = torch.where(v, noise, torch.ones((), dtype=rows.dtype, device=rows.device))
-            cov = rows @ rows.mT + torch.diag_embed(diag).to(device=rows.device, dtype=rows.dtype)
+            cov = rows @ rows.mT + torch.diag_embed(diag)
             return self._gaussian_form_terms(resid, cov, dim)
         # Information form: N^{-1/2} with zero precision on invalid entries.
         w = torch.where(v, torch.rsqrt(torch.where(v, noise, torch.ones_like(noise))), 0.0)

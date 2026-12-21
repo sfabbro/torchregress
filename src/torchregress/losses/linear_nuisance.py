@@ -381,7 +381,7 @@ def _marginalize(
 
     # A = diag(p) + G, Jacobi-scaled Cholesky. A pivot^2 below m * eps of the
     # unit-diagonal matrix means a direction is fixed only to round-off.
-    a_mat = gram + torch.diag_embed(p).to(device=device, dtype=dtype)
+    a_mat = gram + torch.diag_embed(p)
     diag = torch.diagonal(a_mat, dim1=-2, dim2=-1)
     ok_diag = torch.isfinite(diag) & (diag > 0)
     scale = torch.where(ok_diag, diag, torch.ones_like(diag)).rsqrt()

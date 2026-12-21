@@ -67,7 +67,7 @@ class ExpectedCalibrationError(Metric):
     full_state_update = False
 
     def __init__(self, **kwargs: Any) -> None:
-        # TR-MET-13: the dead n_bins kwarg was removed; ECE here is
+        # The dead n_bins kwarg was removed; ECE here is
         # quantile-proportion based and never bins.
         super().__init__(**kwargs)
         self.add_state("y_pred_quantiles", default=[], dist_reduce_fx=None)

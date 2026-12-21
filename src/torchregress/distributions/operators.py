@@ -339,9 +339,7 @@ def _conv_mvn_diag(d: MultivariateNormal, e: Independent) -> Optional[Distributi
     if base is None:
         return None
     var = base.scale.square()
-    cov = cast(Tensor, d.covariance_matrix) + torch.diag_embed(var).to(
-        device=var.device, dtype=var.dtype
-    )
+    cov = cast(Tensor, d.covariance_matrix) + torch.diag_embed(var)
     return MultivariateNormal(d.loc + base.loc, covariance_matrix=cov, validate_args=False)
 
 
@@ -395,7 +393,7 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
         if d._form == "diag":
             scale = torch.sqrt(d._factor.square() + var)
             return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
-        noise_cov = torch.diag_embed(var).to(device=var.device, dtype=var.dtype)
+        noise_cov = torch.diag_embed(var)
     elif type(e) is MultivariateNormal:
         loc = d.loc + e.loc.unsqueeze(-2)
         noise_cov = cast(Tensor, e.covariance_matrix).unsqueeze(-3)

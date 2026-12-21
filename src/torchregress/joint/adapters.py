@@ -330,7 +330,7 @@ class SLSRegion(JointRegion):
                 factor = torch.linalg.solve_triangular(lower, eye, upper=False)
             else:  # low rank: P = diag(D) + V V^T
                 diag, v = l_or_dv
-                precision = torch.diag_embed(diag).to(device=v.device, dtype=v.dtype) + v @ v.mT
+                precision = torch.diag_embed(diag) + v @ v.mT
                 chol = torch.linalg.cholesky(precision.expand(n, d, d))
                 eye = torch.eye(d, dtype=chol.dtype, device=chol.device).expand(n, d, d)
                 factor = torch.linalg.solve_triangular(chol, eye, upper=False).mT
@@ -460,9 +460,7 @@ class SLSRegion(JointRegion):
 
 
 def _diagonal_gaussian(mean: Tensor, variance: Tensor) -> GaussianJoint:
-    return GaussianJoint(
-        mean, torch.diag_embed(variance.sqrt()).to(device=mean.device, dtype=mean.dtype)
-    )
+    return GaussianJoint(mean, torch.diag_embed(variance.sqrt()))
 
 
 def _gaussian_mixture(means: Tensor, variances: Tensor) -> MixtureJoint:

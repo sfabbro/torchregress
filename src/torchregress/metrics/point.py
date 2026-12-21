@@ -26,7 +26,7 @@ ArrayLike = Union[torch.Tensor, np.ndarray]
 
 
 def _median_absolute_error(abs_errors: torch.Tensor, multioutput: str) -> torch.Tensor:
-    """MedAE following ``sklearn.metrics.median_absolute_error`` (M-MET-006).
+    """MedAE following ``sklearn.metrics.median_absolute_error``.
 
     Multi-output inputs ``[N, D, ...]`` take the median per output; with
     ``multioutput="uniform_average"`` the per-output medians are averaged.
@@ -40,14 +40,14 @@ def _median_absolute_error(abs_errors: torch.Tensor, multioutput: str) -> torch.
 
 
 def _trimmed_mean(values: torch.Tensor, proportion: float) -> torch.Tensor:
-    """Symmetric trimmed mean, identical to ``scipy.stats.trim_mean`` (M-MET-008).
+    """Symmetric trimmed mean, identical to ``scipy.stats.trim_mean``.
 
     ``int(n * proportion)`` values are cut from *each* end of the sorted data.
     """
     ordered = torch.sort(values.reshape(-1)).values
     n = ordered.numel()
     cut = int(n * proportion)
-    # TR-MET-20: keep at least one element in the trim window for tiny n.
+    # Keep at least one element in the trim window for tiny n.
     return torch.mean(ordered[cut : max(n - cut, cut + 1)])
 
 
@@ -304,7 +304,7 @@ class OutlierFraction(Metric):
         self.mode = mode
         self.add_state("outliers", default=torch.tensor(0), dist_reduce_fx="sum")
         self.add_state("total", default=torch.tensor(0), dist_reduce_fx="sum")
-        # TR-COR-09: global target moments so the absolute-mode scale is
+        # Global target moments so the absolute-mode scale is
         # batch-independent instead of being recomputed from each local batch.
         self.add_state("sum_y", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("sum_y_sq", default=torch.tensor(0.0), dist_reduce_fx="sum")

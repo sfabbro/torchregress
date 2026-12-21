@@ -184,29 +184,7 @@ the calibration diagnostics should be run on each separately.
 
 ---
 
-## 6. The catalog contract
-
-When updating `src/torchregress/_method_catalog.py`, use conservative capability labels:
-
-- `yes`: the component is explicitly modelled and returned, or
-  directly computed by a tested helper.
-- `partial`: the component exists only for a specific head,
-  sampling mode, ensemble construction, or modelling assumption.
-- `no`: the method may produce intervals or spread, but not that
-  uncertainty component.
-
-Avoid listing single-model MDN, flow, or quantile losses as
-epistemic + aleatoric decomposition methods. List their *ensemble*
-variants when the intended claim is model-disagreement plus
-predictive spread.
-
-The [Method Catalog](../reports/method_catalog_generated.md) lists each
-method's capability flags and task tags; filter `decomposition = yes` for
-methods that deliver the full variance decomposition.
-
----
-
-## 7. Diagnostics by contract
+## 6. Diagnostics by contract
 
 | Contract | Primary diagnostic | Secondary diagnostic |
 |:---------|:-------------------|:---------------------|
@@ -221,7 +199,7 @@ above.
 
 ---
 
-## 8. Decision rules
+## 7. Decision rules
 
 | If you need… | Use | Don't |
 |:-------------|:----|:------|

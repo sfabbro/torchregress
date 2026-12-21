@@ -46,7 +46,7 @@ Every loss and metric drops into a normal PyTorch training loop. For method name
 | `torchregress.test_time` | Test-time adaptation: label shift, Bayesian heads, OT conformal reweighting |
 | `torchregress.experimental` | Research-track methods (latent labels, SAGE-Reg semi-supervised training, drift budgets, joint TTA, shift-factored transport); tested, but the API may change between minor releases |
 
-Metrics are tested against reference implementations (scoringrules, properscoring, scipy, scikit-learn), and before 0.3.0 the whole library went through an [audit](https://github.com/astroai/torchregress/blob/main/docs/reports/audit_0.3.0.md) in which every defect found got a regression test.
+Metrics are tested against reference implementations (scoringrules, properscoring, scipy, scikit-learn).
 
 ## Installation
 

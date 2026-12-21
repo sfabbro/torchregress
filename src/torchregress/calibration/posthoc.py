@@ -409,7 +409,7 @@ class VarianceTemperatureScaler:
                 return log_t_value
             return min(max(log_t_value, log_bounds[0]), log_bounds[1])
 
-        # M-CAL-002: closed-form NLL optimum of T * var (moment-corrected for
+        # Closed-form NLL optimum of T * var (moment-corrected for
         # label noise and a preset floor); exact when neither is present.
         excess = (residual_sq - noise_u - floor_u).clamp_min(0.0) / var_u
         t_closed = float(excess.mean())

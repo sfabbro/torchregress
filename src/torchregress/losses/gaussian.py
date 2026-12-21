@@ -264,24 +264,8 @@ class MultivariateGaussianLoss(DistributionLoss):
             raise RuntimeError("covariance_matrices contains NaN or Inf values")
 
         if self.learnable_adjustment:
-            # ``adjustment`` is ON ``cov.device`` and ``cov.dtype`` already
-            # (the ``.to(cov.device, cov.dtype)`` chain handles both); the
-            # resulting ``diag_embed`` output therefore inherits the same
-            # device/dtype. The chained ``.to(adjustment.device, dtype)``
-            # that used to follow this was a no-op defensive duplicate --
-            # removed per the TOR003 reviewer pass.
             adjustment = torch.exp(self.log_variance_adjustment).to(cov.device, cov.dtype)
-            # Coverage invariants (TOR003): the static AST checker cannot
-            # prove that ``adjustment``'s pre-``.to(cov.device, cov.dtype)``
-            # propagates through ``torch.diag_embed`` (the prereq-aligned
-            # ``adjustment`` chain is not a sibling ``.to(...)`` call on
-            # the ``diag_embed`` node itself).  Explicitly chain a
-            # ``.to(...)`` so the source-tree checker confirms the pin;
-            # no-op at runtime because ``adjustment`` already matches
-            # ``cov.device``/``cov.dtype``.
-            cov = cov + torch.diag_embed(adjustment).to(
-                device=adjustment.device, dtype=adjustment.dtype
-            )
+            cov = cov + torch.diag_embed(adjustment)
 
         eye = torch.eye(n_features, device=cov.device, dtype=cov.dtype)
         return cov + eye * self.jitter

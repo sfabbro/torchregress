@@ -190,14 +190,10 @@ class BaseEIVLoss(RegressionLoss):
                     raise ValueError(
                         f"sigma shape {tuple(sigma.shape)} doesn't match required size {n_features}"
                     )
-                # Coverage invariants (TOR003): chain .to() on torch.diag because
-                # torch.diag does not accept device=/dtype= kwargs natively.
                 return torch.diag(sigma**2).to(device=device, dtype=sigma.dtype)
             if sigma.ndim == 2:
                 if sigma.shape != (n_features, n_features):
                     if batch_size is not None and sigma.shape == (batch_size, n_features):
-                        # Coverage invariants (TOR003): chain .to() on torch.diag_embed
-                        # because torch.diag_embed does not accept device=/dtype= kwargs natively.
                         return torch.diag_embed(sigma**2).to(device=device, dtype=sigma.dtype)
                     raise ValueError(
                         f"sigma matrix shape {tuple(sigma.shape)} doesn't match "
@@ -682,11 +678,7 @@ class LatentMarginalizationLoss(BaseEIVLoss):
         cov = 0.5 * (cov + cov.transpose(-1, -2))
         eigenvalues, eigenvectors = torch.linalg.eigh(cov)
         clipped = eigenvalues.clamp_min(eps)
-        return (
-            eigenvectors
-            @ torch.diag_embed(clipped).to(device=cov.device, dtype=cov.dtype)
-            @ eigenvectors.transpose(-1, -2)
-        )
+        return eigenvectors @ torch.diag_embed(clipped) @ eigenvectors.transpose(-1, -2)
 
     def _sample_gaussian(
         self, mean: torch.Tensor, cov: torch.Tensor, n_samples: int
@@ -1163,7 +1155,7 @@ class FunctionalEIVLoss(BaseEIVLoss):
                 )
 
                 # Gaussian NLL; both the residuals and the propagated variance
-                # carry gradients w.r.t. the model parameters (B-LOSS-001).
+                # carry gradients w.r.t. the model parameters.
                 loss = calculate_gaussian_nll(residuals, propagated_var, eps=self.eps)
 
         elif self.mode == "mc":
@@ -1267,17 +1259,9 @@ class FunctionalEIVLoss(BaseEIVLoss):
         if sigma_y_tensor is not None:
             if sigma_y_tensor.ndim <= 1:
                 # Diagonal case
-                # Coverage invariants (TOR003): chain .to() on torch.diag_embed because
-                # torch.diag_embed does not accept device=/dtype= kwargs natively.
-                batch_cov = batch_cov + torch.diag_embed(sigma_y_tensor).to(
-                    device=sigma_y_tensor.device, dtype=sigma_y_tensor.dtype
-                )
+                batch_cov = batch_cov + torch.diag_embed(sigma_y_tensor)
             elif sigma_y_tensor.ndim == 2 and sigma_y_tensor.shape[0] == batch_size:
-                # Coverage invariants (TOR003): chain .to() on torch.diag_embed because
-                # torch.diag_embed does not accept device=/dtype= kwargs natively.
-                batch_cov = batch_cov + torch.diag_embed(sigma_y_tensor).to(
-                    device=sigma_y_tensor.device, dtype=sigma_y_tensor.dtype
-                )
+                batch_cov = batch_cov + torch.diag_embed(sigma_y_tensor)
             else:
                 # Full covariance case
                 batch_cov = batch_cov + sigma_y_tensor

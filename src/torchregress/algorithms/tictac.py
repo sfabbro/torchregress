@@ -161,11 +161,6 @@ class TaylorInducedCovarianceHead(nn.Module):
             k3 = torch.exp(self.log_k3.clamp(min=-6, max=6)).expand(mean.shape[0], -1)
         # 5. Add stabilizer jitter to ensure positive definiteness
         eye = torch.eye(self.target_dim, device=x.device, dtype=x.dtype).unsqueeze(0)
-        cov = (
-            k1 * jj_t
-            + k2 * h_matrix
-            + torch.diag_embed(k3).to(device=x.device, dtype=x.dtype)
-            + eye * self.jitter
-        )
+        cov = k1 * jj_t + k2 * h_matrix + torch.diag_embed(k3) + eye * self.jitter
 
         return mean, cov

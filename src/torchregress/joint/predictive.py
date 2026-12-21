@@ -498,9 +498,7 @@ class GaussianJoint(JointPredictive):
         The dense factor is formed once (``O(d^3)``); use it for ``d`` up to a
         few hundred.
         """
-        cov = cov_factor @ cov_factor.mT + torch.diag_embed(cov_diag).to(
-            device=cov_factor.device, dtype=cov_factor.dtype
-        )
+        cov = cov_factor @ cov_factor.mT + torch.diag_embed(cov_diag)
         return cls(mean, safe_cholesky(cov))
 
     @classmethod
