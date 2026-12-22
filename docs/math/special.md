@@ -9,10 +9,7 @@ icon: lucide/shapes
 A row is censored when only a bound on \(y\) is seen: right-censored
 (\(y > c\), a survival time still running), left-censored (\(y < c\), below a
 detection limit) or interval-censored (\(c_l < y < c_u\)). The likelihood uses
-the probability of what was seen
-(the log density of [`censor`][torchregress.distributions.censor] for one-sided
-bounds, the log mass of [`truncate`][torchregress.distributions.truncate] for an
-interval):
+the probability of what was seen:
 
 <a id="eq-censored"></a>
 
@@ -27,8 +24,7 @@ $$
 $$
 
 Dropping censored rows, or treating \(c\) as the value, biases the fit towards
-short survival times or high detection limits. The accelerated failure time
-model ([`AFTLoss`][torchregress.losses.AFTLoss]) applies (T1) to \(\log y\).
+short survival times or high detection limits.
 
 For any family, [`censor`][torchregress.distributions.censor] builds the
 censored distribution: values below `low` are reported at `low` and values
@@ -43,71 +39,7 @@ the others, and pass `y = low` on them:
 nll(censor(model(x), low=limit), y)
 ```
 
-## Ordinal targets
-
-For \(K\) ordered classes the head predicts \(K - 1\) cumulative logits
-\(\eta_k(x)\), one per threshold
-([`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss]):
-
-<a id="eq-cumulative-link"></a>
-
-$$
-\Prob(y > k \given x) = \sigma\big( \eta_k(x) \big), \quad k = 0, \dots, K - 2,
-\qquad
-\Prob(y = k \given x) = \Prob(y > k - 1 \given x) - \Prob(y > k \given x),
-\tag{T2}
-$$
-
-with \(\sigma\) the logistic function, \(\Prob(y > -1) = 1\) and
-\(\Prob(y > K - 1) = 0\). The loss is \(-\log \Prob(y = y_i \given x_i)\), or a
-cross-entropy against soft class probabilities. The proportional-odds model of
-[McCullagh (1980)](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x) ties the
-logits as \(\eta_k(x) = \eta(x) - \theta_k\) with increasing cut points
-\(\theta_k\), which keeps the class probabilities non-negative and consistent
-with the order.
-
-## Imbalanced targets
-
-When some ranges of \(y\) are rare, the fit is pulled towards the common ones.
-Label distribution smoothing ([`LDSLoss`][torchregress.losses.LDSLoss];
-[Yang et al. 2021](https://arxiv.org/abs/2102.09554)) estimates the effective
-label density by smoothing the empirical histogram with a kernel \(k\),
-
-<a id="eq-lds"></a>
-
-$$
-\tilde p(y) = \int k(y, y')\, p(y')\, dy',
-\qquad
-w_i \propto \tilde p(y_i)^{-1},
-\tag{T3}
-$$
-
-and reweights each row by \(w_i\) (normalised to mean 1). Reweighting changes
-what the loss estimates: a reweighted NLL no longer targets
-\(p(y \given x)\), so predictive distributions trained this way need
-recalibration. Evaluate on the rare ranges separately.
-
-## Errors in the inputs
-
-If the model sees \(x = x^\ast + u\) instead of the true input \(x^\ast\),
-regressing on \(x\) attenuates the slope (regression dilution)
-([Carroll et al. 2006](https://doi.org/10.1201/9781420010138)). The structural
-approach integrates over the unknown true input
-([`LatentMarginalizationLoss`][torchregress.losses.LatentMarginalizationLoss]):
-
-<a id="eq-eiv-marginal"></a>
-
-$$
-\ell = -\log \int p_\theta(y \given x^\ast)\, p(x^\ast \given x)\, dx^\ast
-\approx -\log \frac1S \sum_{s=1}^S p_\theta(y \given x^\ast_s),
-\qquad x^\ast_s \sim p(x^\ast \given x),
-\tag{T4}
-$$
-
-which needs a model of the measurement error to sample \(p(x^\ast \given x)\).
-Regression calibration (replace \(x\) by \(\E[x^\ast \given x]\)) and SIMEX
-(add more noise, extrapolate back to none) are the classical alternatives
-([Algorithms](../api/algorithms.md)).
+A model of \(\log y\) gives the accelerated failure time model for waiting times.
 
 ## Truncated targets
 
@@ -120,54 +52,97 @@ a flux-limited catalogue. What is seen has the renormalised density
 $$
 f_{[l, u]}(y \given x) = \frac{f(y \given x)}{F(u \given x) - F(l \given x)},
 \qquad l \le y \le u .
-\tag{T5}
+\tag{T2}
 $$
 
 A censored row is in the data with a bound; a truncated row is missing, and
 the denominator accounts for it. The mass \(F(u) - F(l)\) is computed from
 whichever tail keeps its precision, so bounds far in a tail stay finite.
 
-## Errors in the targets
+## Ordinal targets
 
-If each label is \(y = y^\ast + e\) with known noise \(e \sim g\), independent
-of \(y^\ast\), the density of \(y\) is a convolution
-([`convolve`][torchregress.distributions.convolve]):
+For \(K\) ordered classes the network outputs \(K - 1\) logits \(z_k(x)\), one per
+threshold, and is trained on the \(K - 1\) questions "is \(y\) above \(k\)?"
+([`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss];
+[Cao, Mirjalili and Raschka 2020](https://arxiv.org/abs/1901.07884)):
 
-<a id="eq-convolution"></a>
+<a id="eq-cumulative-link"></a>
 
 $$
-f_y(y \given x) = \int f(y - e \given x)\, g(e)\, de .
+\Prob(y > k \given x) = \sigma\big( z_k(x) \big),
+\qquad
+\ell = -\frac{1}{K - 1} \sum_{k=0}^{K-2} \Big[ \1\{y > k\} \log \sigma(z_k)
++ \1\{y \le k\} \log\big( 1 - \sigma(z_k) \big) \Big],
+\tag{T3}
+$$
+
+with \(\sigma\) the logistic function. The class probabilities are the differences
+\(\Prob(y = k) = \Prob(y > k - 1) - \Prob(y > k)\). They are positive when the logits
+decrease with \(k\), which the proportional-odds form
+\(z_k(x) = \eta(x) - \theta_k\) with increasing \(\theta_k\) imposes
+([McCullagh 1980](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x);
+[`CORALHead`][torchregress.models.CORALHead] shares the slope).
+
+## Imbalanced targets
+
+When some ranges of \(y\) are rare, the fit is pulled towards the common ones.
+
+**Weights** that rise where the density \(\hat p\) of the training targets is low
+([`DensityWeights`][torchregress.losses.DensityWeights];
+[Steininger et al. 2021](https://doi.org/10.1007/s10994-021-06023-5)):
+
+<a id="eq-density-weights"></a>
+
+$$
+w(y) = c\, \hat p(y)^{-s},
+\qquad \frac1n \sum_i w(y_i) = 1 .
+\tag{T4}
+$$
+
+A weighted NLL fits \(p_w(y \given x) \propto w(y)\, p(y \given x)\) instead of
+\(p(y \given x)\), so predictive distributions trained this way need
+[recalibration](calibration.md).
+
+**Balanced MSE** ([`BalancedMSELoss`][torchregress.losses.BalancedMSELoss];
+[Ren et al. 2022](https://arxiv.org/abs/2203.16427)) divides the density of the training targets
+out of the Gaussian likelihood, estimated from the targets of the batch \(\mathcal B\):
+
+<a id="eq-balanced-mse"></a>
+
+$$
+\ell_i = -2\sigma^2 \log \frac{\exp\big( -\lVert \yhat_i - y_i \rVert^2 / 2\sigma^2 \big)}
+{\sum_{j \in \mathcal B} \exp\big( -\lVert \yhat_i - y_j \rVert^2 / 2\sigma^2 \big)} .
+\tag{T5}
+$$
+
+Its prediction is the mean of \(y\) given \(x\) if all target values were equally common.
+
+**The worst group** ([`GroupDROLoss`][torchregress.losses.GroupDROLoss];
+[Sagawa et al. 2020](https://arxiv.org/abs/1911.08731)) minimises the largest of the mean
+losses \(L_g\) of the groups, with weights that follow them:
+
+<a id="eq-group-dro"></a>
+
+$$
+\min_\theta \max_g L_g(\theta),
+\qquad
+\mathcal L = \sum_g q_g L_g, \quad q_g \leftarrow \frac{q_g\, e^{\eta L_g}}{\sum_h q_h\, e^{\eta L_h}} .
 \tag{T6}
 $$
 
-Fitting (T6) to the noisy labels fits \(f\) to the noise-free target. For
-Gaussians it is exact, \(\N(\mu, \Sigma) * \N(m, S) = \N(\mu + m, \Sigma + S)\),
-also per component of a Gaussian mixture: this is extreme deconvolution
-([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). For other
-families and Gaussian noise \(\N(m, s^2)\) on a scalar target, `n_points`
-Gauss-Hermite nodes \(t_j\) with weights \(w_j\) give
-
-<a id="eq-gauss-hermite"></a>
-
-$$
-f_y(y \given x) \approx \frac{1}{\sqrt\pi} \sum_{j=1}^{n} w_j\, f\big(y - m - \sqrt2\, s\, t_j \given x\big),
-\tag{T7}
-$$
-
-accurate while \(f\) changes little over the width \(s\); otherwise the
-average over `n_samples` draws of the noise estimates (T6).
-
 ## References
 
-- McCullagh, P. (1980). Regression models for ordinal data. *JRSS B* 42,
-  109-142. [doi:10.1111/j.2517-6161.1980.tb01109.x](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x)
-- Yang, Y. et al. (2021). Delving into deep imbalanced regression. *ICML*.
-  [arXiv:2102.09554](https://arxiv.org/abs/2102.09554)
-- Carroll, R. J. et al. (2006). *Measurement Error in Nonlinear Models*, 2nd ed.
-  Chapman and Hall. [doi:10.1201/9781420010138](https://doi.org/10.1201/9781420010138)
 - Tobin, J. (1958). Estimation of relationships for limited dependent
   variables. *Econometrica* 26, 24-36. [doi:10.2307/1907382](https://doi.org/10.2307/1907382)
-- Bovy, J., Hogg, D. W. and Roweis, S. T. (2011). Extreme deconvolution:
-  inferring complete distribution functions from noisy, heterogeneous and
-  incomplete observations. *Annals of Applied Statistics* 5, 1657-1677.
-  [doi:10.1214/10-AOAS439](https://doi.org/10.1214/10-AOAS439)
+- McCullagh, P. (1980). Regression models for ordinal data. *JRSS B* 42,
+  109-142. [doi:10.1111/j.2517-6161.1980.tb01109.x](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x)
+- Cao, W., Mirjalili, V. and Raschka, S. (2020). Rank consistent ordinal regression for
+  neural networks with application to age estimation. *Pattern Recognition Letters* 140,
+  325-331. [arXiv:1901.07884](https://arxiv.org/abs/1901.07884)
+- Steininger, M. et al. (2021). Density-based weighting for imbalanced regression. *Machine
+  Learning* 110, 2187-2211.
+  [doi:10.1007/s10994-021-06023-5](https://doi.org/10.1007/s10994-021-06023-5)
+- Ren, J. et al. (2022). Balanced MSE for imbalanced visual regression. *CVPR*.
+  [arXiv:2203.16427](https://arxiv.org/abs/2203.16427)
+- Sagawa, S. et al. (2020). Distributionally robust neural networks for group shifts.
+  *ICLR*. [arXiv:1911.08731](https://arxiv.org/abs/1911.08731)

@@ -231,3 +231,5 @@ torchregress dependency: [torchfits](https://astroai.github.io/torchfits/) write
 the columns and metadata to FITS as they are, vector columns and long header values
 included, and pyarrow writes Parquet. `from_table` takes the number of rows from the
 columns, so a catalogue written in chunks reads back with the metadata of one chunk.
+
+API: [distributions](../api/distributions.md).

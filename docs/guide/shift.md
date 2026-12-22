@@ -102,4 +102,5 @@ for values in (before, after, inside):
 Conformal thresholds that follow a drift, with and without a stream of labels, are in
 [Experimental methods](experimental.md).
 
-API: [test_time](../api/test_time.md), [conformal](../api/conformal.md).
+Definitions: [shift](../math/calibration.md#covariate-shift). API:
+[test_time](../api/test_time.md), [conformal](../api/conformal.md).

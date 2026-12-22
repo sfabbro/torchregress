@@ -28,19 +28,19 @@ gross outliers entirely, at the price of a non-convex loss.
 | Loss | \(\rho(r)\) | \(\psi(r)\) | Behaviour |
 |:--|:--|:--|:--|
 | [Huber][torchregress.losses.WeightedHuberLoss] | \(\tfrac12 r^2\) if \(\lvert r\rvert \le \delta\), else \(\delta(\lvert r\rvert - \tfrac12\delta)\) | \(\operatorname{clip}(r, -\delta, \delta)\) | convex, bounded |
-| [Log-cosh][torchregress.losses.LogCoshLoss] | \(\log\cosh r\) | \(\tanh r\) | smooth Huber |
-| [Cauchy][torchregress.losses.CauchyLoss] | \(\log(1 + (r/c)^2)\) | \(2r/(c^2 + r^2)\) | redescending, non-convex |
+| [Pseudo-Huber][torchregress.losses.RobustLoss], \(\alpha = 1\) | \(\sqrt{1 + (r/c)^2} - 1\) | \(\dfrac{r / c^2}{\sqrt{1 + (r/c)^2}}\) | smooth Huber |
+| [Cauchy][torchregress.losses.RobustLoss], \(\alpha = 0\) | \(\log\big(1 + \tfrac12 (r/c)^2\big)\) | \(\dfrac{2r}{2c^2 + r^2}\) | redescending, non-convex |
 | [Tukey biweight][torchregress.losses.TukeyBiweightLoss] | \(\tfrac{c^2}{6}\big[1 - (1 - (r/c)^2)^3\big]\) if \(\lvert r\rvert \le c\), else \(\tfrac{c^2}{6}\) | \(r(1 - (r/c)^2)^2\) for \(\lvert r\rvert \le c\), else 0 | zero influence beyond \(c\) |
-| [Barron][torchregress.losses.BarronLoss] | (R2) | | one family for all of the above |
 
 The usual tuning constants give 95% efficiency at the Gaussian:
-\(\delta = 1.345\) (Huber), \(c = 2.385\) (Cauchy), \(c = 4.685\) (Tukey), all
-in units of the residual scale \(s\).
+\(\delta = 1.345\) (Huber), \(c = 1.287\) (pseudo-Huber), \(c = 1.686\) (Cauchy) and
+\(c = 4.685\) (Tukey), all in units of the residual scale \(s\).
 
 ## Barron's general loss
 
 One shape parameter \(\alpha\) and a scale \(c\)
-([Barron 2019](https://arxiv.org/abs/1701.03077)):
+([`RobustLoss`][torchregress.losses.RobustLoss];
+[Barron 2019](https://arxiv.org/abs/1701.03077)):
 
 <a id="eq-barron"></a>
 
@@ -49,12 +49,10 @@ $$
 \tag{R2}
 $$
 
-The limits \(\alpha \to 2\) and \(\alpha \to 0\) give \(\tfrac12 (r/c)^2\) and
-\(\log(\tfrac12 (r/c)^2 + 1)\) (Cauchy); \(\alpha = 1\) is the pseudo-Huber
-(Charbonnier) loss and \(\alpha = -2\) Geman-McClure.
-[`AdaptiveRobustLoss`][torchregress.losses.AdaptiveRobustLoss] learns \(\alpha\)
-and \(c\) through the normalised density
-\(p(r) \propto \exp(-\rho(r; \alpha, c))\).
+The limits \(\alpha \to 2\) and \(\alpha \to 0\) give \(\tfrac12 (r/c)^2\) and the
+Cauchy loss; \(\alpha = 1\) is the pseudo-Huber loss and \(\alpha = -2\)
+Geman-McClure. With `adaptive=True`, \(\alpha \in (0, 2)\) and \(c\) are learned by the
+NLL of the density \(p(r) = \exp(-\rho(r; \alpha, c)) / (c\, Z(\alpha))\).
 
 ## Iteratively reweighted least squares
 
@@ -74,7 +72,9 @@ $$
 re-estimating the scale \(s\) at each step, usually as the normalised median
 absolute deviation \(1.4826\,\operatorname{median}_i |r_i|\).
 [`iteratively_reweighted_fit`][torchregress.algorithms.iteratively_reweighted_fit]
-runs (R3) around any weighted solver.
+runs (R3) around any weighted solver, and
+[`batched_iteratively_reweighted_fit`][torchregress.algorithms.batched_iteratively_reweighted_fit]
+over many small problems at once.
 
 ## References
 

@@ -90,6 +90,8 @@ $$
 $$
 
 Censored and truncated Gaussians have closed forms too: (S15) and (S16) below.
+[`crps`][torchregress.metrics.crps] uses these forms where it can, the exact sum for draws,
+quantiles and histograms, and 256 draws otherwise.
 
 ### From samples
 
@@ -195,6 +197,40 @@ about \(\sqrt{\alpha(1-\alpha)/n}\). Calibration is necessary, not sufficient:
 the climatological forecast is calibrated and useless. A proper score checks
 both.
 
+## Calibration of a vector
+
+For several targets, a level in \([0, 1]\) replaces the PIT. Both levels are uniform for a
+calibrated prediction; (S17) piles up near 1 for an over-confident one, (S18) near 0 and 1.
+
+**Highest density** ([`hpd_level`][torchregress.metrics.hpd_level]): the mass of the smallest
+region that contains \(y\),
+
+<a id="eq-hpd-level"></a>
+
+$$
+h = \Prob_{y' \sim F}\big( f(y') > f(y) \big) .
+\tag{S17}
+$$
+
+**Distance to a reference** ([`tarp_level`][torchregress.metrics.tarp_level];
+[Lemos et al. 2023](https://arxiv.org/abs/2302.03026)): from draws alone, with a point \(r\)
+that does not depend on \(y\),
+
+<a id="eq-tarp"></a>
+
+$$
+t = \Prob_{y' \sim F}\big( \lVert y' - r \rVert < \lVert y - r \rVert \big) .
+\tag{S18}
+$$
+
+**Ranks** ([`sbc_ranks`][torchregress.metrics.sbc_ranks];
+[Talts et al. 2018](https://arxiv.org/abs/1804.06788)): the rank of each target among \(S\)
+draws is uniform on \(\{0, \dots, S\}\). So is the rank of any summary of the whole vector
+([`multivariate_ranks`][torchregress.metrics.multivariate_ranks]).
+
+Such checks are averages over rows. To see where the coverage fails, use
+[`conditional_coverage`][torchregress.metrics.conditional_coverage].
+
 ## Censored and truncated Gaussians
 
 For \(F = \N(\mu, \sigma^2)\) restricted to \([l, u]\), write
@@ -254,3 +290,7 @@ Both match the censored and truncated normal scores of
 - Jordan, A., Krüger, F. and Lerch, S. (2019). Evaluating probabilistic
   forecasts with scoringRules. *Journal of Statistical Software* 90(12), 1-37.
   [doi:10.18637/jss.v090.i12](https://doi.org/10.18637/jss.v090.i12)
+- Talts, S. et al. (2018). Validating Bayesian inference algorithms with simulation-based
+  calibration. [arXiv:1804.06788](https://arxiv.org/abs/1804.06788)
+- Lemos, P. et al. (2023). Sampling-based accuracy testing of posterior estimators for general
+  inference. *ICML*. [arXiv:2302.03026](https://arxiv.org/abs/2302.03026)

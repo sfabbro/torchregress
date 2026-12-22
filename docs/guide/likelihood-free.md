@@ -140,5 +140,6 @@ accepted = grid[(3.0 - grid).abs() <= critical(grid)]
 print(accepted.min(), accepted.max())
 ```
 
-API: [joint](../api/joint.md), [inference](../api/inference.md),
+Definitions: [likelihood ratios](../math/inference.md#likelihood-ratios). API:
+[joint](../api/joint.md), [inference](../api/inference.md),
 [losses](../api/losses-distributional.md).

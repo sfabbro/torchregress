@@ -125,4 +125,4 @@ to say which case it is:
 
 A sum of proper losses with positive weights is proper.
 
-API: [losses](../api/losses.md), [distributions for training](../api/losses-distributional.md).
+API: [losses](../api/losses-point.md), [distributions for training](../api/losses-distributional.md).

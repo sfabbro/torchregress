@@ -111,5 +111,5 @@ The numbers of rows are rough guides.
 - **The distribution of a population** is the average of the predictive distributions,
   `mixture(pred, dim=0)`. A histogram of the predicted means is always too narrow.
 
-Definitions: [scoring rules and calibration](../math/scores.md). API:
+Definitions: [recalibration](../math/calibration.md), [scoring rules](../math/scores.md). API:
 [calibration](../api/calibration.md), [metrics](../api/metrics.md).

@@ -185,5 +185,5 @@ comparable.
   `loss_fn(out[:, None].expand(-1, K, -1), draws)`.
 - Some labels are plainly wrong: see [Outliers](robust.md).
 
-Definitions: [Special targets](../math/special.md#errors-in-the-targets). API:
-[losses](../api/losses.md), [algorithms](../api/algorithms.md).
+Definitions: [measurement errors](../math/noise.md). API:
+[losses](../api/losses-data.md), [algorithms](../api/algorithms.md).
