@@ -9,28 +9,10 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Literal, Optional, Union
+from typing import Any, Optional, Union
 
-import numpy as np
 import torch
 from torch import Tensor, nn
-
-from ..losses.known_covariance import known_covariance_gaussian_nll
-
-
-def f64_device(device: Union[str, torch.device]) -> torch.device:
-    """Device for float64 work on ``device``: the CPU for MPS, which has no float64."""
-    device = torch.device(device)
-    return torch.device("cpu") if device.type == "mps" else device
-
-
-def to_f64(t: Tensor) -> Tensor:
-    """Float64 copy of ``t`` on :func:`f64_device` of its device.
-
-    Moved first, then cast: a single ``.to(device="cpu", dtype=torch.float64)`` of a
-    strided MPS view returns wrong values (zeros for ``diagonal()``) on torch 2.14.
-    """
-    return t.to(f64_device(t.device)).to(torch.float64)
 
 
 def target_index(dims: Union[int, Sequence[int]], event_dim: int) -> list[int]:
@@ -47,12 +29,9 @@ def target_index(dims: Union[int, Sequence[int]], event_dim: int) -> list[int]:
 
 
 def sample_shape_of(sample_shape: Any) -> torch.Size:
-    """``sample_shape`` as a ``torch.Size``; an int is refused with the new layout."""
+    """``sample_shape`` as a ``torch.Size``."""
     if isinstance(sample_shape, int):
-        raise TypeError(
-            f"sample_shape must be a tuple such as ({sample_shape},): draws come first, "
-            "[*sample_shape, n, d] (sample(S) returned [n, S, d] before 0.7)"
-        )
+        raise TypeError(f"sample_shape must be a tuple such as ({sample_shape},)")
     return torch.Size(sample_shape)
 
 
@@ -128,14 +107,13 @@ def train(
     batch_size: int,
     lr: float,
     generator: torch.Generator,
-    optimizer: Literal["adam", "adamw"] = "adamw",
     weight_decay: float = 0.0,
     clip_norm: Optional[float] = None,
     skip_nonfinite: bool = False,
     include_initial: bool = False,
     name: str = "model",
 ) -> TrainResult:
-    """Mini-batch training with early stopping on a validation loss.
+    """Mini-batch training by AdamW with early stopping on a validation loss.
 
     ``batch_loss`` takes positions ``[0, n_train)`` of a batch (a random
     permutation drawn from ``generator`` each epoch) and returns a scalar loss.
@@ -177,12 +155,8 @@ def train(
         and _CUDA_GRAPHS
         and n_train // batch_size >= _GRAPH_MIN_BATCHES
     )
-    opt_cls = torch.optim.AdamW if optimizer == "adamw" else torch.optim.Adam
-    opt: torch.optim.Optimizer
-    if deferred:
-        opt = opt_cls(params, lr=lr, weight_decay=weight_decay, fused=True, capturable=use_graph)
-    else:
-        opt = opt_cls(params, lr=lr, weight_decay=weight_decay)
+    options: dict[str, Any] = {"fused": True, "capturable": use_graph} if deferred else {}
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, **options)
     skipped = torch.zeros((), device=device) if deferred and skip_nonfinite else None
     flag = torch.zeros((), device=device) if skipped is not None else None
     if flag is not None:
@@ -289,67 +263,6 @@ def train(
     return result
 
 
-def masked_gaussian_quadratic(
-    resid: Tensor, covariance: Tensor, mask: Tensor
-) -> tuple[Tensor, Tensor, Tensor]:
-    r"""Quadratic form, log-determinant and dof of the observed sub-vector.
-
-    For each row, with observed set :math:`O`,
-    :math:`r_O^\top \Sigma_{OO}^{-1} r_O`, :math:`\log\lvert\Sigma_{OO}\rvert`
-    and :math:`|O|`, from
-    :func:`~torchregress.losses.known_covariance_gaussian_nll` (exact
-    marginalisation of the masked targets).  ``resid`` is ``[n, d]`` or
-    ``[*S, n, d]`` (the candidates of a row share its covariance and mask);
-    ``covariance`` is ``[n, d, d]``; ``mask`` ``[n, d]`` (``True`` = observed).
-    Outputs have the shape of ``resid`` without its last axis.
-
-    The covariance is symmetrised first: a matrix that is symmetric only up to the
-    rounding of its own dtype (``float32`` products, a covariance rescaled per target)
-    would otherwise fail the symmetry check once it is upcast.
-    """
-    covariance = 0.5 * (covariance + covariance.mT)
-    if resid.dim() == 2:
-        out = known_covariance_gaussian_nll(resid, covariance, mask=mask)
-        return out.chi2, out.log_det, out.dof
-    n, d = resid.shape[-2:]
-    lead = torch.Size(resid.shape[:-2])
-    s = lead.numel()
-    cov = covariance.expand(s, n, d, d).reshape(s * n, d, d)
-    rows = mask.expand(s, n, d).reshape(s * n, d)
-    out = known_covariance_gaussian_nll(resid.reshape(s * n, d), cov, mask=rows)
-    shape = lead + (n,)
-    return out.chi2.reshape(shape), out.log_det.reshape(shape), out.dof.reshape(shape)
-
-
-def safe_cholesky(cov: Tensor, max_rel_jitter: float = 1e-2) -> Tensor:
-    """Cholesky factor of ``cov [..., d, d]``, adding diagonal jitter to rows that fail.
-
-    Rows that factorise are untouched.  For the others, a jitter of
-    ``16 eps``, then ten times more at each retry (relative to the row's mean
-    diagonal), is added until they factorise; past ``max_rel_jitter`` a
-    ``ValueError`` is raised.  Differentiable (the jitter is a constant).
-    """
-    if torch.compiler.is_compiling():  # cannot retry by value: a failure raises there
-        return torch.linalg.cholesky(cov)
-    chol, info = torch.linalg.cholesky_ex(cov)
-    failed = info != 0
-    if not bool(failed.any()):
-        return chol
-    d = cov.shape[-1]
-    eye = torch.eye(d, dtype=cov.dtype, device=cov.device)
-    scale = cov.detach().diagonal(dim1=-2, dim2=-1).abs().mean(-1)
-    scale = scale.clamp_min(torch.finfo(cov.dtype).tiny)
-    rel = 16.0 * torch.finfo(cov.dtype).eps
-    while bool(failed.any()):
-        if rel > max_rel_jitter:
-            raise ValueError("covariance is not positive definite even with diagonal jitter")
-        jitter = (rel * scale * failed.to(cov.dtype))[..., None, None] * eye
-        chol, info = torch.linalg.cholesky_ex(cov + jitter)
-        failed = info != 0
-        rel *= 10.0
-    return chol
-
-
 @contextmanager
 def seeded(seed: int) -> Generator[None]:
     """Run a block with the torch RNGs seeded by ``seed``, restoring the caller's state after.
@@ -417,25 +330,3 @@ def moment_draws(n_samples: int) -> Generator[None]:
         yield
     finally:
         MOMENT_DRAWS.reset(token)
-
-
-def to_tensor(data: Any) -> Tensor:
-    """``data`` as a tensor: a tensor (returned as it is) or anything NumPy reads.
-
-    NumPy arrays, nested lists and numbers go through :func:`torch.as_tensor`.  Any
-    other object that converts to an array (a pandas or polars frame or series, an
-    xarray array) is converted by NumPy first; torch alone rejects a frame and reads
-    a series element by element.  A read-only array is copied, so the tensor never
-    aliases memory torch may not write to, and a column-major one (what a polars
-    frame gives) is copied to row-major, so the same numbers give the same fit to the
-    last bit whatever container they came in.
-    """
-    if isinstance(data, Tensor):
-        return data
-    if not isinstance(data, (np.ndarray, list, tuple, int, float, bool)) and hasattr(
-        data, "__array__"
-    ):
-        data = np.asarray(data)
-    if isinstance(data, np.ndarray) and not (data.flags.writeable and data.flags.c_contiguous):
-        data = np.array(data, order="C")  # a writable, row-major copy
-    return torch.as_tensor(data)

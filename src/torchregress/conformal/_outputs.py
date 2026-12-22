@@ -1,22 +1,22 @@
 r"""What the conformal predictors return when called (private).
 
-A conformal predictor called on predictions returns a distribution whose central
-:math:`1 - \alpha` interval is the conformal set, row by row (per component for vector
-targets): the input distribution mapped by the increasing affine map that sends its own
-central interval onto the conformal one. Location-scale families stay in their family.
-A tensor of point predictions stands for the point plus the law of the calibration
-residuals, symmetrised (the conformal predictive distribution of the absolute residual
-score, Vovk et al. 2019), so a point model gets a distribution as well.
+An interval predictor returns a distribution whose central :math:`1 - \alpha` interval is the
+conformal set, row by row (per target for vector targets): the input distribution mapped by
+the increasing affine map that sends its own central interval onto the conformal one.
+Location-scale families stay in their family. A tensor of point predictions stands for the
+point plus the law of the calibration residuals, symmetrised (the conformal predictive
+distribution of the absolute residual, Vovk et al. 2019), so a point model gets a distribution
+as well.
 
 A level-set predictor returns the input distribution unchanged (a shallow copy) carrying
 its calibrated set: an object with ``alphas``, ``contains(y, alpha)`` and
 ``interval(alpha)``, which :func:`~torchregress.distributions.contains` and
 :func:`~torchregress.distributions.interval` use.
 
-A set can be unbounded on some rows (a test weight too large, too little kernel weight
-near a row): those rows get an infinite interval and a warning, and the rest of the batch
-is calibrated as usual. An interval predictor then leaves their distributions as given
-and carries the exact bounds (:class:`BoundsSet`).
+A set can be unbounded on some rows (a test weight too large, too little weight near a row):
+those rows get an infinite interval and a warning, and the rest of the batch is calibrated as
+usual. An interval predictor then leaves their distributions as given and carries the exact
+bounds (:class:`BoundsSet`).
 """
 
 from __future__ import annotations
@@ -25,123 +25,31 @@ import copy
 import math
 import os
 import warnings
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent, Normal
+from torch.distributions import Distribution, Normal
 
-from torchregress.distributions._affine import onto
-from torchregress.distributions._recalibrated import Knots, Recalibrated, pit_map
-from torchregress.distributions._special import _icdf_by_bisection
-from torchregress.distributions.intervals import _LEVEL_ATTR, _SET_ATTR, _candidates, interval
-from torchregress.distributions.operators import _cdf
-from torchregress.distributions.pytree import _reference_tensor, tree_map
-from torchregress.utils.validation import _values_checked
-
-Prediction = Union[Distribution, Tensor]
-
-
-def value_shape(pred: Prediction, who: str) -> torch.Size:
-    """Shape of the targets that ``pred`` predicts: ``batch_shape + event_shape`` of a
-    distribution (rows on the first batch axis), or the shape of a tensor of points."""
-    if isinstance(pred, Distribution):
-        if not pred.batch_shape:
-            raise ValueError(
-                f"{who} needs one prediction per row: a distribution with a batch axis, "
-                f"got {type(pred).__name__} with batch shape ()"
-            )
-        return torch.Size(pred.batch_shape + pred.event_shape)
-    shape = torch.as_tensor(pred).shape
-    if not shape:
-        raise ValueError(f"{who} needs one prediction per row, got a scalar")
-    return shape
-
-
-def device_of(pred: Prediction) -> torch.device:
-    if isinstance(pred, Distribution):
-        return _reference_tensor(pred).device
-    return torch.as_tensor(pred).device
-
-
-def target_like(y: Any, shape: torch.Size, device: torch.device, who: str) -> Tensor:
-    """``y`` with the value shape of the predictions (``[n]`` and ``[n, 1]`` agree)."""
-    target = torch.as_tensor(y, device=device)
-    if target.numel() != math.prod(shape) or (target.dim() and target.shape[0] != shape[0]):
-        raise ValueError(
-            f"{who}: y has shape {tuple(target.shape)}, the predictions predict targets of "
-            f"shape {tuple(shape)} (one per row)"
-        )
-    return target.reshape(shape)
-
-
-def rows2d(t: Tensor) -> Tensor:
-    """``[n, ...] -> [n, k]``: the layout of the predictors' internal tensors."""
-    return t.reshape(t.shape[0], -1)
-
-
-def center(pred: Prediction, who: str) -> Tensor:
-    """Point predictions: a tensor as it is, or the mean of a distribution."""
-    if isinstance(pred, Distribution):
-        try:
-            return pred.mean
-        except NotImplementedError as err:
-            raise TypeError(
-                f"{who} needs the mean of {type(pred).__name__}, which has none"
-            ) from err
-    return torch.as_tensor(pred)
-
-
-def spread(dist: Distribution, who: str) -> Tensor:
-    try:
-        return dist.stddev
-    except NotImplementedError as err:
-        raise TypeError(
-            f"{who} needs the standard deviation of {type(dist).__name__}, which has none"
-        ) from err
-
-
-def scalar_base(dist: Distribution) -> Distribution:
-    base = dist
-    while isinstance(base, Independent):
-        base = base.base_dist
-    return base
-
-
-def quantile_at(dist: Distribution, level: Tensor) -> Tensor:
-    """Per-element quantiles of a scalar-event (or ``Independent``) distribution at
-    ``level``, which has its value shape; bisection on the CDF without ``icdf``."""
-    base = scalar_base(dist)
-    if base.event_shape:
-        raise TypeError(f"quantiles need a scalar event, got {type(dist).__name__}")
-    ref = _reference_tensor(base)
-    level = level.to(ref.dtype).reshape(base.batch_shape)
-    try:
-        q = base.icdf(level)
-    except NotImplementedError:
-        q = _icdf_by_bisection(base, level, cdf=lambda x: _cdf(base, x))
-    return q.reshape(dist.batch_shape + dist.event_shape)
-
-
-def continuous(dist: Distribution, who: str) -> None:
-    base = scalar_base(dist)
-    try:
-        discrete = bool(getattr(base.support, "is_discrete", False))
-    except NotImplementedError:
-        discrete = False
-    if discrete:
-        raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
+from .._predictions import quantile_at, scalar_base
+from ..distributions._affine import onto
+from ..distributions._recalibrated import Recalibrated, _Spline, score_map
+from ..distributions._support import log_density
+from ..distributions.empirical import Histogram
+from ..distributions.intervals import _candidates, interval
+from ..distributions.pytree import _LEVEL, _SET, _reference_tensor, tree_map
+from ..utils.validation import _values_checked
 
 
 class ResidualLaw:
     """The calibration residuals of point predictions, symmetrised, per component.
 
     The law of ``|y - yhat|`` with a random sign: a ``Normal(0, s)`` reference
-    recalibrated through its PIT values, so it keeps a density and finite moments, and
-    at most 512 knots whatever the number of calibration rows.
+    recalibrated through its PIT values, so it keeps a smooth density and finite moments,
+    and a small size whatever the number of calibration rows.
     """
 
-    def __init__(self, maps: tuple[Knots, ...], scale: Tensor) -> None:
+    def __init__(self, maps: tuple[_Spline, ...], scale: Tensor) -> None:
         self.maps = maps
         self.scale = scale
 
@@ -150,9 +58,8 @@ class ResidualLaw:
         r = (target.detach() - point.detach()).reshape(point.shape[0], -1).double()
         scale = r.square().mean(0).sqrt()
         scale = torch.where(scale > 0, scale, torch.ones_like(scale))
-        z = r.abs() / scale
-        u = torch.special.ndtr(torch.cat([z, -z], 0))
-        return cls(tuple(pit_map(u[:, j]) for j in range(r.shape[1])), scale)
+        z = torch.cat([r, -r]) / scale
+        return cls(tuple(score_map(z[:, j]) for j in range(r.shape[1])), scale)
 
     def distribution(self, point: Tensor, who: str) -> Distribution:
         point = torch.as_tensor(point)
@@ -171,46 +78,8 @@ class ResidualLaw:
         return Recalibrated(reference, self.maps, cell.expand(point.shape))
 
 
-def rows_needed(alpha: float) -> int:
-    """Fewest calibration rows whose split-conformal threshold is finite at ``alpha``:
-    the smallest ``n`` with ``ceil((n + 1)(1 - alpha)) <= n``."""
-    n = max(1, int((1.0 - alpha) / alpha) - 2)
-    while math.ceil((n + 1) * (1.0 - alpha)) > n:
-        n += 1
-    return n
-
-
-def require_finite(
-    q_hat: Any, alpha: float, n: int, who: str, weighted: bool, why: Optional[str] = None
-) -> None:
-    """Raise when a calibrated threshold is infinite: every set would be unbounded.
-    ``why`` replaces the default reason for groups (a predictor whose groups have
-    their own levels)."""
-    hint = (
-        "or calibration weights that leave too little mass below the test point"
-        if weighted
-        else f"it needs at least {rows_needed(alpha)} rows"
-    )
-    if isinstance(q_hat, dict):
-        bad = sorted(g for g, q in q_hat.items() if not bool(torch.isfinite(q).all()))
-        if bad:
-            raise ValueError(
-                f"{who}: group(s) {bad} have too few calibration rows for alpha={alpha}, "
-                f"so their prediction sets would be unbounded ({why or hint + ' per group'}); "
-                "merge small groups, raise alpha or calibrate on more rows"
-            )
-    elif isinstance(q_hat, Tensor) and not bool(torch.isfinite(q_hat).all()):
-        raise ValueError(
-            f"{who}: {n} calibration rows are too few for alpha={alpha}, so every "
-            f"prediction set would be unbounded ({hint}); raise alpha or calibrate "
-            "on more rows"
-        )
-
-
-UNBOUNDED_HINT = (
-    "too few calibration rows in their group, or test weights too large; raise alpha "
-    "or calibrate on more rows"
-)
+UNBOUNDED_HINT = "test weights too large; raise alpha or calibrate on more rows"
+LOCAL_HINT = "too few calibration rows near them; widen bandwidth= or calibrate on more rows"
 
 
 # Warnings point at the first frame outside the package: the user's call.
@@ -302,15 +171,10 @@ def pin(
 def set_level(out: Distribution, alpha: float) -> Distribution:
     """Record the calibrated level on ``out``, which ``interval`` uses by default."""
     try:
-        setattr(out, _LEVEL_ATTR, float(alpha))
+        setattr(out, _LEVEL, float(alpha))
     except AttributeError:
         pass
     return out
-
-
-def level_of(dist: Distribution) -> Optional[float]:
-    level = getattr(dist, _LEVEL_ATTR, None)
-    return None if level is None else float(level)
 
 
 # ---------------------------------------------------------------------------
@@ -322,45 +186,10 @@ def with_set(dist: Distribution, carried: Any) -> Distribution:
     """A shallow copy of ``dist`` (the same parameters) that carries ``carried``."""
     out = copy.copy(dist)
     try:
-        setattr(out, _SET_ATTR, carried)
+        setattr(out, _SET, carried)
     except AttributeError:
         pass
     return out
-
-
-def _anchor(dist: Distribution) -> Tensor:
-    """One value in the support of every row: a draw under a fixed seed (the caller's
-    random state is kept), or under ``torch.compile``, which cannot fork the random
-    state, the mean where it is finite (inside a convex support)."""
-    if torch.compiler.is_compiling():
-        try:
-            mean = dist.mean
-        except NotImplementedError:
-            return _reference_tensor(dist).new_zeros(dist.batch_shape + dist.event_shape)
-        return torch.where(torch.isfinite(mean), mean, torch.zeros_like(mean))
-    ref = _reference_tensor(dist)
-    devices = [ref.device] if ref.device.type == "cuda" else []
-    with torch.no_grad(), torch.random.fork_rng(devices=devices):
-        torch.manual_seed(0)
-        return dist.sample()
-
-
-def log_density(dist: Distribution, y: Tensor, anchor: Optional[Tensor] = None) -> Tensor:
-    """``dist.log_prob(y)``, ``-inf`` for values outside the support (which a validating
-    distribution would refuse), ``y [*S, *batch, *event] -> [*S, *batch]``."""
-    try:
-        support = dist.support
-        ok = None if support is None else support.check(y)
-    except (NotImplementedError, ValueError):  # no support, or one that cannot be checked
-        ok = None
-    # torch.compile cannot branch on ``ok``: it always takes the masked path
-    if ok is not None and (torch.compiler.is_compiling() or not bool(ok.all())):
-        anchor = _anchor(dist) if anchor is None else anchor
-        event = len(dist.event_shape)
-        y = torch.where(ok.reshape(ok.shape + (1,) * event), y, anchor.to(y))
-        lp = dist.log_prob(y)
-        return torch.where(ok, lp, torch.full_like(lp, -math.inf))
-    return dist.log_prob(y)
 
 
 def _same_levels(sets: tuple[Any, ...]) -> None:
@@ -463,39 +292,26 @@ def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
 
 @torch.no_grad()
 def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple[Tensor, Tensor]:
-    """Lowest and highest point of ``{y : -log p(y) <= t}`` for each row of a
-    distribution over one value (a scalar event, or an event of one element): the
-    search of :func:`level_hull`, started on its ``[1e-6, 1 - 1e-6]`` quantile range
-    (the range of draws without a CDF). Bounds have the batch shape."""
+    """Lowest and highest point of ``{y : -log p(y) <= t}`` for each row of a distribution over
+    one value (a scalar event, or an event of one element), with the batch shape.
+
+    Exact for a histogram. Otherwise found on a grid over the ``[1e-6, 1 - 1e-6]`` quantile range
+    (the range of draws without a CDF), walking outward when the set reaches past it, and refined
+    by bisection; both bounds sit just outside the set. A row whose set holds no grid point gets
+    its densest point of the grid, twice, and a row with an infinite threshold gets infinite
+    bounds.
+    """
     ref = _reference_tensor(dist)
-    event = dist.event_shape
+    batch, event = dist.batch_shape, dist.event_shape
+    t = threshold.to(ref).expand(batch)
+    if isinstance(base := scalar_base(dist), Histogram):
+        lower, upper = _bins_hull(base, t.reshape(base.batch_shape))
+        return lower.reshape(batch), upper.reshape(batch)
     lo, hi = _search_range(dist, ref)
-    anchor = _anchor(dist)
+    every = t == math.inf  # the set holds every value
 
     def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
-        return -log_density(dist, v.reshape(v.shape + event), anchor)
-
-    return level_hull(score_of, threshold, lo, hi, grid_size)
-
-
-@torch.no_grad()
-def level_hull(
-    score_of: Callable[[Tensor], Tensor],
-    threshold: Tensor,
-    lo: Tensor,
-    hi: Tensor,
-    grid_size: int,
-) -> tuple[Tensor, Tensor]:
-    """Lowest and highest point of the set ``{v : score_of(v) <= t}`` of each row, for
-    scores of one value per row (``score_of`` maps values ``[*S, *batch]`` to scores of
-    the same shape), found on a grid over ``[lo, hi]`` (batch shape), walking outward
-    when the set reaches past it, and refined by bisection; both bounds sit just
-    outside the set. A row whose set holds no grid point gets the point of the grid
-    with the lowest score, twice, and a row with an infinite threshold gets infinite
-    bounds. Bounds have the batch shape."""
-    batch = lo.shape
-    t = threshold.to(device=lo.device, dtype=lo.dtype).expand(batch)
-    every = t == math.inf  # the set holds every value
+        return -log_density(dist, v.reshape(v.shape + event))
 
     def outside(v: Tensor) -> Tensor:
         return score_of(v) > t
@@ -533,6 +349,19 @@ def level_hull(
     return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
 
 
+def _bins_hull(dist: Histogram, threshold: Tensor) -> tuple[Tensor, Tensor]:
+    """:func:`density_hull` of a histogram, from the edges of the bins in the set."""
+    density, edges = dist.density, dist.edges
+    kept = -density.log() <= threshold.unsqueeze(-1)
+    lower = torch.where(kept, edges[..., :-1], math.inf).amin(-1)
+    upper = torch.where(kept, edges[..., 1:], -math.inf).amax(-1)
+    middle = (0.5 * (edges[..., :-1] + edges[..., 1:])).expand(density.shape)
+    best = middle.gather(-1, density.argmax(-1, keepdim=True)).squeeze(-1)
+    every, none = threshold == math.inf, ~kept.any(-1)
+    lower, upper = torch.where(none, best, lower), torch.where(none, best, upper)
+    return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
+
+
 def _walk_out(
     outside: Callable[[Tensor], Tensor], start: Tensor, step: Tensor, need: Tensor, given: Tensor
 ) -> Tensor:
@@ -553,112 +382,6 @@ def _walk_out(
             break
     infinite = torch.full_like(point, math.inf) * torch.sign(step)
     return torch.where(found, point, infinite)
-
-
-class BinSet:
-    """The most probable bins of each row, in order, until the calibrated mass is
-    reached (:class:`R2CConformal`); a target counts by its bin."""
-
-    def __init__(self, edges: Tensor, probs: Tensor, threshold: Tensor, alpha: float) -> None:
-        sorted_probs, order = probs.sort(dim=-1, descending=True)
-        cumulative = sorted_probs.cumsum(dim=-1)
-        before = torch.cat([torch.zeros_like(cumulative[..., :1]), cumulative[..., :-1]], -1)
-        kept = before < threshold.to(probs).unsqueeze(-1)
-        self.included = torch.zeros_like(kept).scatter(-1, order, kept)  # [n, K], bin order
-        self.edges = edges
-        self.alphas = (float(alpha),)
-
-    def contains(self, y: Tensor, alpha: float) -> Tensor:
-        n, k = self.included.shape
-        y = _candidates(y, torch.Size([n]), self.edges)
-        bins = torch.searchsorted(self.edges[1:-1].contiguous(), y.contiguous())
-        hit = self.included.expand(y.shape + (k,)).gather(-1, bins.unsqueeze(-1)).squeeze(-1)
-        return hit & (y >= self.edges[0]) & (y <= self.edges[-1])
-
-    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
-        inf = torch.full_like(self.edges[1:], math.inf)
-        lower = torch.where(self.included, self.edges[:-1], inf).amin(-1)
-        upper = torch.where(self.included, self.edges[1:], -inf).amax(-1)
-        return lower, upper
-
-    def map(self, fn: Callable[..., Any], *others: BinSet) -> BinSet:
-        sets = (self, *others)
-        _same_levels(sets)
-        included = fn(*(s.included for s in sets)).to(torch.bool)
-        if included.dim() != 2:
-            raise TypeError(
-                "the bins of an R2CConformal output follow a selection of rows or a move, "
-                f"not a change of batch shape (got {tuple(included.shape[:-1])})"
-            )
-        # the edges are shared: mapped as every row's copy, then read from one row
-        edges = fn(*(_by_rows(s.edges, s.included.shape[:-1], 1) for s in sets))
-        edges = edges.reshape(-1, edges.shape[-1])[0] if edges.numel() else self.edges.to(edges)
-        out = object.__new__(BinSet)
-        out.included, out.edges, out.alphas = included, edges, self.alphas
-        return out
-
-
-def gaussian_score(mean: Tensor, cov: Tensor, y: Tensor, kind: str) -> Tensor:
-    """Mahalanobis (``kind="mahalanobis"``) or Gaussian negative log-likelihood score of
-    ``y [*S, n, d]`` under ``mean [n, d]`` and ``cov`` (``[n, d]`` diagonal or
-    ``[n, d, d]``): ``[*S, n]``."""
-    diff = y - mean
-    d = mean.shape[-1]
-    if cov.dim() == mean.dim():
-        var = cov.clamp_min(torch.finfo(mean.dtype).tiny)
-        quad = (diff.square() / var).sum(-1)
-        logdet = var.log().sum(-1)
-    else:
-        chol = torch.linalg.cholesky(cov)
-        z = torch.linalg.solve_triangular(chol, diff.unsqueeze(-1), upper=False).squeeze(-1)
-        quad = z.square().sum(-1)
-        logdet = 2.0 * chol.diagonal(dim1=-2, dim2=-1).log().sum(-1)
-    if kind == "nll":
-        return 0.5 * (d * math.log(2.0 * math.pi) + logdet + quad)
-    return quad
-
-
-class EllipsoidSet:
-    """``{y : s(y) <= r}`` for a Gaussian score (:class:`MultivariateScoreConformal`):
-    an ellipsoid per row."""
-
-    def __init__(self, mean: Tensor, cov: Tensor, radius: Tensor, alpha: float, kind: str) -> None:
-        self.mean = mean
-        self.cov = cov
-        self.radius = radius
-        self.kind = kind
-        self.alphas = (float(alpha),)
-
-    def contains(self, y: Tensor, alpha: float) -> Tensor:
-        y = _candidates(y, self.mean.shape, self.mean).to(self.mean.dtype)
-        score = gaussian_score(self.mean, self.cov, y, self.kind)
-        return score <= self.radius.to(score)
-
-    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
-        """The bounding box: ``mean +- sqrt(q * diag(cov))``, with ``q`` the squared
-        Mahalanobis radius."""
-        diagonal = self.cov if self.cov.dim() == self.mean.dim() else self.cov.diagonal(0, -2, -1)
-        q = self.radius.to(self.mean)
-        if self.kind == "nll":
-            d = self.mean.shape[-1]
-            if self.cov.dim() == self.mean.dim():
-                logdet = diagonal.clamp_min(torch.finfo(self.mean.dtype).tiny).log().sum(-1)
-            else:
-                logdet = torch.linalg.slogdet(self.cov).logabsdet
-            q = 2.0 * q - d * math.log(2.0 * math.pi) - logdet
-        half = (q.clamp(min=0).unsqueeze(-1) * diagonal).sqrt()
-        half = torch.where((q == math.inf).unsqueeze(-1), math.inf, half)
-        return self.mean - half, self.mean + half
-
-    def map(self, fn: Callable[..., Any], *others: EllipsoidSet) -> EllipsoidSet:
-        sets = (self, *others)
-        _same_levels(sets)
-        mean = fn(*(s.mean for s in sets))
-        cov = fn(
-            *(_by_rows(s.cov, s.mean.shape[:-1], s.cov.dim() - s.mean.dim() + 1) for s in sets)
-        )
-        radius = fn(*(_by_rows(s.radius, s.mean.shape[:-1]) for s in sets))
-        return EllipsoidSet(mean, cov, radius, self.alphas[0], self.kind)
 
 
 class RegionSet:

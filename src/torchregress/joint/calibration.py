@@ -1,101 +1,53 @@
-r"""Post-hoc recalibration of joint predictive distributions.
+r"""Recalibration of joint predictive distributions on held-out rows.
 
-Each recalibrator is fitted on held-out pairs :math:`(x_i, y_i)` through the
-predictive of those rows, ``fit(predictive_cal, y_cal)``, and then called on any
-predictive of the same head, ``recal(predictive)``, which it wraps into another
-:class:`~torchregress.joint.predictive.JointPredictive`. Like the post-hoc
-calibrators of :mod:`torchregress.calibration`, a fitted recalibrator remembers
-its calibration rows (``rows=`` adds explicit row ids) and the predictives it
-returns carry them, so that a conformal step downstream can refuse to reuse them:
+``recal.fit(dist, y)`` takes the predictions and targets of calibration rows, and
+``recal(dist)`` corrects any prediction of the same model:
 
-* :class:`ScaleRecalibrator`: one scale factor per target about the predictive
-  mean.  The cheapest correction and, in forecasting competitions, the one that
-  most often decided the ranking (a single sigma multiplier recovered almost all
-  of the Ariel 2025 winner's margin).
-* :class:`LatentRecalibrator`: latent recalibration of Dheur and Ben Taieb
-  (NeurIPS 2025): a radial map of the standard-normal latent space that makes
-  the norm of the latent residual follow its calibration distribution.  Keeps a
-  density and a latent map; corrects the norm, not the direction.
-* :class:`MarginalRecalibrator`: split conformal predictive systems (conformal
-  calibrators, Vovk et al.) applied per target, with the dependence (copula) of
-  the base predictive kept unchanged.  The only one of the three with a
-  finite-sample calibration guarantee, and that guarantee is per target and
-  marginal over :math:`x`.
+* :class:`ScaleRecalibrator` widens or narrows each target by one factor. The cheapest
+  correction, for a model that is over- or under-confident by about as much everywhere.
+* :class:`~torchregress.calibration.PITCalibrator` gives each target the CDF that its
+  calibration rows ask for, which corrects shapes too. It has a finite-sample guarantee.
+* :class:`LatentRecalibrator` corrects how far the residuals lie from the centre, over all
+  targets together (Dheur and Ben Taieb 2025).
 
-None of these gives calibration conditional on an individual :math:`x`; they
-correct average miscalibration over the distribution of the calibration rows,
-under exchangeability of calibration and test rows.
-
-References:
-
-1. V. Dheur and S. Ben Taieb, "Multivariate latent recalibration for conditional
-   normalizing flows", NeurIPS 2025 (arXiv 2505.16636).
-2. V. Vovk, J. Shen, V. Manokhin, M. Xie, "Nonparametric predictive distributions
-   based on conformal prediction", Machine Learning 108 (2019).
-3. V. Vovk, I. Petej, P. Toccaceli, A. Gammerman, E. Ahlberg, L. Carlsson,
-   "Conformal calibrators", COPA 2020.
-4. J. A. Gregory and R. Delbourgo, "Piecewise rational quadratic interpolation to
-   monotonic data", IMA J. Numer. Anal. 2 (1982).
+The first two leave the dependence between targets unchanged. None gives calibration at each
+individual :math:`x`: they correct what is wrong on average over the calibration rows, for test
+rows exchangeable with them.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from typing import Any, Literal, Optional, Union
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Any, Literal, Optional
 
 import torch
 from scipy.stats import chi2
 from torch import Tensor
+from torch.distributions import Distribution
 from torch.types import _size
 
-from .._rows import check_fresh, mark, records_fit, row_keys
-from ..utils.distributions import normal_cdf
-from ._common import (
-    f64_device,
-    fixed_moment_seed,
-    moment_draws,
-    seeded,
-    target_index,
-    to_f64,
-    to_tensor,
-)
-from .predictive import AffineJoint, GaussianJoint, JointPredictive, SampleJoint
+from .._rows import mark, not_fitted, records_fit, row_keys
+from ..distributions._recalibrated import _Spline
+from ..distributions.pytree import _register
+from ..utils.numerics import to_f64
+from ._common import fixed_moment_seed, moment_draws, seeded
+from .predictive import JointPredictive, as_joint, rescale
 
-__all__ = [
-    "LatentRecalibratedJoint",
-    "LatentRecalibrator",
-    "MarginalRecalibratedJoint",
-    "MarginalRecalibrator",
-    "ScaleRecalibrator",
-    "latent_calibration_error",
-]
+__all__ = ["LatentRecalibrator", "ScaleRecalibrator", "latent_calibration_error"]
 
 _F64 = torch.float64
-_MEAN_SEED = 0  # seed of Monte Carlo predictive means in ScaleRecalibrator
-_LOG_TINY = -700.0  # log of the smallest latent norm we evaluate (exp(-700) > 0 in float64)
+_SEED = 0  # of the draws behind the mean of a predictive without a closed form
+_LOG_TINY = -700.0  # log of the smallest latent norm (exp(-700) > 0 in float64)
 
 
-def _check_pair(predictive: JointPredictive, y: Any) -> Tensor:
-    """Targets as a tensor on the predictive's dtype and device (arrays accepted)."""
-    y = predictive.as_input(y)
-    if y.dim() != 2 or y.shape != (predictive.batch_size, predictive.event_dim):
-        raise ValueError(
-            f"y must be [n, d] = [{predictive.batch_size}, {predictive.event_dim}], "
-            f"got {tuple(y.shape)}"
-        )
+def _targets(joint: JointPredictive, y: Any) -> Tensor:
+    """Targets ``[n, d]`` in the dtype and on the device of ``joint``."""
+    y = joint._check(y)
+    if y.dim() != 2:
+        raise ValueError(f"y must be [n, d], got {tuple(y.shape)}")
     return y
-
-
-def _check_fit_mask(y: Tensor, mask: Optional[Tensor]) -> Tensor:
-    if mask is None:
-        return torch.ones(y.shape, dtype=torch.bool, device=y.device)
-    mask = to_tensor(mask)
-    if mask.dtype != torch.bool or mask.shape != y.shape:
-        raise ValueError(f"mask must be boolean {tuple(y.shape)}, got {mask.dtype} {mask.shape}")
-    if not bool(mask.any(dim=0).all()):
-        raise ValueError("every target needs at least one observed calibration value")
-    return mask.to(y.device)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -104,375 +56,226 @@ def _check_fit_mask(y: Tensor, mask: Optional[Tensor]) -> Tensor:
 
 
 class ScaleRecalibrator:
-    r"""One scale factor per target about the predictive mean.
+    r"""One scale factor per target about the centre of the prediction.
 
-    The recalibrated predictive is the law of
+    The recalibrated distribution is the law of
 
     .. math::
         Y' = m(x) + s \odot \big(Y - m(x)\big), \qquad Y \sim p(\cdot \mid x),
 
-    with :math:`m(x)` the predictive mean and :math:`s \in \mathbb R^d_{>0}`
-    shared by all rows.  With ``about="center"``, :math:`m(x)` is
-    :meth:`~torchregress.joint.JointPredictive.center` instead: the same point
-    for Gaussian and mixture predictives, the image of the latent origin for a
-    flow, where the mean would cost ``n_samples`` draws per row at every
-    call.  Any fixed :math:`m(x)` gives a valid change of
-    variables; the two choices differ by a shift of
-    :math:`(1 - s)\,(m_{\text{center}} - m_{\text{mean}})`, second order when
-    :math:`s` is near one.  Its density is
-    :math:`\log p'(y) = \log p\big(m + (y - m) / s\big) - \sum_j \log s_j`,
-    its covariance :math:`S \Sigma(x) S` with :math:`S = \mathrm{diag}(s)`, and the
-    dependence structure (copula) of the base predictive is unchanged.
+    with :math:`m(x)` the predictive mean and factors :math:`s \in \mathbb R^d_{>0}` shared by
+    all rows. Its density is
+    :math:`\log p'(y) = \log p\big(m + (y - m) / s\big) - \sum_j \log s_j` and its covariance
+    :math:`S\, \Sigma(x)\, S` with :math:`S = \mathrm{diag}(s)`. The factors are
 
-    Objectives:
+    * ``"variance"``: :math:`s_j^2 = \frac1{n_j}\sum_i (y_{ij} - m_{ij})^2 / \Sigma_{i,jj}`, the
+      mean squared standardised residual of target ``j`` over its observed rows;
+    * ``"nll"``: the :math:`s` with the highest log density of the calibration rows, found by
+      L-BFGS on :math:`\log s` and a pattern search (for densities that are piecewise
+      constant). It needs a density, and exact marginals where targets are missing.
 
-    * ``"variance"``: :math:`s_j^2 = \frac1{n_j}\sum_i (y_{ij} - m_{ij})^2 /
-      \Sigma_{i,jj}`, the mean squared standardised residual of target ``j``
-      (over its observed rows), so that standardised residuals have unit
-      variance on the calibration set;
-    * ``"nll"``: the :math:`s` maximising the held-out log density
-      :math:`\sum_i \log p'_i(y_i)` (needs ``has_density``; with a mask, needs
-      ``exact_marginals``).  Fitted by L-BFGS on :math:`\log s`, started at the
-      ``"variance"`` solution.
-
-    A target whose calibration residuals are all zero (a constant target, or
-    one the mean predicts exactly) keeps :math:`s_j = 1` in both objectives.
-
-    The guarantee is only that of an M-estimator: with exchangeable calibration
-    and test rows, the fitted factors converge to those that are optimal on
-    average over :math:`x`; a predictive whose miscalibration varies with
-    :math:`x` stays miscalibrated locally.
+    A target whose residuals are all zero keeps :math:`s_j = 1`.
 
     Args:
         objective: ``"variance"`` or ``"nll"``.
-        n_samples: Monte Carlo draws for the mean and covariance of heads that
-            do not have them in closed form.
+        n_samples: Draws behind the mean and variance of a prediction without closed forms.
         max_iter: L-BFGS iterations for ``"nll"``.
-        about: ``"mean"`` (default) or ``"center"``, the point :math:`m(x)` the
-            scaling is taken about.  With ``"center"`` and ``objective="nll"``
-            no draws are needed (the search starts at :math:`s = 1`).
+        about: ``"mean"``, or ``"center"`` for the ``center`` of
+            :class:`~torchregress.joint.JointPredictive`: the same point for a Gaussian, the
+            image of the latent origin for a flow, whose mean would cost draws at every call.
+            Both are valid; they differ by :math:`(1 - s)(m_{\text{center}} - m_{\text{mean}})`.
 
     Attributes:
         scale_: Fitted factors ``[d]``.
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import GaussianJoint, ScaleRecalibrator
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.joint import ScaleRecalibrator
         >>> _ = torch.manual_seed(0)
-        >>> y = 2.0 * torch.randn(400, 2)  # true spread 2
-        >>> eye = torch.eye(2).expand(400, 2, 2)
-        >>> too_narrow = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
+        >>> y = 2.0 * torch.randn(400, 2)  # the true spread is 2
+        >>> too_narrow = MultivariateNormal(torch.zeros(400, 2), torch.eye(2))
         >>> recal = ScaleRecalibrator().fit(too_narrow, y)
         >>> recal.scale_.round(decimals=1)  # about 2 per target
         tensor([1.9000, 2.2000])
-        >>> recal(too_narrow).center.shape
-        torch.Size([400, 2])
+        >>> recal(too_narrow).batch_shape
+        torch.Size([400])
     """
 
     def __init__(
         self,
-        objective: str = "variance",
+        objective: Literal["variance", "nll"] = "variance",
         n_samples: int = 1024,
         max_iter: int = 100,
-        about: str = "mean",
+        about: Literal["mean", "center"] = "mean",
     ):
         if objective not in ("variance", "nll"):
             raise ValueError(f"objective must be 'variance' or 'nll', got {objective!r}")
         if about not in ("mean", "center"):
             raise ValueError(f"about must be 'mean' or 'center', got {about!r}")
-        self.objective = objective
-        self.about = about
-        self.n_samples = int(n_samples)
-        self.max_iter = int(max_iter)
+        self.objective, self.about = objective, about
+        self.n_samples, self.max_iter = int(n_samples), int(max_iter)
         self.scale_: Optional[Tensor] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
+
+    @contextmanager
+    def _fixed_draws(self) -> Generator[None]:
+        """Moments without gradients, from draws that depend on the prediction alone."""
+        with torch.no_grad(), seeded(_SEED), fixed_moment_seed(_SEED):
+            with moment_draws(self.n_samples):
+                yield
+
+    def _location(self, joint: JointPredictive) -> Tensor:
+        return (joint.center if self.about == "center" else joint.mean).detach()
 
     @records_fit
     def fit(
         self,
-        predictive: JointPredictive,
+        dist: Distribution,
         y: Tensor,
         mask: Optional[Tensor] = None,
         *,
         rows: Optional[Tensor] = None,
-    ) -> "ScaleRecalibrator":
-        """Fit the factors on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed;
-        ``rows``: optional integer row ids)."""
-        y = _check_pair(predictive, y)
-        obs = _check_fit_mask(y, mask)
-        # The variance solution (and the draws it may cost) is the answer of
-        # objective="variance" and the start of "nll" about the mean; "nll" about the
-        # center starts at s = 1 and needs no draws.
-        moments = self.objective == "variance" or self.about == "mean"
-        with (
-            torch.no_grad(),
-            seeded(_MEAN_SEED),
-            fixed_moment_seed(_MEAN_SEED),
-            moment_draws(self.n_samples),
-        ):
-            # Covariance before the location: Monte Carlo moments then draw once for both.
-            cov = predictive.covariance_matrix.detach() if moments else None
-            mean = self._location(predictive)
-            var = torch.ones_like(mean) if cov is None else cov.diagonal(dim1=-2, dim2=-1)
-        y = y.to(mean)
-        resid = torch.where(obs, y - mean, torch.zeros_like(y))
-        obs_f = obs.to(mean.dtype)
-        msr = (resid.square() / var * obs_f).sum(0) / obs_f.sum(0)
-        # A target with no residual spread (constant, or predicted exactly) has no
-        # scale to fit: its factor stays 1 in both objectives.
+    ) -> ScaleRecalibrator:
+        """Fit the factors on calibration rows: predictions ``dist``, targets ``y [n, d]`` and an
+        optional boolean ``mask [n, d]`` (``True`` = observed). ``rows`` are optional integer row
+        ids."""
+        joint = as_joint(dist)
+        y = _targets(joint, y)
+        if mask is None:
+            seen = torch.ones_like(y, dtype=torch.bool)
+        else:
+            seen = joint._check_mask(y, mask, density=self.objective == "nll")
+            if not bool(seen.any(0).all()):
+                raise ValueError("every target needs at least one observed calibration value")
+        spread = self.objective == "variance" or self.about == "mean"
+        with self._fixed_draws():
+            # The covariance first: moments from draws then draw once for both.
+            var = joint.variance if spread else None
+            mean = self._location(joint)
+        resid = torch.where(seen, y - mean, 0.0)
+        count = seen.sum(0)
+        msr = (resid.square() if var is None else resid.square() / var).sum(0) / count
         free = torch.isfinite(msr) & (msr > 0)
-        scale = torch.ones_like(msr)
-        if moments:
-            scale = torch.where(free, msr.sqrt(), scale)
+        scale = torch.where(free, msr.sqrt(), 1.0) if spread else torch.ones_like(msr)
         if self.objective == "nll" and bool(free.any()):
-            scale = self._fit_nll(predictive, mean, resid, obs, scale, mask is not None, free)
+            if not joint.has_density:
+                raise ValueError("objective='nll' needs a prediction with a density")
+
+            def loss(log_s: Tensor) -> Tensor:
+                log_p = joint.log_prob(mean + resid / log_s.exp(), None if mask is None else seen)
+                return -(log_p - torch.where(seen, log_s, 0.0).sum(-1)).mean()
+
+            scale = self._minimise(loss, scale.log(), free).exp()
         self.scale_ = scale.detach()
-        self._rows = row_keys(predictive, y, rows)
+        self._rows = row_keys(dist, y, rows)
         return self
 
-    def _location(self, predictive: JointPredictive) -> Tensor:
-        """The point ``m(x) [n, d]`` the scaling is taken about."""
-        with moment_draws(self.n_samples):
-            point = predictive.center if self.about == "center" else predictive.mean
-        return point.detach()
-
-    def _fit_nll(
-        self,
-        predictive: JointPredictive,
-        mean: Tensor,
-        resid: Tensor,
-        obs: Tensor,
-        start: Tensor,
-        masked: bool,
-        free: Tensor,
-    ) -> Tensor:
-        if not predictive.has_density:
-            raise ValueError("objective='nll' needs a predictive with a density")
-        if masked and not predictive.exact_marginals:
-            raise ValueError("objective='nll' with a mask needs exact_marginals")
-        log_s = start.log().clone().requires_grad_(True)
-        obs_f = obs.to(mean.dtype)
-        fixed = ~free
-
-        def full(candidate: Tensor) -> Tensor:
-            return torch.where(fixed, torch.zeros_like(candidate), candidate)
-
-        optimiser = torch.optim.LBFGS(
-            [log_s], max_iter=self.max_iter, line_search_fn="strong_wolfe"
-        )
+    def _minimise(self, loss: Any, start: Tensor, free: Tensor) -> Tensor:
+        """``log s`` with the lowest ``loss``, zero where not ``free``."""
+        log_s = start.clone().requires_grad_(True)
+        lbfgs = torch.optim.LBFGS([log_s], max_iter=self.max_iter, line_search_fn="strong_wolfe")
 
         def closure() -> Tensor:
-            ls = full(log_s)
-            u = mean + resid / ls.exp()
-            lp = predictive.log_prob(u, obs if masked else None)
-            loss = -(lp - (ls * obs_f).sum(-1)).mean()
-            (grad,) = torch.autograd.grad(loss, [log_s])
-            log_s.grad = grad
-            return loss.detach()
+            value = loss(torch.where(free, log_s, 0.0))
+            (log_s.grad,) = torch.autograd.grad(value, [log_s])
+            return value.detach()
 
-        optimiser.step(closure)  # type: ignore[no-untyped-call]
+        lbfgs.step(closure)  # type: ignore[no-untyped-call]
 
-        def objective(candidate: Tensor) -> float:
-            candidate = full(candidate)
+        def value(candidate: Tensor) -> float:
             with torch.no_grad():
-                lp = predictive.log_prob(mean + resid / candidate.exp(), obs if masked else None)
-                return float(-(lp - (candidate * obs_f).sum(-1)).mean())
+                out = float(loss(candidate))
+            return out if math.isfinite(out) else math.inf
 
-        # Gradients are blind to densities that are piecewise constant (quantile and
-        # binned marginals): the density term has zero slope almost everywhere, so
-        # L-BFGS only sees the Jacobian term.  Compare candidates by value, refine the
-        # best one by a derivative-free pattern search, and never return factors that
-        # score worse than leaving the predictive alone.
-        candidates = [log_s.detach().clone(), start.log().clone(), torch.zeros_like(start)]
-        values = [objective(c) for c in candidates]
-        finite = [v if math.isfinite(v) else math.inf for v in values]
-        best = candidates[finite.index(min(finite))].clone()
-        best_value = min(finite)
-        if best.numel() <= 64:
-            step = 0.2
-            for _ in range(4):
-                for j in range(best.numel()):
-                    if bool(fixed[j]):
-                        continue
+        # A piecewise-constant density (quantiles, bins) has zero slope almost everywhere, so
+        # L-BFGS sees only the Jacobian. Compare candidates by value, refine the best one by a
+        # pattern search, and never return factors worse than none.
+        found = torch.where(free, log_s.detach(), 0.0)
+        best_value, best = min(
+            ((value(c), c) for c in (found, start, torch.zeros_like(start))), key=lambda p: p[0]
+        )
+        if len(best) <= 64:
+            for step in (0.2, 0.1, 0.05, 0.025):
+                for j in free.nonzero().flatten().tolist():
                     for delta in (step, -step):
                         trial = best.clone()
                         trial[j] += delta
-                        value = objective(trial)
-                        if math.isfinite(value) and value < best_value - 1e-9:
-                            best, best_value = trial, value
+                        new = value(trial)
+                        if new < best_value - 1e-9:
+                            best, best_value = trial, new
                             break
-                step *= 0.5
-        return full(best).exp()
+        return best
 
-    def __call__(self, predictive: JointPredictive) -> AffineJoint:
-        r"""Wrap ``predictive`` as the law of :math:`m + s \odot (Y - m)`.
-
-        Returns an :class:`~torchregress.joint.predictive.AffineJoint` with
-        ``loc = (1 - s) m`` and ``scale = s``: draws, density (with masks),
-        latent map, marginals, mean and covariance are all consistent with the
-        rescaling, and the capability flags of ``predictive`` are kept.  When
-        the predictive mean is a Monte Carlo estimate it is drawn with a fixed
-        seed, so the result is reproducible and the global torch RNG is left
-        untouched.
-        """
+    def __call__(self, dist: Distribution) -> Distribution:
+        """The law of :math:`m + s \\odot (Y - m)`, with all that ``dist`` can do. A mean that
+        comes from draws always comes from the same ones, so the result is reproducible."""
         if self.scale_ is None:
-            raise RuntimeError("call fit first")
-        if predictive.event_dim != self.scale_.shape[0]:
-            raise ValueError(f"predictive has d = {predictive.event_dim}, fitted d = {len(self)}")
-        # Monte Carlo means are drawn with a fixed seed (the caller's RNG state is
-        # restored), so the same predictive always gets the same recalibration.
-        with torch.no_grad(), seeded(_MEAN_SEED), fixed_moment_seed(_MEAN_SEED):
-            mean = self._location(predictive)
+            raise not_fitted(self)
+        joint, d = as_joint(dist), len(self.scale_)
+        if joint.event_dim != d:
+            raise ValueError(f"dist has {joint.event_dim} targets, the fitted one had {d}")
+        with self._fixed_draws():
+            mean = self._location(joint)
         scale = self.scale_.to(mean)
-        return mark(AffineJoint(predictive, (1.0 - scale) * mean, scale), predictive, self)
-
-    def __len__(self) -> int:
-        return 0 if self.scale_ is None else int(self.scale_.shape[0])
+        return mark(rescale(joint, (1.0 - scale) * mean, scale), dist, self)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# monotone rational-quadratic spline (closed-form value, inverse and derivative)
+# latent norm
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class _MonotoneSpline:
-    r"""Strictly increasing :math:`C^1` interpolant through ``(xk, yk)``, linear outside.
-
-    Monotone rational-quadratic (Gregory and Delbourgo, 1982) on each interval,
-    with knot derivatives from the harmonic mean of the adjacent secants
-    (Fritsch and Butland), so it is monotone for any increasing data and exact
-    for data on a straight line.  Outside ``[xk_0, xk_{K-1}]`` it continues
-    linearly with the end derivatives.  ``tail_span`` sets each end derivative
-    to the secant over that many intervals (1: the end interval), which steadies
-    the tails when the knots are noisy.  Value, inverse (a quadratic root) and
-    derivative are closed form.  Float64 throughout.
-    """
-
-    def __init__(self, xk: Tensor, yk: Tensor, tail_span: int = 1) -> None:
-        xk, yk = to_f64(xk), to_f64(yk)
-        if xk.dim() != 1 or xk.shape != yk.shape or xk.shape[0] < 2:
-            raise ValueError("knots must be two 1-D tensors of the same length >= 2")
-        if not bool((xk.diff() > 0).all() and (yk.diff() > 0).all()):
-            raise ValueError("knots must be strictly increasing in both coordinates")
-        secant = yk.diff() / xk.diff()
-        inner = 2.0 * secant[:-1] * secant[1:] / (secant[:-1] + secant[1:])
-        self.xk, self.yk = xk, yk
-        span = int(min(max(tail_span, 1), xk.shape[0] - 1))
-        left = (yk[span] - yk[0]) / (xk[span] - xk[0])
-        right = (yk[-1] - yk[-1 - span]) / (xk[-1] - xk[-1 - span])
-        self.deriv = torch.cat([left.reshape(1), inner, right.reshape(1)])
-
-    def to(self, device: torch.device) -> "_MonotoneSpline":
-        out = _MonotoneSpline.__new__(_MonotoneSpline)
-        out.xk, out.yk, out.deriv = (t.to(device) for t in (self.xk, self.yk, self.deriv))
-        return out
-
-    def _bin(self, knots: Tensor, v: Tensor) -> tuple[Tensor, ...]:
-        k = knots.shape[0]
-        idx = torch.searchsorted(knots, v.contiguous(), right=True).sub(1).clamp(0, k - 2)
-        x0, x1 = self.xk[idx], self.xk[idx + 1]
-        y0, y1 = self.yk[idx], self.yk[idx + 1]
-        return x0, x1 - x0, y0, y1 - y0, self.deriv[idx], self.deriv[idx + 1]
-
-    def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
-        """``(y, log dy/dx)`` at ``x``."""
-        x = to_f64(x)
-        xc = x.clamp(self.xk[0], self.xk[-1])
-        x0, w, y0, h, d0, d1 = self._bin(self.xk, xc)
-        s = h / w
-        xi = (xc - x0) / w
-        t = xi * (1.0 - xi)
-        den = s + (d0 + d1 - 2.0 * s) * t
-        y = y0 + h * (s * xi.square() + d0 * t) / den
-        log_dy = (
-            2.0 * s.log()
-            + (d1 * xi.square() + 2.0 * s * t + d0 * (1.0 - xi).square()).log()
-            - 2.0 * den.log()
-        )
-        lo, hi = x < self.xk[0], x > self.xk[-1]
-        y = torch.where(lo, self.yk[0] + self.deriv[0] * (x - self.xk[0]), y)
-        y = torch.where(hi, self.yk[-1] + self.deriv[-1] * (x - self.xk[-1]), y)
-        log_dy = torch.where(lo, self.deriv[0].log().expand_as(log_dy), log_dy)
-        log_dy = torch.where(hi, self.deriv[-1].log().expand_as(log_dy), log_dy)
-        return y, log_dy
-
-    def inverse(self, y: Tensor) -> tuple[Tensor, Tensor]:
-        """``(x, log dy/dx at x)`` for ``y``."""
-        y = to_f64(y)
-        yc = y.clamp(self.yk[0], self.yk[-1])
-        x0, w, y0, h, d0, d1 = self._bin(self.yk, yc)
-        s = h / w
-        dy = yc - y0
-        c_sum = d0 + d1 - 2.0 * s
-        a = h * (s - d0) + dy * c_sum
-        b = h * d0 - dy * c_sum
-        c = -s * dy
-        disc = (b.square() - 4.0 * a * c).clamp_min(0.0)
-        xi = (2.0 * c / (-b - disc.sqrt())).clamp(0.0, 1.0)
-        x = x0 + xi * w
-        _, log_dy = self.forward(x)
-        lo, hi = y < self.yk[0], y > self.yk[-1]
-        x = torch.where(lo, self.xk[0] + (y - self.yk[0]) / self.deriv[0], x)
-        x = torch.where(hi, self.xk[-1] + (y - self.yk[-1]) / self.deriv[-1], x)
-        log_dy = torch.where(lo, self.deriv[0].log().expand_as(log_dy), log_dy)
-        log_dy = torch.where(hi, self.deriv[-1].log().expand_as(log_dy), log_dy)
-        return x, log_dy
+def _latent_joint(dist: Distribution) -> JointPredictive:
+    joint = as_joint(dist)
+    if not joint.has_latent:
+        raise ValueError(f"{type(dist).__name__} has no map to a standard-normal latent space")
+    return joint
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# latent recalibration
-# ═══════════════════════════════════════════════════════════════════════════════
+def _log_norm(z: Tensor) -> Tensor:
+    return to_f64(z).norm(dim=-1).log().clamp_min(_LOG_TINY)
 
 
-def _chi_cdf(norm: Tensor, d: int) -> Tensor:
-    r""":math:`F_{\chi_d}(l) = P(d/2, l^2/2)` (regularised lower gamma), in float64."""
-    l64 = to_f64(norm)
-    return torch.special.gammainc(torch.full_like(l64, 0.5 * d), 0.5 * l64.square())
+def latent_calibration_error(dist: Distribution, y: Tensor) -> Tensor:
+    r"""Latent calibration error of a predictive with a latent map (Dheur and Ben Taieb 2025).
 
-
-def latent_calibration_error(predictive: JointPredictive, y: Tensor) -> Tensor:
-    r"""Latent calibration error (L-ECE) of a predictive with a latent map.
-
-    With :math:`L_i = \lVert T(y_i; x_i)\rVert_2` the norm of the latent residual
-    and :math:`U_i = F_{\chi_d}(L_i)`, a calibrated predictive has
-    :math:`U \sim \mathcal U(0, 1)`.  The error is
+    With :math:`L_i = \lVert T(y_i; x_i)\rVert_2` the norm of the latent residual,
+    :math:`U_i = F_{\chi_d}(L_i)` is uniform for a calibrated prediction. The error is
 
     .. math::
-        \text{L-ECE} = \int_0^1 \big|\hat F_U(a) - a\big|\, \mathrm da ,
+        \int_0^1 \big|\hat F_U(a) - a\big|\, \mathrm da ,
 
-    computed exactly for the empirical CDF :math:`\hat F_U` of the ``n`` values
-    (in float64, since the :math:`\chi_d` CDF saturates in single precision).
-    Its value for a calibrated predictive is of order
-    :math:`\sqrt{\pi/32}\,/\sqrt n \approx 0.31/\sqrt n` (the mean absolute
-    Brownian bridge), not zero.
+    exact for the empirical CDF :math:`\hat F_U` of the ``n`` values. For a calibrated
+    prediction it is about :math:`0.31/\sqrt n` (the mean absolute Brownian bridge), not zero.
 
     Args:
-        predictive: Predictive with ``has_latent``.
+        dist: Distribution over the targets with a latent map
+            (see :func:`~torchregress.joint.as_joint`): a Gaussian, independent targets, a flow.
         y: Targets ``[n, d]``.
 
     Returns:
-        Scalar float64 tensor on the device of ``y``.
+        A float64 scalar.
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import GaussianJoint, latent_calibration_error
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.joint import latent_calibration_error
         >>> _ = torch.manual_seed(0)
-        >>> eye = torch.eye(2).expand(2000, 2, 2)
-        >>> pred = GaussianJoint.from_covariance(torch.zeros(2000, 2), eye)
+        >>> pred = MultivariateNormal(torch.zeros(2000, 2), torch.eye(2))
         >>> calibrated = latent_calibration_error(pred, torch.randn(2000, 2))
         >>> too_wide = latent_calibration_error(pred, 0.5 * torch.randn(2000, 2))
         >>> round(calibrated.item(), 2), round(too_wide.item(), 2)
         (0.01, 0.29)
     """
-    if not predictive.has_latent:
-        raise ValueError(f"{type(predictive).__name__} has no latent map")
-    y = _check_pair(predictive, y)
+    joint = _latent_joint(dist)
+    y = _targets(joint, y)
     with torch.no_grad():
-        z = predictive.to_latent(y)
-    u = _chi_cdf(to_f64(z).norm(dim=-1), predictive.event_dim).sort().values
-    n = u.shape[0]
+        squared = to_f64(joint.to_latent(y)).square().sum(-1)
+    half_d = torch.full((), 0.5 * joint.event_dim, dtype=_F64, device=squared.device)
+    u = torch.special.gammainc(half_d, 0.5 * squared).sort().values  # the chi-square CDF
     edges = torch.cat([u.new_zeros(1), u, u.new_ones(1)])
-    level = torch.arange(n + 1, device=u.device, dtype=_F64) / n
+    level = torch.arange(len(u) + 1, device=u.device, dtype=_F64) / len(u)
 
     def antiderivative(a: Tensor) -> Tensor:  # d/da [0.5 (a - c)|a - c|] = |a - c|
         return 0.5 * (a - level) * (a - level).abs()
@@ -481,566 +284,136 @@ def latent_calibration_error(predictive: JointPredictive, y: Tensor) -> Tensor:
 
 
 class LatentRecalibratedJoint(JointPredictive):
-    r"""A predictive whose latent norm has been remapped by a radial map :math:`R`.
+    r"""A predictive whose latent norm went through an increasing map :math:`r`.
 
-    With :math:`T` the latent map of the base predictive (``to_latent``) and
-    :math:`R(z) = r(\lVert z\rVert)\, z / \lVert z\rVert` for a strictly
-    increasing :math:`r`, the recalibrated predictive is the law of
-    :math:`Y' = T^{-1}(R(Z))`, :math:`Z \sim \mathcal N(0, I_d)`.  Its latent map
-    is :math:`R^{-1} \circ T`, so it can be recalibrated or conformalised again.
-
-    Density.  With :math:`z' = T(y)`, :math:`l' = \lVert z'\rVert`,
-    :math:`l = r^{-1}(l')`, :math:`z = R^{-1}(z') = (l / l') z'`: the radial map has
-    Jacobian determinant :math:`\lvert\det\nabla R(z)\rvert = (r(l)/l)^{d-1} r'(l)`
-    (one radial direction stretched by :math:`r'(l)`, :math:`d-1` tangential ones by
-    :math:`r(l)/l`), and the base density is
-    :math:`f(y) = \varphi_d(z')\,\lvert\det\nabla T(y)\rvert`, so
+    With :math:`T` the latent map of ``base`` and
+    :math:`R(z) = r(\lVert z\rVert)\, z / \lVert z\rVert`, it is the law of
+    :math:`T^{-1}(R(Z))` for :math:`Z \sim \mathcal N(0, I_d)`, with latent map
+    :math:`R^{-1} \circ T`. The radial map stretches one direction by :math:`r'(l)` and
+    :math:`d - 1` by :math:`r(l) / l`, so with :math:`l' = \lVert T(y)\rVert` and
+    :math:`l = r^{-1}(l')`
 
     .. math::
-        \log f'(y) = \log f(y) + \big[\log\varphi_d(z) - \log\varphi_d(z')\big]
-                     - (d - 1)\log\frac{l'}{l} - \log r'(l),
+        \log f'(y) = \log f(y) - \tfrac12(l^2 - l'^2) - (d - 1)\log\frac{l'}{l} - \log r'(l).
 
-    where :math:`\log\varphi_d(z) - \log\varphi_d(z') = -\tfrac12(l^2 - l'^2)`.
-    :math:`r` is represented as :math:`\log r = g(\log l)` with :math:`g` a
-    monotone rational-quadratic spline, so :math:`\log r'(l) = g(a) - a +
-    \log g'(a)` with :math:`a = \log l`, and the last two terms combine to
-    :math:`-d\,(\log l' - \log l) - \log g'(\log l)`.
-
-    Capabilities: ``has_latent`` is true, ``has_density`` is that of the base,
-    ``exact_marginals`` is false (a radial map in latent space does not act on
-    target subsets; ``marginal`` integrates by sampling).
-
-    Example:
-        >>> import torch
-        >>> from torchregress.joint import GaussianJoint, LatentRecalibrator
-        >>> _ = torch.manual_seed(0)
-        >>> eye = torch.eye(2).expand(300, 2, 2)
-        >>> pred = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
-        >>> fixed = LatentRecalibrator().fit(pred, 1.5 * torch.randn(300, 2))(pred)
-        >>> type(fixed).__name__, fixed.log_prob(torch.zeros(300, 2)).shape
-        ('LatentRecalibratedJoint', torch.Size([300]))
+    ``spline`` holds :math:`g` in :math:`\log r = g(\log l)`, where the last two terms are
+    :math:`-d \log(l' / l) - \log g'(\log l)`.
     """
 
     has_latent = True
-    exact_marginals = False
 
-    def __init__(self, base: JointPredictive, spline: _MonotoneSpline) -> None:
-        if not base.has_latent:
-            raise ValueError(f"{type(base).__name__} has no latent map")
-        self.base = base
-        self.spline = spline
+    def __init__(self, base: JointPredictive, spline: _Spline) -> None:
+        self.base, self.spline = base, spline
+        super().__init__(base.batch_shape, base.event_shape)
         self.has_density = base.has_density
-        self._dtype, self._device = base.dtype, base.device
-        self._spline_dev = spline.to(f64_device(base.device))
 
-    @property
-    def batch_size(self) -> int:
-        return self.base.batch_size
-
-    @property
-    def event_dim(self) -> int:
-        return self.base.event_dim
-
-    @property
-    def dtype(self) -> torch.dtype:
-        return self.base.dtype
-
-    @property
-    def device(self) -> torch.device:
-        return self.base.device
-
-    def _radial(self, z: Tensor, inverse: bool) -> tuple[Tensor, Tensor, Tensor]:
-        """Apply ``R`` (or ``R^{-1}``); returns (image, log|z| before, log|z| after)."""
-        z64 = to_f64(z)
-        log_in = z64.norm(dim=-1).log().clamp_min(_LOG_TINY)
-        spline = self._spline_dev
-        log_out = spline.inverse(log_in)[0] if inverse else spline.forward(log_in)[0]
-        out = z64 * (log_out - log_in).exp().unsqueeze(-1)
-        return out.to(z), log_in, log_out
+    def _radial(self, z: Tensor, inverse: bool) -> Tensor:
+        log_norm = _log_norm(z)
+        ratio = (self.spline(log_norm, inverse)[0] - log_norm).exp()
+        return (to_f64(z) * ratio.unsqueeze(-1)).to(z)
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
-        z = torch.randn(self._extended_shape(sample_shape), device=self._device, dtype=self._dtype)
+        z = torch.randn(self._extended_shape(sample_shape), device=self.device, dtype=self.dtype)
         with torch.no_grad():
             return self.from_latent(z)
 
     def to_latent(self, y: Tensor) -> Tensor:
-        return self._radial(self.base.to_latent(self._check(y)), inverse=True)[0]
+        return self._radial(self.base.to_latent(self._check(y)), inverse=True)
 
     def from_latent(self, z: Tensor) -> Tensor:
-        return self.base.from_latent(self._radial(self._check(z), inverse=False)[0])
+        return self.base.from_latent(self._radial(self._check(z), inverse=False))
 
     def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        if mask is not None:
-            raise NotImplementedError(
-                "a latent-recalibrated predictive cannot integrate out missing targets"
-            )
-        if not self.has_density:
-            raise NotImplementedError(f"{type(self.base).__name__} has no density")
         y = self._check(value)
-        base_lp = self.base.log_prob(y)
-        z_prime = self.base.to_latent(y)
-        log_lp = to_f64(z_prime).norm(dim=-1).log().clamp_min(_LOG_TINY)  # log l'
-        log_l, log_g = self._spline_dev.inverse(log_lp)  # log l, log g'(log l)
-        d = self.event_dim
-        corr = -0.5 * ((2.0 * log_l).exp() - (2.0 * log_lp).exp()) - d * (log_lp - log_l) - log_g
-        return base_lp + corr.to(base_lp)
+        if mask is not None:
+            self._check_mask(y, mask)  # raises: a radial map mixes the targets
+        log_new = _log_norm(self.base.to_latent(y))
+        log_old, log_slope = self.spline(log_new, inverse=True)
+        change = 0.5 * ((2.0 * log_new).exp() - (2.0 * log_old).exp())
+        change = change - self.event_dim * (log_new - log_old) - log_slope
+        return self.base.log_prob(y) + change.to(y)
+
+
+_register(
+    LatentRecalibratedJoint,
+    lambda d: (("base",), [d.base], d.spline),
+    lambda c, spline: LatentRecalibratedJoint(c[0], spline),
+    dump=lambda spline: spline.args,
+    load=lambda args: _Spline(*args),
+)
 
 
 class LatentRecalibrator:
-    r"""Latent recalibration (Dheur and Ben Taieb, NeurIPS 2025).
+    r"""Recalibrates the norm of the latent residuals (Dheur and Ben Taieb 2025).
 
-    For a predictive with a latent map :math:`T`, the latent norm
-    :math:`L = \lVert T(Y; X)\rVert_2` follows the :math:`\chi_d` distribution when
-    the predictive is calibrated.  On calibration data, fit a smooth, strictly
-    increasing estimate :math:`\hat F_L` of the CDF of :math:`L` and set
+    For a prediction with a latent map :math:`T` to a standard normal, the norm
+    :math:`L = \lVert T(Y; X)\rVert_2` follows the :math:`\chi_d` distribution when the
+    prediction is calibrated. ``fit`` estimates the CDF :math:`\hat F_L` of :math:`L` on
+    calibration rows, and the recalibrated distribution is the law of
 
     .. math::
-        r(l) = \hat F_L^{-1}\big(F_{\chi_d}(l)\big), \qquad
-        R(z) = r(\lVert z\rVert)\,\frac{z}{\lVert z\rVert}.
+        T^{-1}\!\left(r(\lVert Z\rVert)\,\frac{Z}{\lVert Z\rVert}\right), \quad
+        Z \sim \mathcal N(0, I_d), \qquad r(l) = \hat F_L^{-1}\big(F_{\chi_d}(l)\big),
 
-    The recalibrated predictive (:class:`LatentRecalibratedJoint`) samples
-    :math:`y = T^{-1}(R(z))`, :math:`z \sim \mathcal N(0, I)`, so its own latent
-    norm :math:`\lVert T(Y')\rVert = r(\lVert Z\rVert)` has CDF :math:`\hat F_L`.
+    whose latent norm has CDF :math:`\hat F_L`. It keeps the density and the latent map. In
+    :math:`\log l` and :math:`\log r`, the map is a monotone rational-quadratic spline through
+    the :math:`\chi_d` quantiles and the empirical ones at levels :math:`(k + \tfrac12) / K`,
+    linear (a power law) beyond them.
 
-    Estimator.  :math:`r` is fitted directly in log-log space: at levels
-    :math:`p_k = (k + \tfrac12)/K`, :math:`k = 0..K-1`, the knots are
-    :math:`(\log F_{\chi_d}^{-1}(p_k),\ \log \hat q_L(p_k))` with :math:`\hat q_L`
-    the empirical quantile function of the calibration norms; a monotone
-    rational-quadratic spline interpolates them, continued linearly (a power law
-    in :math:`l`) beyond the end knots.  The implied
-    :math:`\hat F_L = F_{\chi_d} \circ r^{-1}` is smooth and strictly increasing,
-    :math:`r`, :math:`r^{-1}` and :math:`r'` are closed form on the device, and the
-    :math:`\chi_d` quantiles are computed once, in float64, at fit time (the
-    :math:`\chi_d` CDF saturates in single precision).  On a calibrated predictive
-    the knots lie on the identity up to quantile noise, so :math:`R` is the
-    identity up to :math:`O_p(n^{-1/2})`.
-
-    What it does not do: the map is radial, so it corrects the distribution of
-    the norm (over- or under-confidence, tail weight) and not the direction or
-    shape of the latent residual; and it is fitted on average over :math:`x`.
-    The latent calibration error is measured by :func:`latent_calibration_error`.
+    The map is radial: it corrects over- and under-confidence and the weight of the tails, not
+    the direction or shape of the residuals, and it is fitted on average over :math:`x`.
+    :func:`latent_calibration_error` measures what it corrects.
 
     Args:
-        n_knots: Number of quantile knots ``K``; default
-            :math:`\mathrm{clip}(\mathrm{round}(n^{1/3}/2), 4, 20)`.  The relative
-            noise of the fitted slope :math:`r'` grows like :math:`\sqrt{K/n}`, and
-            it enters the density directly, so few knots are preferred; more knots
-            follow non-power-law norm distributions more closely.
+        n_knots: Number of knots :math:`K`. Default :math:`n^{1/3} / 2`, between 4 and 20. The
+            noise of the density grows like :math:`\sqrt{K / n}`.
 
     Example:
         >>> import torch
-        >>> from torchregress.joint import GaussianJoint, LatentRecalibrator
-        >>> from torchregress.joint import latent_calibration_error
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.joint import LatentRecalibrator, latent_calibration_error
         >>> _ = torch.manual_seed(0)
         >>> y = 1.5 * torch.randn(400, 2)
-        >>> eye = torch.eye(2).expand(400, 2, 2)
-        >>> pred = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
+        >>> pred = MultivariateNormal(torch.zeros(400, 2), torch.eye(2))
         >>> recal = LatentRecalibrator().fit(pred, y)
-        >>> before = latent_calibration_error(pred, y)
-        >>> after = latent_calibration_error(recal(pred), y)
+        >>> before, after = (latent_calibration_error(d, y) for d in (pred, recal(pred)))
         >>> bool(after < before)
         True
+
+    References
+    ----------
+    .. [1] Dheur, V., & Ben Taieb, S. (2025). Multivariate Latent Recalibration for Conditional
+       Normalizing Flows. In *NeurIPS 2025*. https://arxiv.org/abs/2505.16636
     """
 
     def __init__(self, n_knots: Optional[int] = None) -> None:
         if n_knots is not None and n_knots < 2:
             raise ValueError("n_knots must be at least 2")
         self.n_knots = n_knots
-        self.spline_: Optional[_MonotoneSpline] = None
+        self.spline_: Optional[_Spline] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @records_fit
     def fit(
-        self, predictive: JointPredictive, y: Tensor, *, rows: Optional[Tensor] = None
-    ) -> "LatentRecalibrator":
+        self, dist: Distribution, y: Tensor, *, rows: Optional[Tensor] = None
+    ) -> LatentRecalibrator:
         """Fit ``r`` on calibration rows ``y [n, d]`` (``rows``: optional integer row ids)."""
-        if not predictive.has_latent:
-            raise ValueError(f"{type(predictive).__name__} has no latent map")
-        y = _check_pair(predictive, y)
+        joint = _latent_joint(dist)
+        y = _targets(joint, y)
         with torch.no_grad():
-            z = predictive.to_latent(y)
-        log_norm = to_f64(z).norm(dim=-1).log().clamp_min(_LOG_TINY)
-        n, d = log_norm.shape[0], predictive.event_dim
-        k = self.n_knots or int(min(20, max(4, round(0.5 * n ** (1.0 / 3.0)))))
+            log_norm = _log_norm(joint.to_latent(y))
+        k = self.n_knots or min(20, max(4, round(0.5 * len(y) ** (1.0 / 3.0))))
         levels = (torch.arange(k, dtype=_F64) + 0.5) / k
-        chi_q = torch.as_tensor(chi2.ppf(levels.numpy(), d), dtype=_F64).sqrt().log()
-        emp_q = torch.quantile(log_norm, levels.to(log_norm.device)).cpu()
-        # Strictly increasing values (ties only arise from repeated norms).
-        step = 1e-9 * torch.arange(k, dtype=_F64)
-        emp_q = torch.cummax(emp_q - step, dim=0).values + step
-        self.spline_ = _MonotoneSpline(chi_q, emp_q)
-        self._rows = row_keys(predictive, y, rows)
+        expected = torch.as_tensor(chi2.ppf(levels.numpy(), joint.event_dim), dtype=_F64)
+        found = torch.quantile(log_norm, levels.to(log_norm.device)).cpu()
+        step = 1e-9 * torch.arange(k, dtype=_F64)  # repeated norms: keep it increasing
+        found = torch.cummax(found - step, dim=0).values + step
+        self.spline_ = _Spline(0.5 * expected.log(), found)
+        self._rows = row_keys(dist, y, rows)
         return self
 
-    def __call__(self, predictive: JointPredictive) -> LatentRecalibratedJoint:
-        """Wrap ``predictive`` with the fitted radial latent map."""
+    def __call__(self, dist: Distribution) -> Distribution:
+        """The recalibrated distribution, with a density where ``dist`` has one."""
         if self.spline_ is None:
-            raise RuntimeError("call fit first")
-        out = LatentRecalibratedJoint(predictive, self.spline_)
-        return mark(out, predictive, self)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# conformal calibrators per target
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-def _draw_edge(s: int) -> float:
-    """Normal score of the top plotting position ``(S - 1/2) / S``."""
-    return float(torch.special.ndtri(torch.tensor((s - 0.5) / s, dtype=_F64)))
-
-
-def _draws_scores(sorted_draws: Tensor, spread: Tensor, y: Tensor) -> Tensor:
-    r"""Normal scores of ``y [n]`` under the smoothed marginal CDF of sorted draws ``[n, S]``.
-
-    :math:`\hat F(x_{(k)}) = (k + \tfrac12)/S`, linear between order statistics,
-    and Gaussian tails with the draws' standard deviation beyond the extremes
-    (continuous and strictly increasing for distinct draws).
-    """
-    n, s = sorted_draws.shape
-    edge = _draw_edge(s)
-    idx = torch.searchsorted(sorted_draws, y.unsqueeze(1), right=True).squeeze(1) - 1
-    idx = idx.clamp(0, s - 2)
-    x0 = sorted_draws.gather(1, idx.unsqueeze(1)).squeeze(1)
-    x1 = sorted_draws.gather(1, (idx + 1).unsqueeze(1)).squeeze(1)
-    frac = ((y - x0) / (x1 - x0).clamp_min(torch.finfo(_F64).tiny)).clamp(0.0, 1.0)
-    inner = torch.special.ndtri((to_f64(idx) + frac + 0.5) / s)
-    low = -edge + (y - sorted_draws[:, 0]) / spread
-    high = edge + (y - sorted_draws[:, -1]) / spread
-    out = torch.where(y < sorted_draws[:, 0], low, inner)
-    return torch.where(y > sorted_draws[:, -1], high, out)
-
-
-def _draws_quantile(sorted_draws: Tensor, spread: Tensor, w: Tensor) -> Tensor:
-    """Inverse of :func:`_draws_scores` at normal scores ``w [S']`` shared by rows: ``[n, S']``."""
-    s = sorted_draws.shape[1]
-    edge = _draw_edge(s)
-    pos = (normal_cdf(w) * s - 0.5).clamp(0.0, s - 1.0)
-    lo = pos.floor().long().clamp_max(s - 1)
-    hi = (lo + 1).clamp_max(s - 1)
-    frac = pos - to_f64(lo)
-    value = sorted_draws[:, lo] * (1 - frac) + sorted_draws[:, hi] * frac
-    tail = (w + edge).clamp_max(0.0) + (w - edge).clamp_min(0.0)
-    return value + spread.unsqueeze(1) * tail
-
-
-class MarginalRecalibratedJoint(JointPredictive):
-    r"""Gaussian predictive with conformally recalibrated marginals and its copula kept.
-
-    With base marginal CDFs :math:`F_j(y) = \Phi((y - \mu_j)/\sigma_j)` and fitted
-    calibrators :math:`G_j`, written in normal-score form
-    :math:`\tilde G_j = \Phi^{-1} \circ G_j \circ \Phi` (a strictly increasing
-    spline fitted by :class:`MarginalRecalibrator`), the recalibrated predictive
-    is the law of
-
-    .. math::
-        Y'_j = \mu_j + \sigma_j\, \tilde G_j^{-1}\!\big((V_j - \mu_j)/\sigma_j\big),
-        \qquad V \sim p(\cdot \mid x),
-
-    a coordinate-wise increasing map, so the Gaussian copula of the base is
-    unchanged and the marginal CDF of target ``j`` is :math:`G_j \circ F_j`
-    (:meth:`marginal_cdf`).  With :math:`w_j = (y_j - \mu_j)/\sigma_j`, the
-    pre-image is :math:`v_j = \mu_j + \sigma_j \tilde G_j(w_j)` and the density is
-
-    .. math::
-        \log p'(y) = \log p(v) + \sum_j \log \tilde G_j'(w_j)
-
-    (summed over observed targets under a mask).  The latent map is the base
-    latent map of :math:`v`.  Because the map acts per target, marginals and
-    masked densities are exact: all three capability flags are kept.  Working
-    with normal scores rather than PITs avoids the loss of precision of
-    :math:`\Phi(w)` near one.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.joint import GaussianJoint, MarginalRecalibrator
-        >>> _ = torch.manual_seed(0)
-        >>> eye = torch.eye(2).expand(300, 2, 2)
-        >>> pred = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
-        >>> fixed = MarginalRecalibrator().fit(pred, 2.0 * torch.randn(300, 2))(pred)
-        >>> type(fixed).__name__, fixed.marginal_cdf(torch.zeros(300, 2)).shape
-        ('MarginalRecalibratedJoint', torch.Size([300, 2]))
-    """
-
-    has_density = True
-    has_latent = True
-    exact_marginals = True
-
-    def __init__(self, base: GaussianJoint, calibrators: Sequence[_MonotoneSpline]) -> None:
-        if len(calibrators) != base.event_dim:
-            raise ValueError("one calibrator per target is required")
-        self.base = base
-        self.calibrators = [c.to(f64_device(base.loc.device)) for c in calibrators]
-        self._mu = to_f64(base.loc)
-        self._sd = to_f64(base.variance).sqrt()
-
-    @property
-    def batch_size(self) -> int:
-        return self.base.batch_size
-
-    @property
-    def event_dim(self) -> int:
-        return self.base.event_dim
-
-    @property
-    def dtype(self) -> torch.dtype:
-        return self.base.dtype
-
-    @property
-    def device(self) -> torch.device:
-        return self.base.device
-
-    def _map(self, w: Tensor, inverse: bool) -> tuple[Tensor, Tensor]:
-        """Apply ``G~_j`` (or its inverse) to normal scores ``w [..., d]``; value and log slope."""
-        vals, log_slopes = [], []
-        for j, spline in enumerate(self.calibrators):
-            v, log_s = spline.inverse(w[..., j]) if inverse else spline.forward(w[..., j])
-            vals.append(v)
-            log_slopes.append(log_s)
-        return torch.stack(vals, -1), torch.stack(log_slopes, -1)
-
-    def marginal_cdf(self, y: Tensor) -> Tensor:
-        r"""Recalibrated marginal CDFs :math:`G_j(F_j(y_j))`, ``[n, d]`` or ``[*S, n, d]``."""
-        y = self._check(y)
-        w = (to_f64(y) - self._mu) / self._sd
-        return normal_cdf(self._map(w, inverse=False)[0]).to(y)
-
-    def _to_base(self, y: Tensor) -> tuple[Tensor, Tensor]:
-        w_tilde, log_jac = self._map((to_f64(y) - self._mu) / self._sd, inverse=False)
-        return (self._mu + self._sd * w_tilde).to(y), log_jac
-
-    def _from_base(self, v: Tensor) -> Tensor:
-        w, _ = self._map((to_f64(v) - self._mu) / self._sd, inverse=True)
-        return (self._mu + self._sd * w).to(v)
-
-    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
-        return self._from_base(self.base.sample(sample_shape))
-
-    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
-        y = self._check(value)
-        v, log_jac = self._to_base(y)
-        if mask is not None:
-            mask = self._check_mask(y, mask)
-            log_jac = torch.where(mask.to(log_jac.device), log_jac, torch.zeros_like(log_jac))
-            v = torch.where(mask, v, torch.zeros_like(v))
-        return self.base.log_prob(v, mask) + log_jac.sum(-1).to(y.dtype).to(y.device)
-
-    def to_latent(self, y: Tensor) -> Tensor:
-        return self.base.to_latent(self._to_base(self._check(y))[0])
-
-    def from_latent(self, z: Tensor) -> Tensor:
-        return self._from_base(self.base.from_latent(self._check(z)))
-
-    def marginal(self, dims: Union[int, Sequence[int]]) -> "MarginalRecalibratedJoint":
-        idx = target_index(dims, self.event_dim)
-        return MarginalRecalibratedJoint(
-            self.base.marginal(idx), [self.calibrators[i] for i in idx]
-        )
-
-
-class MarginalRecalibrator:
-    r"""Per-target conformal calibrators (split conformal predictive systems).
-
-    For target ``j`` and the ``m`` calibration rows with that target observed,
-    compute the probability integral transforms
-    :math:`u_{ij} = F_j(y_{ij} \mid x_i)` under the predictive's marginal, sort
-    them, :math:`u_{(1)} < \dots < u_{(m)}`, and let :math:`G_j` be a continuous,
-    strictly increasing map of :math:`[0, 1]` onto itself through the points
-    :math:`(u_{(k)}, k/(m+1))` for the knot ranks :math:`k \in \mathcal K`:
-    :math:`K` evenly spaced ranks from :math:`1` to :math:`m` (by default
-    :math:`K = \min(m, \mathrm{clip}(\mathrm{round}(\sqrt m / 2), 10, 100))`), or every
-    rank with ``n_knots="all"``.  The recalibrated
-    marginal CDF is :math:`G_j \circ F_j`; the dependence of the base predictive
-    is kept by applying :math:`F_j^{-1} \circ G_j^{-1} \circ F_j` coordinate-wise
-    to its draws (or, for a Gaussian, to its density by a change of variables).
-
-    :math:`G_j` is built in normal-score form,
-    :math:`\tilde G_j = \Phi^{-1} \circ G_j \circ \Phi`: a monotone
-    rational-quadratic spline through :math:`(\Phi^{-1}(u_{(k)}),
-    \Phi^{-1}(k/(m+1)))`, continued linearly beyond the end knots (a Gaussian-type
-    tail) with slopes taken over about :math:`\sqrt{|\mathcal K|}` end intervals.
-    It is the identity up to the noise of the calibration PITs when the base is
-    calibrated.
-
-    Finite-sample property.  If the calibration pairs and the test pair are
-    exchangeable and the PITs are almost surely distinct (continuous marginal
-    CDFs, or randomised PITs), the rank of the test PIT among the :math:`m+1` PITs
-    is uniform, so the recalibrated PIT :math:`V_j = G_j(F_j(Y_j \mid X))` satisfies
-
-    .. math::
-        P\big(V_j \le k/(m+1)\big) = k/(m+1), \qquad k \in \mathcal K,
-
-    because :math:`V_j \le k/(m+1)` exactly when the test PIT is at most
-    :math:`u_{(k)}`.  Between knots both :math:`P(V_j \le a)` and :math:`a` are
-    increasing, so :math:`\sup_a |P(V_j \le a) - a|` is at most the largest gap
-    between consecutive knot levels in :math:`\{0\} \cup \{k/(m+1)\}_{k \in
-    \mathcal K} \cup \{1\}`.  For the default (end knots at ranks 1 and
-    :math:`m`, :math:`K` evenly spaced) that gap is about :math:`1/(K-1)`, e.g.
-    0.048 at :math:`m = 2000` (:math:`K = 22`).  With ``n_knots="all"`` it is
-    :math:`1/(m+1)`: probabilistic calibration of each target to within
-    :math:`1/(m+1)`.  Either way the statement is marginal over :math:`x` and the
-    calibration set, and it holds for one
-    target at a time; it says nothing about calibration at an individual
-    :math:`x` or about the joint (copula) calibration, which is inherited from
-    the base.
-
-    Marginal CDFs.  For a :class:`~torchregress.joint.predictive.GaussianJoint`
-    they are closed form and the fitted recalibrator returns a
-    :class:`MarginalRecalibratedJoint` (density, latent map and exact marginals
-    kept).  For any other predictive, :math:`F_j` is the smoothed marginal CDF of
-    ``n_samples`` draws of the row, :math:`\hat F_j(x_{(k)}) = (k + \tfrac12)/S`
-    at the order statistics, linear in between and with Gaussian tails (scaled
-    by the draws' standard deviation) beyond the extremes; it is continuous and
-    strictly increasing, so the finite-sample property above holds for it
-    (fresh draws per row keep the rows exchangeable).  The fitted recalibrator
-    then returns a draws-only :class:`~torchregress.joint.predictive.SampleJoint`:
-    each draw :math:`x` of target ``j`` is moved to
-    :math:`\hat F_j^{-1}(G_j^{-1}(\hat F_j(x)))`, computed on the same draws.
-    The map is strictly increasing, so ranks within each target, hence the
-    empirical copula of the draws, are kept exactly.  Beyond the extreme draws
-    the recalibrated tail is the Gaussian tail of :math:`\hat F_j` stretched by
-    :math:`\tilde G_j`, an extrapolation rather than an estimate.
-
-    Knots and density.  With every rank as a knot, :math:`G_j'` follows the
-    spacings of the calibration PITs, which are exponential-like noise, so the
-    recalibrated *density* is rough: about :math:`\psi(2) \approx 0.42` nats per
-    target worse in log score even on a calibrated predictive.  The default
-    trades the :math:`1/(m+1)` bound for a smooth density; the excess log score
-    over the true density grows roughly like :math:`K/m` per target (measured on
-    calibrated and mis-scaled Gaussians, :math:`d = 3`: 0.055 nats at
-    :math:`m = 300`, 0.026 at :math:`m = 2000`, 0.006–0.009 at :math:`m = 8000`,
-    in total over the three targets).
-
-    Args:
-        n_knots: Number of knot ranks per target; ``None`` for the automatic
-            :math:`\min(m, \mathrm{clip}(\mathrm{round}(\sqrt m / 2), 10, 100))`,
-            ``"all"`` for every rank (exact :math:`1/(m+1)` bound, rough density).
-        n_samples: Draws per row for predictives without closed-form marginals
-            (used both in ``fit`` and in the call).
-
-    Attributes:
-        calibrators_: One fitted :math:`\tilde G_j` per target.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.joint import GaussianJoint, MarginalRecalibrator
-        >>> _ = torch.manual_seed(0)
-        >>> y = torch.randn(400, 2) + torch.tensor([1.0, 0.0])  # target 0 is biased by +1
-        >>> eye = torch.eye(2).expand(400, 2, 2)
-        >>> pred = GaussianJoint.from_covariance(torch.zeros(400, 2), eye)
-        >>> recal = MarginalRecalibrator().fit(pred, y)
-        >>> fixed = recal(pred)
-        >>> fixed.sample((2000,)).mean(dim=(0, 1)).round(decimals=1)  # the bias is learned
-        tensor([1.1000, 0.1000])
-    """
-
-    def __init__(
-        self, n_knots: Union[int, None, Literal["all"]] = None, n_samples: int = 1000
-    ) -> None:
-        if n_samples < 2:
-            raise ValueError("n_samples must be at least 2")
-        if isinstance(n_knots, str):
-            if n_knots != "all":
-                raise ValueError(f"n_knots must be an int, None or 'all', got {n_knots!r}")
-        elif n_knots is not None and n_knots < 2:
-            raise ValueError("n_knots must be at least 2")
-        self.n_knots = n_knots
-        self.n_samples = int(n_samples)
-        self.calibrators_: Optional[list[_MonotoneSpline]] = None
-        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
-
-    def _knot_count(self, m: int) -> int:
-        if self.n_knots == "all":
-            return m
-        if self.n_knots is None:
-            return min(m, int(min(100, max(10, round(0.5 * math.sqrt(m))))))
-        return min(m, int(self.n_knots))
-
-    def scores(self, predictive: JointPredictive, y: Tensor) -> Tensor:
-        r"""Normal scores :math:`\Phi^{-1}(F_j(y_j \mid x))`, ``[n, d]`` float64.
-
-        Closed form for a Gaussian (the standardised residual, without forming
-        the PIT); otherwise under the smoothed marginal CDF of ``n_samples``
-        draws per row (see the class docstring).
-        """
-        y = _check_pair(predictive, y)
-        if isinstance(predictive, GaussianJoint):
-            sd = to_f64(predictive.variance).sqrt()
-            return (to_f64(y) - to_f64(predictive.loc)) / sd
-        with torch.no_grad():
-            draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
-            sorted_draws = to_f64(draws).sort(dim=1).values
-        spread = sorted_draws.std(dim=1).clamp_min(torch.finfo(_F64).tiny)
-        y64 = y.to(sorted_draws)
-        cols = [
-            _draws_scores(sorted_draws[:, :, j].contiguous(), spread[:, j], y64[:, j])
-            for j in range(predictive.event_dim)
-        ]
-        return torch.stack(cols, dim=1)
-
-    def pit(self, predictive: JointPredictive, y: Tensor) -> Tensor:
-        """Marginal PITs ``F_j(y_j | x)``, ``[n, d]`` float64 (see :meth:`scores`)."""
-        return normal_cdf(self.scores(predictive, y))
-
-    @records_fit
-    def fit(
-        self,
-        predictive: JointPredictive,
-        y: Tensor,
-        mask: Optional[Tensor] = None,
-        *,
-        rows: Optional[Tensor] = None,
-    ) -> "MarginalRecalibrator":
-        """Fit ``G_j`` on calibration rows ``y [n, d]`` (``mask``: ``True`` = observed;
-        ``rows``: optional integer row ids).
-
-        Raises ``ValueError`` when some of these rows were used to fit an object
-        upstream of ``predictive``: reusing them voids the finite-sample property.
-        """
-        y = predictive.as_input(y)
-        keys, ids = row_keys(predictive, y, rows)
-        check_fresh(predictive, keys, ids, "MarginalRecalibrator", cross_fits=False)
-        obs = _check_fit_mask(y, mask)
-        w = self.scores(predictive, torch.where(obs, y, torch.zeros_like(y)))
-        calibrators = []
-        for j in range(predictive.event_dim):
-            wj = w[obs[:, j].to(w.device), j].sort().values.cpu()
-            m = wj.shape[0]
-            if m < 2 or bool((wj.diff() <= 0).any()):
-                raise ValueError(f"target {j} needs at least two distinct calibration PITs")
-            ranks = torch.arange(1, m + 1)
-            k = self._knot_count(m)
-            if k < m:
-                ranks = torch.linspace(1, m, k, dtype=_F64).round().long().unique()
-            levels = torch.special.ndtri(to_f64(ranks) / (m + 1))
-            span = round(len(ranks) ** 0.5)
-            calibrators.append(_MonotoneSpline(wj[ranks - 1], levels, tail_span=span))
-        self.calibrators_ = calibrators
-        self._rows = (keys, ids)
-        return self
-
-    def __call__(self, predictive: JointPredictive) -> JointPredictive:
-        """Recalibrated predictive (with a density for a Gaussian, draws-only otherwise)."""
-        if self.calibrators_ is None:
-            raise RuntimeError("call fit first")
-        if predictive.event_dim != len(self.calibrators_):
-            raise ValueError(
-                f"predictive has d = {predictive.event_dim}, fitted d = {len(self.calibrators_)}"
-            )
-        if isinstance(predictive, GaussianJoint):
-            out = MarginalRecalibratedJoint(predictive, self.calibrators_)
-            return mark(out, predictive, self)
-        with torch.no_grad():
-            draws = predictive.sample((self.n_samples,)).movedim(0, 1)  # [n, S, d]
-        n, s, d = draws.shape
-        sorted_draws, order = to_f64(draws).sort(dim=1)
-        spread = sorted_draws.std(dim=1).clamp_min(torch.finfo(_F64).tiny)  # [n, d]
-        levels = (torch.arange(s, device=sorted_draws.device, dtype=_F64) + 0.5) / s
-        out = torch.empty_like(draws)
-        for j in range(d):
-            spline = self.calibrators_[j].to(sorted_draws.device)
-            w_new = spline.inverse(torch.special.ndtri(levels))[0]  # G~_j^{-1}
-            col = sorted_draws[:, :, j].contiguous()
-            value = _draws_quantile(col, spread[:, j], w_new)
-            out[:, :, j] = torch.empty_like(col).scatter_(1, order[:, :, j], value).to(draws)
-        return mark(SampleJoint(out.movedim(1, 0).contiguous()), predictive, self)
+            raise not_fitted(self)
+        return mark(LatentRecalibratedJoint(_latent_joint(dist), self.spline_), dist, self)
