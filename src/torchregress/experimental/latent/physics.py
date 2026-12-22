@@ -72,7 +72,16 @@ class ForwardComponents:
 
 
 class OrthogonalResidualForward(nn.Module):
-    """Physics-anchored forward model ``g(theta) + (I - P_theta) r(theta)``.
+    r"""Physics-anchored forward model: a cheap model plus a learned residual.
+
+    .. math::
+
+        m(\theta) = g(\theta) + (I - P_\theta)\, r(\theta), \qquad
+        P_\theta = J (J^\top W J)^{-1} J^\top W, \qquad J = \frac{\partial g}{\partial \theta},
+
+    with :math:`W` the inverse noise variances. The residual cannot imitate a change of
+    :math:`\theta`, so it leaves the fit of :math:`\theta` unchanged to first order. The part of a
+    real discrepancy that does look like a change of :math:`\theta` still biases it.
 
     Args:
         physics: Cheap differentiable model ``(theta [N, D], context [N, F] | None) -> [N, P]``

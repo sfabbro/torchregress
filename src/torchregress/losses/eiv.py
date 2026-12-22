@@ -15,7 +15,7 @@ from torch.distributions import (
     Normal,
 )
 
-from ..distributions.operators import _jacobian
+from ..distributions.propagation import _jacobian
 from ..utils.reduction import effective_weights
 from ..utils.validation import match_shape
 from .base import BaseLoss

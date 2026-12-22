@@ -205,19 +205,30 @@ def _budget_for_level(family: str, beta: Tensor, coverage: float) -> Tensor:
 
 @dataclass(frozen=True)
 class DriftBudget:
-    """A declared family of targets around the source, and its size.
+    r"""A declared family of targets around the source, and its size.
 
-    Build one with the class methods: :meth:`none`, :meth:`kl`, :meth:`chi2`,
-    :meth:`tv`, :meth:`odds_tilt` and :meth:`levy_prokhorov`.
+    Every target :math:`Q` of a family satisfies :math:`Q(A) \ge g(\tilde P(A))` for every
+    event :math:`A`, where :math:`\tilde P = Q_X \times P_{Y \mid X}` is the source relation on
+    the target inputs. A conformal set of source level :math:`\beta = g^{-1}(1 - \alpha)` then
+    keeps :math:`1 - \alpha` on all of them (Cauchois et al. 2024). The class methods build the
+    families:
 
-    For the KL, chi-square and TV families the ball is on the joint law of the
-    target against ``Q_X x P_{Y|X}`` (the source ``p(y | x)`` on the target
-    inputs), so it bounds the drift of ``p(y | x)`` averaged over the target
-    inputs: ``E_{Q_X} D(Q_{Y|X=x} || P_{Y|X=x}) <= rho``.  Unweighted, the
-    inputs are unchanged and the same ball covers any joint change of that
-    size.  The odds tilt bounds the drift at every ``x``.  The Lévy–Prokhorov
-    family bounds the law of the score: scores move by at most ``local``,
-    except a fraction ``mass`` that may move anywhere.
+    - :meth:`kl`: the KL divergence of :math:`p(y \mid x)`, averaged over the target inputs, is
+      at most :math:`\rho` nats; :math:`g(\beta)` is the smallest :math:`z` with
+      :math:`\mathrm{KL}(z \,\|\, \beta) \le \rho`.
+    - :meth:`chi2`: the averaged Pearson divergence is at most :math:`\rho`;
+      :math:`g(\beta) = \beta - \sqrt{\rho\, \beta (1 - \beta)}`.
+    - :meth:`tv`: the total variation is at most :math:`\epsilon`;
+      :math:`g(\beta) = \beta - \epsilon`.
+    - :meth:`odds_tilt`: at every :math:`x` the density ratio varies by at most a factor
+      :math:`\Lambda`; :math:`g(\beta) = \beta / (\beta + \Lambda (1 - \beta))`.
+    - :meth:`levy_prokhorov`: the scores move by at most ``local``, except a fraction
+      :math:`m` (``mass``) that may move anywhere; :math:`g(\beta) = \beta - m`, and the
+      threshold grows by ``local``.
+    - :meth:`none`: no drift.
+
+    Without weights the inputs count as unchanged, and the first three cover any joint change of
+    that size.
 
     Attributes:
         family: One of ``"none"``, ``"kl"``, ``"chi2"``, ``"tv"``,

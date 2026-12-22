@@ -1,7 +1,7 @@
 """Affine maps of a distribution's outcome, which the post-hoc calibrators return.
 
 ``scale_about(d, c, k)`` is the law of ``c + k (Y - c)`` and ``shift(d, delta)`` that of
-``Y + delta``. Every case is checked through draws of ``d`` mapped forward: the CDF and
+``Y + delta``; ``propagate(AffineTransform(loc, k), d)`` is that of ``loc + k Y``. Every case is checked through draws of ``d`` mapped forward: the CDF and
 the density of the result there against those of ``d``, and the moments where ``d``
 has them.
 """
@@ -12,7 +12,7 @@ import pytest
 import torch
 import torch.distributions as D
 
-from torchregress.distributions import tree_map
+from torchregress.distributions import propagate, tree_map
 from torchregress.distributions._affine import AffineTransformed, scale_about, shift
 from torchregress.distributions.operators import Censored, Mixture, Truncated, _cdf
 
@@ -83,6 +83,8 @@ def _map(
         return shift(d, delta), zero, one, delta
     center = torch.randn(shape, generator=g, dtype=F64)
     k = 0.5 + torch.rand(shape, generator=g, dtype=F64) * 2.0
+    if how == "propagate":
+        return propagate(D.AffineTransform(center, k), d), zero, k, center
     return scale_about(d, center, k), center, k, zero
 
 
@@ -91,7 +93,7 @@ def _forward(x: torch.Tensor, center: torch.Tensor, k: torch.Tensor, delta: torc
     return center + k * (x.to(k.dtype) - center) + delta
 
 
-@pytest.mark.parametrize("how", ["shift", "scale_about"])
+@pytest.mark.parametrize("how", ["shift", "scale_about", "propagate"])
 @pytest.mark.parametrize("name", CONTINUOUS)
 def test_mapped_law_matches_the_change_of_variables(name: str, how: str) -> None:
     d = ALL[name]()

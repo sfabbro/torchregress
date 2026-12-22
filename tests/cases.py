@@ -14,6 +14,7 @@ from typing import Any
 import torch
 from torch import Tensor
 from torch.distributions import (
+    AffineTransform,
     Categorical,
     Gamma,
     Laplace,
@@ -227,6 +228,7 @@ def map_floats(fn: Callable[[Tensor], Tensor], obj: Any) -> Any:
 
 LOC = torch.linspace(-0.5, 1.0, N, dtype=torch.float64)
 Y = torch.linspace(-1.47, 2.03, N, dtype=torch.float64)
+UNITS = AffineTransform(0.2, 1.5)
 
 
 def _plane(t: Tensor) -> MultivariateNormal:
@@ -242,7 +244,8 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "mixture[dim]": lambda t, y: mixture(Normal(torch.stack([t, -t], -1), 1.0), dim=-1).cdf(y),
     "convolve[closed form]": lambda t, y: convolve(Normal(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
     "convolve[quadrature]": lambda t, y: convolve(Laplace(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
-    "propagate": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
+    "propagate[function]": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
+    "propagate[units]": lambda t, y: propagate(UNITS, Laplace(t, 0.1)).log_prob(y),
     "censor": lambda t, y: censor(Normal(t, 1.0), -0.5, 1.0).log_prob(y.clamp(-0.5, 1.0)),
     "truncate": lambda t, y: truncate(Normal(t, 1.0), -2.0, 3.0).log_prob(y),
     "marginal": lambda t, y: marginal(_plane(t), 0).log_prob(y),

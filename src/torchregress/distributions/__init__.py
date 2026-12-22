@@ -38,7 +38,8 @@ from .families import (
 )
 from .flow import FlowDistribution
 from .intervals import contains, interval
-from .operators import censor, convolve, marginal, mixture, propagate, truncate
+from .operators import censor, convolve, marginal, mixture, truncate
+from .propagation import propagate
 from .pytree import tree_map
 from .student_t_mixture import StudentTMixture
 from .table import from_table, to_table

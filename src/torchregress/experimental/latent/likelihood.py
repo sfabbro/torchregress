@@ -75,7 +75,21 @@ def _as_2d(t: Tensor) -> Tensor:
 
 
 class LatentLabelNLL(nn.Module):
-    """Negative log marginal likelihood of a latent label under measurement and selection heads.
+    r"""Negative log marginal likelihood of a latent label under measurement and selection heads.
+
+    Source :math:`s` reports the label :math:`y` of row :math:`i` as :math:`\tilde y_{is}` with
+    density :math:`p_s(\tilde y_{is} \mid y)`, and labels a row with probability
+    :math:`\pi_s(x_i, y)`. With :math:`r_{is} = 1` for the rows that it labelled,
+
+    .. math::
+
+        \ell_i = -\log \int p(y \mid x_i)
+            \prod_s \pi_s(x_i, y)^{r_{is}} \{1 - \pi_s(x_i, y)\}^{1 - r_{is}}
+            \prod_{s:\, r_{is} = 1} p_s(\tilde y_{is} \mid y)\, dy ,
+
+    a sum over the nodes of :math:`p(y \mid x_i)`. If every source had a free offset, the
+    likelihood could not tell :math:`y` from :math:`y + c`: one source must be the anchor,
+    without a free bias or slope.
 
     Args:
         measurement: One :class:`MeasurementHead` per label source.

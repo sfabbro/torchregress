@@ -154,6 +154,25 @@ def test_report_scores_vectors_jointly_and_skips_what_does_not_apply():
     assert "rmse" not in heavy and "nll" in heavy
 
 
+def test_report_scores_the_observed_targets_only():
+    rng = np.random.default_rng(3)
+    mu, sd = t(rng.normal(size=(60, 1))), t(rng.uniform(0.5, 2, (60, 1)))
+    y, seen = mu + sd * torch.randn(60, 1), torch.arange(60)[:, None] % 5 > 0
+    rows = seen[:, 0]
+    holes = torch.where(seen, y, torch.nan)
+    for mask in (seen, rows):
+        assert M.report(Normal(mu, sd), holes, mask=mask) == pytest.approx(
+            M.report(Normal(mu[rows], sd[rows]), y[rows])
+        )
+    y = torch.randn(60, 2)
+    pair, seen = MultivariateNormal(torch.zeros(60, 2), torch.eye(2)), torch.rand(60, 2) > 0.2
+    out = M.report(pair, torch.where(seen, y, torch.nan), mask=seen)
+    rows = seen.all(-1)
+    complete = M.report(MultivariateNormal(torch.zeros(int(rows.sum()), 2), torch.eye(2)), y[rows])
+    assert out["hpd_ks"] == pytest.approx(complete["hpd_ks"])
+    assert out["mae"] == pytest.approx(float(y[seen].abs().mean()))
+
+
 def test_report_does_not_hide_real_errors():
     with pytest.raises(ValueError, match="shape"):
         M.report(torch.zeros(3), torch.zeros(4))

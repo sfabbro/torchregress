@@ -9,6 +9,9 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ..distributions import tree_map
+from ..utils.reduction import effective_weights
+from ._common import as_target
 from .calibration import calibration_error, hpd_level, pit, pit_ks
 from .distribution import crps, energy_score, nll
 from .interval import coverage, interval_score, interval_width
@@ -23,6 +26,7 @@ def report(
     *,
     alpha: Optional[float] = None,
     n_samples: int = 256,
+    mask: Any = None,
     weights: Any = None,
 ) -> dict[str, float]:
     r"""Scores of one prediction as floats, under the names of the functions behind them.
@@ -45,6 +49,8 @@ def report(
             conformal output, else ``0.1``.
         n_samples: Number of draws for the CRPS, energy score and density levels of a
             distribution without an exact form.
+        mask: True where a target was observed, ``[N]`` or in the shape of ``y_true``; the other
+            values may be NaN. ``hpd_ks`` uses the rows with every target.
         weights: Row weights, for every score except ``nmad`` and the ``*_ks`` distances.
 
     Example:
@@ -59,7 +65,19 @@ def report(
         >>> sorted(report((y - 1.0, y + 1.0), y))
         ['coverage', 'interval_score', 'interval_width']
     """
-    row = {"weights": weights}
+    row = {"mask": mask, "weights": weights}
+
+    def levels() -> Tensor:
+        """Probability levels of the observed targets, uniform for a calibrated prediction."""
+        if not pred.event_shape:
+            level = pit(pred, y_true)
+            return level if mask is None else level[effective_weights(level, mask) > 0]
+        if mask is None:
+            return hpd_level(pred, y_true, n_samples=n_samples)
+        y = as_target(pred, y_true)
+        rows = (effective_weights(y, mask) > 0).all(-1)
+        return hpd_level(tree_map(lambda t: t[rows], pred), y[rows], n_samples=n_samples)
+
     scores: dict[str, Callable[[], Tensor]] = {}
     point: Any = None if isinstance(pred, (tuple, list)) else pred
     if isinstance(pred, Distribution):
@@ -72,15 +90,13 @@ def report(
         scores["calibration_error"] = lambda: calibration_error(pred, y_true, **row)
         if pred.event_shape:
             scores["energy_score"] = lambda: energy_score(pred, y_true, n_samples=n_samples, **row)
-            scores["hpd_ks"] = lambda: pit_ks(hpd_level(pred, y_true, n_samples=n_samples))
-        else:
-            scores["pit_ks"] = lambda: pit_ks(pit(pred, y_true))
+        scores["hpd_ks" if pred.event_shape else "pit_ks"] = lambda: pit_ks(levels())
     if point is not None and bool(torch.isfinite(torch.as_tensor(point)).all()):
         scores["rmse"] = lambda: rmse(point, y_true, **row)
         scores["mae"] = lambda: mae(point, y_true, **row)
         scores["r2"] = lambda: r2(point, y_true, **row)
         scores["bias"] = lambda: bias(point, y_true, **row)
-        scores["nmad"] = lambda: nmad(point, y_true)
+        scores["nmad"] = lambda: nmad(point, y_true, mask=mask)
     if point is None or isinstance(pred, Distribution):
         scores["coverage"] = lambda: coverage(pred, y_true, alpha=alpha, **row)
         scores["interval_width"] = lambda: interval_width(pred, alpha=alpha, **row)

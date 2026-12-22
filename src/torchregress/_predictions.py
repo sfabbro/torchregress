@@ -11,7 +11,7 @@ from typing import Any, Union
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent
+from torch.distributions import Distribution, Independent, TransformedDistribution
 
 from .distributions._univariate import _quantile, is_discrete
 from .distributions.pytree import _reference_tensor
@@ -68,15 +68,22 @@ def distribution(dist: Any, who: str) -> Distribution:
     return dist
 
 
+def _lacks(dist: Distribution, what: str, who: str) -> TypeError:
+    hint = (
+        ": for a change of units, propagate(AffineTransform(loc, scale), dist) keeps it"
+        if isinstance(dist, TransformedDistribution)
+        else ""
+    )
+    return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{hint}")
+
+
 def center(pred: Prediction, who: str) -> Tensor:
     """Point predictions: a tensor as it is, or the mean of a distribution."""
     if isinstance(pred, Distribution):
         try:
             return pred.mean
         except NotImplementedError as err:
-            raise TypeError(
-                f"{who} needs the mean of {type(pred).__name__}, which has none"
-            ) from err
+            raise _lacks(pred, "mean", who) from err
     return torch.as_tensor(pred)
 
 
@@ -85,9 +92,7 @@ def spread(dist: Distribution, who: str) -> Tensor:
     try:
         return dist.stddev
     except NotImplementedError as err:
-        raise TypeError(
-            f"{who} needs the standard deviation of {type(dist).__name__}, which has none"
-        ) from err
+        raise _lacks(dist, "standard deviation", who) from err
 
 
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
@@ -95,9 +100,7 @@ def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
     try:
         return dist.mean, dist.variance
     except NotImplementedError as err:
-        raise TypeError(
-            f"{who} needs the mean and variance of {type(dist).__name__}, which has none"
-        ) from err
+        raise _lacks(dist, "mean and variance", who) from err
 
 
 def scalar_base(dist: Distribution) -> Distribution:

@@ -1,7 +1,8 @@
-r"""Six operators on predictive distributions.
+r"""Operators on predictive distributions.
 
-:func:`mixture`, :func:`convolve`, :func:`propagate`, :func:`censor`, :func:`truncate` and
-:func:`marginal` each take and return a :class:`torch.distributions.Distribution`.
+:func:`mixture`, :func:`convolve`, :func:`censor`, :func:`truncate` and :func:`marginal`,
+like :func:`~torchregress.distributions.propagate`, take and return a
+:class:`torch.distributions.Distribution`.
 Where a closed form exists the result is an ordinary torch family; otherwise it
 is a small wrapper (:class:`Mixture`, :class:`Convolved`, :class:`Censored`,
 :class:`Truncated`) that every loss, metric and the CRPS registry accepts.
@@ -13,10 +14,6 @@ Training with known label noise and upper limits then reads::
 where ``y = limit`` on rows that only have an upper limit and ``limit = -inf``
 elsewhere. With Gaussian families this is the extreme-deconvolution likelihood
 (Bovy, Hogg & Roweis 2011): the network learns the noise-free distribution.
-
-Known noise on the inputs goes through the network with :func:`propagate`::
-
-    nll(convolve(propagate(model, Normal(x, sigma_x)), Normal(0.0, sigma_y)), y)
 
 References:
 - Bovy, Hogg & Roweis (2011), Ann. Appl. Stat. 5, 1657-1677 (extreme deconvolution).
@@ -48,7 +45,7 @@ from torch.distributions import (
 )
 from torch.types import _size
 
-from ._special import _icdf_by_bisection, _log1mexp, _lower_factor
+from ._special import _icdf_by_bisection, _log1mexp
 from ._support import Density, density, elementwise, log_density, pooled, stacked
 from ._univariate import _cdf, _log_cdf, _log_sf, _quantile
 from .crps import register_crps
@@ -65,7 +62,6 @@ __all__ = [
     "convolve",
     "marginal",
     "mixture",
-    "propagate",
     "truncate",
 ]
 
@@ -592,93 +588,6 @@ class Convolved(Distribution):
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
             return self.base.sample(sample_shape) + self.noise.sample(sample_shape)
-
-
-# ---------------------------------------------------------------------------
-# propagate
-# ---------------------------------------------------------------------------
-
-
-def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor]:
-    """``fn(x)`` and its Jacobian ``[..., M, D]`` at ``x [..., D]``, one row at a time."""
-    out, pull = cast(tuple[Tensor, Callable[[Tensor], tuple[Tensor]]], torch.func.vjp(fn, x))
-    lead = x.shape[:-1]
-    if out.shape != lead and out.shape[:-1] != lead:
-        raise ValueError(
-            f"fn must map rows {tuple(x.shape)} to {tuple(lead)} or {(*lead, 'M')}, "
-            f"got {tuple(out.shape)}"
-        )
-    if out.shape == lead or out.shape[-1] == 1:
-        return out, pull(torch.ones_like(out))[0].unsqueeze(-2)
-    m = out.shape[-1]
-    seeds = torch.eye(m, dtype=out.dtype, device=out.device).reshape(m, *(1,) * len(lead), m)
-    return out, torch.vmap(pull)(seeds.expand(m, *out.shape))[0].movedim(0, -2)
-
-
-def propagate(fn: Callable[[Tensor], Tensor], dist: Distribution) -> Distribution:
-    r"""Distribution of ``fn(x)`` for an uncertain input ``x ~ dist``, to first order.
-
-    With :math:`\mu` and :math:`\Sigma` the mean and covariance of the input,
-
-    .. math::
-
-        f(x) \sim \mathcal N\bigl(f(\mu),\; J \Sigma J^\top\bigr) ,
-        \qquad J = \left. \frac{\partial f}{\partial x} \right|_{x = \mu} .
-
-    This is the propagation of errors: exact for a linear ``fn`` of a Gaussian input, and
-    accurate while ``fn`` is close to linear over the width of ``dist``. Beyond that, mix the
-    predictions for draws of the input:
-    ``mixture(loss_fn.distribution(net(dist.rsample((64,)))), dim=0)``.
-
-    To learn a relation from inputs with errors, ``dist`` has to be the distribution of the true
-    input given the observed one, ``RegressionCalibration().fit(x_obs)(x_obs)``: around the
-    observed value itself, ``Normal(x_obs, sigma_x)``, the slope stays as attenuated as with the
-    errors ignored. See :func:`~torchregress.algorithms.simex` for curved functions.
-
-    Args:
-        fn: Function of one row at a time, such as a network without batch normalization,
-            from ``[..., D]`` to ``[...]``, ``[..., 1]`` or ``[..., M]``.
-        dist: Distribution of the input: a scalar family such as ``Normal`` with batch shape
-            ``[..., D]`` for independent features, an ``Independent`` of one, or a
-            ``MultivariateNormal`` or ``LowRankMultivariateNormal``.
-
-    Returns:
-        ``Normal`` in the shape of the output for one output, ``MultivariateNormal`` over the
-        ``M`` outputs for several.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import Normal
-        >>> from torchregress.distributions import propagate
-        >>> x = torch.tensor([[1.0], [2.0]])
-        >>> with torch.no_grad():
-        ...     propagate(torch.square, Normal(x, 0.1)).scale.squeeze(-1)  # |2 x| sigma_x
-        tensor([0.2000, 0.4000])
-    """
-    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
-    if not gaussian and dist.event_shape and not isinstance(dist, Independent):
-        raise TypeError(
-            f"propagate cannot read the covariance of a {type(dist).__name__}; pass "
-            "MultivariateNormal(mean, covariance_matrix)"
-        )
-    if not dist.batch_shape + dist.event_shape:
-        raise ValueError("the input needs an axis of features")
-    out, jacobian = _jacobian(fn, dist.mean)
-    if gaussian:
-        root = jacobian @ cast(Tensor, dist.scale_tril)
-    else:
-        root = jacobian * dist.stddev.unsqueeze(-2)
-    floor = torch.finfo(out.dtype).tiny
-    variance = root.square().sum(-1)
-    if variance.shape[-1] == 1:
-        scale = variance.clamp_min(floor).sqrt()
-        return Normal(out, scale.reshape(out.shape), validate_args=False)
-    # Fewer inputs than outputs, or a flat direction of fn, leave no variance in some
-    # combination of the outputs: 1e-6 of the mean variance keeps the covariance invertible.
-    ridge = (1e-6 * variance.detach().mean(-1)).clamp_min(floor).sqrt()
-    ridge = torch.diag_embed(ridge.unsqueeze(-1).expand(variance.shape))
-    factor = _lower_factor(torch.cat([root, ridge], dim=-1))
-    return MultivariateNormal(out, scale_tril=factor, validate_args=False)
 
 
 # ---------------------------------------------------------------------------
