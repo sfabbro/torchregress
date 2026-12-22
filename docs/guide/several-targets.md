@@ -196,9 +196,9 @@ support.
   None of them changes the link.
 - **Flows draw slowly** in many dimensions, and have no exact marginals. Up to about ten targets
   they are the most flexible choice.
-- **Units.** Standardize the targets before training. A
-  [`TransformedDistribution`](https://pytorch.org/docs/stable/distributions.html) with an
-  `AffineTransform` gives the prediction back in the units of the data.
+- **Units.** Standardize the targets before training. With `units = AffineTransform(mean, std)`, one
+  entry per target, train on `units.inv(y)` and predict with
+  [`propagate`][torchregress.distributions.propagate]`(units, pred)`.
 
 Definitions: [Gaussians with a covariance](../math/likelihood.md#full-and-low-rank-covariance),
 [energy score](../math/scores.md#energy-score). API: [joint](../api/joint.md),

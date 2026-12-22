@@ -1,0 +1,128 @@
+---
+icon: lucide/puzzle
+---
+
+# Your own loss
+
+Write the formula. The base classes add masks, sample weights, reductions, shape checks and mixed
+precision.
+
+## For a point prediction
+
+Define `elementwise`, the loss of each target:
+
+```python
+import torch
+from torchregress.losses import BaseLoss
+
+
+class RelativeError(BaseLoss):
+    """Squared error in units of 1 + y, a common score for redshifts."""
+
+    def elementwise(self, y_pred, target):
+        return ((y_pred - target) / (1 + target)).square()
+
+
+y = torch.tensor([0.5, float("nan"), 2.0])
+loss = RelativeError()(torch.ones(3), y, mask=y.isfinite(), weights=torch.tensor([1.0, 1.0, 3.0]))
+```
+
+`y_pred` and `target` arrive with the same shape and dtype, and a masked target is replaced by 1, so
+that a NaN never reaches your formula. With \(m_i\) the mask and \(w_i\) the weights, the loss is
+
+$$
+\mathcal L = \frac{\sum_i m_i w_i \ell_i}{\sum_i m_i w_i}
+$$
+
+for `reduction="mean"`, its numerator for `"sum"` and the terms \(m_i w_i \ell_i\) for `"none"`.
+
+## For a distribution
+
+Define `distribution`, which turns the outputs of the network into a distribution. The loss is its
+negative log-likelihood, and `loss_fn.distribution(net(x))` is the prediction that every metric,
+calibrator and conformal predictor accepts.
+
+```python
+from torch.distributions import Normal
+from torchregress.distributions import mixture
+from torchregress.losses import DistributionLoss
+
+
+class WithBackground(DistributionLoss):
+    """A Gaussian over a broad background that takes the outliers."""
+
+    n_outputs, proper = 3, True
+
+    def distribution(self, y_pred):
+        mean, log_scale, logit = y_pred.unbind(-1)
+        signal, background = Normal(mean, log_scale.exp()), Normal(torch.zeros_like(mean), 10.0)
+        return mixture([signal, background], torch.stack([-logit, logit], -1))
+
+
+loss_fn = WithBackground()
+```
+
+You do not need a class for
+
+- a family of `torch.distributions`: [`DistributionNLLLoss(Gumbel)`][torchregress.losses.DistributionNLLLoss]
+  builds the head;
+- a likelihood that you use once: `nll(dist, y)` takes any distribution, also one made with the
+  [operators](compose.md);
+- a sum of losses or a penalty: `loss_a(out, y) + 0.1 * penalty`.
+
+## Check it
+
+Draw data from a known distribution and fit one row of outputs. A correct loss finds the truth:
+
+```python
+torch.manual_seed(0)
+truth = torch.tensor([1.0, -0.7, -1.1])                  # mean 1, scale 0.5, 10% background
+y = loss_fn.distribution(truth).sample((50_000,))
+raw = torch.zeros(3, requires_grad=True)
+opt = torch.optim.LBFGS([raw], max_iter=100, line_search_fn="strong_wolfe")
+
+
+def closure():
+    opt.zero_grad()
+    loss = loss_fn(raw.expand(len(y), 3), y)
+    loss.backward()
+    return loss
+
+
+opt.step(closure)
+print(raw.detach())
+```
+
+The same check shows what a point loss aims at. The mean of these targets is 1.65, and the relative
+error is smallest at 0.70:
+
+```python
+y = torch.distributions.LogNormal(0.0, 1.0).sample((200_000,))
+grid = torch.linspace(0.5, 2.5, 401)
+best = torch.stack([RelativeError()(g.expand_as(y), y) for g in grid]).argmin()
+print(y.mean(), grid[best])
+```
+
+## Proper losses
+
+A score \(S(P, y)\) is **proper** when no prediction does better on average than the true
+distribution \(Q\) of \(y\) ([Gneiting & Raftery 2007](https://doi.org/10.1198/016214506000001437)):
+
+$$
+\mathbb E_{y \sim Q}\, S(Q, y) \le \mathbb E_{y \sim Q}\, S(P, y) \quad \text{for every } P .
+$$
+
+A loss on a point prediction is **consistent** for a functional \(T\), such as the mean or a
+quantile, when \(T(Q)\) minimizes \(\mathbb E_{y \sim Q}\, \ell(\hat y, y)\)
+([Gneiting 2011](https://doi.org/10.1198/jasa.2011.r10138)). Set the attribute `proper` of your class
+to say which case it is:
+
+| `proper` | Meaning | Examples |
+|:--|:--|:--|
+| `True` | proper, or consistent for what it predicts | `GaussianNLLLoss`, `MultiQuantileLoss`, `WeightedMSELoss` (mean), `WeightedL1Loss` (median) |
+| `False` | its optimum is off that target | `AdaptiveQuantileLoss`, `BinnedDensityLoss` with smoothed labels |
+| `None` | depends on the case, or no distribution is predicted | `BaseLoss`, robust losses, ranking losses |
+
+A sum of proper losses with positive weights is proper.
+
+API: [losses](../api/losses.md), [distributions for training](../api/losses-distributional.md).

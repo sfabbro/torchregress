@@ -1,8 +1,11 @@
+---
+icon: lucide/chart-area
+---
+
 # Plots
 
 Six functions draw a predictive distribution against the observed values. They need
 matplotlib: `pip install "torchregress[viz]"`. Saving, styling and titles stay with matplotlib.
-API: [`torchregress.viz`](../api/viz.md).
 
 | Function | What it shows |
 |:--|:--|
@@ -62,14 +65,15 @@ each target on the diagonal, the pairs below. It takes any distribution over a v
 plain draws `[S, d]` from a sampler.
 
 ```python
-from torchregress.joint import GaussianJoint, JointConformal, MahalanobisScore
+from torch.distributions import MultivariateNormal
+from torchregress.joint import JointConformal
 from torchregress.viz import plot_corner
 
 cov = torch.tensor([[1.0, 0.8, -0.3], [0.8, 1.5, -0.5], [-0.3, -0.5, 0.6]])
 mean = torch.randn(600, 3)
-y3 = mean + torch.randn(600, 3) @ torch.linalg.cholesky(cov).T
-cal, test = (GaussianJoint.from_covariance(m, cov) for m in mean.split(300))
-region = JointConformal(MahalanobisScore(), alpha=0.1).fit(cal, y3[:300]).region(test)
+y3 = MultivariateNormal(mean, cov).sample()
+cal, test = (MultivariateNormal(m, cov) for m in mean.split(300))
+region = JointConformal(alpha=0.1).fit(cal, y3[:300]).region(test)
 
 fig, axes = plot_corner(
     test,
@@ -83,31 +87,18 @@ fig, axes = plot_corner(
 
 ![Corner plot of a correlated prediction with its true value, a conformal region and a prior](../assets/images/plots/corner.png)
 
-**Levels.** Each pair is smoothed with a Gaussian kernel density estimate $\hat p$. The contour of
-mass $m$ is the level
+A contour of mass 68% encloses 68% of the draws. The 1σ and 2σ ellipses of a two-dimensional Gaussian
+hold less, 39.3% and 86.5%: for contours in that convention, the default of `corner`, pass
+`levels=(0.393, 0.865)`. The legend states the levels.
 
-$$
-t_m = \sup\Big\{t : \frac1S \sum_{s=1}^S \mathbf 1\big[\hat p(y_s) \ge t\big] \ge m\Big\},
-$$
-
-so it encloses a fraction $m$ of the draws $y_1, \dots, y_S$: smoothing changes the shape of a
-contour, not the mass inside it. The default is `levels=(0.68, 0.95)`.
-
-!!! note "1σ and 2σ contours"
-    The $k\sigma$ ellipse of a two-dimensional Gaussian encloses $1 - e^{-k^2/2}$ of the mass:
-    39.3% and 86.5% for $k = 1, 2$, not 68% and 95%. For contours in that convention, the default
-    of `corner`, pass `levels=(0.393, 0.865)`. The legend states the levels.
-
-!!! warning "A conformal region is not a density contour"
-    `region=` outlines a [`JointRegion`][torchregress.joint.JointRegion] of the same row with a
-    dash-dot line. Its level is a calibrated coverage $P(Y \in R(X)) \ge 1 - \alpha$ over new
-    rows. The contours are the model's own probabilities for this row. They agree only when the
-    model is right.
+`region=` outlines a conformal [`JointRegion`][torchregress.joint.JointRegion] of the same row. It is
+not a contour: its 90% is the coverage over new rows, while the contours are the model's own
+probabilities for this row. They agree only when the model is right.
 
 ## Diagnostics of a joint prediction
 
-[`plot_joint_diagnostics`][torchregress.viz.plot_joint_diagnostics] runs the checks of
-[`torchregress.joint`](../api/joint.md) on held-out rows. Red marks a departure at the 5% level.
+[`plot_joint_diagnostics`][torchregress.viz.plot_joint_diagnostics] runs every check of a joint
+prediction on held-out rows. Red marks a departure at the 5% level.
 
 ```python
 from torchregress.viz import plot_joint_diagnostics
@@ -120,13 +111,13 @@ fig, axes = plot_joint_diagnostics(test, y3[300:], x=features, region=region)
 
 | Panel | Computed by |
 |:------|:------------|
-| Joint coverage: highest-density and TARP curves | [`hpd_calibration`][torchregress.joint.hpd_calibration], [`tarp_level`][torchregress.metrics.tarp_level] |
-| Predicted and observed correlation | [`dependence_error`][torchregress.joint.dependence_error] |
-| Pre-rank histograms and per-target PIT | [`prerank_histograms`][torchregress.joint.prerank_histograms] |
+| Joint coverage: highest-density and TARP curves | [`hpd_level`][torchregress.metrics.hpd_level], [`tarp_level`][torchregress.metrics.tarp_level] |
+| Predicted and observed correlation | [`dependence_error`][torchregress.metrics.dependence_error] |
+| Pre-rank histograms and per-target PIT | [`multivariate_ranks`][torchregress.metrics.multivariate_ranks], [`pit`][torchregress.metrics.pit] |
 | Region coverage and size | [`JointRegion`][torchregress.joint.JointRegion] |
-| Conditional coverage (with `x`) | [`worst_slab_coverage`][torchregress.joint.worst_slab_coverage], [`conditional_coverage_gap`][torchregress.joint.conditional_coverage_gap] |
+| Conditional coverage (with `x`) | [`worst_slab_coverage`][torchregress.metrics.worst_slab_coverage], [`conditional_coverage_gap`][torchregress.metrics.conditional_coverage_gap] |
 
-The guide reads [a good and a broken model side by side](../guide/joint-regression.md#34-checking-calibration).
+These checks average over rows, or over slabs of `x`. None certifies the prediction at one `x`.
+[Several targets](several-targets.md) shows the same figure for a model that is wrong.
 
-!!! info "What these checks cannot show"
-    They test calibration on average over rows, or over slabs of $x$. None certifies it at one $x$.
+API: [viz](../api/viz.md).
