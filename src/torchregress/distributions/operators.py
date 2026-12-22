@@ -600,7 +600,8 @@ class Convolved(Distribution):
                 raise ValueError(
                     f"{names}: a distribution with point masses has no density to convolve. "
                     "Censor after the convolution; for counts, mix the noise around each count: "
-                    "mixture(Normal(k, sigma), counts.log_prob(k), dim=0)"
+                    "w = counts.log_prob(k[:, None]).T; "
+                    "mixture(Normal(k, sigma).expand(w.shape), w, dim=-1)"
                 )
         elif self.n_samples is None:
             raise ValueError(

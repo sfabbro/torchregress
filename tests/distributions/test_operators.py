@@ -355,8 +355,9 @@ def test_counts_with_noise_are_a_mixture_over_the_counts() -> None:
     from torchregress.losses import PoissonGaussianLoss
 
     rate, y = torch.tensor([0.5, 3.0]), torch.tensor([0.2, 4.4])
-    k = torch.arange(40.0)[:, None]
-    observed = mixture(D.Normal(k.expand(40, 2), 0.3), D.Poisson(rate).log_prob(k).T, dim=0)
+    counts, k = D.Poisson(rate), torch.arange(40.0)
+    w = counts.log_prob(k[:, None]).T
+    observed = mixture(D.Normal(k, 0.3).expand(w.shape), w, dim=-1)
     loss_fn = PoissonGaussianLoss(read_noise_variance=0.09, reduction="none")
     torch.testing.assert_close(-observed.log_prob(y), loss_fn(rate, y), atol=1e-4, rtol=1e-4)
 
