@@ -494,15 +494,6 @@ class ReportedMeasurement(_LocationScaleMeasurement):
         )
         return mean, var + self.scatter.square()
 
-    def mode_components(
-        self, report: ReportedDistribution, count: int
-    ) -> list[tuple[Tensor, Tensor]]:
-        """The ``count`` heaviest likelihood modes as ``(mean, variance)`` ``[B, 1]`` pairs."""
-        rep = self.likelihood_components(report)
-        _, mean, var = rep.modes(count)
-        var = var + self.scatter.square()
-        return [(mean[:, j : j + 1], var[:, j : j + 1]) for j in range(mean.shape[-1])]
-
     @torch.no_grad()
     def pieces(
         self, report: ReportedDistribution, count: int
