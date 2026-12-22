@@ -4,81 +4,63 @@ icon: lucide/shield
 
 # Losses that resist bad labels
 
-A few grossly wrong training labels can drag a squared-error fit away; robust losses bound their influence.
+A few grossly wrong labels drag a squared-error fit away; robust losses bound their influence.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later. A fraction of the training labels is replaced by gross errors; the test labels stay clean.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later. Some training labels are replaced by gross errors; the test labels stay clean.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
+from torch.distributions import AffineTransform
 
-from torchregress.losses import (
-    CauchyLoss,
-    TukeyBiweightLoss,
-    WeightedHuberLoss,
-    WeightedMSELoss,
-)
+from torchregress import losses
 from torchregress.metrics import rmse
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-X_train, X_test, y_test = X[:340], X[340:], y[340:]
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to point predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: units(net(x_new).detach())
 
 
-g = torch.Generator().manual_seed(0)
-fractions = [0.0, 0.1, 0.2, 0.3]
-losses = {
-    "MSE": WeightedMSELoss(),
-    "Huber": WeightedHuberLoss(delta=1.0),
-    "Cauchy": CauchyLoss(c=1.0),
-    "Tukey": TukeyBiweightLoss(c=4.685),
+loss_fns = {
+    "squared error": losses.WeightedMSELoss(),
+    "Huber": losses.WeightedHuberLoss(delta=0.5),
+    "Cauchy": losses.RobustLoss(alpha=0.0, scale=0.5),
+    "Tukey": losses.TukeyBiweightLoss(c=2.5),
 }
-scores = {name: [] for name in losses}
-for frac in fractions:
-    y_dirty = y[:340].clone()
-    bad = (
-        torch.rand(340, generator=g) < frac
-    )  # replace a fraction of labels by gross errors
-    y_dirty[bad] += 400 * torch.rand(int(bad.sum()), generator=g)
-    for name, loss in losses.items():
-        net, ym, ys = train(X_train, y_dirty, 1, loss)
-        pred = ym + ys * net(X_test)[:, 0]
-        scores[name].append(float(rmse(pred, y_test)))
+shares = [0.0, 0.1, 0.2, 0.3]
+errors = {name: [] for name in loss_fns}
+torch.manual_seed(0)
+for share in shares:
+    bad = torch.rand(340, 1) < share
+    dirty = y[:340] + bad * 400 * torch.rand(340, 1)  # errors of up to 400
+    for name, loss_fn in loss_fns.items():
+        errors[name].append(rmse(fit(X[:340], dirty, loss_fn, 1)(X[340:]), y[340:]))
 
 fig, ax = plt.subplots(figsize=(5.5, 4))
-for name, s in scores.items():
-    ax.plot([100 * f for f in fractions], s, "o-", label=name)
-ax.set(
-    xlabel="corrupted training labels (%)", ylabel="RMSE on clean test labels"
-)
+for name, error in errors.items():
+    ax.plot([100 * s for s in shares], error, "o-", label=name)
+ax.set(xlabel="wrong training labels (%)", ylabel="RMSE on clean test labels")
 ax.legend()
 ```
 
-![Losses that resist bad labels](../assets/gallery/robust-losses.png)
+![Error on clean test labels against the share of wrong training labels](../assets/gallery/robust-losses.png)
 
-## What to look at
+- With clean labels, every loss does about as well. With 30% wrong labels, squared error is off by 81, the others by 56 to 59.
+- Huber lets a wrong label pull with a constant force; Cauchy and Tukey give it almost none.
 
-- With no corruption every loss does about as well as MSE, so robustness costs little.
-- As corruption grows MSE degrades fastest; Cauchy, which down-weights large residuals most, degrades least.
-
-**Used here:** [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss], [`CauchyLoss`][torchregress.losses.CauchyLoss], [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss], [robust estimation](../math/robust.md).
+**Used here:** [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss], [`RobustLoss`][torchregress.losses.RobustLoss], [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss], [robust estimation](../math/robust.md).

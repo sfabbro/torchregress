@@ -65,7 +65,8 @@ def plot_intervals(
     ax.scatter(pos[~inside], y[~inside], s=14, color=ALERT, lw=0, label="Missed", zorder=4)
     ax.set_xlabel("Row, sorted by interval centre" if x is None else "x")
     ax.set_ylabel("y")
-    ax.legend(frameon=False, fontsize=8)
+    ax.margins(y=0.12)  # room for the legend above the data
+    ax.legend(frameon=False, fontsize=8, loc="upper left", ncols=3, columnspacing=1.2)
     return ax
 
 

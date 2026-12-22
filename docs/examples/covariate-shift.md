@@ -2,83 +2,70 @@
 icon: lucide/move-right
 ---
 
-# Intervals under covariate shift
+# Intervals for patients of another kind
 
-When test patients differ from the calibration patients, plain conformal intervals lose their coverage; weighting the calibration rows by a density ratio restores most of it.
+When the new patients differ from those used for calibration, conformal intervals lose their coverage; weights restore most of it.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later. Lower-risk patients (by body-mass index and blood serum) are sampled for training and calibration; the rest form the test set.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later. The patients who came first, to train and calibrate the model, are more often at low risk, by body-mass index and blood serum.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
-from sklearn.linear_model import LogisticRegression
+from torch.distributions import AffineTransform
 
 from torchregress.conformal import SplitConformal
 from torchregress.losses import WeightedMSELoss
 from torchregress.metrics import coverage
+from torchregress.test_time import DensityRatio
 
-X, y = load_diabetes(return_X_y=True)
-Xt = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-g = torch.Generator().manual_seed(0)
-score = torch.tensor(X[:, 2] + X[:, 8])  # BMI + blood serum (s5)
-source = torch.rand(len(y), generator=g) < torch.sigmoid(
-    -30 * score
-)  # low-risk patients
-src, tgt = source.nonzero()[:, 0], (~source).nonzero()[:, 0]
-train_rows, cal = src[: len(src) // 2], src[len(src) // 2 :]
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
+risk = X[:, [2, 8]].sum(1)
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to point predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: units(net(x_new).detach())
 
 
-net, ym, ys = train(Xt[train_rows], y[train_rows], 1, WeightedMSELoss())
-pred = ym + ys * net(Xt)[:, 0]
-
-# density ratio p_target(x) / p_source(x) from a classifier that tells the two apart
-clf = LogisticRegression(C=10.0, max_iter=1000).fit(X, (~source).numpy())
-p = torch.tensor(clf.predict_proba(X)[:, 1], dtype=torch.float32)
-w = p / (1 - p)
-
-alphas = 1 - torch.linspace(0.5, 0.95, 10)
-plain, weighted = [], []
-for a in alphas:
-    cp = SplitConformal(alpha=float(a)).fit(pred[cal], y[cal])
-    plain.append(coverage(cp(pred[tgt]), y[tgt]))
-    cpw = SplitConformal(alpha=float(a)).fit(pred[cal], y[cal], weights=w[cal])
-    weighted.append(coverage(cpw(pred[tgt], test_weights=w[tgt]), y[tgt]))
+levels = torch.linspace(0.5, 0.95, 10)
+plain, weighted = torch.zeros(10), torch.zeros(10)
+for draw in range(10):  # ten random draws of who came first
+    torch.manual_seed(draw)
+    first = torch.rand(442) < torch.sigmoid(-0.6 * risk)
+    old, new = first.nonzero()[:, 0], (~first).nonzero()[:, 0]
+    train, cal = old[: len(old) // 2], old[len(old) // 2 :]
+    predict = fit(X[train], y[train], WeightedMSELoss(), 1)
+    ratio = DensityRatio().fit(X[old], X[new])  # how much more common each patient is now
+    w_cal, w_new = ratio(X[cal]), ratio(X[new])
+    for i, level in enumerate(levels.tolist()):
+        cp = SplitConformal(alpha=1 - level).fit(predict(X[cal]), y[cal])
+        plain[i] += coverage(cp(predict(X[new])), y[new]) / 10
+        cp = SplitConformal(alpha=1 - level).fit(predict(X[cal]), y[cal], weights=w_cal)
+        weighted[i] += coverage(cp(predict(X[new]), test_weights=w_new), y[new]) / 10
 
 fig, ax = plt.subplots(figsize=(5, 4))
-nominal = 1 - alphas
-ax.plot(nominal, nominal, "k:", lw=1, label="nominal")
-ax.plot(nominal, plain, "o-", label="split conformal")
-ax.plot(nominal, weighted, "s-", label="weighted split conformal")
-ax.set(xlabel="nominal coverage", ylabel="coverage on the shifted patients")
+ax.plot([0.5, 0.95], [0.5, 0.95], "k:", lw=1, label="as claimed")
+ax.plot(levels, plain, "o-", c="C2", label="split conformal")
+ax.plot(levels, weighted, "s-", c="C0", label="with weights")
+ax.set(xlabel="claimed coverage", ylabel="coverage of the new patients")
 ax.legend()
 ```
 
-![Intervals under covariate shift](../assets/gallery/covariate-shift.png)
+![Coverage of the new patients against the claimed level, with and without weights](../assets/gallery/covariate-shift.png)
 
-## What to look at
+- Without weights the intervals miss the new patients more often than claimed at every level: 83% instead of 90%. The weights close about two thirds of the gap.
+- At the highest levels, some patients are so unlike the first ones that no finite interval can be promised. Theirs is infinite, with a warning, and counts as covered.
 
-- Plain split conformal under-covers the shifted patients at every level.
-- Weighting by the classifier's density ratio moves the curve most of the way back to the diagonal; it can only correct the shift the classifier sees.
-- Some shifted patients get a weight so large that too little calibration mass lies near them: their weighted set is the whole line (48 of 215 patients at 90%, 88 at 95%). The call warns and gives them infinite intervals, which count as covered, so the weighted curve's high end says as much about missing calibration rows as about coverage.
-
-**Used here:** [`SplitConformal`][torchregress.conformal.SplitConformal] with `weights=`, [`coverage`][torchregress.metrics.coverage], [weighted conformal](../math/conformal.md).
+**Used here:** [`DensityRatio`][torchregress.test_time.DensityRatio], [`SplitConformal`][torchregress.conformal.SplitConformal], [data that change](../guide/shift.md).

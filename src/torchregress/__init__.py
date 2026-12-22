@@ -1,16 +1,16 @@
 """torchregress: regression with uncertainty in PyTorch.
 
-The top level holds the subpackages and a short list of the names most
-workflows start with::
+The top level holds the subpackages and the names that most workflows start with::
 
     import torchregress as tr
 
-    loss = tr.GaussianNLLLoss()  # use in your own training loop
-    cp = tr.SplitConformal(alpha=0.1)
+    loss_fn = tr.GaussianNLLLoss()               # train with it in your own loop
+    pred = loss_fn.distribution(net(x))          # a torch.distributions object
+    low, high = tr.interval(pred, alpha=0.1)
+    print(tr.crps(pred, y), tr.nll(pred, y))
 
-Everything else lives in its subpackage (``tr.losses``, ``tr.metrics``,
-``tr.conformal``, ``tr.distributions``, ...). Every name is imported on first
-use, so ``import torchregress`` stays fast.
+Everything else is in its subpackage (``tr.losses``, ``tr.metrics``, ``tr.conformal``,
+``tr.distributions``, ...). Names load on first use, so ``import torchregress`` is fast.
 """
 
 # ruff: noqa: F401 — the names under TYPE_CHECKING are re-exports
@@ -47,7 +47,9 @@ _SUBPACKAGES = (
 _TOP_LEVEL = {
     "GaussianNLLLoss": "losses",
     "MultiQuantileLoss": "losses",
-    "WeightedHuberLoss": "losses",
+    "interval": "distributions",
+    "mixture": "distributions",
+    "nll": "metrics",
     "crps": "metrics",
     "coverage": "metrics",
     "interval_score": "metrics",
@@ -61,9 +63,10 @@ __all__ = [*_SUBPACKAGES, *_TOP_LEVEL, "__version__"]
 
 if TYPE_CHECKING:
     from .conformal import CQR, SplitConformal
+    from .distributions import interval, mixture
     from .estimators import ConformalRegressor
-    from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
-    from .metrics import coverage, crps, interval_score, rmse
+    from .losses import GaussianNLLLoss, MultiQuantileLoss
+    from .metrics import coverage, crps, interval_score, nll, rmse
 
 
 def __getattr__(name: str) -> Any:

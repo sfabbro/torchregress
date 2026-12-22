@@ -124,7 +124,7 @@ predictor: it cross-fits that step ([Compose predictions](compose.md#post-hoc-st
 
 ## What is promised
 
-A new row is covered with probability at least \(1 - \alpha\) ([C1](../math/conformal.md)).
+A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conformal.md#eq-conformal-coverage)).
 
 - **On average over rows**, and over calibration sets. For one calibration set of \(n\) rows the
   coverage scatters by about \(\sqrt{\alpha(1-\alpha)/n}\): 0.013 for 500 rows at 90%.

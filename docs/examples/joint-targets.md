@@ -4,97 +4,56 @@ icon: lucide/scatter-chart
 
 # Predict several targets together
 
-Two targets that move together need a joint region; a full-covariance Gaussian head learns their correlation.
+Two targets that move together need one region, not two intervals; a Gaussian head with a covariance learns the link between them.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later. Here body-mass index and disease progression are both predicted from the other nine inputs.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later. Here the body-mass index and the progression are both predicted, from the other nine inputs.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
 
+from torchregress.joint import JointConformal
 from torchregress.losses import MultivariateGaussianLoss
 
-data = load_diabetes()
-X = torch.tensor(data.data, dtype=torch.float32)
-Y = torch.stack(
-    [X[:, 2], torch.tensor(data.target, dtype=torch.float32)], 1
-)  # BMI, progression
-X = torch.cat([X[:, :2], X[:, 3:]], 1)  # predict both from the other 9 inputs
-X = (X - X.mean(0)) / X.std(0)
-Y = (Y - Y.mean(0)) / Y.std(0)
-train, test = slice(0, 340), slice(340, None)
-
-
-def head(out):
-    """[n, 5] -> mean [n, 2] and covariance [n, 2, 2] through a Cholesky factor."""
-    L = torch.zeros(len(out), 2, 2)
-    L[:, 0, 0], L[:, 1, 1] = out[:, 2].exp(), out[:, 3].exp()
-    L[:, 1, 0] = out[:, 4]
-    return out[:, :2], L @ L.transpose(1, 2)
-
-
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
+Y = torch.cat([X[:, 2:3], (y - y.mean()) / y.std()], 1)  # body-mass index, progression
+X = torch.cat([X[:, :2], X[:, 3:]], 1)
 torch.manual_seed(0)
+train, cal, test = torch.randperm(442).split([240, 100, 102])
+
+loss_fn = MultivariateGaussianLoss(n_targets=2)
 net = torch.nn.Sequential(
-    torch.nn.Linear(9, 64), torch.nn.SiLU(), torch.nn.Linear(64, 5)
+    torch.nn.Linear(9, 64), torch.nn.SiLU(), torch.nn.Linear(64, loss_fn.n_outputs)
 )
-opt = torch.optim.Adam(net.parameters(), lr=3e-3, weight_decay=1e-3)
-loss_fn = MultivariateGaussianLoss()
-for _ in range(80):  # short training in place of early stopping
+opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+for _ in range(80):
     opt.zero_grad()
-    loss_fn(head(net(X[train])), Y[train]).backward()
+    loss_fn(net(X[train]), Y[train]).backward()
     opt.step()
-
 with torch.no_grad():
-    mean, cov = head(net(X[test]))
-diag = torch.diag_embed(
-    cov.diagonal(dim1=1, dim2=2)
-)  # same spreads, no correlation
-r2 = 5.991  # chi-square(2) 90% quantile
+    pred_cal, pred = (loss_fn.distribution(net(X[rows])) for rows in (cal, test))
 
+region = JointConformal(alpha=0.1).fit(pred_cal, Y[cal]).region(pred)
+covered = region.contains(Y[test]).float().mean()
 
-def inside(c):
-    d = (Y[test] - mean).unsqueeze(-1)
-    return float(
-        (d.transpose(1, 2) @ torch.linalg.solve(c, d))
-        .squeeze()
-        .le(r2)
-        .float()
-        .mean()
-    )
+angle = torch.linspace(0, 2 * torch.pi, 200)
+circle = torch.stack([angle.cos(), angle.sin()])
 
-
-t = torch.linspace(0, 2 * torch.pi, 100)
-circle = torch.stack([t.cos(), t.sin()]) * r2**0.5
-fig, ax = plt.subplots(figsize=(5.5, 4.5))
-for i in range(4):
-    for c, style, name in [
-        (cov, "-", f"full covariance: joint coverage {inside(cov):.2f}"),
-        (diag, "--", f"no correlation: joint coverage {inside(diag):.2f}"),
-    ]:
-        e = mean[i, :, None] + torch.linalg.cholesky(c[i]) @ circle
-        ax.plot(
-            e[0],
-            e[1],
-            style,
-            c="C0" if style == "-" else "C2",
-            lw=1.2,
-            label=name if i == 0 else None,
-        )
-    ax.plot(*Y[test][i], "k*", ms=9)
-ax.set(
-    xlabel="body-mass index (standardised)",
-    ylabel="disease progression (standardised)",
-    title="90% joint regions for four test patients",
-)
-ax.legend(loc="lower right", fontsize=8)
+fig, ax = plt.subplots(figsize=(5.4, 4.6))
+for i, color in enumerate(["C0", "C1", "C2", "C3"]):  # each region is an ellipse
+    outline = pred.mean[i, :, None] + region.threshold[i] * pred.scale_tril[i] @ circle
+    ax.fill(*outline, color=color, alpha=0.12)
+    ax.plot(*outline, c=color, lw=1.5)
+    ax.plot(*Y[test][i], "*", c=color, ms=11)
+ax.set(xlabel="body-mass index (standardized)", ylabel="disease progression (standardized)")
+ax.set_title(f"90% regions of four patients (coverage of all 102: {covered:.2f})", fontsize=10)
 ```
 
-![Predict several targets together](../assets/gallery/joint-targets.png)
+![Tilted 90% regions of four patients with their true values](../assets/gallery/joint-targets.png)
 
-## What to look at
+- The regions tilt with the learned correlation: a patient with a high body-mass index tends to have a high progression.
+- They hold both targets for 90% of the test patients. One interval per target would not promise that.
 
-- The full-covariance ellipses tilt with the learned correlation; the diagonal ones are axis-aligned.
-- Over all test patients, the joint 90% region covers more often with the correlation than without it.
-
-**Used here:** [`MultivariateGaussianLoss`][torchregress.losses.MultivariateGaussianLoss], [joint regression guide](../guide/joint-regression.md), [multivariate likelihood](../math/likelihood.md).
+**Used here:** [`MultivariateGaussianLoss`][torchregress.losses.MultivariateGaussianLoss], [`JointConformal`][torchregress.joint.JointConformal], [several targets](../guide/several-targets.md).

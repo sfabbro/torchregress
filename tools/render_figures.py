@@ -4,7 +4,7 @@ The ``python`` blocks of a page run from top to bottom in one namespace. A block
 image, before the next block, must leave that image's matplotlib figure in ``fig``::
 
     pixi run python tools/render_figures.py                    # every page with figures
-    pixi run python tools/render_figures.py examples/split-conformal methods/visualization
+    pixi run python tools/render_figures.py examples/split-conformal guide/plots
 
 The figures and the gallery index (``docs/examples/index.md``) are committed: rerun after
 changing a plot or the code of a page. ``tests/test_docs_code.py`` runs the same blocks.
@@ -46,7 +46,13 @@ GALLERY = [
     "prediction-powered-mean",
     "causal-effect",
 ]
-PAGES = [*(f"examples/{s}" for s in GALLERY), "methods/visualization", "guide/joint-regression"]
+PAGES = [
+    *(f"examples/{s}" for s in GALLERY),
+    "getting-started/quickstart",
+    "guide/likelihood-free",
+    "guide/plots",
+    "guide/several-targets",
+]
 
 # The package that the blocks of a tab need; other tabs need nothing extra.
 TAB_PACKAGES = {
@@ -74,10 +80,8 @@ icon: lucide/images
 
 # Examples
 
-Fifteen short examples, each on real data where the method allows: the problem in
-one sentence, the code, the figure it draws and what to look at. Every block runs
-as it is in a few seconds on a laptop CPU (the docs tests run them all). Open
-one, copy the code, change the data.
+Fifteen figures with the code that draws them, most of them on real data. Each runs as it is in a few
+seconds on a laptop: open one, copy the code, change the data.
 
 <!-- generated below: tools/render_figures.py -->
 """

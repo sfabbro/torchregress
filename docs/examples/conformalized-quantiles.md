@@ -4,85 +4,63 @@ icon: lucide/chart-no-axes-column
 
 # Conformalized quantile regression
 
-Quantile regression gives intervals whose width follows the data, but their coverage is not guaranteed; CQR adjusts both ends by one calibrated margin.
+Quantile regression gives intervals whose width follows the data, but no guarantee; CQR moves both ends by one calibrated amount.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
+from torch.distributions import AffineTransform
 
 from torchregress.conformal import CQR
-from torchregress.distributions import interval
+from torchregress.distributions import interval, propagate
 from torchregress.losses import MultiQuantileLoss
 from torchregress.metrics import coverage
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-train_rows, cal, test = slice(0, 250), slice(250, 350), slice(350, None)
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
+
+torch.manual_seed(3)
+train, cal, test = torch.randperm(442).split([250, 100, 92])
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: propagate(units, loss_fn.distribution(net(x_new).detach()))
 
 
-net, ym, ys = train(
-    X[train_rows], y[train_rows], 2, MultiQuantileLoss([0.05, 0.95])
-)
-q = (ym + ys * net(X)).sort(dim=-1).values  # [n, 2] = 5% and 95% quantiles
+predict = fit(X[train], y[train], MultiQuantileLoss([0.05, 0.95]), 2, steps=300)
+raw = interval(predict(X[test]), alpha=0.1)
+cqr = interval(CQR(alpha=0.1).fit(predict(X[cal]), y[cal])(predict(X[test])))
 
-cqr = CQR(alpha=0.1).fit(q[cal], y[cal])  # one margin added to both ends
-lo, hi = (b[:, 0] for b in interval(cqr(q[test])))  # one target: [n, 1] -> [n]
-raw_lo, raw_hi = q[test, 0], q[test, 1]
-
-order = (lo + hi).argsort()
-rank = torch.arange(len(order))
+order = (raw[0] + raw[1]).argsort()
 fig, ax = plt.subplots(figsize=(7, 3.6))
-ax.fill_between(
-    rank,
-    lo[order],
-    hi[order],
-    alpha=0.25,
-    lw=0,
-    label=f"CQR: coverage {coverage((lo, hi), y[test]):.2f}",
-)
-ax.plot(
-    rank,
-    raw_lo[order],
-    c="C1",
-    lw=1,
-    label=f"raw quantiles: coverage {coverage((raw_lo, raw_hi), y[test]):.2f}",
-)
-ax.plot(rank, raw_hi[order], c="C1", lw=1)
-ax.scatter(rank, y[test][order], s=10, c="k")
-ax.set(
-    xlabel="test patients, sorted by interval centre",
-    ylabel="disease progression",
-)
+low, high = (end[order] for end in cqr)
+label = f"after CQR: coverage {coverage(cqr, y[test]):.2f}"
+ax.fill_between(range(92), low, high, alpha=0.25, lw=0, label=label)
+low, high = (end[order] for end in raw)
+ax.plot(low, c="C1", lw=1, label=f"5% and 95% quantiles: coverage {coverage(raw, y[test]):.2f}")
+ax.plot(high, c="C1", lw=1)
+ax.scatter(range(92), y[test][order], s=10, c="k")
+ax.set(xlabel="test patients, sorted by interval centre", ylabel="disease progression")
 ax.legend(loc="upper left")
 ```
 
-![Conformalized quantile regression](../assets/gallery/conformalized-quantiles.png)
+![Quantile intervals of 92 test patients, before and after CQR](../assets/gallery/conformalized-quantiles.png)
 
-## What to look at
-
-- The raw 5% and 95% quantiles cover 87% of test patients instead of 90%; CQR moves both ends out by the same margin and reaches 90%.
-- The width still varies from patient to patient, which a constant-width conformal interval cannot do.
+- The quantiles alone hold 76% of these test patients instead of 90%; CQR moves both ends by the same amount and reaches 89%. Over twelve random splits the averages are 76% and 90%.
+- The width still follows the data, which an interval of constant width cannot do.
 
 **Used here:** [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`CQR`][torchregress.conformal.CQR], [pinball loss](../math/quantiles.md#eq-pinball).

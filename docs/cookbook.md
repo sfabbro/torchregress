@@ -4,63 +4,50 @@ icon: lucide/chef-hat
 
 # Cookbook
 
-Common regression tasks, each as the shortest torchregress recipe, next to
-the scikit-learn, MAPIE or torchmetrics code that does the same job. Run the
-blocks top to bottom in one session: each one uses what the earlier ones made.
-The docs test suite does exactly that (`tests/test_docs_recipes.py`); the
-blocks for other libraries run where those packages are installed and are
-compiled everywhere else.
-
-Moving code over? [Coming from scikit-learn](getting-started/coming-from-sklearn.md),
-[MAPIE](getting-started/coming-from-mapie.md) and
-[torchmetrics](getting-started/coming-from-torchmetrics.md) list what changes
-besides the calls.
+Common tasks, each as the shortest recipe, next to the scikit-learn, MAPIE or torchmetrics code that
+does the same. Run the blocks from top to bottom in one session. The names of the other libraries are
+mapped in [Coming from other libraries](getting-started/coming-from.md).
 
 ## Sample data
 
-3,000 rows, 5 inputs, noise that grows with the first input. Train,
-calibration and test splits.
+3,000 rows, 5 inputs, and noise that grows with the first input:
 
 ```python
-import numpy as np
 import torch
+import torchregress as tr
 
-rng = np.random.default_rng(0)
-X = rng.normal(size=(3000, 5)).astype("float32")
-noise = 0.2 + 0.4 * np.abs(X[:, 0])
-y = (np.sin(2 * X[:, 0]) + X[:, 1] + noise * rng.standard_normal(3000)).astype("float32")
-
-X_train, y_train = X[:2000], y[:2000]
-X_cal, y_cal = X[2000:2500], y[2000:2500]
-X_test, y_test = X[2500:], y[2500:]
-yt = torch.from_numpy(y_test).unsqueeze(-1)  # [n, 1] tensor for the metrics
+torch.manual_seed(0)
+X = torch.randn(3000, 5)
+y = torch.sin(2 * X[:, :1]) + X[:, 1:2] + (0.2 + 0.4 * X[:, :1].abs()) * torch.randn(3000, 1)
+X_train, X_cal, X_test = X.split([2000, 500, 500])
+y_train, y_cal, y_test = y.split([2000, 500, 500])
 ```
 
-## Fit a point model
+## A point model
 
 === "torchregress"
 
     ```python
     from torchregress.losses import WeightedMSELoss
 
-    def fit(loss_fn, out_dim, y=y_train, seed=0):
-        """Small MLP, full-batch Adam; returns a NumPy-in, tensor-out predictor."""
+
+    def fit(loss_fn, n_outputs, y=y_train, seed=0):
+        """Train a small network; return the function from inputs to its output."""
         torch.manual_seed(seed)
         net = torch.nn.Sequential(
             torch.nn.Linear(5, 64), torch.nn.SiLU(),
             torch.nn.Linear(64, 64), torch.nn.SiLU(),
-            torch.nn.Linear(64, out_dim),
+            torch.nn.Linear(64, n_outputs),
         )
         opt = torch.optim.Adam(net.parameters(), lr=3e-3)
-        x, t = torch.from_numpy(X_train), torch.from_numpy(y).unsqueeze(-1)
         for _ in range(500):
             opt.zero_grad()
-            loss_fn(net(x), t).backward()
+            loss_fn(net(X_train), y).backward()
             opt.step()
-        return lambda X_new: net(torch.from_numpy(X_new)).detach()
+        return lambda x: net(x).detach()
+
 
     point = fit(WeightedMSELoss(), 1)
-    y_hat = point(X_test)                         # [n, 1]
     ```
 
 === "scikit-learn"
@@ -68,27 +55,21 @@ yt = torch.from_numpy(y_test).unsqueeze(-1)  # [n, 1] tensor for the metrics
     ```python
     from sklearn.neural_network import MLPRegressor
 
-    sk_point = MLPRegressor(hidden_layer_sizes=(256, 256), max_iter=300, random_state=0)
-    sk_point.fit(X_train, y_train)
-    sk_y_hat = sk_point.predict(X_test)
+    sk_point = MLPRegressor(hidden_layer_sizes=(64, 64), max_iter=300, random_state=0)
+    sk_point.fit(X_train, y_train[:, 0])
     ```
 
-`fit` is an ordinary PyTorch loop: the inputs and the target here are already
-on a unit scale, so it needs no scaling. Any torchregress loss works: the
-model's output width must match what the loss expects. For a tuned recipe
-(scaling, early stopping, schedules), use your own trainer; torchregress ships
-the losses, not the loop.
+The library has the losses, not the loop: any trainer works. Every loss also takes `mask=` for
+missing targets and `weights=`.
 
-## Predict a mean and a spread
+## A mean and a spread
 
 === "torchregress"
 
     ```python
-    from torchregress.losses import GaussianNLLLoss
-
-    gauss = fit(GaussianNLLLoss(), 2)
-    out = gauss(X_test)                           # [n, 2] = [mean, log_var]
-    mean, std = out[:, :1], out[:, 1:].exp().sqrt()
+    loss_fn = tr.GaussianNLLLoss()
+    gauss = fit(loss_fn, 2)
+    pred = loss_fn.distribution(gauss(X_test))  # a Normal per row
     ```
 
 === "scikit-learn"
@@ -98,25 +79,22 @@ the losses, not the loop.
     from sklearn.gaussian_process.kernels import RBF, WhiteKernel
 
     gp = GaussianProcessRegressor(RBF() + WhiteKernel(), random_state=0)
-    gp.fit(X_train[:500], y_train[:500])          # exact GPs scale as n^3
+    gp.fit(X_train[:500], y_train[:500, 0])     # the cost grows as n^3
     gp_mean, gp_std = gp.predict(X_test, return_std=True)
     ```
 
-The Gaussian head learns the noise as a function of the inputs
-([L2](math/likelihood.md#eq-gaussian-nll)); a GP with a white-noise kernel
-assumes it is constant.
+The network learns how the noise depends on the inputs ([L2](math/likelihood.md#eq-gaussian-nll)); a
+Gaussian process with a white kernel takes it as constant. For skewed, heavy-tailed or two-peaked
+targets, only the loss changes: [Distributions](guide/distributions.md).
 
-## Predict quantiles
+## Quantiles
 
 === "torchregress"
 
     ```python
-    from torchregress.losses import MultiQuantileLoss
-
-    levels = [0.05, 0.5, 0.95]
-    quant = fit(MultiQuantileLoss(levels), 3)
-    q = quant(X_test).sort(dim=-1).values         # [n, 3]; sorting removes crossings
-    q_lo, q_med, q_hi = q[:, :1], q[:, 1:2], q[:, 2:]
+    quantile_loss = tr.MultiQuantileLoss([0.05, 0.5, 0.95])
+    quantiles = fit(quantile_loss, 3)
+    q_pred = quantile_loss.distribution(quantiles(X_test))  # a QuantileDistribution, sorted
     ```
 
 === "scikit-learn"
@@ -124,26 +102,23 @@ assumes it is constant.
     ```python
     from sklearn.ensemble import HistGradientBoostingRegressor
 
-    sk_q = {
-        a: HistGradientBoostingRegressor(loss="quantile", quantile=a, random_state=0).fit(X_train, y_train)
-        for a in (0.05, 0.5, 0.95)
-    }
-    sk_lo, sk_hi = sk_q[0.05].predict(X_test), sk_q[0.95].predict(X_test)
+    sk_q = [
+        HistGradientBoostingRegressor(loss="quantile", quantile=a, random_state=0)
+        .fit(X_train, y_train[:, 0])
+        for a in (0.05, 0.95, 0.5)
+    ]
     ```
 
-One network predicts all levels at once ([Q1](math/quantiles.md#eq-pinball));
-scikit-learn fits one model per level.
+One network predicts all the levels ([Q1](math/quantiles.md#eq-pinball)); scikit-learn fits one model
+per level.
 
 ## Intervals with guaranteed coverage
 
 === "torchregress"
 
     ```python
-    from torchregress.conformal import SplitConformal
-    from torchregress.distributions import interval
-
-    cp = SplitConformal(alpha=0.1).fit(point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1))
-    lo, hi = interval(cp(y_hat))
+    cp = tr.SplitConformal(alpha=0.1).fit(point(X_cal), y_cal)
+    low, high = tr.interval(cp(point(X_test)))
     ```
 
 === "MAPIE"
@@ -152,24 +127,30 @@ scikit-learn fits one model per level.
     from mapie.regression import SplitConformalRegressor
 
     mapie = SplitConformalRegressor(sk_point, confidence_level=0.9, prefit=True)
-    mapie.conformalize(X_cal, y_cal.astype("float64"))  # MAPIE checks scores in float64
-    _, mapie_pis = mapie.predict_interval(X_test)  # [n, 2, 1]
+    mapie.conformalize(X_cal.numpy(), y_cal[:, 0].double().numpy())
+    _, mapie_intervals = mapie.predict_interval(X_test.numpy())  # [n, 2, 1]
     ```
 
-torchregress works on predictions, so the model can be anything; MAPIE wraps
-a scikit-learn estimator. Both use the finite-sample quantile
-([C1](math/conformal.md#eq-conformal-quantile)).
+=== "Any scikit-learn model"
 
-## Adaptive intervals: conformalized quantile regression
+    ```python
+    from sklearn.ensemble import RandomForestRegressor
+
+    forest = RandomForestRegressor(min_samples_leaf=5, random_state=0)
+    model = tr.ConformalRegressor(forest).fit(X_train, y_train[:, 0])  # holds out 25% of the rows
+    rf_low, rf_high = model.predict_interval(X_test)
+    ```
+
+The calibration rows set one width for all inputs ([C1](math/conformal.md#eq-conformal-quantile)). With
+`normalize=True` and a prediction that has a spread, the width follows it.
+
+## Conformalized quantiles
 
 === "torchregress"
 
     ```python
-    from torchregress.conformal import CQR
-
-    q_cal = quant(X_cal).sort(dim=-1).values
-    cqr = CQR(alpha=0.1).fit(q_cal[:, [0, 2]], torch.from_numpy(y_cal).unsqueeze(-1))
-    cqr_lo, cqr_hi = interval(cqr(torch.cat([q_lo, q_hi], dim=-1)))
+    cqr = tr.CQR(alpha=0.1).fit(quantile_loss.distribution(quantiles(X_cal)), y_cal)
+    out = cqr(q_pred)
     ```
 
 === "MAPIE"
@@ -177,42 +158,37 @@ a scikit-learn estimator. Both use the finite-sample quantile
     ```python
     from mapie.regression import ConformalizedQuantileRegressor
 
-    mapie_cqr = ConformalizedQuantileRegressor(
-        [sk_q[0.05], sk_q[0.95], sk_q[0.5]], confidence_level=0.9, prefit=True
-    )
-    mapie_cqr.conformalize(X_cal, y_cal.astype("float64"))
-    _, cqr_pis = mapie_cqr.predict_interval(X_test)
+    mapie_cqr = ConformalizedQuantileRegressor(sk_q, confidence_level=0.9, prefit=True)
+    mapie_cqr.conformalize(X_cal.numpy(), y_cal[:, 0].double().numpy())
+    _, cqr_intervals = mapie_cqr.predict_interval(X_test.numpy())
     ```
 
-CQR keeps the quantile band's shape, wide where the noise is large, and shifts
-it by one calibrated amount ([C3](math/conformal.md#eq-cqr)).
+The band keeps its shape, wide where the noise is large, and both ends move by one calibrated amount
+([C3](math/conformal.md#eq-cqr)).
 
 ## Coverage within groups
 
-=== "torchregress"
+```python
+def group(x):
+    return (x[:, 0] > 0).long()
 
-    ```python
-    groups_cal = torch.from_numpy((X_cal[:, 0] > 0).astype("int64"))
-    groups_test = torch.from_numpy((X_test[:, 0] > 0).astype("int64"))
 
-    mondrian = SplitConformal(alpha=0.1).fit(
-        point(X_cal), torch.from_numpy(y_cal).unsqueeze(-1), groups=groups_cal
-    )
-    m_lo, m_hi = interval(mondrian(y_hat, groups=groups_test))
-    ```
+per_group = tr.SplitConformal(alpha=0.1).fit(point(X_cal), y_cal, groups=group(X_cal))
+group_low, group_high = tr.interval(per_group(point(X_test), groups=group(X_test)))
+```
 
-Each group gets its own threshold, so coverage holds within each group, not
-only on average ([Mondrian](math/conformal.md#group-wise-coverage)).
+Each group gets a threshold of its own, so the coverage holds in each
+([group-wise coverage](math/conformal.md#group-wise-coverage)).
 
-## Robust to outliers
+## Outliers
 
 === "torchregress"
 
     ```python
     from torchregress.losses import WeightedHuberLoss
 
-    y_dirty = y_train.copy()
-    y_dirty[:100] += 15.0                         # 5% gross outliers
+    y_dirty = y_train.clone()
+    y_dirty[:100] += 15.0                       # 5% of the labels are wrong
     robust = fit(WeightedHuberLoss(delta=1.0), 1, y=y_dirty)
     ```
 
@@ -221,37 +197,35 @@ only on average ([Mondrian](math/conformal.md#group-wise-coverage)).
     ```python
     from sklearn.linear_model import HuberRegressor
 
-    sk_robust = HuberRegressor(epsilon=1.35).fit(X_train, y_dirty)
+    sk_robust = HuberRegressor(epsilon=1.35).fit(X_train, y_dirty[:, 0])
     ```
 
-Same loss, but on a network instead of a linear model
-([robust estimation](math/robust.md)).
+The same loss, on a network instead of a line. Others go further: [Outliers](guide/robust.md).
 
 ## A deep ensemble
 
+```python
+from torchregress.metrics import uncertainty_decomposition
+
+members = [loss_fn.distribution(fit(loss_fn, 2, seed=s)(X_test)) for s in range(3)]
+ensemble = tr.mixture(members)
+parts = uncertainty_decomposition(members)      # variances: aleatoric, epistemic, total
+```
+
+The epistemic part is the disagreement of the members
+([U2](math/uncertainty.md#eq-ensemble-decomposition)): large where the data say little.
+
+## Scores
+
 === "torchregress"
 
     ```python
-    members = torch.stack([fit(GaussianNLLLoss(), 2, seed=s)(X_test) for s in range(3)])  # [M, n, 2]
-    mu_m, var_m = members[..., :1], members[..., 1:].exp()
-    aleatoric, epistemic = var_m.mean(0), mu_m.var(0, unbiased=False)
-    ```
+    from torchregress.metrics import report
 
-The spread of the member means is the epistemic part, the mean of their
-variances the aleatoric part ([U2](math/uncertainty.md#eq-ensemble-decomposition)).
-
-## Score the predictions
-
-=== "torchregress"
-
-    ```python
-    from torch.distributions import Normal
-    from torchregress.metrics import coverage, crps, interval_score, rmse
-
-    print("RMSE      ", float(rmse(y_hat, yt)))
-    print("CRPS      ", float(crps(Normal(mean, std), yt)))
-    print("coverage  ", float(coverage((lo, hi), yt)))
-    print("int. score", float(interval_score((cqr_lo, cqr_hi), yt, alpha=0.1)))
+    for name, p in {"Gaussian": pred, "quantiles": q_pred, "ensemble": ensemble}.items():
+        print(f"{name:10s} CRPS {tr.crps(p, y_test):.3f}  coverage {tr.coverage(p, y_test, alpha=0.1):.3f}")
+    print(tr.interval_score(out, y_test), tr.rmse(point(X_test), y_test))
+    print(report(pred, y_test))                 # all of them
     ```
 
 === "torchmetrics"
@@ -259,7 +233,7 @@ variances the aleatoric part ([U2](math/uncertainty.md#eq-ensemble-decomposition
     ```python
     from torchmetrics.regression import MeanSquaredError
 
-    tm_rmse = MeanSquaredError(squared=False)(y_hat, yt)
+    tm_rmse = MeanSquaredError(squared=False)(point(X_test), y_test)
     ```
 
 === "scikit-learn"
@@ -267,40 +241,35 @@ variances the aleatoric part ([U2](math/uncertainty.md#eq-ensemble-decomposition
     ```python
     from sklearn.metrics import mean_pinball_loss, root_mean_squared_error
 
-    sk_rmse = root_mean_squared_error(y_test, y_hat.numpy().ravel())   # truth first
-    sk_pinball = mean_pinball_loss(y_test, q_hi.numpy().ravel(), alpha=0.95)
+    sk_rmse = root_mean_squared_error(y_test, point(X_test))  # the truth comes first
+    sk_pinball = mean_pinball_loss(y_test[:, 0], sk_q[1].predict(X_test), alpha=0.95)
     ```
 
-torchregress metrics take the prediction first and the truth second, like
-torch losses and torchmetrics; scikit-learn takes the truth first. A
-probabilistic metric takes a `torch.distributions` object as the prediction, and
-an interval metric takes a `(lower, upper)` pair. The CRPS
-([S5](math/scores.md#eq-crps-gaussian)) scores the whole predictive
-distribution in the units of \(y\).
+The prediction comes first, as in torch and torchmetrics. The CRPS scores a whole distribution, in
+the units of \(y\) ([S5](math/scores.md#eq-crps-gaussian)); [Metrics](metrics/index.md) has the others.
 
-## Several targets with a covariance
+## Several targets
 
-=== "torchregress"
+=== "Arrays in, regions out"
 
     ```python
-    from torchregress.losses import LowRankGaussianLoss, low_rank_output_dim, split_low_rank_gaussian_output
+    from torchregress.joint import JointRegressor
 
-    D, rank = 2, 1
-    Y2 = torch.from_numpy(np.stack([y_train, y_train + 0.3 * rng.standard_normal(2000).astype("float32")], 1))
-    Xt = torch.from_numpy(X_train)
-    torch.manual_seed(0)
-    head = torch.nn.Sequential(torch.nn.Linear(5, 64), torch.nn.SiLU(), torch.nn.Linear(64, low_rank_output_dim(D, rank)))
-    lowrank = LowRankGaussianLoss()
-    opt = torch.optim.Adam(head.parameters(), lr=1e-2)
-    for _ in range(200):
-        opt.zero_grad()
-        mu2, factor, raw_diag = split_low_rank_gaussian_output(head(Xt), D, rank)
-        loss = lowrank((mu2, factor, torch.nn.functional.softplus(raw_diag)), Y2)
-        loss.backward()
-        opt.step()
+    Y_train = torch.cat([y_train, 0.8 * y_train + 0.3 * torch.randn_like(y_train)], 1)
+    model = JointRegressor("gaussian").fit(X_train, Y_train)
+    joint = model.predict(X_test)               # one distribution over both targets, per row
+    region = model.region(X_test, alpha=0.1)    # 90% regions for the pair
     ```
 
-One head predicts two means, two diagonal variances and a rank-1 factor, so
-the targets' correlation is learned ([L6](math/likelihood.md#eq-lowrank)). For
-joint intervals and calibration checks, see the
-[joint guide](guide/joint-regression.md).
+=== "Your own network"
+
+    ```python
+    from torchregress.losses import LowRankGaussianLoss
+
+    joint_loss = LowRankGaussianLoss(n_targets=2, rank=1)
+    head = fit(joint_loss, joint_loss.n_outputs, y=Y_train)
+    joint = joint_loss.distribution(head(X_test))
+    ```
+
+The prediction keeps the link between the targets ([L6](math/likelihood.md#eq-lowrank)). See
+[Several targets](guide/several-targets.md) for other shapes, missing targets and checks.

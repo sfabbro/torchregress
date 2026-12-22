@@ -4,66 +4,60 @@ icon: lucide/gauge
 
 # Recalibrate an over-confident model
 
-A network trained too long predicts spreads that are too small; a monotone remap of its CDF, fitted on the PIT values of held-out rows, restores the coverage.
+A spread measured on the training rows is too small, because the network has seen them; 100 held-out rows repair it.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
+from torch.distributions import AffineTransform, Normal
 
-from torchregress.calibration import PITCalibrator
-from torchregress.distributions import interval
-from torchregress.losses import GaussianNLLLoss
+from torchregress.calibration import PITCalibrator, VarianceTemperatureScaler
+from torchregress.losses import WeightedMSELoss
+from torchregress.metrics import coverage, crps, rmse
+from torchregress.viz import plot_calibration
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-X = (X - X.mean(0)) / X.std(0)
-y = torch.tensor(y, dtype=torch.float32)
-y = (y - y.mean()) / y.std()
-train, cal, test = slice(0, 250), slice(250, 350), slice(350, None)
-
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
 torch.manual_seed(0)
-net = torch.nn.Sequential(
-    torch.nn.Linear(10, 128), torch.nn.SiLU(), torch.nn.Linear(128, 2)
-)
-opt = torch.optim.Adam(net.parameters(), lr=3e-3)
-for _ in range(600):  # no early stopping: the spread shrinks too far
-    opt.zero_grad()
-    GaussianNLLLoss()(net(X[train]), y[train, None]).backward()
-    opt.step()
-
-def predict(rows):  # the predictive distribution of some rows
-    with torch.no_grad():
-        out = net(X[rows])
-    return torch.distributions.Normal(out[:, 0], out[:, 1].exp().sqrt())
+train, cal, test = torch.randperm(442).split([200, 100, 142])
 
 
-remap = PITCalibrator().fit(predict(cal), y[cal])  # monotone map fitted on held-out rows
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to point predictions."""
+    torch.manual_seed(seed)
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
+    net = torch.nn.Sequential(
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
+    )
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
+    for _ in range(steps):  # few: with so few rows it soon overfits
+        opt.zero_grad()
+        loss_fn(net(x), units.inv(y)).backward()
+        opt.step()
+    return lambda x_new: units(net(x_new).detach())
 
-levels = torch.linspace(0.05, 0.95, 19)
+
+predict = fit(X[train], y[train], WeightedMSELoss(), 1, steps=500)
+spread = rmse(predict(X[train]), y[train])  # on rows that the network fits closely
+pred_cal, pred = (Normal(predict(X[rows]), spread) for rows in (cal, test))
+
 curves = {
-    "over-fitted head": predict(test),
-    "after PIT recalibration": remap(predict(test)),  # a distribution with CDF R(F(y))
+    "Training spread": pred,
+    "One factor": VarianceTemperatureScaler().fit(pred_cal, y[cal])(pred),
+    "PIT map": PITCalibrator().fit(pred_cal, y[cal])(pred),
 }
-fig, ax = plt.subplots(figsize=(5, 4))
-ax.plot([0, 1], [0, 1], "k:", lw=1, label="perfect")
-for name, dist in curves.items():
-    hit = []
-    for level in levels.tolist():
-        lo, hi = interval(dist, alpha=1 - level)
-        hit.append(((y[test] >= lo) & (y[test] <= hi)).float().mean())
-    ax.plot(levels, hit, "o-", ms=4, label=name)
-ax.set(xlabel="nominal central-interval level", ylabel="observed coverage")
-ax.legend()
+fig, ax = plt.subplots(figsize=(4.8, 4.4))
+for color, (name, p) in zip(["C2", "C0", "C1"], curves.items()):
+    plot_calibration(p, y[test], label=name, color=color, ax=ax)
+    print(f"{name:16s} coverage {coverage(p, y[test], alpha=0.1):.2f} CRPS {crps(p, y[test]):.1f}")
 ```
 
-![Recalibrate an over-confident model](../assets/gallery/recalibration.png)
+![Share of targets below each predicted quantile, before and after two recalibrations](../assets/gallery/recalibration.png)
 
-## What to look at
+- With the spread of the training residuals, 90% intervals hold 51% of the test patients. After either repair they hold 87%, and the CRPS falls from 55 to 49.
+- One factor is enough here, because the shape was right. The PIT map can also repair a wrong shape, and needs more rows: a few hundred.
 
-- The over-fitted head's central intervals cover far less than their nominal level at every level.
-- After the remap the curve follows the diagonal. A single variance factor (`VarianceTemperatureScaler`) does not suffice here: a few rows with tiny predicted spreads pull its fit far too wide.
-
-**Used here:** [`PITCalibrator`][torchregress.calibration.PITCalibrator], [`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler], [calibration](../math/scores.md).
+**Used here:** [`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler], [`PITCalibrator`][torchregress.calibration.PITCalibrator], [`plot_calibration`][torchregress.viz.plot_calibration], [definitions](../math/calibration.md).
