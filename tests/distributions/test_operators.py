@@ -493,6 +493,39 @@ def test_truncate_far_tail_keeps_precision() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [(5.0, None), (30.0, None), (None, -30.0), (8.0, 8.2), (-8.2, -8.0), (0.1, 0.101), (-9.0, 9.0)],
+)
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_truncated_normal_in_the_tails(low, high, dtype) -> None:
+    ref = stats.truncnorm(-math.inf if low is None else low, math.inf if high is None else high)
+    d = truncate(D.Normal(torch.zeros((), dtype=dtype), 1.0), low, high)
+    spread, tol = ref.std(), 5e-3 if dtype == torch.float32 else 1e-6
+    u = torch.tensor([0.01, 0.3, 0.5, 0.9], dtype=dtype)
+    y = torch.as_tensor(ref.ppf(u.numpy()), dtype=dtype)
+    np.testing.assert_allclose((d.icdf(u) - y).numpy() / spread, 0.0, atol=tol)
+    np.testing.assert_allclose(d.cdf(y).numpy(), u.numpy(), atol=tol)
+    np.testing.assert_allclose((float(d.mean) - ref.mean()) / spread, 0.0, atol=tol)
+    # SciPy's variance cancels for the narrow interval.
+    np.testing.assert_allclose(float(d.stddev) / spread, 1.0, rtol=max(tol, 1e-5))
+    x, w = np.polynomial.legendre.leggauss(200)
+
+    def integral(fn, a, b):
+        return 0.5 * (b - a) * (w @ fn(a + 0.5 * (b - a) * (x + 1.0)))
+
+    first, last = ref.ppf(1e-13), ref.isf(1e-13)
+    crps = [
+        integral(lambda t: ref.cdf(t) ** 2, first, v) + integral(lambda t: ref.sf(t) ** 2, v, last)
+        for v in y.double().numpy()
+    ]
+    np.testing.assert_allclose(M.crps(d, y, reduction="none").numpy(), crps, rtol=tol)
+    torch.manual_seed(0)
+    draws = d.sample((20_000,)).double()
+    assert bool(draws.isfinite().all())
+    np.testing.assert_allclose((draws.mean() - ref.mean()) / spread, 0.0, atol=0.03)
+
+
 def test_truncate_samples_against_moments() -> None:
     d = truncate(
         D.Gamma(2.0 * _pos(3), _pos(3)), low=0.5, high=torch.tensor([2.0, 3.0, 4.0], dtype=F64)

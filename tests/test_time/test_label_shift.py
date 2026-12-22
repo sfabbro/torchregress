@@ -128,6 +128,17 @@ def test_corrected_prediction_is_a_normalized_mixture():
     torch.testing.assert_close(difference, difference[:1].expand(3, 1), atol=1e-6, rtol=0)
 
 
+def test_sharp_predictions_in_single_precision():
+    """Most bins lie far in the tails of a sharp prediction, and a smooth ratio hardly moves it."""
+    torch.manual_seed(4)
+    source, target = (
+        Normal(m + torch.randn(500) + 0.05 * torch.randn(500), 0.05) for m in (0.0, 1.0)
+    )
+    dist = LabelShift().fit(source, target)(target)
+    torch.testing.assert_close(dist.mean, target.mean, atol=0.02, rtol=0)
+    assert 0.04 < float(dist.stddev.min()) and float(dist.stddev.max()) < 0.06
+
+
 def test_weights_restore_conformal_coverage():
     torch.manual_seed(4)
     plain, weighted = [], []

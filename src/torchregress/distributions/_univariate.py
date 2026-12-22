@@ -252,6 +252,17 @@ def _ndtri_exp(log_p: Tensor) -> Tensor:
     return torch.where(none, -math.inf, torch.where(log_p < floor, z, near))
 
 
+def _quantile_exp(d: Distribution, log_q: Tensor, upper: Tensor) -> Tensor:
+    """:func:`_quantile` at the level ``exp(log_q)``, which may underflow for a Normal and for
+    transforms of one."""
+    maps = _normal_maps(d)
+    if maps is None and type(d) is not Normal:
+        return _quantile(d, log_q.exp().clamp_min(torch.finfo(log_q.dtype).tiny), upper)
+    z = _ndtri_exp(log_q)
+    z = torch.where(upper, -z, z)
+    return d.loc + d.scale * z if maps is None else maps[1](z)
+
+
 def _normal_scores(d: Distribution, y: Tensor, eps: float = 0.0) -> Tensor:
     r""":math:`\Phi^{-1}(F(y))`, with ``F(y)`` kept in ``[eps, 1 - eps]``; affine for a Normal,
     where nothing is clipped."""

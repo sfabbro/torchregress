@@ -48,7 +48,7 @@ from torch.types import _size
 from ..utils.validation import as_dist
 from ._special import _icdf_by_bisection, _log1mexp
 from ._support import Density, density, elementwise, log_density, pooled, stacked
-from ._univariate import _cdf, _log_cdf, _log_sf, _quantile
+from ._univariate import _cdf, _log_cdf, _log_sf, _quantile, _quantile_exp
 from .crps import register_crps
 from .empirical import Empirical
 from .pytree import _expand_transform, _map_params, _reference_tensor, _register
@@ -825,31 +825,36 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
     return _bounded(Truncated, dist, low, high)
 
 
-def _finite_bounds(
-    low: Optional[Tensor], high: Optional[Tensor]
+def _tails(
+    d: Distribution, low: Optional[Tensor], high: Optional[Tensor]
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """``low`` and ``high`` with finite stand-ins where there is no bound, so that no gradient
-    passes through ``F(-inf)``, and whether each was missing."""
+    """``log F`` at ``low`` and ``high``, then ``log(1 - F)``. A missing or infinite bound gets a
+    finite stand-in, so that no gradient passes through ``F(inf)``."""
     ref = low if low is not None else high
     assert ref is not None
     lo = torch.full_like(ref, -math.inf) if low is None else low
     hi = torch.full_like(ref, math.inf) if high is None else high
-    lo_inf, hi_inf = torch.isinf(lo), torch.isinf(hi)
-    lo = torch.where(lo_inf, torch.where(hi_inf, torch.zeros_like(hi), hi - 1.0), lo)
-    return lo, torch.where(hi_inf, lo + 1.0, hi), lo_inf, hi_inf
+    no_lo, no_hi = torch.isinf(lo), torch.isinf(hi)
+    lo = torch.where(no_lo, torch.where(no_hi, 0.0, hi - 1.0), lo)
+    hi = torch.where(no_hi, lo + 1.0, hi)
+    return (
+        torch.where(no_lo, -math.inf, _log_cdf(d, lo)),
+        torch.where(no_hi, 0.0, _log_cdf(d, hi)),
+        torch.where(no_lo, 0.0, _log_sf(d, lo)),
+        torch.where(no_hi, -math.inf, _log_sf(d, hi)),
+    )
 
 
 def _log_interval_mass(d: Distribution, low: Optional[Tensor], high: Optional[Tensor]) -> Tensor:
     """``log(F(high) - F(low))``, from whichever tail keeps the precision."""
-    lo, hi, lo_inf, hi_inf = _finite_bounds(low, high)
-    la, lb = _log_cdf(d, lo), _log_cdf(d, hi)
-    sa, sb = _log_sf(d, lo), _log_sf(d, hi)
-    cap = -torch.finfo(la.dtype).eps
-    lower = lb + _log1mexp((la - lb).clamp(max=cap))
-    upper = sa + _log1mexp((sb - sa).clamp(max=cap))
-    both = torch.where(lb < sa, lower, upper)
-    out = torch.where(lo_inf, lb, torch.where(hi_inf, sa, both))
-    return torch.where(lo_inf & hi_inf, torch.zeros_like(out), out)
+    below_lo, below_hi, above_lo, above_hi = _tails(d, low, high)
+
+    def difference(log_a: Tensor, log_b: Tensor) -> Tensor:  # log(a - b)
+        log_ratio = torch.where(log_a == -math.inf, -1.0, log_b - log_a)
+        return log_a + _log1mexp(log_ratio.clamp(max=-torch.finfo(log_a.dtype).eps))
+
+    left, right = difference(below_hi, below_lo), difference(above_lo, above_hi)
+    return torch.where(below_hi < above_lo, left, right)
 
 
 class Truncated(_Bounded):
@@ -883,70 +888,97 @@ class Truncated(_Bounded):
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def _cdf_low(self) -> Tensor:
-        lo, _, no_low, _ = _finite_bounds(self.low, self.high)
-        return torch.where(no_low, 0.0, _cdf(self.base, lo))
+    def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
+        """``log F(x)``, or ``log(1 - F(x))`` if ``upper``, from masses of the base."""
+        x = self._value(x)
+        inside = self._clamp(x)
+        ends = (inside, self.high) if upper else (self.low, inside)
+        out = (_log_interval_mass(self.base, *ends) - self.log_mass).clamp_max(0.0)
+        if self.low is not None:
+            out = torch.where(x <= self.low, 0.0 if upper else -math.inf, out)
+        if self.high is not None:
+            out = torch.where(x >= self.high, -math.inf if upper else 0.0, out)
+        return out
 
     def cdf(self, value: Tensor) -> Tensor:
-        value = self._value(value)
-        c = (_cdf(self.base, self._clamp(value)) - self._cdf_low()) / self.log_mass.exp()
-        return self._clamp_unit(c, value)
+        return self._log_tail(value, upper=False).exp()
 
-    def _clamp_unit(self, c: Tensor, value: Tensor) -> Tensor:
-        c = c.clamp(0.0, 1.0)
-        if self.low is not None:
-            c = torch.where(value < self.low, torch.zeros_like(c), c)
-        if self.high is not None:
-            c = torch.where(value > self.high, torch.ones_like(c), c)
-        return c
+    def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
+        """The value with mass ``q`` below it, or above it where ``upper``. Solved in the tail of
+        the base on whose side the interval lies, where levels do not round to 1."""
+        below_lo, below_hi, above_lo, above_hi = _tails(self.base, self.low, self.high)
+        right = above_lo < below_hi
+        share = torch.where(right == upper, q, 1.0 - q).log() + self.log_mass
+        level = torch.logaddexp(torch.where(right, above_hi, below_lo), share)
+        return self._clamp(_quantile_exp(self.base, level, right))
 
     def icdf(self, value: Tensor) -> Tensor:
-        level = self._cdf_low() + self._value(value) * self.log_mass.exp()
-        return self._clamp(_quantile(self.base, level))
+        q = self._value(value)
+        return self._tail_quantile(q, torch.zeros_like(q, dtype=torch.bool))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         ref = self.low if self.low is not None else self.high
         assert ref is not None
         u = torch.rand(shape, dtype=ref.dtype, device=ref.device)
-        return self.icdf(u)
+        return self.icdf(u.clamp_min(torch.finfo(ref.dtype).tiny))
+
+    def _core(self, who: str) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """For a Normal base, where the mass is: ``sign, mode, t0, t1`` with density proportional
+        to ``exp(-mode t - t^2 / 2)`` in ``t0 < t < t1``, for the standardized
+        ``z = sign (mode + t)``."""
+        if type(self.base) is not Normal:
+            raise NotImplementedError(f"Truncated.{who} is known for a Normal base only")
+        loc, scale = self.base.loc, self.base.scale
+
+        def standard(bound: Optional[Tensor], missing: float) -> Tensor:
+            if bound is None:
+                return torch.full_like(loc, missing)
+            none = torch.isinf(bound)
+            return torch.where(none, bound, (torch.where(none, 0.0, bound) - loc) / scale)
+
+        a, b = standard(self.low, -math.inf), standard(self.high, math.inf)
+        flip = a + b < 0  # onto the right of 0, as far as possible
+        a, b = torch.where(flip, -b, a), torch.where(flip, -a, b)
+        mode = a.clamp_min(0.0)
+        reach = 2.0 * _DROP / ((mode.square() + 2.0 * _DROP).sqrt() + mode)
+        start = torch.maximum(a - mode, -torch.full_like(a, 2.0 * _DROP).sqrt())
+        return torch.where(flip, -1.0, 1.0), mode, start, torch.minimum(b - mode, reach)
+
+    def _moments(self, who: str) -> tuple[Tensor, Tensor]:
+        """Mean and variance by quadrature: the closed form cancels in the tails."""
+        sign, mode, start, end = self._core(who)
+        mass = first = second = torch.zeros_like(mode)
+        for node, weight in zip(*_RULE[:2]):
+            t = start + (end - start) * node
+            w = weight * (-t * (mode + 0.5 * t)).exp()
+            mass, first, second = mass + w, first + w * t, second + w * t.square()
+        t = first / mass
+        mean = self.base.loc + self.base.scale * sign * (mode + t)
+        return self._clamp(mean), self.base.scale.square() * (second / mass - t.square())
 
     @property
     def mean(self) -> Tensor:
-        if type(self.base) is not Normal:
-            raise NotImplementedError("Truncated.mean is closed-form for a Normal base only")
-        a, b, z = self._standard_bounds()
-        pa, pb = _phi_or_zero(a), _phi_or_zero(b)
-        return self.base.loc + self.base.scale * (pa - pb) / z
+        return self._moments("mean")[0]
 
     @property
     def variance(self) -> Tensor:
-        if type(self.base) is not Normal:
-            raise NotImplementedError("Truncated.variance is closed-form for a Normal base only")
-        a, b, z = self._standard_bounds()
-        pa, pb = _phi_or_zero(a), _phi_or_zero(b)
-        ta, tb = _t_phi_or_zero(a), _t_phi_or_zero(b)
-        ratio = (pa - pb) / z
-        return self.base.scale.square() * (1.0 + (ta - tb) / z - ratio.square())
-
-    def _standard_bounds(self) -> tuple[Tensor, Tensor, Tensor]:
-        loc, scale = self.base.loc, self.base.scale
-        a = torch.full_like(loc, -math.inf) if self.low is None else (self.low - loc) / scale
-        b = torch.full_like(loc, math.inf) if self.high is None else (self.high - loc) / scale
-        return a, b, self.log_mass.exp()
+        return self._moments("variance")[1]
 
 
-def _phi_or_zero(z: Tensor) -> Tensor:
-    finite = torch.where(torch.isinf(z), torch.zeros_like(z), z)
-    return torch.where(
-        torch.isinf(z), torch.zeros_like(z), torch.exp(-0.5 * finite.square()) * _INV_SQRT_2PI
-    )
+def _gauss_legendre(k: int) -> tuple[list[float], list[float], list[list[float]]]:
+    """Nodes ``x`` and weights of Gauss-Legendre quadrature on ``[0, 1]``, and the weights for
+    the integrals from 0 to each ``x``, from the Legendre series of the integrand."""
+    x, w = np.polynomial.legendre.leggauss(k)
+    p, order = np.polynomial.legendre.legvander(x, k), 2 * np.arange(k) + 1
+    integrals = np.column_stack([x + 1.0, (p[:, 2:] - p[:, :-2]) / order[1:]])
+    upto = integrals @ (0.5 * order * p[:, :k]).T * w
+    return (0.5 * x + 0.5).tolist(), (0.5 * w).tolist(), (0.5 * upto).tolist()
 
 
-def _t_phi_or_zero(z: Tensor) -> Tensor:
-    """``z * phi(z)``, zero at infinite ``z``."""
-    finite = torch.where(torch.isinf(z), torch.zeros_like(z), z)
-    return finite * _phi_or_zero(z)
+_RULE = _gauss_legendre(32)
+# How far below its peak a log density still counts.
+_DROP = 32.0
 
 
 def _ndtr_k(t: Tensor) -> Tensor:
@@ -961,13 +993,6 @@ def _ndtr_k(t: Tensor) -> Tensor:
         - torch.special.ndtr(math.sqrt(2.0) * finite) * _INV_SQRT_PI
     )
     return torch.where(torch.isinf(t), torch.zeros_like(k), k)
-
-
-def _ndtr_g(t: Tensor) -> Tensor:
-    r"""``G(t) = \int_{-\infty}^t \Phi(s) ds = t\Phi(t) + \phi(t)``, ``G(-inf) = 0``."""
-    finite = torch.where(torch.isinf(t), torch.zeros_like(t), t)
-    g = finite * torch.special.ndtr(finite) + torch.exp(-0.5 * finite.square()) * _INV_SQRT_2PI
-    return torch.where(torch.isinf(t), torch.zeros_like(g), g)
 
 
 def _standardized(d: _Bounded, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
@@ -989,23 +1014,28 @@ def _crps_censored(d: Distribution, y: Tensor) -> Optional[Tensor]:
     return d.base.scale * std
 
 
-def _quad_tail(lo: Tensor, hi: Tensor, c: Tensor) -> Tensor:
-    r""":math:`\int_{lo}^{hi} (\Phi(t) - c)^2 dt`, with ``c = Phi(lo)`` (zero at ``lo = -inf``)."""
-    width = torch.where(torch.isinf(lo), torch.zeros_like(hi), hi - lo)
-    return _ndtr_k(hi) - _ndtr_k(lo) - 2.0 * c * (_ndtr_g(hi) - _ndtr_g(lo)) + c.square() * width
-
-
 @register_crps(Truncated)
 def _crps_truncated(d: Distribution, y: Tensor) -> Optional[Tensor]:
-    """Truncated Normal (scoringRules ``crps_tnorm``), from the two one-sided integrals."""
+    r"""Truncated Normal: :math:`\int_{-\infty}^y F^2 + \int_y^\infty (1 - F)^2`, by quadrature
+    over the parts where the integrands are neither 0 nor 1."""
     if type(d.base) is not Normal:
         return None
-    z, a, b, zc = _standardized(d, y)
-    ca = torch.where(torch.isinf(a), torch.zeros_like(a), torch.special.ndtr(a))
-    sb = torch.where(torch.isinf(b), torch.zeros_like(b), torch.special.ndtr(-b))
-    mass = d.log_mass.exp()
-    inner = _quad_tail(a, zc, ca) + _quad_tail(-b, -zc, sb)
-    return d.base.scale * (inner / mass.square() + (z - zc).abs())
+    sign, mode, start, end = d._core("crps")
+    t = sign * (y - d.base.loc) / d.base.scale - mode
+    at = torch.minimum(torch.maximum(t, start), end)
+    nodes, weights, cumulative = (torch.tensor(v, dtype=t.dtype, device=t.device) for v in _RULE)
+
+    def part(outer: Tensor) -> tuple[Tensor, Tensor]:
+        """The mass between ``outer`` and ``at``, and the integral of the squared mass so far."""
+        t = outer.unsqueeze(-1) + (at - outer).unsqueeze(-1) * nodes
+        density = (-t * (mode.unsqueeze(-1) + 0.5 * t)).exp()
+        width = (at - outer).abs()
+        squares = (density @ cumulative.T).square() @ weights
+        return width * (density @ weights), width**3 * squares
+
+    (mass_below, below), (mass_above, above) = part(start), part(end)
+    inner = (below + above) / (mass_below + mass_above).square()
+    return d.base.scale * ((t - at).abs() + inner)
 
 
 # ---------------------------------------------------------------------------

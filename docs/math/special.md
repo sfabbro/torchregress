@@ -56,8 +56,9 @@ f_{[l, u]}(y \given x) = \frac{f(y \given x)}{F(u \given x) - F(l \given x)},
 $$
 
 A censored row is in the data with a bound; a truncated row is missing, and
-the denominator accounts for it. The mass \(F(u) - F(l)\) is computed from
-whichever tail keeps its precision, so bounds far in a tail stay finite.
+the denominator accounts for it. The mass \(F(u) - F(l)\), the CDF and the quantiles
+come from whichever tail keeps its precision, and the moments from quadrature, so the
+bounds can lie far in a tail.
 
 ## Ordinal targets
 

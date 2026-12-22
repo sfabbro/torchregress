@@ -101,7 +101,7 @@ $$
 \tag{S8}
 $$
 
-Censored and truncated Gaussians have closed forms too: (S14) and (S15) below.
+Censored and truncated Gaussians are exact too: (S14) and (S15) below.
 [`crps`][torchregress.metrics.crps] uses these forms where it can, the exact sum for draws,
 quantiles and histograms, and 256 draws otherwise.
 
@@ -205,8 +205,7 @@ $$
 
 and that of the truncated Gaussian
 ([`truncate`][torchregress.distributions.truncate]), with
-\(Z = \Phi(b) - \Phi(a)\) and \(J(l', u', c) = \int_{l'}^{u'} (\Phi(s) - c)^2\, ds\)
-(closed form through \(K\) and \(\int \Phi = t\Phi(t) + \varphi(t)\)), is
+\(Z = \Phi(b) - \Phi(a)\) and \(J(l', u', c) = \int_{l'}^{u'} (\Phi(s) - c)^2\, ds\), is
 
 <a id="eq-crps-truncated"></a>
 
@@ -215,7 +214,8 @@ $$
 \tag{S15}
 $$
 
-Both match the censored and truncated normal scores of
+\(J\) is computed by quadrature: its closed form through \(K\) loses every digit when
+\([l, u]\) lies in a tail. Both scores match those of
 [Jordan, Krüger and Lerch (2019)](https://doi.org/10.18637/jss.v090.i12).
 
 ## References
