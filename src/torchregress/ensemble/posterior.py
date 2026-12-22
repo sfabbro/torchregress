@@ -222,7 +222,7 @@ def laplace(
         Effortless Bayesian Deep Learning. *NeurIPS*. https://arxiv.org/abs/2106.14806
 
         Immer, Palumbo, Marx & Vogt (2023). Effective Bayesian Heteroscedastic Regression
-        with Deep Neural Networks. *NeurIPS*. https://arxiv.org/abs/2310.20162
+        with Deep Neural Networks. *NeurIPS*. https://doi.org/10.52202/075280-2349
     """
     if prior_precision is not None and not prior_precision > 0:
         raise ValueError(f"prior_precision must be positive, got {prior_precision}")

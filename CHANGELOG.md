@@ -306,9 +306,9 @@ These have no replacement.
 
 | Gone | Why |
 |:--|:--|
-| `losses.FeatureDistributionSmoother` | It often hurts: Pütz et al. (2026), [doi 10.1007/s10462-026-11570-1](https://doi.org/10.1007/s10462-026-11570-1) |
+| `losses.FeatureDistributionSmoother` | It often hurts: Puetz et al. (2026), [doi 10.1007/s10462-026-11570-1](https://doi.org/10.1007/s10462-026-11570-1) |
 | `losses.PrimeLoss`, `losses.uniform_proxy_targets` | No gain over squared error in our tests |
-| `algorithms.VIRLoss`, `algorithms.VIRRegressor` | Worse than squared error in our tests. Pütz et al. (2026) report gains with the code of the authors |
+| `algorithms.VIRLoss`, `algorithms.VIRRegressor` | Worse than squared error in our tests. Puetz et al. (2026) report gains with the code of the authors |
 | `algorithms.VIDSRegressor`, `algorithms.AdaptivePriorGuide`, `algorithms.sample_synthetic_environments` | Not the method of the paper that it named |
 | `algorithms.NeighborhoodCovariancePseudoLabeler`, `algorithms.NeighborhoodCovarianceConfig`, `models.NormalizingFlowMap`, `losses.PoissonGaussianLikelihoodRatioLoss` | Too little evidence |
 | `conformal.DensityConformal` | No theory, and its intervals were narrower where data are rare |

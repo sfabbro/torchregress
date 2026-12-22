@@ -905,7 +905,7 @@ class SchaakeShuffle(Dependence):
 
     With ``n_neighbors = k`` the template of a new row is restricted to the
     ``k`` training rows nearest in standardised ``x`` (the "SimSchaake"
-    variant of Scheuerer et al., 2017), so the dependence can vary with
+    variant of Schefzik, 2016), so the dependence can vary with
     ``x``.  There is no density.
 
     Args:

@@ -76,7 +76,7 @@ loss = WeightedMSELoss()(head(z), targets) + 1.0 * RankNContrastLoss()(z, target
 [`RankSimLoss`][torchregress.losses.RankSimLoss] goes in the same place, and compares the ranks of the
 similarities with those of the targets. In a review on images it adds a few percent, and
 Rank-N-Contrast, used first to train the encoder alone, does best overall
-([Pütz et al. 2026](https://doi.org/10.1007/s10462-026-11570-1)). On small tables expect less.
+([Puetz et al. 2026](https://doi.org/10.1007/s10462-026-11570-1)). On small tables expect less.
 
 ## The worst group
 
