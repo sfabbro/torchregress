@@ -5,8 +5,9 @@ over a *target* population :math:`T` with analysis weights, for a feature map
 :math:`h` (histogram masses, CDF values, spline coefficients, a mean, any
 kernel integral; see :mod:`torchregress.utils.bases`).  A model gives each target row
 a predictive distribution :math:`q(y \mid x)`; :math:`m(x) = \mathbb E_q[h(Y) \mid x]`
-is the per-row prediction (:func:`grid_expectation`).  A small *gold* sample has true
-labels.  The estimating equation is :math:`\psi(\theta; y) = h(y) - \theta`, solved
+is the per-row prediction: ``mass @ h(grid)`` for predictive masses ``[N, G]`` on a grid, or
+the average of ``h`` over draws.  A small *gold* sample has true labels.  The estimating
+equation is :math:`\psi(\theta; y) = h(y) - \theta`, solved
 with :class:`~torchregress.inference.EstimatingEquationPPI`:
 
 .. math::
@@ -46,9 +47,9 @@ from typing import Literal, Protocol, Union
 import torch
 from torch import Tensor
 
-from torchregress.constraints.projections import project_monotone_cdf, project_simplex
-
+from ..test_time.density_ratio import DensityRatio
 from .ppi_ee import EstimatingEquationPPI, Lam, PPIEstimate, PPIRegion
+from .projections import project_monotone_cdf, project_simplex
 
 _DTYPE = torch.float64
 
@@ -69,86 +70,9 @@ def _apply(features: Features, y: Tensor) -> Tensor:
     return out.to(_DTYPE)
 
 
-def grid_expectation(
-    prob: Tensor, grid: Tensor, features: Features, *, atol: float = 1e-6
-) -> Tensor:
-    """``E_q[h(Y)]`` per row for gridded predictive masses ``prob`` ``[N, G]`` on ``grid`` ``[G]``.
-
-    Rows of ``prob`` are probability masses at the grid points (non-negative, summing
-    to one within ``atol``).  Returns ``[N, Q]``.  For a density, pass masses
-    (density times quadrature weight), not density values.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.inference import grid_expectation
-        >>> grid = torch.linspace(0, 1, 11)
-        >>> prob = torch.full((2, 11), 1 / 11)
-        >>> grid_expectation(prob, grid, lambda y: y <= 0.5).squeeze(-1)  # P(Y <= 0.5)
-        tensor([0.5455, 0.5455], dtype=torch.float64)
-    """
-    prob = torch.as_tensor(prob).to(_DTYPE)
-    grid = torch.as_tensor(grid, device=prob.device).to(_DTYPE).reshape(-1)
-    if prob.dim() != 2 or prob.shape[1] != grid.numel():
-        raise ValueError("prob must be [N, G] with G = len(grid)")
-    if bool((prob < 0).any()) or not bool(torch.isfinite(prob).all()):
-        raise ValueError("prob must be finite and non-negative")
-    if float((prob.sum(1) - 1.0).abs().max()) > atol:
-        raise ValueError("each row of prob must sum to one")
-    return prob @ _apply(features, grid)
-
-
 # ---------------------------------------------------------------------------
 # Density ratio
 # ---------------------------------------------------------------------------
-
-
-def _logistic_irls(
-    x: Tensor, y: Tensor, w: Tensor, *, l2: float, max_iter: int, tol: float
-) -> Tensor:
-    """Weighted ridge-logistic regression with intercept by Newton's method; returns ``beta``."""
-    n, d = x.shape
-    xa = torch.cat([torch.ones(n, 1, dtype=_DTYPE, device=x.device), x], dim=1)
-    beta = torch.zeros(d + 1, dtype=_DTYPE, device=x.device)
-    pen = torch.full((d + 1,), float(l2), dtype=_DTYPE, device=x.device)
-    pen[0] = 0.0
-    wsum = w.sum()
-
-    def loss(b: Tensor) -> float:
-        z = xa @ b
-        return float(
-            (w * (torch.nn.functional.softplus(z) - y * z)).sum() / wsum + 0.5 * (pen * b * b).sum()
-        )
-
-    current = loss(beta)
-    for _ in range(max_iter):
-        p = torch.sigmoid(xa @ beta)
-        grad = xa.T @ (w * (p - y)) / wsum + pen * beta
-        ridge = torch.diag(pen)
-        hess = (xa * (w * p * (1 - p)).unsqueeze(-1)).T @ xa / wsum + ridge
-        step = torch.linalg.lstsq(hess, grad.unsqueeze(-1)).solution.squeeze(-1)
-        t = 1.0
-        for _ in range(40):
-            cand = beta - t * step
-            new = loss(cand)
-            if new <= current + 1e-4 * t * float(grad @ (-step)) or t < 1e-10:
-                break
-            t *= 0.5
-        beta, previous, current = cand, current, new
-        # Complete separation drives the log-loss to zero; quasi-separation sends a
-        # standardised coefficient to infinity.  Either way the MLE does not exist.
-        if (
-            current - 0.5 * float((pen * beta * beta).sum()) < 1e-10
-            or float(beta.abs().max()) > 1e3
-        ):
-            break
-        if float(grad.abs().max()) <= tol or abs(previous - current) <= tol * max(
-            1.0, abs(current)
-        ):
-            return beta
-    raise RuntimeError(
-        "logistic density-ratio fit did not converge (separable samples?); "
-        "the target and gold covariates may not overlap, or pass l2 > 0"
-    )
 
 
 def cross_fit_density_ratio(
@@ -160,24 +84,13 @@ def cross_fit_density_ratio(
     target_weights: Tensor | None = None,
     gold_weights: Tensor | None = None,
     l2: float = 0.0,
-    max_iter: int = 100,
-    tol: float = 1e-10,
 ) -> Tensor:
-    r"""Out-of-fold density ratio :math:`r(x) = p_T(x) / p_G(x)` at the gold rows.
+    r"""Out-of-fold density ratio :math:`r(x) = p_T(x) / p_G(x)` ``[n]`` at the gold rows.
 
-    Estimated by probabilistic classification.
-
-    For each fold a weighted logistic regression separates target rows (label 1,
-    weights ``target_weights``) from gold rows (label 0, weights ``gold_weights``)
-    outside the fold; a gold row in the fold gets the classifier odds times the
-    ratio of training masses, which is :math:`p_T(x)/p_G(x)` when the classifier is
-    well specified (Qin 1998; Bickel, Brückner & Scheffer 2009).  Features are
-    standardised on each training fold (an exact reparametrisation).  Use folds that
-    share the block labels of the PPI step (:func:`block_folds`).
-
-    A logistic ratio is log-linear in ``x``: pass richer features (polynomials,
-    embeddings) for a more flexible ratio.  Separable samples (no overlap) raise
-    instead of returning unbounded weights.
+    Each fold gets the ratio of a :class:`~torchregress.test_time.DensityRatio` fitted on the
+    gold and target rows of the other folds: a logistic regression, so :math:`\log r` is linear
+    in the features you pass. Use folds that share the block labels of the PPI step
+    (:func:`block_folds`). Samples that a plane separates raise an error unless ``l2 > 0``.
 
     Examples:
         >>> import torch
@@ -190,63 +103,29 @@ def cross_fit_density_ratio(
         >>> r.shape, bool((r > 0).all())
         (torch.Size([200]), True)
     """
-    xg = torch.as_tensor(x_gold).to(_DTYPE)
-    xt = torch.as_tensor(x_target, device=xg.device).to(_DTYPE)
-    if xg.dim() == 1:
-        xg = xg.unsqueeze(-1)
-    if xt.dim() == 1:
-        xt = xt.unsqueeze(-1)
-    if xg.shape[1] != xt.shape[1]:
-        raise ValueError("x_gold and x_target must have the same number of columns")
-    fg = torch.as_tensor(gold_folds, device=xg.device).reshape(-1)
-    ft = torch.as_tensor(target_folds, device=xg.device).reshape(-1)
-    if fg.numel() != xg.shape[0] or ft.numel() != xt.shape[0]:
-        raise ValueError("one fold label per row is required")
-    wt = (
-        torch.ones(xt.shape[0], dtype=_DTYPE, device=xg.device)
-        if target_weights is None
-        else torch.as_tensor(target_weights, device=xg.device).to(_DTYPE).reshape(-1)
-    )
-    wg = (
-        torch.ones(xg.shape[0], dtype=_DTYPE, device=xg.device)
-        if gold_weights is None
-        else torch.as_tensor(gold_weights, device=xg.device).to(_DTYPE).reshape(-1)
-    )
-    if wt.numel() != xt.shape[0] or wg.numel() != xg.shape[0]:
-        raise ValueError("one weight per row is required")
-    if bool((wt < 0).any() | (wg < 0).any()):
-        raise ValueError("weights must be non-negative")
-    ratio = torch.empty(xg.shape[0], dtype=_DTYPE, device=xg.device)
-    for f in torch.unique(fg).tolist():
-        test = fg == f
-        tr_g, tr_t = ~test, ft != f
-        mass_g, mass_t = wg[tr_g].sum(), wt[tr_t].sum()
-        if float(mass_g) <= 0 or float(mass_t) <= 0:
-            raise ValueError(f"fold {f} leaves no gold or no target training mass")
-        x = torch.cat([xt[tr_t], xg[tr_g]])
-        mu = x.mean(0)
-        sd = x.std(0)
-        if bool((sd <= 0).any()):
-            raise ValueError("a feature is constant on a training fold")
-        x = (x - mu) / sd
-        y = torch.cat(
-            [torch.ones(int(tr_t.sum()), dtype=_DTYPE), torch.zeros(int(tr_g.sum()), dtype=_DTYPE)]
-        ).to(x.device)
-        # Balance the classes so the intercept is O(1); the prior ratio is restored below.
-        w = torch.cat([wt[tr_t] / mass_t, wg[tr_g] / mass_g])
-        beta = _logistic_irls(x, y, w, l2=l2, max_iter=max_iter, tol=tol)
-        z = (
-            torch.cat(
-                [
-                    torch.ones(int(test.sum()), 1, dtype=_DTYPE, device=x.device),
-                    (xg[test] - mu) / sd,
-                ],
-                dim=1,
-            )
-            @ beta
+    xg = torch.as_tensor(x_gold, dtype=_DTYPE)
+    xt = torch.as_tensor(x_target, dtype=_DTYPE, device=xg.device)
+    fg, wg = _per_row(gold_folds, gold_weights, xg, "gold")
+    ft, wt = _per_row(target_folds, target_weights, xt, "target")
+    ratio = xg.new_empty(len(xg))
+    for fold in torch.unique(fg):
+        test, train_t = fg == fold, ft != fold
+        model = DensityRatio(l2).fit(
+            xg[~test], xt[train_t], source_weights=wg[~test], target_weights=wt[train_t]
         )
-        ratio[test] = torch.exp(z)  # odds of balanced classes = p_T(x) / p_G(x)
+        ratio[test] = model(xg[test])
     return ratio
+
+
+def _per_row(folds: Tensor, weights: Tensor | None, x: Tensor, name: str) -> tuple[Tensor, Tensor]:
+    """Fold labels and weights, one per row of ``x``."""
+    f = torch.as_tensor(folds, device=x.device).reshape(-1)
+    w = torch.ones(len(x), dtype=_DTYPE, device=x.device)
+    if weights is not None:
+        w = torch.as_tensor(weights, dtype=_DTYPE, device=x.device).reshape(-1)
+    if len(f) != len(x) or len(w) != len(x):
+        raise ValueError(f"{name} needs one fold label and one weight per row")
+    return f, w
 
 
 # ---------------------------------------------------------------------------
@@ -392,8 +271,8 @@ class DistributionPPI:
         h_gold = labels.to(_DTYPE) if features is None else _apply(features, labels.reshape(-1))
         if h_gold.dim() == 1:
             h_gold = h_gold.unsqueeze(-1)
-        pred_g = torch.as_tensor(labeled_pred, device=h_gold.device).to(_DTYPE)
-        pred_u = torch.as_tensor(unlabeled_pred, device=h_gold.device).to(_DTYPE)
+        pred_g = torch.as_tensor(labeled_pred, dtype=_DTYPE, device=h_gold.device)
+        pred_u = torch.as_tensor(unlabeled_pred, dtype=_DTYPE, device=h_gold.device)
         if pred_g.dim() == 1:
             pred_g = pred_g.unsqueeze(-1)
         if pred_u.dim() == 1:
@@ -508,5 +387,4 @@ __all__ = [
     "DistributionEstimate",
     "DistributionPPI",
     "cross_fit_density_ratio",
-    "grid_expectation",
 ]

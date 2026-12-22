@@ -1,10 +1,14 @@
 r"""Prediction-powered inference for general estimating equations, with block resampling.
 
-The other helpers in :mod:`torchregress.inference.ppi` cover a mean, a quantile and
-ordinary least squares.  This module takes any parameter :math:`\theta \in
-\mathbb{R}^P` defined by a moment condition :math:`\mathbb{E}[\psi(\theta; Z)] = 0`
-with :math:`Q \ge P` components, and combines a small *gold* set (true labels) with a
-large set carrying only predictions.
+:func:`~torchregress.inference.ppi_mean` and :func:`~torchregress.inference.ppi_quantile`
+cover a mean and a quantile of independent rows.  This module takes any parameter
+:math:`\theta \in \mathbb{R}^P` defined by a moment condition
+:math:`\mathbb{E}[\psi(\theta; Z)] = 0` with :math:`Q \ge P` components, and combines a small
+*gold* set (true labels) with a large set carrying only predictions.  For the coefficients of
+a linear regression, for example::
+
+    def score(beta, batch):  # batch: {"x": [rows, P], "y": [rows]}
+        return (batch["y"] - batch["x"] @ beta).unsqueeze(-1) * batch["x"]
 
 Estimating equation
 -------------------
@@ -86,7 +90,11 @@ from dataclasses import dataclass
 from typing import Any, Literal, Union
 
 import torch
+from scipy.stats import chi2
 from torch import Tensor
+
+from ..conformal._thresholds import rank
+from ..utils.quadratic import box_program
 
 Batch = Union[Tensor, Mapping[str, Tensor]]
 Lam = Union[float, Tensor]
@@ -131,7 +139,7 @@ def _device(batch: Batch) -> torch.device:
 def _weights(w: Tensor | None, n: int, name: str, device: torch.device) -> Tensor:
     if w is None:
         return torch.ones(n, dtype=_DTYPE, device=device)
-    w = torch.as_tensor(w, device=device).to(_DTYPE).reshape(-1)
+    w = torch.as_tensor(w, dtype=_DTYPE, device=device).reshape(-1)
     if w.numel() != n:
         raise ValueError(f"{name} must have {n} entries, got {w.numel()}")
     if not bool(torch.isfinite(w).all()) or bool((w < 0).any()):
@@ -439,7 +447,7 @@ class EstimatingEquationPPI:
 
     def block_totals(self, theta: Tensor, *, jacobian: bool = False) -> _BlockTotals:
         """Per-block sums at ``theta`` (and the summed Jacobians if requested)."""
-        theta = torch.as_tensor(theta, device=self.device).to(_DTYPE).reshape(-1)
+        theta = torch.as_tensor(theta, dtype=_DTYPE, device=self.device).reshape(-1)
         psi, jp = self._accumulate(theta, self.labeled, self.n, self.b, self.gold_block, jacobian)
         mg, jg = self._accumulate(
             theta, self.labeled_pred, self.n, self.b, self.gold_block, jacobian
@@ -479,8 +487,6 @@ class EstimatingEquationPPI:
             ):
                 scale = torch.linalg.inv(jpsi)
         if diagonal:
-            from torchregress.constraints.projections import active_set_qp
-
             q = g.shape[1]
             sts = (
                 scale.T @ scale
@@ -491,13 +497,8 @@ class EstimatingEquationPPI:
             lin = (d * (g @ sts)).sum(0)
             ridge = 1e-12 * float(torch.diagonal(hess).max().clamp_min(1e-300))
             hess = hess + ridge * torch.eye(q, dtype=_DTYPE, device=g.device)
-            return active_set_qp(
-                hess,
-                lin,
-                torch.zeros(q, dtype=_DTYPE, device=g.device),
-                torch.ones(q, dtype=_DTYPE, device=g.device),
-                x0=torch.zeros(q, dtype=_DTYPE, device=g.device),
-            )
+            zero = torch.zeros(q, dtype=_DTYPE, device=g.device)
+            return box_program(hess, lin, zero, torch.ones_like(zero), zero)
         if scale is not None:
             g, d = g @ scale.T, d @ scale.T
         den = float((d * d).sum())
@@ -616,7 +617,7 @@ class EstimatingEquationPPI:
         With ``lam="auto"`` the equation is first solved at ``lam=1``, the PPI++
         ``lam`` is computed there, and the equation is solved again.
         """
-        theta = torch.as_tensor(theta0, device=self.device).to(_DTYPE).reshape(-1).clone()
+        theta = torch.as_tensor(theta0, dtype=_DTYPE, device=self.device).reshape(-1).clone()
         free = self._free_mask(theta.numel(), fixed)
         single = method == "one_step"
         if method not in ("solve", "one_step"):
@@ -736,7 +737,7 @@ class EstimatingEquationPPI:
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-        theta = torch.as_tensor(theta, device=self.device).to(_DTYPE).reshape(-1).clone()
+        theta = torch.as_tensor(theta, dtype=_DTYPE, device=self.device).reshape(-1).clone()
         p = theta.numel()
         nuis = tuple(int(i) for i in (nuisance or ()))
         fixed = torch.ones(p, dtype=torch.bool, device=self.device)
@@ -752,8 +753,8 @@ class EstimatingEquationPPI:
         sigma = tot.covariance(lam)
         stat = float(_quadratic_statistic(u[None], sigma[None], h_nuis)[0])
         if critical == "chi2":
-            crit = _chi2_quantile(1 - alpha, dof)
-            pval = _chi2_sf(stat, dof)
+            crit = float(chi2.isf(alpha, dof))
+            pval = float(chi2.sf(stat, dof))
         elif critical == "block_bootstrap":
             if n_boot < 1:
                 raise ValueError("n_boot must be >= 1")
@@ -762,8 +763,7 @@ class EstimatingEquationPPI:
             counts = self._counts(n_boot, gen)
             _, boot = self._resampled_statistic(tot, lam, counts, h_nuis, u)
             boot_sorted = torch.sort(boot).values
-            rank = min(n_boot, math.ceil((n_boot + 1) * (1 - alpha)))
-            crit = float(boot_sorted[rank - 1])
+            crit = float(boot_sorted[min(n_boot, rank(n_boot, alpha)) - 1])
             pval = float((1 + (boot >= stat).sum()) / (n_boot + 1))
         else:
             raise ValueError(f"critical must be 'chi2' or 'block_bootstrap', got {critical!r}")
@@ -789,7 +789,7 @@ class EstimatingEquationPPI:
         every point, and ``lam`` is held at ``estimate.lam``.
         """
         interest_t = tuple(int(i) for i in interest)
-        grid = torch.as_tensor(grid, device=self.device).to(_DTYPE)
+        grid = torch.as_tensor(grid, dtype=_DTYPE, device=self.device)
         if grid.dim() == 1:
             grid = grid.unsqueeze(-1)
         if grid.shape[1] != len(interest_t):
@@ -853,18 +853,6 @@ def _quadratic_statistic(delta: Tensor, sigma: Tensor, h_nuis: Tensor | None) ->
         g = hb.transpose(1, 2) @ xh  # H^T Sigma^{-1} H
         stat = stat - (a.transpose(1, 2) @ torch.linalg.pinv(g) @ a).reshape(-1)
     return torch.where(ok, stat.clamp_min(0.0), torch.full_like(stat, math.inf))
-
-
-def _chi2_quantile(level: float, df: int) -> float:
-    from scipy.special import gammaincinv
-
-    return float(2.0 * gammaincinv(0.5 * df, level))
-
-
-def _chi2_sf(x: float, df: int) -> float:
-    from scipy.special import gammaincc
-
-    return float(gammaincc(0.5 * df, 0.5 * x)) if math.isfinite(x) else 0.0
 
 
 # ---------------------------------------------------------------------------

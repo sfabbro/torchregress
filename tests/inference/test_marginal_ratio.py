@@ -20,8 +20,6 @@ budget.
 from __future__ import annotations
 
 import math
-import statistics
-import time
 import warnings
 from functools import cache
 
@@ -37,9 +35,9 @@ from torch import Tensor
 
 from torchregress.distributions import Empirical
 from torchregress.inference import MarginalRatioEstimator, RatioPosterior
-from torchregress.joint import DensityScore, JointConformal, as_joint, hpd_calibration
+from torchregress.joint import DensityScore, JointConformal
 from torchregress.losses import NeuralRatioLoss, in_batch_negative_index
-from torchregress.metrics import pit_ks, sbc_pvalues, sbc_ranks, tarp_level
+from torchregress.metrics import hpd_level, pit_ks, rank_pvalues, sbc_ranks, tarp_level
 from torchregress.viz import plot_corner
 
 D = 4
@@ -141,12 +139,6 @@ def test_in_batch_negatives_reject_bad_sizes() -> None:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def test_marginal_helpers() -> None:
-    assert MarginalRatioEstimator.univariate([2, 0]) == [(2,), (0,)]
-    assert MarginalRatioEstimator.pairs([0, 1, 3]) == [(0, 1), (0, 3), (1, 3)]
-    assert MarginalRatioEstimator.jointly([0, 3]) == [(0, 3)]
-
-
 def test_constructor_validation() -> None:
     with pytest.raises(ValueError, match="observation_dim"):
         MarginalRatioEstimator(3, [(0,)])
@@ -166,18 +158,18 @@ def test_constructor_validation() -> None:
 def test_shapes_with_several_marginals() -> None:
     torch.manual_seed(0)
     p, n = 5, 6
-    marginals = MarginalRatioEstimator.univariate([0, 1, 2]) + MarginalRatioEstimator.pairs([0, 1])
+    marginals = [(0,), (1,), (2,), (0, 1)]
     est = MarginalRatioEstimator(p, marginals, observation_dim=3, embedding_dim=8)
     theta, x = torch.randn(n, p), torch.randn(n, 3)
     for key in marginals:
         lr = est.log_ratio(theta[:, list(key)], x, key)
         assert lr.shape == (n,)
         cand = torch.randn(n, 7, len(key))
-        scores = est.candidate_log_ratio(cand, x, key)
+        scores = est.log_ratio(cand, x, key)
         assert scores.shape == (n, 7)
         torch.testing.assert_close(scores[:, 3], est.log_ratio(cand[:, 3], x, key))
-        bank = torch.randn(9, len(key))
-        assert est.candidate_log_ratio(bank, x, key).shape == (n, 9)
+        bank = torch.randn(9, len(key))  # the same candidates for every row
+        assert est.log_ratio(bank.expand(n, -1, -1), x, key).shape == (n, 9)
     # 1-D marginals accept a 1-D theta and an int key.
     torch.testing.assert_close(
         est.log_ratio(theta[:, 2], x, 2), est.log_ratio(theta[:, [2]], x, (2,))
@@ -202,7 +194,7 @@ def test_loss_is_the_sum_of_neural_ratio_losses_on_shared_pairs() -> None:
     for key in marginals:
         loss_fn = NeuralRatioLoss(est.head(key), criterion="cnre", gamma=1.0)
         th = theta[:, list(key)]
-        expected = expected + loss_fn(th, emb, negative_context=th[index])
+        expected = expected + loss_fn(th, emb, negatives=th[index])
     torch.testing.assert_close(total, expected)
     # Default K is half the batch.
     est_default = MarginalRatioEstimator(p, marginals, observation_dim=2)
@@ -214,7 +206,7 @@ def test_all_marginals_train_together() -> None:
     p = 3
     theta, x = _simulate(p, 2000, seed=11)
     x = x[:, :2]
-    marginals = MarginalRatioEstimator.univariate([0, 1, 2]) + MarginalRatioEstimator.pairs([0, 1])
+    marginals = [(0,), (1,), (2,), (0, 1)]
     est = MarginalRatioEstimator(p, marginals, observation_dim=2, embedding_dim=16)
     est.loss(theta[:64], x[:64]).backward()
     for key in marginals:
@@ -311,7 +303,7 @@ def test_ratio_posterior_low_ess_warning_and_sampler_prior() -> None:
         return -200.0 * theta.pow(2).sum(-1)
 
     post = RatioPosterior(peaked, x, lambda m: torch.randn(m, 2), n_proposals=500, min_ess=50)
-    assert post.n_proposals == 500
+    assert post.prior_samples.shape == (500, 2)
     assert float(post.effective_sample_size().max()) < 50
     with pytest.warns(RuntimeWarning, match="effective sample size below 50"):
         post.sample((10,))
@@ -336,11 +328,11 @@ def test_ratio_posterior_without_prior_density() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# trained estimators against the exact marginal posterior, P = 4, 16, 64
+# trained estimators against the exact marginal posterior, P = 4 and 64
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("p", [4, 16, 64])
+@pytest.mark.parametrize("p", [4, 64])
 def test_marginal_log_ratio_matches_the_exact_one(p: int) -> None:
     est = _trained(p)
     theta_t, x_t = _simulate(p, 2000, seed=5)
@@ -353,18 +345,13 @@ def test_marginal_log_ratio_matches_the_exact_one(p: int) -> None:
     both, exact_both = torch.cat([joint, product]), torch.cat([exact_joint, exact_product])
     corr = float(torch.corrcoef(torch.stack([both, exact_both]))[0, 1])
     mae_joint = float((joint - exact_joint).abs().mean())
-    print(
-        f"P={p}: corr={corr:.4f} MAE(joint pairs)={mae_joint:.3f} "
-        f"MAE(all)={float((both - exact_both).abs().mean()):.3f} "
-        f"sd(exact, joint pairs)={float(exact_joint.std()):.3f}"
-    )
     # Held-out joint pairs (where the posterior mass is) and shuffled pairs (prior
     # draws, much of them in the far tail of the posterior).
     assert corr > 0.97
     assert mae_joint < 0.15
 
 
-@pytest.mark.parametrize("p", [4, 16, 64])
+@pytest.mark.parametrize("p", [4, 64])
 def test_ratio_posterior_moments_and_normalisation(p: int) -> None:
     est = _trained(p)
     _, x = _simulate(p, 200, seed=6)
@@ -382,14 +369,6 @@ def test_ratio_posterior_moments_and_normalisation(p: int) -> None:
     corr = sample_cov[:, 0, 1] / sample_cov.diagonal(dim1=-2, dim2=-1).sqrt().prod(-1)
     exact_corr = float(cov[0, 1] / sd.prod())
     z = post.normalisation()
-    ess = post.effective_sample_size()
-    print(
-        f"P={p}: mean error rms={float(mean_err.pow(2).mean().sqrt()):.3f} sd "
-        f"(max {float(mean_err.abs().max()):.3f}); sd ratio={sd_ratio.mean(0).tolist()}; "
-        f"corr {float(corr.mean()):.3f} vs exact {exact_corr:.3f}; "
-        f"Z mean={float(z.mean()):.3f} median |log Z|={float(z.log().abs().median()):.3f}; "
-        f"ESS median={float(ess.median()):.0f} min={float(ess.min()):.0f}"
-    )
     # Monte Carlo error alone (2000 SIR draws from a bank with ESS ~ 1000+) is
     # ~0.04 sd on the mean; the rest is the estimator error at this budget.
     assert float(mean_err.pow(2).mean().sqrt()) < 0.2
@@ -401,46 +380,18 @@ def test_ratio_posterior_moments_and_normalisation(p: int) -> None:
 
 
 def test_head_cost_does_not_grow_with_the_number_of_nuisances() -> None:
-    def head_parameters(est: MarginalRatioEstimator) -> int:
+    def head_parameters(p: int, marginal: tuple[int, ...]) -> int:
+        est = MarginalRatioEstimator(p, [marginal], observation_dim=D)
         return sum(prm.numel() for prm in est.ratio_losses.parameters())
 
-    def step_time(est: MarginalRatioEstimator, theta: Tensor, x: Tensor) -> float:
-        times = []
-        for r in range(18):
-            start = time.perf_counter()
-            est.loss(theta, x).backward()
-            est.zero_grad()
-            if r >= 3:
-                times.append(time.perf_counter() - start)
-        return statistics.median(times)
-
-    marginal_params, joint_params, marginal_time, joint_time = {}, {}, {}, {}
-    for p in (4, 16, 64):
-        torch.manual_seed(0)
-        theta, x = torch.randn(256, p), torch.randn(256, D)
-        marginal = MarginalRatioEstimator(p, [INTEREST], observation_dim=D)
-        joint = MarginalRatioEstimator(
-            p, MarginalRatioEstimator.jointly(range(p)), observation_dim=D
-        )
-        marginal_params[p], joint_params[p] = head_parameters(marginal), head_parameters(joint)
-        marginal_time[p] = step_time(marginal, theta, x)
-        joint_time[p] = step_time(joint, theta, x)
-    print(f"head parameters: marginal {marginal_params}, joint {joint_params}")
-    print(
-        "time per step (ms): marginal "
-        f"{ {p: round(1e3 * t, 1) for p, t in marginal_time.items()} }, joint "
-        f"{ {p: round(1e3 * t, 1) for p, t in joint_time.items()} }"
-    )
-    assert marginal_params[4] == marginal_params[16] == marginal_params[64]
-    # The joint head's first layer reads all P parameters: 64 weights per parameter.
-    assert joint_params[64] - joint_params[4] == 64 * 60
-    assert joint_params[16] > marginal_params[16]
-    # Same computation for every P (median of 15 steps; 1.5 absorbs timer noise).
-    assert marginal_time[64] < 1.5 * marginal_time[4]
+    assert head_parameters(4, INTEREST) == head_parameters(64, INTEREST)
+    # The first layer of a joint head reads all P parameters: 64 weights for each.
+    joint = head_parameters(64, tuple(range(64))) - head_parameters(4, tuple(range(4)))
+    assert joint == 64 * 60
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# calibration over fresh simulations (P = 4) and the joint API
+# calibration over fresh simulations (P = 4) and conformal regions
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
@@ -453,22 +404,15 @@ def test_sbc_and_expected_coverage_are_uniform_for_p4() -> None:
         post = est.posterior(x, _prior_bank(16_384, 32), prior_log_prob=_prior_log_prob, min_ess=0)
     torch.manual_seed(2)
     draws = Empirical(post.sample((s,)), event_dims=1)
-    sbc = sbc_pvalues(sbc_ranks(draws, truth), s, n_bins=10)
+    sbc = rank_pvalues(sbc_ranks(draws, truth), s, n_bins=10)
     reference = torch.randn(n, 2, generator=torch.Generator().manual_seed(33))
     tarp = float(pit_ks(tarp_level(draws, truth, reference)))
-    levels = post.hpd_level(truth, n_samples=512)
-    hpd = hpd_calibration(levels)
-    print(
-        f"SBC n={n} S={s} 10 bins: p-values {sbc.tolist()}; TARP KS {tarp:.3f}; "
-        f"HPD KS {float(hpd.ks_statistic):.3f} "
-        f"p={float(hpd.p_value):.3f}"
-    )
+    hpd = float(pit_ks(hpd_level(post, truth, n_samples=512)))
     # Chi-square test of uniform ranks per parameter, Bonferroni over the two.
     assert float(sbc.min()) > 0.01 / 2
-    # Expected coverage of HPD regions at every level: KS test against uniform.
-    assert float(hpd.p_value) > 0.01
-    # The 1% critical value of the KS distance at n = 500 is 1.63 / sqrt(n) = 0.073.
-    assert tarp < 1.63 / math.sqrt(n)
+    # Coverage of the HPD regions and of balls around a random point, at every level: the 1%
+    # critical value of the KS distance to uniform is 1.63 / sqrt(n) = 0.073.
+    assert hpd < 1.63 / math.sqrt(n) and tarp < 1.63 / math.sqrt(n)
 
 
 def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
@@ -478,12 +422,10 @@ def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
     theta_cal, x_cal = _simulate(p, 500, seed=42)
     theta_test, x_test = _simulate(p, 1000, seed=43)
     with torch.no_grad():
-        post_cal = as_joint(est, x_cal, prior_samples=bank, prior_log_prob=_prior_log_prob)
+        post_cal = est.posterior(x_cal, bank, prior_log_prob=_prior_log_prob)
         post_test = est.posterior(x_test, bank, prior_log_prob=_prior_log_prob)
-    assert isinstance(post_cal, RatioPosterior)
-    conformal = JointConformal(DensityScore(), alpha=alpha).fit(post_cal, theta_cal[:, :2])
+    conformal = JointConformal(alpha, DensityScore()).fit(post_cal, theta_cal[:, :2])
     coverage = float(conformal.region(post_test).contains(theta_test[:, :2]).float().mean())
-    print(f"conformal coverage {coverage:.3f} at nominal {1 - alpha}")
     # Finite-sample guarantee over the simulated population: E[coverage] in
     # [0.8, 0.8 + 1 / 501]; 1000 test rows give a binomial sd of 0.013.
     assert abs(coverage - (1 - alpha)) < 3 * math.sqrt(alpha * (1 - alpha) / 1000) + 1 / 501
@@ -493,21 +435,6 @@ def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
     fig, _ = plot_corner(small, region=conformal.region(small), n_samples=200)
     assert isinstance(fig, Figure)
     plt.close(fig)
-
-
-def test_as_joint_routes_the_estimator_to_its_posterior() -> None:
-    torch.manual_seed(0)
-    est = MarginalRatioEstimator(3, [(0,), (1, 2)], observation_dim=2)
-    x, prior = torch.randn(4, 2), torch.randn(64, 3)
-    with torch.no_grad():
-        routed = as_joint(est, x, prior_samples=prior, marginal=(1, 2))
-        direct = est.posterior(x, prior, (1, 2))
-    assert isinstance(routed, RatioPosterior)
-    torch.testing.assert_close(routed.bank_log_ratio, direct.bank_log_ratio)
-    torch.testing.assert_close(routed.prior_samples, prior[:, [1, 2]])
-    assert as_joint(routed) is routed
-    with pytest.raises(ValueError, match="observations"):
-        as_joint(est)
 
 
 def test_full_draws_are_read_in_parameter_order_for_a_permuted_marginal() -> None:

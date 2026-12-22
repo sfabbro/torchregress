@@ -11,7 +11,7 @@ from torchregress.inference import (
     EstimatingEquationPPI,
     block_folds,
     cross_fit_predict,
-    ppi_pp_mean_ci,
+    ppi_mean,
 )
 
 DT = torch.float64
@@ -38,11 +38,11 @@ def _mean_data(n=300, big_n=20_000, seed=0, d=1):
 def test_mean_matches_ppi_pp():
     y, f, fu = _mean_data()
     est = EstimatingEquationPPI(mean_score, y, f, fu).fit([0.0])
-    ref = ppi_pp_mean_ci(y[:, 0], f[:, 0], fu[:, 0], lambdas=[est.lam])
+    ref = ppi_mean(y[:, 0], f[:, 0], fu[:, 0], power=est.lam)
     assert est.converged
-    assert est.theta.item() == pytest.approx(ref["estimate"], abs=1e-6)
-    # ppi_pp_mean_ci uses unbiased per-sample variances; ours uses a K/(K-1) factor.
-    assert est.se.item() == pytest.approx(ref["se"], rel=1e-2)
+    assert est.theta.item() == pytest.approx(float(ref.loc), abs=1e-6)
+    # The variances differ by (n - 1) / n against (K - 1) / K with K blocks in all.
+    assert est.se.item() == pytest.approx(float(ref.scale), rel=1e-2)
     assert 0.0 < est.lam <= 1.0
     assert est.variance_ratio.item() < 1.0
 
