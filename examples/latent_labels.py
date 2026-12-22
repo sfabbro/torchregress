@@ -22,7 +22,7 @@ the true ``E[y | x]`` over the whole parent sample:
 The latent fit also reports the recovered ``phot`` bias and scatter, the
 selection slope, and how well posterior outlier probabilities flag the
 injected failures. A leave-one-source-out pass refits without each source.
-Run: ``pixi run python examples/latent_label_selection.py``.
+Run: ``pixi run python examples/latent_labels.py``.
 """
 
 from __future__ import annotations

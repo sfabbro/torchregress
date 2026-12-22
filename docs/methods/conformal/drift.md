@@ -166,7 +166,7 @@ The tests are exact for the miss rate given the calibration set. With a marginal
 
 ## Example
 
-`examples/drift_robust_conformal.py` (see [the example page](../../examples/covariate-shift.md)) runs three synthetic scenarios and a real split of sklearn Diabetes by sex. On the synthetic location drift of 0.6 sd ($n = 1000$, 50 seeds), split conformal covers 0.837; a KL budget at the true KL covers 0.984 and a Lévy–Prokhorov local radius of 0.6 covers 0.947 with narrower intervals. Under tail selection with odds 5, split conformal covers 0.665 and the odds-tilt budget 0.927.
+`examples/drift_budgets.py` (see [the example page](../../examples/covariate-shift.md)) runs three synthetic scenarios and a real split of sklearn Diabetes by sex. On the synthetic location drift of 0.6 sd ($n = 1000$, 50 seeds), split conformal covers 0.837; a KL budget at the true KL covers 0.984 and a Lévy–Prokhorov local radius of 0.6 covers 0.947 with narrower intervals. Under tail selection with odds 5, split conformal covers 0.665 and the odds-tilt budget 0.927.
 
 ## What this does not do
 

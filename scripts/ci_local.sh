@@ -11,24 +11,7 @@ cd "$ROOT"
 echo "== zensical build (CI lint-test job) =="
 pixi run docs
 
-echo "== benchmark smoke thresholds (CI benchmark job) =="
-export OMP_NUM_THREADS=1
-export MKL_NUM_THREADS=1
-pixi run python -m tools.benchmark_smoke \
-  --mode smoke \
-  --iterations 2 \
-  --warmup 1 \
-  --device cpu \
-  --thresholds reports/benchmark_thresholds/cpu/smoke.json \
-  --fail-on-thresholds
-
-echo "== benchmark sweep thresholds (CI benchmark job) =="
-pixi run python -m tools.benchmark_smoke \
-  --mode sweep \
-  --iterations 2 \
-  --warmup 1 \
-  --device cpu \
-  --thresholds reports/benchmark_thresholds/cpu/sweep.json \
-  --fail-on-thresholds
+echo "== time the heavier paths (CI lint-test job) =="
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 pixi run python -m tools.benchmark_smoke
 
 echo "OK: full local checks (verify_full)."

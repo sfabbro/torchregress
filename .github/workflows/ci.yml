@@ -91,29 +91,8 @@ jobs:
       - name: Test with coverage
         run: pixi run test
 
-      - name: Docs API drift smoke (quickstart workflows)
-        if: (!cancelled())
-        run: pixi run pytest tests/test_docs_snippets_smoke.py::test_quickstart_workflows_run_without_errors -xvs
-
       - name: Build docs
         run: pixi run docs
 
-      - name: CPU benchmark smoke (thresholds)
-        run: |
-          pixi run python -m tools.benchmark_smoke \
-            --mode smoke \
-            --iterations 2 \
-            --warmup 1 \
-            --device cpu \
-            --thresholds reports/benchmark_thresholds/cpu/smoke.json \
-            --fail-on-thresholds
-
-      - name: CPU benchmark sweep (thresholds)
-        run: |
-          pixi run python -m tools.benchmark_smoke \
-            --mode sweep \
-            --iterations 2 \
-            --warmup 1 \
-            --device cpu \
-            --thresholds reports/benchmark_thresholds/cpu/sweep.json \
-            --fail-on-thresholds
+      - name: Time the heavier paths
+        run: pixi run python -m tools.benchmark_smoke

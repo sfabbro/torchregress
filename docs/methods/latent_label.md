@@ -133,7 +133,7 @@ The predictive is passed as weighted nodes ([`LatentNodes`](../api/experimental.
 
 ## Example
 
-The synthetic problem in [`examples/latent_label_selection.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_selection.py) has an anchor source `spec` (precise, 5 % catastrophic failures, preferentially labels low-$y$ objects) and a source `phot` (random 60 %, bias $+0.4$, extra scatter $0.15$). On 4,000 objects (100 epochs, one seed), the RMSE of the predictive mean against the true $\mathbb E[y \mid x]$ over the parent sample was 0.19 for a Gaussian NLL on `spec` labels, 0.23 on pooled labels and 0.027 for the latent-label fit, which recovered the `phot` bias (0.39) and scatter (0.146), the outlier rate (0.049) and the sign of the selection slope ($-2.1$ for a true $-2.5$; $-2.4$ after 150 epochs).
+The synthetic problem in [`examples/latent_labels.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_labels.py) has an anchor source `spec` (precise, 5 % catastrophic failures, preferentially labels low-$y$ objects) and a source `phot` (random 60 %, bias $+0.4$, extra scatter $0.15$). On 4,000 objects (100 epochs, one seed), the RMSE of the predictive mean against the true $\mathbb E[y \mid x]$ over the parent sample was 0.19 for a Gaussian NLL on `spec` labels, 0.23 on pooled labels and 0.027 for the latent-label fit, which recovered the `phot` bias (0.39) and scatter (0.146), the outlier rate (0.049) and the sign of the selection slope ($-2.1$ for a true $-2.5$; $-2.4$ after 150 epochs).
 
 ```python
 import math
@@ -183,7 +183,7 @@ print(float(loss_fn.measurement["phot"].bias.detach()[0]))
 
 ### Noisy and distributional labels
 
-[`examples/latent_label_distributional.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_distributional.py) has 3,000 objects with $y \mid x \sim \mathcal N(\sin 1.5x + 0.5x,\ 0.25^2)$ and three sources: `spec` (anchor, $\sigma = 0.01$, 3 % failures, about 15 % of objects chosen by $\operatorname{logit}\pi = -1.5 - 1.5y$); `pdf` (grid PDFs for 70 %, aliased with probability 0.2 at $+1.0$, bias $+0.2$, true noise 0.15 but claimed 0.10, interim prior $\mathcal N(0.3, 1.2^2)$ multiplied in); `mcmc` (64 posterior samples for 40 %, noise 0.3, flat prior). Same Gaussian MLP, 40 epochs, seed 0, scored against the true conditional:
+[`examples/latent_label_pdfs.py`](https://github.com/astroai/torchregress/blob/main/examples/latent_label_pdfs.py) has 3,000 objects with $y \mid x \sim \mathcal N(\sin 1.5x + 0.5x,\ 0.25^2)$ and three sources: `spec` (anchor, $\sigma = 0.01$, 3 % failures, about 15 % of objects chosen by $\operatorname{logit}\pi = -1.5 - 1.5y$); `pdf` (grid PDFs for 70 %, aliased with probability 0.2 at $+1.0$, bias $+0.2$, true noise 0.15 but claimed 0.10, interim prior $\mathcal N(0.3, 1.2^2)$ multiplied in); `mcmc` (64 posterior samples for 40 %, noise 0.3, flat prior). Same Gaussian MLP, 40 epochs, seed 0, scored against the true conditional:
 
 | Fit | RMSE of mean | $W_1$ | Hellinger | KL(true‖pred) | log score of true $y$ | std ratio |
 |:--|--:|--:|--:|--:|--:|--:|

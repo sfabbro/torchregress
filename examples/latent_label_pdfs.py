@@ -31,7 +31,7 @@ Leave-one-source-out: refit on ``spec`` and ``mcmc`` only
 width on half of the ``pdf`` reports against that frozen predictive, and
 score the other half with :func:`label_scores`; the same procedure on the
 full fit's predictive gives the in-sample reference.
-Run: ``pixi run python examples/latent_label_distributional.py``.
+Run: ``pixi run python examples/latent_label_pdfs.py``.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ from torchregress.experimental.latent import (
     report_from_samples,
     stacked_moments,
 )
-from torchregress.metrics import crps, kolmogorov_smirnov_uniform_statistic
+from torchregress.metrics import crps, pit_ks
 
 GRID = torch.linspace(-4.0, 5.0, 300)
 PRIOR = (0.3, 1.2)
@@ -232,7 +232,7 @@ def truth_scores(model: GaussianMLP, data) -> dict[str, float]:
         "w1_to_truth": float(dist["wasserstein1"].mean()),
         "hellinger_to_truth": float(dist["hellinger"].mean()),
         "kl_truth_to_pred": float(dist["kl_qp"].mean()),
-        "pit_ks": float(kolmogorov_smirnov_uniform_statistic(pit)),
+        "pit_ks": float(pit_ks(pit)),
         "crps_true_y": float(crps(torch.distributions.Normal(mean, std), y)),
         "logscore_true_y": float(
             (0.5 * (y - mean).square() / var + 0.5 * torch.log(2 * math.pi * var)).mean()
@@ -302,7 +302,7 @@ def pdf_report_scores(model: GaussianMLP, data) -> dict[str, float]:
         "calibrated_bias": float(head.bias.detach()[0]),
         "calibrated_extra_scatter": float(head.scatter.detach()[0]),
         "log_score": float(scores["log_score"][ok].mean()),
-        "pit_ks": float(kolmogorov_smirnov_uniform_statistic(scores["pit"][ok])),
+        "pit_ks": float(pit_ks(scores["pit"][ok])),
         "crps": float(scores["crps"][ok].mean()),
         "z_std": float(scores["z"][ok].std()),
     }
