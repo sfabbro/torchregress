@@ -2,4 +2,4 @@
 icon: lucide/git-pull-request
 ---
 
---8<-- "CONTRIBUTING.md"
+{% include-markdown "../../CONTRIBUTING.md" %}

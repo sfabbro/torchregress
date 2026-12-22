@@ -12,7 +12,8 @@ Actions builds the package, installs the wheel on Linux and macOS with Python 3.
 
 1. **GPU.** Run `pixi run -e cuda test-cuda` on a machine with a GPU and commit the report that it writes in
    `reports/cuda/`.
-2. **Changelog.** Move the notes under `## [X.Y.Z] - YYYY-MM-DD` and leave `## [Unreleased]` empty.
+2. **Changelog.** Move the notes under `## [X.Y.Z] - YYYY-MM-DD`, leave `## [Unreleased]` empty, and set the links at the
+   end of the file.
 3. **Candidate**, for a large release:
 
     ```bash
