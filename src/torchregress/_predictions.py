@@ -15,7 +15,7 @@ from torch.distributions import Distribution, Independent, TransformedDistributi
 
 from .distributions._univariate import _quantile, is_discrete
 from .distributions.pytree import _reference_tensor
-from .utils.validation import match_shape
+from .utils.validation import as_dist, match_shape
 
 Prediction = Union[Distribution, Tensor]
 
@@ -44,6 +44,8 @@ def device_of(pred: Prediction) -> torch.device:
 
 def target_like(y: Any, shape: torch.Size, device: torch.device, who: str) -> Tensor:
     """``y`` with the value shape of the predictions (``[n]`` and ``[n, 1]`` agree)."""
+    if isinstance(y, Distribution):
+        raise TypeError(f"{who}: the targets are a {type(y).__name__}; the prediction goes first")
     target = torch.as_tensor(y, device=device)
     try:
         return match_shape(target, shape)
@@ -57,15 +59,6 @@ def target_like(y: Any, shape: torch.Size, device: torch.device, who: str) -> Te
 def rows2d(t: Tensor) -> Tensor:
     """``[n, ...] -> [n, k]``: the layout of the predictors' internal tensors."""
     return t.reshape(t.shape[0], -1)
-
-
-def distribution(dist: Any, who: str) -> Distribution:
-    """``dist``, refused if it is not a distribution."""
-    if not isinstance(dist, Distribution):
-        raise TypeError(
-            f"{who} takes a torch.distributions.Distribution, got {type(dist).__name__}"
-        )
-    return dist
 
 
 def _lacks(dist: Distribution, what: str, who: str) -> TypeError:
@@ -96,7 +89,7 @@ def spread(dist: Distribution, who: str) -> Tensor:
 
 
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
-    distribution(dist, who)
+    as_dist(dist, who)
     try:
         return dist.mean, dist.variance
     except NotImplementedError as err:
@@ -112,7 +105,7 @@ def scalar_base(dist: Distribution) -> Distribution:
 
 def continuous(dist: Distribution, who: str) -> None:
     """Refuse a discrete distribution, which calibration would take off its support."""
-    base = scalar_base(distribution(dist, who))
+    base = scalar_base(as_dist(dist, who))
     if is_discrete(base):
         raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
 

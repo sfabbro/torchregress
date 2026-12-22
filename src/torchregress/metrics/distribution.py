@@ -40,8 +40,9 @@ from torchregress.distributions.masking import masked_quadratic, observed_log_pr
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import pinball as pinball_loss
 from torchregress.utils.reduction import effective_weights
+from torchregress.utils.validation import as_dist
 
-from ._common import as_dist, as_target, draws_of, reduce_scores
+from ._common import as_target, draws_of, reduce_scores
 
 __all__ = [
     "cde_loss",

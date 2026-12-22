@@ -42,9 +42,9 @@ from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, is_discrete
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import work_dtype
-from torchregress.utils.validation import _values_checked
+from torchregress.utils.validation import _values_checked, as_dist
 
-from ._common import as_dist, as_float, as_target, draws_of, reduce_scores
+from ._common import as_float, as_target, draws_of, reduce_scores
 
 __all__ = [
     "calibration_error",

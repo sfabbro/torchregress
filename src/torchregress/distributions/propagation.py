@@ -23,7 +23,7 @@ from torch.distributions.transforms import (
     Transform,
 )
 
-from ..utils.validation import _values_checked
+from ..utils.validation import _values_checked, as_dist
 from ._affine import _apply, _Map
 from ._special import _lower_factor
 from .operators import _per_row
@@ -128,6 +128,7 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
         ...     propagate(torch.square, Normal(x, 0.1)).scale.squeeze(-1)  # |2 x| sigma_x
         tensor([0.2000, 0.4000])
     """
+    dist = as_dist(dist, "propagate(fn, dist)")
     if isinstance(fn, Transform):
         return _through(fn, dist)
     gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))

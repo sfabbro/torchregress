@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent
 
-from .._predictions import continuous, distribution, target_like
+from .._predictions import continuous, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, score_map
 from ..distributions._support import density
@@ -20,7 +20,7 @@ from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _reference_tensor
 from ..utils.numerics import work_dtype
-from ..utils.validation import _values_checked
+from ..utils.validation import _values_checked, as_dist
 
 __all__ = ["BinnedPITCalibrator", "PITCalibrator"]
 
@@ -226,7 +226,7 @@ class PITCalibrator:
         ``batch + event`` and an optional ``mask`` of that shape, ``True`` for observed targets.
         ``rows`` are optional integer ids, for the check that conformal predictors make."""
         who = "PITCalibrator.fit"
-        shape = distribution(pred, who).batch_shape + pred.event_shape
+        shape = as_dist(pred, who).batch_shape + pred.event_shape
         y = target_like(y, shape, _reference_tensor(pred).device, who)
         cell = _target_index(pred, y.device).expand(shape)
         if mask is not None:
@@ -242,7 +242,7 @@ class PITCalibrator:
         who = "PITCalibrator"
         if not self.maps_:
             raise not_fitted(self)
-        d = distribution(pred, who).event_shape.numel()
+        d = as_dist(pred, who).event_shape.numel()
         if d != len(self.maps_):
             raise ValueError(f"{who} was fitted on {len(self.maps_)} targets, not {d}")
         cell = _target_index(pred, _reference_tensor(pred).device)
@@ -387,7 +387,7 @@ class BinnedPITCalibrator:
 
     @staticmethod
     def _n_rows(pred: Distribution, who: str) -> int:
-        if distribution(pred, who).event_shape:
+        if as_dist(pred, who).event_shape:
             raise TypeError(f"{who} takes a scalar-event distribution")
         return pred.batch_shape.numel()
 

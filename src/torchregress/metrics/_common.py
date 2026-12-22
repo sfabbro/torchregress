@@ -39,17 +39,6 @@ def point_pair(y_pred: Any, y_true: Any, mask: Any = None) -> tuple[Tensor, Tens
     return pred, true
 
 
-def as_dist(pred: Any, what: str) -> Distribution:
-    """``pred``, checked to be a distribution."""
-    if isinstance(pred, Distribution):
-        return pred
-    raise TypeError(
-        f"{what} needs a torch.distributions.Distribution, got {type(pred).__name__}. "
-        "Wrap draws in Empirical(samples), quantiles in QuantileDistribution(levels, "
-        "values), a Gaussian head in Normal(mean, std)."
-    )
-
-
 def as_target(dist: Distribution, y_true: Any) -> Tensor:
     """``y_true`` in the dtype, on the device and in the shape that ``dist`` scores."""
     ref = dist.samples if isinstance(dist, Empirical) else _reference_tensor(dist)

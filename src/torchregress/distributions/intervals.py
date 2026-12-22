@@ -25,6 +25,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ..utils.validation import as_dist
 from ._univariate import _quantile
 from .operators import _per_target
 from .pytree import _LEVEL, _SET, _reference_tensor
@@ -120,7 +121,7 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
         return found.interval(level)
     alpha = _level(dist, alpha)
     _check_alpha(alpha)
-    base = _per_target(dist)
+    base = _per_target(as_dist(dist, "interval(dist, alpha)"))
     ref = _reference_tensor(base)
     level = torch.full(base.batch_shape, alpha / 2.0, dtype=ref.dtype, device=ref.device)
     low = torch.zeros_like(level, dtype=torch.bool)
@@ -173,6 +174,6 @@ def contains(dist: Distribution, y: Any, alpha: Optional[float] = None) -> Tenso
     if carried is not None:
         found, level = carried
         return found.contains(torch.as_tensor(y), level)
-    lower, upper = interval(dist, alpha)
+    lower, upper = interval(as_dist(dist, "contains(dist, y)"), alpha)
     y = _candidates(y, lower.shape, lower)
     return (lower <= y) & (y <= upper)

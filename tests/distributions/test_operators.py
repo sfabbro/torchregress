@@ -25,7 +25,9 @@ from torchregress.distributions import (
     SkewNormal,
     StudentTMixture,
     censor,
+    contains,
     convolve,
+    interval,
     marginal,
     mixture,
     propagate,
@@ -718,6 +720,25 @@ def test_marginal_of_convolution_and_mixture_wrapper() -> None:
     assert isinstance(m, Convolved) and m.event_shape == ()
     mix = mixture([base, noise])
     assert isinstance(marginal(mix, [0, 1]), Mixture)
+
+
+def test_operators_name_what_is_not_a_distribution() -> None:
+    law, y = D.Normal(torch.zeros(3), 1.0), torch.zeros(3)
+    slips = {
+        "convolve(dist, noise)": lambda: convolve(law, 0.1),
+        "propagate(fn, dist)": lambda: propagate(law, D.AffineTransform(0.0, 2.0)),
+        "mixture(components)": lambda: mixture([y, y]),
+        "truncate(dist, low, high)": lambda: truncate(y, 0.0),
+        "marginal(dist, dims)": lambda: marginal(y, 0),
+        "interval(dist, alpha)": lambda: interval(y),
+        "contains(dist, y)": lambda: contains(interval(law), y),
+    }
+    for call, slip in slips.items():
+        with pytest.raises(TypeError) as error:
+            slip()
+        assert f"{call} needs a torch.distributions.Distribution, got " in str(error.value)
+    with pytest.raises(ValueError, match="pass a list of distributions"):
+        mixture(law, law)
 
 
 def test_marginal_rejects_what_it_cannot_do() -> None:

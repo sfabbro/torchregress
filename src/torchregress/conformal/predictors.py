@@ -19,6 +19,7 @@ from ..distributions.empirical import Empirical
 from ..distributions.intervals import interval
 from ..distributions.operators import _per_target, mixture
 from ..distributions.pytree import _reference_tensor, tree_map
+from ..utils.validation import as_dist
 from . import _crossfit
 from . import _outputs as _out
 from ._thresholds import Calibration, rank, rows_needed
@@ -453,7 +454,7 @@ class DistributionalConformal(_IntervalPredictor):
 
     def _univariate(self, pred: Prediction) -> Distribution:
         """One continuous univariate distribution per target."""
-        dist = _pred.distribution(pred, self._who)
+        dist = as_dist(pred, self._who)
         _pred.continuous(dist, self._who)
         base = _per_target(dist)
         if isinstance(base, Empirical):
@@ -530,7 +531,7 @@ class CTI(_Predictor):
         self.grid_size = grid_size
 
     def _shape(self, pred: Prediction) -> torch.Size:
-        dist = _pred.distribution(pred, self._who)
+        dist = as_dist(pred, self._who)
         if dist.batch_shape[1:].numel() != 1:
             raise ValueError(
                 f"CTI scores one density per row: the batch shape must be [n] or [n, 1], got "

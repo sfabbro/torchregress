@@ -303,7 +303,9 @@ def test_errors_say_what_to_do() -> None:
         CQR(alpha=ALPHA).fit(pred.mean, y)
     with pytest.raises(TypeError, match=r"Normal\(mu, sigma\)"):
         SplitConformal(normalize=True).fit(pred.mean, y)
-    with pytest.raises(TypeError, match="DistributionalConformal takes a torch.distributions"):
+    with pytest.raises(TypeError, match="the targets are a Normal; the prediction goes first"):
+        SplitConformal().fit(torch.zeros(20), Normal(torch.zeros(20), 1.0))
+    with pytest.raises(TypeError, match="DistributionalConformal needs a torch.distributions"):
         DistributionalConformal().fit(pred.mean, y)
     coin = Bernoulli(probs=torch.full((200,), 0.5, dtype=F64))
     with pytest.raises(TypeError, match="continuous"):

@@ -5,6 +5,7 @@ from typing import Any, Union
 
 import numpy as np
 import torch
+from torch.distributions import Distribution
 
 
 def _values_checked() -> bool:
@@ -34,6 +35,17 @@ def to_tensor(data: Any) -> torch.Tensor:
     if isinstance(data, np.ndarray) and not (data.flags.writeable and data.flags.c_contiguous):
         data = np.array(data, order="C")  # a writable, row-major copy
     return torch.as_tensor(data)
+
+
+def as_dist(pred: Any, what: str) -> Distribution:
+    """``pred``, checked to be a distribution."""
+    if isinstance(pred, Distribution):
+        return pred
+    raise TypeError(
+        f"{what} needs a torch.distributions.Distribution, got {type(pred).__name__}. "
+        "Wrap draws in Empirical(samples), quantiles in QuantileDistribution(levels, "
+        "values), a Gaussian in Normal(mean, std)."
+    )
 
 
 def match_shape(target: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:

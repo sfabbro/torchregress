@@ -45,6 +45,7 @@ from torch.distributions import (
 )
 from torch.types import _size
 
+from ..utils.validation import as_dist
 from ._special import _icdf_by_bisection, _log1mexp
 from ._support import Density, density, elementwise, log_density, pooled, stacked
 from ._univariate import _cdf, _log_cdf, _log_sf, _quantile
@@ -192,7 +193,7 @@ def mixture(
         if any(isinstance(components, cls) for cls in _MIXTURES):
             raise ValueError(f"pass a list of {type(components).__name__} components")
         if dim is None:
-            raise ValueError("pass dim= to mix along a batch axis of one distribution")
+            raise ValueError("pass a list of distributions, or dim= to mix along an axis of one")
         nb = len(components.batch_shape)
         if not -nb <= dim < nb:
             raise ValueError(
@@ -202,7 +203,7 @@ def mixture(
         return _same_family(_map_params(lambda t: t.movedim(axis, nb - 1), components), logits)
     if dim is not None:
         raise ValueError("dim= is for one distribution with a component axis")
-    comps = list(components)
+    comps = [as_dist(c, "mixture(components)") for c in components]
     if not comps:
         raise ValueError("mixture needs at least one component")
     for cls, mix in _MIXTURES.items():
@@ -539,6 +540,7 @@ def convolve(
         >>> convolve(Normal(0.0, 3.0), Normal(0.0, 4.0)).scale
         tensor(5.)
     """
+    dist, noise = (as_dist(d, "convolve(dist, noise)") for d in (dist, noise))
     noise = _in_layout(noise, dist)
     exact = _closed_convolution(dist, noise)
     if exact is not None:
@@ -707,6 +709,7 @@ class _Bounded(Distribution):
 def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distribution:
     """``cls(dist, low, high)``, target by target for an ``Independent`` distribution and for
     any distribution over a single target."""
+    dist = as_dist(dist, "censor(dist, low, high) or truncate(dist, low, high)")
     if dist.event_shape == (1,) and type(dist) is not Independent:
         dist = Independent(_per_target(dist), 1, validate_args=False)
     if type(dist) is Independent:
@@ -1043,6 +1046,7 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
         >>> marginal(d, 2).scale, marginal(d, [0, 2]).event_shape
         (tensor(3.), torch.Size([2]))
     """
+    dist = as_dist(dist, "marginal(dist, dims)")
     if not dist.event_shape:
         raise ValueError(f"{type(dist).__name__} has no event axis to marginalize")
     if len(dist.event_shape) != 1:
