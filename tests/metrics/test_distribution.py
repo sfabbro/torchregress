@@ -13,6 +13,7 @@ import sklearn.metrics as skm
 import torch
 from scipy.integrate import quad
 from torch.distributions import (
+    Categorical,
     Cauchy,
     Gumbel,
     HalfCauchy,
@@ -165,6 +166,24 @@ def test_crps_of_quantiles_is_exact_with_their_exponential_tails():
         pieces = zip(knots[:-1], knots[1:], strict=True)
         want.append(sum(quad(gap2, a, b, args=(i,), epsabs=1e-10)[0] for a, b in pieces))
     np.testing.assert_allclose(M.crps(pred, t(y), reduction="none").numpy(), want, atol=1e-8)
+
+
+def test_crps_of_ordered_classes_is_the_ranked_probability_score():
+    rng = np.random.default_rng(6)
+    probs, y = rng.dirichlet(np.ones(5), 40), rng.integers(0, 5, 40)
+    k = np.arange(5)
+    want = (probs * abs(k - y[:, None])).sum(1) - 0.5 * np.einsum(
+        "ni,nj,ij->n", probs, probs, abs(k[:, None] - k)
+    )
+    logits = t(np.log(probs)).requires_grad_()
+    got = M.crps(Categorical(logits=logits), torch.as_tensor(y), reduction="none")
+    np.testing.assert_allclose(got.detach().numpy(), want, rtol=1e-10)
+    got.sum().backward()  # a loss for the logits of ordered classes
+    assert bool(logits.grad.any())
+    members = Categorical(probs=t(rng.dirichlet(np.ones(5), (3, 40))))
+    pooled = Categorical(probs=members.probs.mean(0))
+    got, want = (M.crps(d, torch.as_tensor(y)) for d in (mixture(members, dim=0), pooled))
+    torch.testing.assert_close(got, want)
 
 
 def test_crps_without_a_closed_form_is_estimated_without_bias():

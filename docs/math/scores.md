@@ -101,6 +101,10 @@ $$
 \tag{S8}
 $$
 
+For ordered classes \(0, \dots, K - 1\) with cumulative probabilities \(F_k\), it is the ranked
+probability score \(\sum_{k=0}^{K-2} \big( F_k - \1\{y \le k\} \big)^2\)
+([Murphy 1971](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)).
+
 Censored and truncated Gaussians are exact too: (S14) and (S15) below.
 [`crps`][torchregress.metrics.crps] uses these forms where it can, the exact sum for draws,
 quantiles and histograms, and 256 draws otherwise.
@@ -223,6 +227,9 @@ $$
 - Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
   prediction, and estimation. *JASA* 102, 359-378.
   [doi:10.1198/016214506000001437](https://doi.org/10.1198/016214506000001437)
+- Murphy, A. H. (1971). A note on the ranked probability score. *Journal of Applied
+  Meteorology* 10, 155-156.
+  [doi:10.1175/1520-0450(1971)010<0155:ANOTRP>2.0.CO;2](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)
 - Hersbach, H. (2000). Decomposition of the continuous ranked probability score
   for ensemble prediction systems. *Weather and Forecasting* 15, 559-570.
   [doi:10.1175/1520-0434(2000)015<0559:DOTCRP>2.0.CO;2](https://doi.org/10.1175/1520-0434(2000)015%3C0559:DOTCRP%3E2.0.CO;2)

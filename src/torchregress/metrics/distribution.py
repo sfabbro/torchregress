@@ -112,7 +112,8 @@ def crps(
     .. math:: \mathrm{CRPS}(F, y) = \int (F(t) - \mathbf 1\{y \le t\})^2\,dt
        = \mathbb E|X - y| - \tfrac12 \mathbb E|X - X'|.
 
-    Exact for Normal, Laplace, Student-t (``df > 1``), Normal mixtures,
+    Exact for Normal, Laplace, Student-t (``df > 1``), Normal mixtures, Poisson, Categorical
+    (ordered classes: the ranked probability score),
     :class:`~torchregress.distributions.Empirical` (fair estimator),
     :class:`~torchregress.distributions.QuantileDistribution` and
     :class:`~torchregress.distributions.Histogram` (piecewise-linear CDF), and any

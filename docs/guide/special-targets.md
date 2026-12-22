@@ -136,7 +136,9 @@ print(quadratic_weighted_kappa(pred.probs.argmax(-1), rating))
 ```
 
 The loss compares the probability of exceeding each class, so an error by three classes costs more
-than an error by one. `CORALHead` keeps these probabilities in order.
+than an error by one. `CORALHead` keeps these probabilities in order. For a network with one logit
+per class, [`crps`][torchregress.metrics.crps]`(Categorical(logits=out), rating)` has the same
+property.
 
 ## Other recipes
 

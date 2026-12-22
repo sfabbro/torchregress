@@ -6,8 +6,8 @@ subclass; :func:`crps_closed_form` looks it up, walking the class hierarchy.
 types that have none.
 
 Formulas: Gneiting & Raftery (2007) (Normal), Jordan, Krueger & Lerch (2019,
-``scoringRules``) (Laplace, Student-t), Wei & Held (2014) (Poisson), Grimit et al. (2006)
-(Normal mixtures), Ferro et al. (2008) (fair ensemble estimator).
+``scoringRules``) (Laplace, Student-t), Wei & Held (2014) (Poisson), Murphy (1971) (ordered
+classes), Grimit et al. (2006) (Normal mixtures), Ferro et al. (2008) (fair ensemble estimator).
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Callable, Optional, cast
 import torch
 from torch import Tensor
 from torch.distributions import (
+    Categorical,
     Cauchy,
     Distribution,
     HalfCauchy,
@@ -103,6 +104,14 @@ def _crps_poisson(d: Distribution, y: Tensor) -> Tensor:
     return (y - rate) * (2.0 * _cdf(d, y) - 1.0) + 2.0 * rate * mass - rate * bessel
 
 
+@register_crps(Categorical)
+def _crps_categorical(d: Distribution, y: Tensor) -> Tensor:
+    """Ranked probability score of the ordered classes ``0 .. K - 1``."""
+    cdf = cast(Categorical, d).probs.cumsum(-1)[..., :-1]
+    k = torch.arange(cdf.shape[-1], device=cdf.device)
+    return (cdf - (y.unsqueeze(-1) <= k).to(cdf)).square().sum(-1)
+
+
 @register_crps(Normal)
 def _crps_normal(d: Distribution, y: Tensor) -> Tensor:
     z = (y - d.loc) / d.scale
@@ -148,9 +157,11 @@ def _a_term(m: Tensor, s: Tensor) -> Tensor:
 @register_crps(MixtureSameFamily)
 def _crps_mixture(d: Distribution, y: Tensor) -> Optional[Tensor]:
     comp = d.component_distribution
+    w = d.mixture_distribution.probs  # [..., K]
+    if isinstance(comp, Categorical):
+        return _crps_categorical(Categorical(probs=(w.unsqueeze(-1) * comp.probs).sum(-2)), y)
     if type(comp) is not Normal:
         return None
-    w = d.mixture_distribution.probs  # [..., K]
     mu, sd = comp.loc, comp.scale
     t1 = (w * _a_term(y.unsqueeze(-1) - mu, sd)).sum(-1)
     dm = mu.unsqueeze(-1) - mu.unsqueeze(-2)
