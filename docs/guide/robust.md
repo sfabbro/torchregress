@@ -92,7 +92,11 @@ For many small fits at once, such as one spectrum per row with its own noise,
 [`batched_iteratively_reweighted_fit`][torchregress.algorithms.batched_iteratively_reweighted_fit]
 runs them as one batch under a Student-t likelihood and reports a status and standard errors per
 row. [`BatchedIRLSProblem.gauss_newton`][torchregress.algorithms.BatchedIRLSProblem] builds the
-problem from any differentiable model.
+problem from any differentiable model ([an example](noise.md#from-measurements-back-to-labels)). For a
+loop of your own, [`robust_weights`][torchregress.algorithms.robust_weights] gives the weights of
+standardized residuals, and
+[`solve_normal_equations`][torchregress.algorithms.solve_normal_equations] solves the small systems,
+with coefficients kept positive if you ask for it.
 
 Definitions: [robust estimation](../math/robust.md). API:
 [losses](../api/losses.md), [algorithms](../api/algorithms.md).

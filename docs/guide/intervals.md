@@ -102,6 +102,10 @@ gives narrower intervals.
 For several targets, `per_target=True` makes each interval cover its own target. By default, the
 intervals of a row together cover its whole vector.
 
+For a score that none of these classes has, \(\{y : s(x, y) \le q\}\) covers just as well, with \(q\) the
+[`finite_sample_quantile(scores, alpha)`][torchregress.conformal.finite_sample_quantile] of the scores
+of the calibration rows.
+
 ## Few rows
 
 Rows held out for calibration are lost to training. With `cv=`,

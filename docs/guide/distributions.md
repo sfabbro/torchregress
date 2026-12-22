@@ -111,6 +111,30 @@ bulk of the distribution; the likelihood sees the tails.
 A target outside the support raises an error: its density is zero, and no training step can
 repair that.
 
+## Predictions you already have
+
+The output of any model becomes a distribution, and then every metric and post-hoc step takes it:
+
+| You have | Use |
+|:--|:--|
+| a mean and an error bar | `Normal(mean, std)` |
+| quantiles | [`QuantileDistribution(levels, values)`][torchregress.distributions.QuantileDistribution] |
+| draws, or a posterior chain | [`Empirical(draws)`][torchregress.distributions.Empirical], the draws on the first axis |
+| probabilities of bins | [`Histogram(edges, probs)`][torchregress.distributions.Histogram] |
+| a flow of [zuko](https://zuko.readthedocs.io) | [`FlowDistribution(flow, context)`][torchregress.distributions.FlowDistribution] |
+| a file | [`from_table`][torchregress.distributions.from_table], see [Tables](compose.md#tables) |
+
+[`tree_map`][torchregress.distributions.tree_map] applies a function to every tensor inside a
+distribution, to select rows or to move it to another device:
+
+```python
+from torchregress.distributions import tree_map
+
+pred = preds["mixture of 3"]
+far = x_test[:, 0].abs() > 1
+print(report(tree_map(lambda t: t[far], pred), y_test[far])["crps"])
+```
+
 ## Notes
 
 - **The mean of a Gaussian head can lag.** The likelihood divides the error of the mean by the
@@ -120,7 +144,8 @@ repair that.
   multivariate target with some entries missing is scored by the exact marginal of the others;
   a flow has no closed form for it and drops the row.
 - **Flows** need standardised targets: beyond their bound (5 by default) a spline flow is the
-  identity. Give several targets at once; in one dimension a family or a histogram is cheaper.
+  identity. [`recommended_tail_bound(y)`][torchregress.models.recommended_tail_bound] gives a bound
+  that covers the training targets. In one dimension a family or a histogram is cheaper.
 - **[`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss]** returns an
   uncertainty of the mean from one network. The data do not identify it, so use it to rank
   predictions, not as a variance. An [ensemble](ensembles.md) measures it.

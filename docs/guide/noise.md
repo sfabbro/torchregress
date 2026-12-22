@@ -171,9 +171,13 @@ pred = Normal(fit.theta, fit.standard_errors)
 print(rmse(pred.mean, new), coverage(pred, new, alpha=0.1))
 ```
 
-`nu` infinite means Gaussian errors. The default is a Student-t, which bad points cannot pull. The
-error of the decoder itself is not in the error bars: add its variance to `sigma**2` when the two are
-comparable.
+`nu` infinite means Gaussian errors. The default is a Student-t
+([`student_t_nll`][torchregress.losses.student_t_nll]), which bad points cannot pull; when there are
+none, it costs 6% of the precision
+([`student_t_efficiency`][torchregress.losses.student_t_efficiency]). The error of the decoder itself
+is not in the error bars. When the two are comparable, add its variance to `sigma**2`, or give it as a
+fraction of the model: `eta=0.02` for 2%
+([`effective_precision`][torchregress.losses.effective_precision]).
 
 ## Labels that are distributions
 

@@ -57,6 +57,12 @@ for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items(
 The intervals cover 0.896 of the test targets with a mean width of 107. Every loss and metric takes
 `mask` (true where the target was observed; the other values may be NaN) and `weights`.
 
+Any `torch.nn.Module` can take the place of the small network. For tables with many columns there is a
+transformer, [`FTTransformer`][torchregress.models.FTTransformer], whose
+[`FeatureTokenizer`][torchregress.models.FeatureTokenizer] makes one token per column. Boosted trees
+and other fitted models join through
+[their predictions](distributions.md#predictions-you-already-have).
+
 ## When something looks wrong
 
 | You see | It is often | Try |

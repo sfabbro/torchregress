@@ -40,7 +40,8 @@ print(interval(ppi_quantile(y, pred_lab, pred_new, q=0.9), alpha=0.05))  # truth
 
 The labelled rows must be a random part of the same population, and the model must not have been
 trained on them. If they were, predict them out of fold with
-[`cross_fit_predict`][torchregress.inference.cross_fit_predict]. If they were chosen differently,
+[`cross_fit_predict`][torchregress.inference.cross_fit_predict], and keep dependent rows in one fold
+with [`block_folds`][torchregress.inference.block_folds]. If they were chosen differently,
 weight them by one over their probability to be chosen (`labeled_weights`), or by
 [`cross_fit_density_ratio`][torchregress.inference.cross_fit_density_ratio].
 
@@ -72,6 +73,29 @@ ppi = EstimatingEquationPPI(
 fit = ppi.fit(torch.zeros(2))
 print(fit.theta, fit.se)
 ```
+
+For the histogram of the targets, give the predicted histogram of each row. A smooth density takes a
+[`BSplineDensityBasis`][torchregress.utils.BSplineDensityBasis] in place of the bins:
+
+```python
+from torch.distributions import Normal
+from torchregress.inference import DistributionPPI
+from torchregress.utils import HistogramBasis
+
+edges = torch.tensor([-10.0, -1.0, 0.0, 1.0, 2.0, 3.0, 10.0])
+
+
+def shares(pred):                                            # of each bin, for each row
+    return Normal(pred[:, None], 0.4).cdf(edges).diff()
+
+
+hist = DistributionPPI(HistogramBasis(edges), y, shares(pred_lab), shares(pred_new)).fit()
+print(hist.theta, hist.se)
+```
+
+An estimated share can fall below zero, and a cumulative one can decrease. `hist.constrained()` gives
+the nearest valid histogram; [`project_simplex`][torchregress.inference.project_simplex] and
+[`project_monotone_cdf`][torchregress.inference.project_monotone_cdf] do the same for any estimate.
 
 ## Effects
 

@@ -16,7 +16,7 @@ biases the fit. The likelihood of each kind is one call away.
 | photons read out by a detector | [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] |
 | an amount that is often zero: rain, claims | [`TweedieLoss`][torchregress.losses.TweedieLoss] |
 | an ordered class: a rating, a stage | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] |
-| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss], [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss] |
+| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss], on the score [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
 
 ## Limits
 

@@ -74,8 +74,9 @@ the claim is about the object, use a region.
 | are Gaussian, with a covariance that depends on the input | [`MultivariateGaussianLoss`][torchregress.losses.MultivariateGaussianLoss] |
 | are many: a spectrum, a profile | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss] |
 | have several modes | [`MixtureDensityLoss(n_targets=, covariance_type="full")`][torchregress.losses.MixtureDensityLoss] |
+| have outliers | the same with `df=5`: Student-t components, a [`StudentTMixture`][torchregress.distributions.StudentTMixture] |
 | are skewed, each in its way | [`GaussianCopulaSplineLoss`][torchregress.losses.GaussianCopulaSplineLoss] |
-| have any shape | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss] |
+| have any shape | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss]; for draws only, [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] on a [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] |
 | are two or three, with any shape | [`JointBinnedDensityLoss`][torchregress.losses.JointBinnedDensityLoss] |
 
 Their `distribution(net(x))` predicts whole vectors, and
@@ -186,7 +187,10 @@ print(apart.log_prob(y_new).mean(), linked.log_prob(y_new).mean())
 [`MixtureDependence`][torchregress.joint.MixtureDependence] and
 [`FlowDependence`][torchregress.joint.FlowDependence] let the link change with the input or bend;
 [`select_dependence`][torchregress.joint.select_dependence] picks the simplest one that held-out rows
-support.
+support. [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] reorders draws of the targets into the
+ranks of past rows, as weather forecasters do. `JointRegressor("sklar", marginals=engine)` runs all of
+this for you, with any [engine][torchregress.joint.MarginalEngine] that predicts one distribution per
+target.
 
 ## Notes
 
