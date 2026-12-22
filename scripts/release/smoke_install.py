@@ -13,6 +13,7 @@ calibrates and scores a small model.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 
 # Submodules whose import needs an optional extra, and the extra's name.
@@ -40,12 +41,20 @@ def workflow() -> None:
     print(f"  workflow: ok ({', '.join(f'{k} {v:.2f}' for k, v in scores.items())})")
 
 
+def submodules() -> list[str]:
+    """Every public module of the package, those of ``experimental`` included."""
+    import torchregress
+
+    names = [n for n in torchregress.__all__ if importlib.util.find_spec(f"torchregress.{n}")]
+    return names + [f"experimental.{n}" for n in torchregress.experimental.__all__]
+
+
 def main() -> int:
     import torchregress
 
     print(f"torchregress {torchregress.__version__} from {torchregress.__file__}")
     failures: list[str] = []
-    for name in sorted(torchregress._LAZY_SUBMODULES):
+    for name in submodules():
         try:
             importlib.import_module(f"torchregress.{name}")
         except ImportError as exc:

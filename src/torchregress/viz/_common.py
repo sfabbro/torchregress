@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-try:
-    import matplotlib.pyplot as plt
-except ImportError as exc:  # pragma: no cover - hit only without the viz extra
-    raise ImportError(
-        "torchregress.viz requires matplotlib; pip install 'torchregress[viz]'"
-    ) from exc
-
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.axes import Axes

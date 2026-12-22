@@ -5,6 +5,11 @@ figure without it) and return the axes.  ``plot_corner`` and ``plot_joint_diagno
 several panels and return ``(figure, axes)``.  Saving, styling and showing stay with matplotlib.
 """
 
+try:
+    import matplotlib  # noqa: F401
+except ImportError as err:
+    raise ImportError("torchregress.viz needs matplotlib: pip install 'torchregress[viz]'") from err
+
 from .corner import plot_corner
 from .joint import plot_joint_diagnostics
 from .panels import plot_calibration, plot_intervals, plot_pit, plot_uncertainty
