@@ -19,6 +19,7 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
 from torchregress.distributions._support import log_density
+from torchregress.distributions.operators import _alike, _per_row
 from torchregress.distributions.pytree import _map_params, _reference_tensor
 from torchregress.utils.quadratic import simplex_program
 
@@ -73,7 +74,8 @@ def stacking_weights(
         components: ``K`` member distributions with the same event shape, whose batch
             shapes broadcast to the rows of ``y``; or one distribution whose batch axis
             ``dim`` indexes the members, such as the output of a ``vmap`` ensemble.
-        y: Held-out targets, shape ``batch_shape + event_shape`` without the member axis.
+        y: Held-out targets, shape ``batch_shape + event_shape`` without the member axis
+            (``[N]`` or ``[N, 1]`` for one target, whichever the members have).
         score: ``"log"`` or ``"crps"``.
         dim: The member axis when ``components`` is one distribution.
         n_samples: Draws per member and row for the CRPS of members that are not
@@ -105,8 +107,18 @@ def stacking_weights(
     if isinstance(max_iter, bool) or not isinstance(max_iter, int) or max_iter < 1:
         raise ValueError(f"max_iter must be a positive integer, got {max_iter!r}")
     members = _members(components, dim)
-    ref = _reference_tensor(members if isinstance(members, Distribution) else members[0])
-    y = torch.as_tensor(y, dtype=ref.dtype, device=ref.device)
+    batch, event = members[0].batch_shape, members[0].event_shape
+    ref = _reference_tensor(members[0])
+    y = _per_row(torch.as_tensor(y, dtype=ref.dtype, device=ref.device), batch + event)
+    rows = y.shape[: y.dim() - len(event)]
+    extra = len(rows) - len(batch)
+    fits = extra >= 0 and all(b in (1, n) for b, n in zip(batch, rows[extra:]))
+    if not fits or rows + event != y.shape:
+        raise ValueError(
+            f"y has shape {tuple(y.shape)}; it needs the members' event shape {tuple(event)} last, "
+            f"and their batch shape {tuple(batch)} must broadcast to the rows of y"
+        )
+    members = [m.expand(rows) for m in members]
     with torch.no_grad():
         if score == "log":
             weights = _log_score_weights(members, y, max_iter=max_iter, tol=tol)
@@ -115,76 +127,22 @@ def stacking_weights(
     return weights.to(dtype=ref.dtype)
 
 
-_Members = Union[Distribution, list[Distribution]]
-
-
 def _members(
     components: Union[Distribution, Sequence[Distribution]], dim: Optional[int]
-) -> _Members:
-    """The members as a list, or as one distribution with the member axis last in its
-    batch (so that the other batch axes align with the rows of ``y`` from the right)."""
-    if isinstance(components, Distribution):
-        if dim is None:
-            raise ValueError("pass dim= to read the members along a batch axis of one distribution")
-        nb = len(components.batch_shape)
-        if not -nb <= dim < nb:
-            raise ValueError(
-                f"dim={dim} is not a batch axis of batch shape {components.batch_shape}"
-            )
-        axis = dim % nb
-        return _map_params(lambda t: t.movedim(axis, nb - 1), components)
-    if dim is not None:
-        raise ValueError("dim= is for one distribution with a member axis")
-    members = list(components)
-    if not members:
-        raise ValueError("stacking_weights needs at least one member")
-    event = members[0].event_shape
-    if any(m.event_shape != event for m in members):
-        raise ValueError("members need the same event shape")
-    return members
-
-
-def _event_shape(members: _Members) -> torch.Size:
-    return (members if isinstance(members, Distribution) else members[0]).event_shape
-
-
-def _rows(members: _Members, y: Tensor) -> torch.Size:
-    """Batch shape of ``y`` (its rows), checked against the members'."""
-    event = _event_shape(members)
-    rows = y.shape[: y.dim() - len(event)]
-    if y.shape[y.dim() - len(event) :] != event:
-        raise ValueError(
-            f"y has shape {tuple(y.shape)}; it needs the members' event shape {tuple(event)} last"
-        )
-    if isinstance(members, Distribution):
-        shapes = [members.batch_shape[:-1]]
-    else:
-        shapes = [m.batch_shape for m in members]
-    try:
-        common = torch.broadcast_shapes(rows, *shapes)
-    except RuntimeError:
-        common = None
-    if common != rows:
-        raise ValueError(
-            f"the members' batch shapes {[tuple(b) for b in shapes]} (without the member "
-            f"axis) must broadcast to the rows of y, {tuple(rows)}"
-        )
-    return rows
-
-
-def _lift(t: Tensor, lead: int, rows: torch.Size, batch: int) -> Tensor:
-    """Insert singleton axes after the first ``lead`` axes of ``t`` so that its ``batch``
-    axes that follow align with ``rows`` from the right."""
-    pad = len(rows) - batch
-    return t.reshape(t.shape[:lead] + (1,) * pad + t.shape[lead:])
-
-
-def _member_log_prob(members: _Members, y: Tensor, rows: torch.Size) -> Tensor:
-    """Member log densities ``[K, N]``."""
-    if isinstance(members, Distribution):
-        lp = log_density(members, y.unsqueeze(len(rows)))  # [*rows, K]
-        return lp.reshape(-1, lp.shape[-1]).T
-    return torch.stack([log_density(m, y).expand(rows).reshape(-1) for m in members])
+) -> list[Distribution]:
+    if not isinstance(components, Distribution):
+        if dim is not None:
+            raise ValueError("dim= is for one distribution with a member axis")
+        if not (members := _alike(components)):
+            raise ValueError("stacking_weights needs at least one member")
+        return members
+    if dim is None:
+        raise ValueError("pass dim= to read the members along a batch axis of one distribution")
+    batch = components.batch_shape
+    if not -len(batch) <= dim < len(batch):
+        raise ValueError(f"dim={dim} is not a batch axis of batch shape {batch}")
+    axis = dim % len(batch)
+    return [_map_params(lambda t, k=k: t.select(axis, k), components) for k in range(batch[axis])]
 
 
 def _em_mixture_weights(log_density: Tensor, *, max_iter: int = 1000, tol: float = 1e-10) -> Tensor:
@@ -207,9 +165,10 @@ def _em_mixture_weights(log_density: Tensor, *, max_iter: int = 1000, tol: float
     return torch.softmax(log_w, dim=0)
 
 
-def _log_score_weights(members: _Members, y: Tensor, *, max_iter: int, tol: float) -> Tensor:
-    rows = _rows(members, y)
-    lp = _member_log_prob(members, y, rows).to(_F64)
+def _log_score_weights(
+    members: list[Distribution], y: Tensor, *, max_iter: int, tol: float
+) -> Tensor:
+    lp = torch.stack([log_density(m, y).reshape(-1) for m in members]).to(_F64)
     if torch.isnan(lp).any():
         raise ValueError("member log densities are NaN on some rows")
     if bool((lp == -math.inf).all(dim=0).any()):
@@ -218,41 +177,6 @@ def _log_score_weights(members: _Members, y: Tensor, *, max_iter: int, tol: floa
 
 
 # --------------------------------------------------------------------------- CRPS
-
-
-def _normal(d: Distribution) -> Optional[Normal]:
-    while isinstance(d, Independent):
-        d = d.base_dist
-    return d if type(d) is Normal else None
-
-
-def _normal_params(members: _Members, rows: torch.Size) -> Optional[tuple[Tensor, Tensor]]:
-    """``(loc, scale)``, each ``[K, N]``, when every member is a Normal (or an
-    ``Independent`` Normal); else ``None``."""
-    event = _event_shape(members)
-    if isinstance(members, Distribution):
-        base = _normal(members)
-        if base is None:
-            return None
-        nb = len(members.batch_shape) - 1  # without the member axis
-
-        def flat(t: Tensor) -> Tensor:
-            t = _lift(t, 0, rows, nb)  # [*rows, K, *event]
-            t = t.expand(rows + t.shape[len(rows) : len(rows) + 1] + event)
-            return t.movedim(len(rows), -1).reshape(-1, t.shape[len(rows)]).T
-
-        return flat(base.loc), flat(base.scale)
-    bases = [_normal(m) for m in members]
-    if any(b is None for b in bases):
-        return None
-    shape = rows + event
-
-    def column(m: Distribution, t: Tensor) -> Tensor:
-        return _lift(t, 0, rows, len(m.batch_shape)).expand(shape).reshape(-1)
-
-    locs = [column(m, b.loc) for m, b in zip(members, bases) if b is not None]
-    scales = [column(m, b.scale) for m, b in zip(members, bases) if b is not None]
-    return torch.stack(locs), torch.stack(scales)
 
 
 def _abs_normal(mean: Tensor, sd: Tensor) -> Tensor:
@@ -268,23 +192,6 @@ def _crps_terms_normal(loc: Tensor, scale: Tensor, y: Tensor) -> tuple[Tensor, T
     diff = loc.unsqueeze(1) - loc.unsqueeze(0)  # [K, K, N]
     sd = torch.sqrt(scale.square().unsqueeze(1) + scale.square().unsqueeze(0))
     return a, _abs_normal(diff, sd).mean(-1)
-
-
-def _draws(members: _Members, rows: torch.Size, n: int) -> Tensor:
-    """Draws ``[N, K, S]``: rows (and event components) first, draws last."""
-    event = _event_shape(members)
-    if isinstance(members, Distribution):
-        nb = len(members.batch_shape) - 1
-        x = _lift(members.sample((n,)), 1, rows, nb)  # [S, *rows, K, *event]
-        k = x.shape[1 + len(rows)]
-        x = x.expand((n,) + rows + (k,) + event).movedim(1 + len(rows), -1)
-        return x.reshape(n, -1, k).permute(1, 2, 0)
-    shape = (n,) + rows + event
-    columns = [
-        _lift(m.sample((n,)), 1, rows, len(m.batch_shape)).expand(shape).reshape(n, -1)
-        for m in members
-    ]
-    return torch.stack(columns, -1).permute(1, 2, 0)
 
 
 def _crps_terms_draws(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
@@ -316,14 +223,16 @@ def _crps_terms_draws(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
     return a, 0.5 * (b + b.T)
 
 
-def _crps_weights(members: _Members, y: Tensor, *, n_samples: int) -> Tensor:
-    rows = _rows(members, y)
+def _crps_weights(members: list[Distribution], y: Tensor, *, n_samples: int) -> Tensor:
     target = y.reshape(-1).to(_F64)
-    params = _normal_params(members, rows)
-    if params is not None:
-        a, b = _crps_terms_normal(params[0].to(_F64), params[1].to(_F64), target)
+    bases = [m.base_dist if isinstance(m, Independent) else m for m in members]
+    if all(type(d) is Normal for d in bases):
+        loc = torch.stack([d.loc.reshape(-1) for d in bases]).to(_F64)
+        scale = torch.stack([d.scale.reshape(-1) for d in bases]).to(_F64)
+        a, b = _crps_terms_normal(loc, scale, target)
     else:
-        a, b = _crps_terms_draws(_draws(members, rows, n_samples).to(_F64), target)
+        draws = [m.sample((n_samples,)).reshape(n_samples, -1) for m in members]
+        a, b = _crps_terms_draws(torch.stack(draws, 1).permute(2, 1, 0).to(_F64), target)
     if not (torch.isfinite(a).all() and torch.isfinite(b).all()):
         raise ValueError("the CRPS terms are not finite: do the members have a finite mean?")
     k = a.shape[0]

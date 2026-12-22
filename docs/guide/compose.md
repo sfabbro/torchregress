@@ -16,6 +16,9 @@ object, so predictions compose as Python calls. Six operators make new distribut
 | [`truncate`][torchregress.distributions.truncate]`(p, low, high)` | \(Y\), given that it is between the limits |
 | [`marginal`][torchregress.distributions.marginal]`(p, dims)` | some of several targets |
 
+A noise scale, a limit or the weights of a mixture can differ from row to row. For one target their shape
+is `[N]` or `[N, 1]`, whichever of the two the prediction has.
+
 The page builds one model from such pieces: labels with known errors and upper limits, constraints, an
 ensemble, a recalibrated conformal interval and a table on disk.
 

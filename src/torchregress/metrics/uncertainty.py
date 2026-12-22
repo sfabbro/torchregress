@@ -10,7 +10,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from ..distributions._support import log_density
-from ..distributions.operators import mixture
+from ..distributions.operators import _alike, _per_row, mixture
 from ._common import as_float
 
 __all__ = ["mahalanobis_distance", "risk_coverage_curve", "uncertainty_decomposition"]
@@ -75,9 +75,11 @@ def uncertainty_decomposition(
     if measure not in ("variance", "entropy"):
         raise ValueError(f"measure must be 'variance' or 'entropy', got {measure!r}")
     axis = 0
-    if isinstance(components, Distribution):
-        if dim is None:
-            raise ValueError("pass dim= to say which batch axis indexes the members")
+    if not isinstance(components, Distribution):
+        components = _alike(components)
+    elif dim is None:
+        raise ValueError("pass dim= to say which batch axis indexes the members")
+    else:
         batch = len(components.batch_shape)
         if not -batch <= dim < batch:
             raise ValueError(f"dim={dim} is not a batch axis of {tuple(components.batch_shape)}")
@@ -87,9 +89,8 @@ def uncertainty_decomposition(
     if isinstance(components, Distribution):
         means, variances = (t.movedim(axis, 0) for t in (components.mean, components.variance))
     else:
-        members = list(components)
-        means = torch.stack([m.mean for m in members])
-        variances = torch.stack([m.variance for m in members])
+        means = torch.stack([m.mean for m in components])
+        variances = torch.stack([m.variance for m in components])
     weight = _member_weights(logits, means)
     mean = (weight * means).sum(0)
     aleatoric = (weight * variances).sum(0)
@@ -106,7 +107,8 @@ def _member_weights(logits: Optional[Tensor], values: Tensor) -> Tensor:
     """Weights of the members, broadcastable to ``values [K, *batch, ...]``."""
     if logits is None:
         return torch.full_like(values, 1.0 / values.shape[0])
-    weight = torch.softmax(logits.to(values), dim=-1).movedim(-1, 0)  # [K] or [K, *batch]
+    logits = _per_row(logits.to(values), values.shape[1:], after=1)
+    weight = torch.softmax(logits, dim=-1).movedim(-1, 0)  # [K] or [K, *batch]
     return weight.reshape(weight.shape + (1,) * (values.dim() - weight.dim()))
 
 

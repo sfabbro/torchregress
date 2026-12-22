@@ -131,6 +131,19 @@ def test_draws_for_other_families_and_member_axis_placement() -> None:
     )
 
 
+@pytest.mark.parametrize("score", ["log", "crps"])
+def test_members_and_targets_of_one_target_in_any_layout(score: str) -> None:
+    y = _pool_sample(n=500, seed=9)
+    loc, one = torch.zeros(500, dtype=F64), torch.ones(500, dtype=F64)
+    a, b = D.Normal(loc, one), D.Normal(loc + 3.0, one)
+    column = D.Normal(b.loc.unsqueeze(1), 1.0)
+    expected = stacking_weights([a, b], y, score=score)
+    for members in ([a, column], [column, a], [a, D.Independent(column, 1)]):
+        for target in (y, y.unsqueeze(1)):
+            w = stacking_weights(members, target, score=score)
+            torch.testing.assert_close(w if members[0] is a else w.flip(0), expected)
+
+
 def test_vector_events_sum_the_component_crps() -> None:
     y = _pool_sample(n=1000, seed=8)
     targets = torch.stack([y, 2.0 * y], -1)  # [N, 2]
@@ -165,6 +178,10 @@ def test_one_member_and_errors() -> None:
         )
     with pytest.raises(ValueError, match="rows of y"):
         stacking_weights(D.Normal(torch.zeros(2, 7), torch.ones(2, 7)), y, dim=0)
+    with pytest.raises(ValueError, match="rows of y"):
+        stacking_weights(D.Normal(torch.zeros(2, 50, 3), 1.0), y, dim=0)
+    with pytest.raises(ValueError, match="event shape"):
+        stacking_weights([D.MultivariateNormal(torch.zeros(50, 3), torch.eye(3))], y)
     with pytest.raises(ValueError, match="zero density"):
         stacking_weights([D.Uniform(-1.0, 1.0), D.Uniform(5.0, 6.0)], torch.tensor([0.0, 3.0]))
     with pytest.raises(ValueError, match="n_samples"):

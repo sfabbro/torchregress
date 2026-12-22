@@ -557,6 +557,97 @@ def test_operators_nest_when_one_part_has_more_batch_axes() -> None:
         torch.testing.assert_close(both.log_prob(y), expected)
 
 
+# ------------------------------------------------------ one target in any layout
+
+
+def _flat(family: str) -> D.Distribution:
+    """A prediction of one target with batch shape ``[N]``."""
+    loc, scale = _r(6), _pos(6, seed=1)
+    if family == "normal":
+        return D.Normal(loc, scale)
+    if family == "student":
+        return D.StudentT(5.0, loc, scale)
+    parts = D.Normal(_r(6, 2, seed=2), _pos(6, 2, seed=3))
+    return D.MixtureSameFamily(D.Categorical(logits=_r(6, 2, seed=4)), parts)
+
+
+def _in_layouts(family: str) -> dict[str, D.Distribution]:
+    """The same prediction with batch shape ``[N]``, with ``[N, 1]`` and with event shape ``[1]``."""
+    flat = _flat(family)
+    column = tree_map(lambda t: t.unsqueeze(1), flat)
+    vector: D.Distribution = D.Independent(column, 1)
+    if family == "mixture":  # what an MDN head returns
+        parts, weights = flat.component_distribution, flat.mixture_distribution.logits
+        loc, scale = parts.loc.unsqueeze(-1), parts.scale.unsqueeze(-1)
+        vector = StudentTMixture(weights, loc, scale_diag=scale, df=math.inf)
+    return {"[N]": flat, "[N, 1]": column, "event [1]": vector}
+
+
+_OPERATORS = {
+    "convolve": lambda d, r: convolve(d, D.Normal(0.0, r.exp())),
+    "censor": lambda d, r: censor(d, low=r),
+    "truncate": lambda d, r: truncate(d, low=r - 2.0, high=r + 2.0),
+    "propagate": lambda d, r: propagate(D.AffineTransform(r, r.exp()), d),
+    "mixture": lambda d, r: mixture([D.Laplace(r, 1.0), d]),
+    "weighted mixture": lambda d, r: mixture([d, D.Normal(0.0, 1.0)], torch.stack([r, -r], -1)),
+}
+
+
+@pytest.mark.parametrize("operator", list(_OPERATORS))
+@pytest.mark.parametrize("family", ["normal", "student", "mixture"])
+def test_rows_stay_rows_in_every_layout_of_one_target(family: str, operator: str) -> None:
+    """One value per row, ``[N]`` or ``[N, 1]``, meets its own row of any prediction."""
+    op, rows, y = _OPERATORS[operator], _r(6, seed=5), _r(6, seed=6)
+    y = torch.maximum(torch.minimum(y, rows + 2.0), rows - 2.0)
+    expected = M.nll(op(_flat(family), rows), y, reduction="none")
+    for layout, d in _in_layouts(family).items():
+        for value in (rows, rows.unsqueeze(1)):
+            out = op(d, value)
+            assert len(out.event_shape) == (layout == "event [1]")
+            assert out.batch_shape in ((6,), (6, 1))
+            if operator != "mixture":  # the layout of the prediction
+                assert out.batch_shape == d.batch_shape
+            got = M.nll(out, y, reduction="none")
+            torch.testing.assert_close(got.reshape(-1), expected)
+
+
+def test_flow_of_one_target_censored_and_mixed() -> None:
+    from torchregress.losses import NormalizingFlowLoss
+    from torchregress.models import create_flow_model
+
+    torch.manual_seed(0)
+    head = NormalizingFlowLoss(create_flow_model(1, 4, n_transforms=2, hidden_dims=(16, 16)))
+    flow = head.distribution(torch.randn(6, 4))
+    limit = torch.linspace(-1.0, 1.0, 6)
+    y = torch.where(torch.arange(6) % 2 == 0, limit, limit + 0.5)
+    log_f = flow.log_prob(y.unsqueeze(1))
+    below = marginal(flow, 0).cdf(limit).log()
+    censored = censor(flow, low=limit)
+    torch.testing.assert_close(
+        censored.log_prob(y.unsqueeze(1)), torch.where(y == limit, below, log_f)
+    )
+    normal = D.Normal(torch.zeros(6, 1), 1.0)
+    pool = mixture([flow, normal, D.Normal(0.0, 1.0)])
+    assert pool.batch_shape == (6,) and pool.event_shape == (1,)
+    each = torch.stack([log_f, *2 * [normal.log_prob(y.unsqueeze(1)).squeeze(1)]])
+    torch.testing.assert_close(pool.log_prob(y.unsqueeze(1)), each.logsumexp(0) - math.log(3.0))
+
+
+def test_operators_refuse_predictions_of_different_targets() -> None:
+    joint = D.MultivariateNormal(torch.zeros(6, 3), torch.eye(3))
+    each = D.Normal(torch.zeros(6, 3), 1.0)
+    for combine in (convolve, lambda d, e: mixture([d, e])):
+        for d, e in ((joint, each), (each, joint), (joint, D.Independent(each, 2))):
+            with pytest.raises(ValueError, match=r"same event shape.*Independent\(dist, 1\)"):
+                combine(d, e)
+        assert combine(joint, D.Independent(each, 1)).event_shape == (3,)
+    # Three predictions of one target against one of three targets.
+    with pytest.raises(ValueError, match="same event shape"):
+        mixture(
+            [D.Independent(D.Normal(torch.zeros(3, 1), 1.0), 1), D.Normal(torch.zeros(3, 3), 1.0)]
+        )
+
+
 # -------------------------------------------------------------------- marginal
 
 

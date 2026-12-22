@@ -25,7 +25,8 @@ one.
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
   `interval(dist, alpha)` and `contains(dist, y)` work on all of them.
 - **Operators**: `mixture`, `convolve` (add known noise), `propagate` (send a distribution through a function), `censor`,
-  `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws elsewhere.
+  `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws elsewhere. Predictions
+  and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
   `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.

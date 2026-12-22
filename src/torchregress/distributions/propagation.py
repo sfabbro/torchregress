@@ -26,6 +26,7 @@ from torch.distributions.transforms import (
 from ..utils.validation import _values_checked
 from ._affine import _apply, _Map
 from ._special import _lower_factor
+from .operators import _per_row
 
 __all__ = ["propagate"]
 
@@ -58,7 +59,12 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
                 "propagate needs an AffineTransform with a positive scale; for a decreasing map "
                 "use TransformedDistribution(dist, transform)"
             )
-        return _apply(dist, _Map(k=transform.scale, delta=transform.loc))
+        shape = dist.batch_shape + dist.event_shape
+        loc, scale = (
+            _per_row(v, shape) if isinstance(v, Tensor) else v
+            for v in (transform.loc, transform.scale)
+        )
+        return _apply(dist, _Map(k=scale, delta=loc))
     if type(transform) is ExpTransform:
         if type(dist) is Independent:
             base = _through(transform, dist.base_dist)

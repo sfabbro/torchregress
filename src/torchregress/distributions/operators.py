@@ -79,6 +79,61 @@ def _event_axis(d: Distribution) -> int:
 
 
 # ---------------------------------------------------------------------------
+# predictions of one target
+# ---------------------------------------------------------------------------
+# A loss predicts one target over N rows with batch shape [N], with batch shape [N, 1] or with
+# event shape [1], whichever suits its outputs. The operators take the three as the same
+# prediction, as the losses and metrics do: [N] broadcast against [N, 1] would pair every row
+# with every other one.
+
+
+def _per_row(value: Tensor, shape: _size, after: int = 0) -> Tensor:
+    """``value`` with a target axis of size one added or dropped where that is its only
+    difference from ``shape``. Its last ``after`` axes are not compared."""
+    axis = value.dim() - after
+    rows, shape = value.shape[:axis], torch.Size(shape)
+    if rows and rows + (1,) == shape:
+        return value.unsqueeze(axis)
+    if shape and rows == shape + (1,):
+        return value.squeeze(axis - 1)
+    return value
+
+
+def _in_layout(dist: Distribution, like: Distribution) -> Distribution:
+    """``dist`` in the layout of ``like``, a prediction of the same target."""
+    batch, event, rows = dist.batch_shape, dist.event_shape, like.batch_shape
+    column = batch == rows + (1,)
+    if like.event_shape == (1,) and not event and (column or len(batch) <= len(rows)):
+        if not column:
+            dist = _map_params(lambda t: t.unsqueeze(len(batch)), dist)
+        return Independent(dist, 1, validate_args=False)
+    if event == (1,) and not like.event_shape:
+        dist = marginal(dist, 0)
+    elif event != like.event_shape:
+        raise ValueError(
+            f"the distributions need the same event shape, got {tuple(event)} and "
+            f"{tuple(like.event_shape)}; Independent(dist, 1) turns one distribution per target "
+            "into one over the vector of targets"
+        )
+    if batch and batch + (1,) == rows:
+        return _map_params(lambda t: t.unsqueeze(len(batch)), dist)
+    if rows and column:
+        return _map_params(lambda t: t.squeeze(len(rows)), dist)
+    return dist
+
+
+def _alike(dists: Sequence[Distribution]) -> list[Distribution]:
+    """``dists`` with one event shape and one batch shape. Predictions of one target get an event
+    axis if any of them has it, else the layout with the most batch axes."""
+    if not dists:
+        return []
+    like = max(dists, key=lambda d: (len(d.event_shape), len(d.batch_shape)))
+    dists = [_in_layout(d, like) for d in dists]
+    batch = torch.broadcast_shapes(*(d.batch_shape for d in dists))
+    return [d if d.batch_shape == batch else d.expand(batch) for d in dists]
+
+
+# ---------------------------------------------------------------------------
 # mixture
 # ---------------------------------------------------------------------------
 
@@ -111,7 +166,9 @@ def mixture(
     Args:
         components: Distributions with the same event shape (batch shapes
             broadcast), or one distribution whose batch axis ``dim`` indexes the
-            components, such as the output of a ``vmap`` ensemble.
+            components, such as the output of a ``vmap`` ensemble. Predictions of one
+            target mix in any layout: batch shape ``[N]`` or ``[N, 1]``, or event shape
+            ``[1]``.
         logits: Mixture weights as logits, shape ``[K]`` or ``[*batch, K]``.
             Default: equal weights.
         dim: The component axis when ``components`` is one distribution.
@@ -151,12 +208,8 @@ def mixture(
     for cls, mix in _MIXTURES.items():
         if all(isinstance(c, cls) for c in comps):
             return mix(comps, logits)
-    event = comps[0].event_shape
-    if any(c.event_shape != event for c in comps):
-        raise ValueError("mixture components need the same event shape")
-    batch = torch.broadcast_shapes(*(c.batch_shape for c in comps))
-    comps = [c if c.batch_shape == batch else c.expand(batch) for c in comps]
-    first = _pytree.tree_structure(comps[0])
+    comps = _alike(comps)
+    batch, first = comps[0].batch_shape, _pytree.tree_structure(comps[0])
     if type(comps[0]) in _pytree.SUPPORTED_NODES and all(
         _pytree.tree_structure(c) == first for c in comps[1:]
     ):
@@ -189,6 +242,7 @@ def _weights(logits: Optional[Tensor], batch: tuple[int, ...], k: int, ref: Tens
     logits = torch.as_tensor(logits, dtype=ref.dtype, device=ref.device)
     if logits.dim() == 0 or logits.shape[-1] != k:
         raise ValueError(f"logits needs {k} entries on its last axis, got {tuple(logits.shape)}")
+    logits = _per_row(logits, batch, after=1)
     shape = torch.broadcast_shapes(batch, logits.shape[:-1])
     return logits.expand(shape + (k,))
 
@@ -472,7 +526,8 @@ def convolve(
 
     Args:
         dist: Predictive distribution of the noise-free target.
-        noise: Noise distribution; its batch shape broadcasts against ``dist``'s.
+        noise: Noise distribution; its batch shape broadcasts against ``dist``'s. For one
+            target, ``Normal(0.0, sigma)`` with one ``sigma`` per row fits any ``dist``.
         n_points: Quadrature nodes for the scalar Gaussian-noise case.
         n_samples: Monte Carlo draws, needed when neither a closed form nor
             quadrature applies.
@@ -484,11 +539,7 @@ def convolve(
         >>> convolve(Normal(0.0, 3.0), Normal(0.0, 4.0)).scale
         tensor(5.)
     """
-    if dist.event_shape != noise.event_shape:
-        raise ValueError(
-            f"dist and noise need the same event shape, got {dist.event_shape} and "
-            f"{noise.event_shape}"
-        )
+    noise = _in_layout(noise, dist)
     exact = _closed_convolution(dist, noise)
     if exact is not None:
         return exact
@@ -608,10 +659,11 @@ class Convolved(Distribution):
 # ---------------------------------------------------------------------------
 
 
-def _bound(value: _Bound, ref: Tensor) -> Optional[Tensor]:
+def _bound(value: _Bound, base: Distribution) -> Optional[Tensor]:
     if value is None:
         return None
-    return torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
+    ref = _ref(base)
+    return _per_row(torch.as_tensor(value, dtype=ref.dtype, device=ref.device), base.batch_shape)
 
 
 class _Bounded(Distribution):
@@ -628,8 +680,7 @@ class _Bounded(Distribution):
             )
         if low is None and high is None:
             raise ValueError("give low=, high= or both")
-        ref = _ref(base)
-        lo, hi = _bound(low, ref), _bound(high, ref)
+        lo, hi = _bound(low, base), _bound(high, base)
         shapes = [base.batch_shape] + [b.shape for b in (lo, hi) if b is not None]
         batch = torch.broadcast_shapes(*shapes)
         self.base = base if base.batch_shape == batch else base.expand(batch)
@@ -653,6 +704,17 @@ class _Bounded(Distribution):
         return x
 
 
+def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distribution:
+    """``cls(dist, low, high)``, target by target for an ``Independent`` distribution and for
+    any distribution over a single target."""
+    if dist.event_shape == (1,) and type(dist) is not Independent:
+        dist = Independent(_per_target(dist), 1, validate_args=False)
+    if type(dist) is Independent:
+        inner = _bounded(cls, dist.base_dist, low, high)
+        return Independent(inner, dist.reinterpreted_batch_ndims, validate_args=False)
+    return cast(Distribution, cls(dist, low, high))
+
+
 def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distribution:
     r"""``dist`` with values below ``low`` reported at ``low`` and above ``high`` at ``high``.
 
@@ -666,7 +728,8 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
     The bounds carry point masses ``F(low)`` and ``1 - F(high)``: an upper limit
     (only ``y <= limit`` is known) is a row with ``low=limit`` and ``y = limit``,
     a saturated value one with ``high=level`` and ``y = level``. Bounds are per
-    row (they broadcast against the batch shape); ``-inf``/``inf`` means none.
+    row (they broadcast against the batch shape, and ``[N]`` and ``[N, 1]`` are the
+    same for one target); ``-inf``/``inf`` means none.
     ``log_prob`` is the censored log-likelihood: the log density between the
     bounds and the log mass at them. ``Independent`` distributions are censored
     component by component.
@@ -679,10 +742,7 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
         >>> d.log_prob(torch.tensor([0.0, 0.0]))  # log 0.5, then the log density at 0
         tensor([-0.6931, -0.9189])
     """
-    if type(dist) is Independent:
-        inner = censor(dist.base_dist, low, high)
-        return Independent(inner, dist.reinterpreted_batch_ndims, validate_args=False)
-    return Censored(dist, low, high)
+    return _bounded(Censored, dist, low, high)
 
 
 class Censored(_Bounded):
@@ -747,7 +807,7 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
                     {F(\text{high}) - F(\text{low})}
 
     Use it when rows outside the bounds were never observed (selection in the
-    likelihood). Bounds are per row; ``-inf``/``inf`` means none. Sampling needs
+    likelihood). Bounds are per row, as in :func:`censor`. Sampling needs
     ``icdf`` (bisection on ``cdf`` otherwise, without gradients). ``Independent``
     distributions are truncated component by component.
 
@@ -759,10 +819,7 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
         >>> d.log_prob(torch.tensor(0.5)), d.mean
         (tensor(-0.3508), tensor(0.7979))
     """
-    if type(dist) is Independent:
-        inner = truncate(dist.base_dist, low, high)
-        return Independent(inner, dist.reinterpreted_batch_ndims, validate_args=False)
-    return Truncated(dist, low, high)
+    return _bounded(Truncated, dist, low, high)
 
 
 def _finite_bounds(

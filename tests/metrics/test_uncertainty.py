@@ -41,6 +41,23 @@ def test_uncertainty_decomposition_of_a_list_and_other_axes():
         M.uncertainty_decomposition(Normal(mean, sd))
 
 
+@pytest.mark.parametrize("measure", ["variance", "entropy"])
+def test_members_with_one_target_in_any_layout(measure):
+    loc, logits = torch.linspace(-1.0, 1.0, 20), torch.randn(20, 2)
+    first, second = Normal(loc, 1.0), Normal(loc + 1.0, 2.0)
+    column = Normal(second.loc.unsqueeze(1), 2.0)
+
+    def split(members, weights):
+        torch.manual_seed(0)
+        return M.uncertainty_decomposition(members, weights, measure=measure, n_samples=64)
+
+    expected = split([first, second], logits)
+    for other in (column, Independent(column, 1)):
+        for weights in (logits, logits.unsqueeze(1)):
+            for name, value in split([first, other], weights).items():
+                torch.testing.assert_close(value.reshape(-1), expected[name])
+
+
 @pytest.mark.parametrize("weights", [None, [0.2, 0.8]])
 def test_entropy_decomposition_in_its_limits(weights):
     """Members that agree have no epistemic part; members far apart have the entropy of the
