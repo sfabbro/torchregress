@@ -1,63 +1,21 @@
-"""
-Ensemble models for regression tasks with uncertainty estimation.
+"""Predictions that pool many networks: posteriors over the weights, layers that hold
+several networks in one, and weights for a mixture.
+
+A deep ensemble needs none of them: it is the mixture of the members' predictions,
+``mixture([loss_fn.distribution(net(x)) for net in nets])``.
 """
 
-# Make classes directly accessible from the ensemble module
-from .base import BaseEnsembleModel, EnsembleFitConfig
-from .bnn import BayesianNeuralNetwork, HeteroscedasticBNN, VariationalLinear
-from .combiners import (
-    SoftmaxModelCombiner,
-    StackingEnsemble,
-)
-from .density import DensityEnsemble
-from .laplace import FullNetworkLaplace
-from .layers import BatchEnsembleLinear
-from .mc_dropout import MCDropoutWrapper, enable_dropout
-from .models import (
-    BatchEnsembleMLPBackbone,
-    BinnedPDFEnsembleModel,
-    CumulativeLinkEnsembleModel,
-    HeteroscedasticBatchEnsembleModel,
-    HeteroscedasticEnsembleModel,
-    MDNEnsembleModel,
-    RandomPartitionEnsembleModel,
-)
-from .packed import (
-    BatchEnsembleOutput,
-    BatchEnsembleRegressor,
-)
-from .snapshot import SnapshotEnsemble
+from .ivon import IVON
+from .layers import BatchEnsembleLinear, VariationalLinear
+from .posterior import SWAG, laplace, posterior_predictive
 from .stacking import stacking_weights
-from .swag import SWAG, MultiSWAG
-from .utils import parse_heteroscedastic_output
 
 __all__ = [
-    "BaseEnsembleModel",
-    "EnsembleFitConfig",
-    "BatchEnsembleLinear",
-    "HeteroscedasticEnsembleModel",
-    "BatchEnsembleMLPBackbone",
-    "BinnedPDFEnsembleModel",
-    "CumulativeLinkEnsembleModel",
-    "MDNEnsembleModel",
-    "RandomPartitionEnsembleModel",
-    "HeteroscedasticBatchEnsembleModel",
-    "BatchEnsembleRegressor",
-    "BatchEnsembleOutput",
-    "SoftmaxModelCombiner",
-    "StackingEnsemble",
-    "DensityEnsemble",
-    "stacking_weights",
+    "IVON",
     "SWAG",
-    "MultiSWAG",
-    "FullNetworkLaplace",
-    "SnapshotEnsemble",
-    "parse_heteroscedastic_output",
-    # MC-Dropout
-    "MCDropoutWrapper",
-    "enable_dropout",
-    # Bayesian Neural Networks
+    "BatchEnsembleLinear",
     "VariationalLinear",
-    "BayesianNeuralNetwork",
-    "HeteroscedasticBNN",
+    "laplace",
+    "posterior_predictive",
+    "stacking_weights",
 ]

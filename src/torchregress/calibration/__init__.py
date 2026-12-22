@@ -1,41 +1,17 @@
-"""Unified calibration surface for torchregress.
+"""Post-hoc calibration: objects fitted on the predictions of held-out rows, ``cal.fit(pred, y)``,
+and then called on others, ``cal(pred)``, which returns calibrated distributions.
 
-- **posthoc** — calibrators fitted on held-out rows, ``cal.fit(dist, y)``, then
-  called on predictions, ``cal(dist)``, which return calibrated distributions
-- **shift** — representation-shift temperature scaling at test time
-
-Calibration scores are in :mod:`torchregress.metrics`.
-
-EIV measurement-error calibration lives in ``torchregress.algorithms.rc.RegressionCalibration``.
+Calls chain as ordinary Python, ``pit(scaler(model(x)))``. Each prediction remembers the rows
+its calibrators were fitted on, so that a conformal predictor downstream refuses to reuse them.
 """
 
-from .multisource import (
-    CommonScaleSplineHead,
-    ConditionBiasHead,
-    RelativeSurveySplineHead,
-    bspline_basis_with_derivative,
-)
-from .posthoc import (
-    BinnedPITCalibrator,
-    IsotonicMeanCalibrator,
-    PITCalibrator,
-    VarianceRestoringCalibrator,
-    VarianceTemperatureScaler,
-)
-from .shift import BinnedLabelShiftEstimator, RepresentationShiftInflator
+from .isotonic import IsotonicMeanCalibrator
+from .pit import BinnedPITCalibrator, PITCalibrator
+from .scaling import VarianceTemperatureScaler
 
 __all__ = [
-    "CommonScaleSplineHead",
-    "ConditionBiasHead",
-    "RelativeSurveySplineHead",
-    "bspline_basis_with_derivative",
-    # posthoc calibrators
-    "VarianceTemperatureScaler",
+    "BinnedPITCalibrator",
     "IsotonicMeanCalibrator",
     "PITCalibrator",
-    "BinnedPITCalibrator",
-    "VarianceRestoringCalibrator",
-    # shift-aware test-time calibration
-    "RepresentationShiftInflator",
-    "BinnedLabelShiftEstimator",
+    "VarianceTemperatureScaler",
 ]

@@ -10,8 +10,6 @@ from torchregress.algorithms import (
     BatchedIRLSFitConfig,
     BatchedIRLSProblem,
     BatchedIRLSStep,
-    IRLSCallbacks,
-    IRLSFitConfig,
     IRLSRowStatus,
     batched_iteratively_reweighted_fit,
     iteratively_reweighted_fit,
@@ -380,36 +378,114 @@ def test_warm_start_weights_reach_the_same_fixed_point() -> None:
     assert warm.iterations[0] == cold.iterations[0]
 
 
-def test_matches_existing_controller_row_by_row() -> None:
+def test_matches_the_single_problem_loop_row_by_row() -> None:
     design, target, precision, _ = _data(batch=3, seed=15)
-    nu = 4.0
-    config = BatchedIRLSFitConfig(weight_params={"nu": nu}, step_tol=1e-10, max_iter=300)
+    config = BatchedIRLSFitConfig(weight_params={"nu": 4.0}, step_tol=1e-10, max_iter=300)
     batched = _fit(design, target, precision, config=config)
-    for row in range(3):
-        x, y, lam = design[row], target[row], precision[row]
-
-        def residuals(beta, x=x, y=y, lam=lam):  # type: ignore[no-untyped-def]
-            return (y - x @ beta) * lam.sqrt()
-
-        def weighted_fit(beta, prec, x=x, y=y):  # type: ignore[no-untyped-def]
-            del beta
-            return torch.linalg.solve(x.T @ (x * prec[:, None]), x.T @ (prec * y))
-
+    for row, (x, y, lam) in enumerate(zip(design, target, precision)):
         single = iteratively_reweighted_fit(
-            IRLSCallbacks(residuals, weighted_fit),
+            lambda beta, x=x, y=y: y - x @ beta,
+            lambda beta, w, x=x, y=y: torch.linalg.solve(x.T @ (x * w[:, None]), x.T @ (w * y)),
             torch.zeros(3, dtype=DTYPE),
-            IRLSFitConfig(
-                max_iter=300,
-                weight="student_t",
-                weight_params={"nu": nu},
-                scale="none",
-                base_precision=lam,
-                objective_tol=1e-15,
-                weight_tol=None,
-            ),
+            weight="student_t",
+            weight_params={"nu": 4.0},
+            scale=1.0,
+            precision=lam,
+            max_iter=300,
+            tol=1e-12,
         )
-        scaled = (single.state - batched.theta[row]).abs() / batched.standard_errors[row]
-        assert scaled.max() < 1e-6
+        torch.testing.assert_close(single["state"], batched.theta[row], rtol=1e-8, atol=1e-10)
+        torch.testing.assert_close(
+            single["weights"] * lam, batched.weights[row], rtol=1e-8, atol=1e-10
+        )
+
+
+def _decay(theta: torch.Tensor, rows: torch.Tensor | None) -> torch.Tensor:
+    t = torch.linspace(0.0, 3.0, 50, dtype=theta.dtype)
+    return theta[:, :1] * torch.exp(-theta[:, 1:2] * t) + theta[:, 2:]
+
+
+def test_gauss_newton_finds_the_maximum_of_the_exact_likelihood() -> None:
+    generator = torch.Generator().manual_seed(20)
+    truth = torch.rand(40, 3, generator=generator, dtype=DTYPE) + torch.tensor([1.0, 0.5, -0.5])
+    precision = 100.0 + 300.0 * torch.rand(40, 50, generator=generator, dtype=DTYPE)
+    noise = torch.randn(40, 50, generator=generator, dtype=DTYPE) * precision.rsqrt()
+    target = _decay(truth, None) + noise
+    target[:, 7] += 2.0
+    mask = torch.rand(40, 50, generator=generator) > 0.1
+    config = BatchedIRLSFitConfig(weight_params={"nu": 4.0}, step_tol=1e-8, max_iter=200)
+    result = batched_iteratively_reweighted_fit(
+        BatchedIRLSProblem.gauss_newton(_decay),
+        torch.ones(40, 3, dtype=DTYPE),
+        torch.where(mask, target, math.nan),
+        precision,
+        mask,
+        config,
+    )
+    assert result.converged.all() and not result.ridge_used.any()
+    theta = result.theta.clone().requires_grad_(True)
+    nll = student_t_nll(target - _decay(theta, None), precision, 4.0, mask=mask)
+    (grad,) = torch.autograd.grad(nll.sum(), theta)
+    assert (grad.abs() * result.standard_errors).max() < 1e-5
+    assert ((result.theta - truth).abs() / result.standard_errors).max() < 6.0
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_gauss_newton_with_a_prior_is_the_gaussian_posterior(per_row: bool) -> None:
+    design, target, precision, _ = _data(batch=5, seed=21)
+    root = torch.tensor([[0.5, 0.0, 0.0], [0.2, 0.4, 0.0], [0.0, -0.1, 0.3]], dtype=DTYPE)
+    mean = torch.tensor([1.0, 0.0, -1.0], dtype=DTYPE)
+    if per_row:
+        scale = 1.0 + torch.arange(5.0, dtype=DTYPE)
+        mean, root = mean * scale[:, None], root * scale[:, None, None]
+    prior = torch.distributions.MultivariateNormal(mean, scale_tril=root)
+    calls: list[torch.Tensor | None] = []
+
+    def predict(theta: torch.Tensor, rows: torch.Tensor | None) -> torch.Tensor:
+        calls.append(rows)
+        return (_take(design, rows) @ theta.unsqueeze(-1)).squeeze(-1)
+
+    result = batched_iteratively_reweighted_fit(
+        BatchedIRLSProblem.gauss_newton(predict, prior),
+        torch.zeros(5, 3, dtype=DTYPE),
+        target,
+        precision,
+        config=BatchedIRLSFitConfig(weight_params={"nu": math.inf}),
+    )
+    prior_precision = torch.linalg.inv(root @ root.mT).expand(5, 3, 3)
+    normal = torch.einsum("bi,bij,bik->bjk", precision, design, design) + prior_precision
+    pull = torch.einsum("bjk,bk->bj", prior_precision, mean.expand(5, 3))
+    rhs = torch.einsum("bi,bij->bj", precision * target, design) + pull
+    covariance = torch.linalg.inv(normal)
+    torch.testing.assert_close(result.theta, torch.einsum("bjk,bk->bj", covariance, rhs))
+    torch.testing.assert_close(result.standard_errors, covariance.diagonal(dim1=-2, dim2=-1).sqrt())
+    shift = result.theta - mean
+    expected = 0.5 * torch.einsum("bi,bij,bj->b", shift, prior_precision, shift)
+    torch.testing.assert_close(result.penalty, expected)
+
+
+def test_gauss_newton_inverts_a_network() -> None:
+    torch.manual_seed(22)
+    decoder = torch.nn.Sequential(torch.nn.Linear(2, 32), torch.nn.Tanh(), torch.nn.Linear(32, 20))
+    labels = torch.randn(300, 2)
+    sigma = 0.02 * torch.exp(0.5 * torch.randn(300, 20))
+    with torch.no_grad():
+        observed = decoder(labels) + sigma * torch.randn(300, 20)
+    result = batched_iteratively_reweighted_fit(
+        BatchedIRLSProblem.gauss_newton(lambda theta, rows: decoder(theta)),
+        torch.zeros(300, 2),
+        observed,
+        sigma.pow(-2),
+        config=BatchedIRLSFitConfig(weight_params={"nu": math.inf}),
+    )
+    assert not result.theta.requires_grad and result.converged.float().mean() > 0.97
+    z = ((result.theta - labels) / result.standard_errors)[result.converged]
+    assert z.std().item() == pytest.approx(1.0, abs=0.1)
+
+
+def test_gauss_newton_needs_a_gaussian_prior() -> None:
+    with pytest.raises(TypeError, match="prior must be a Gaussian over the parameters"):
+        BatchedIRLSProblem.gauss_newton(_decay, torch.distributions.Normal(0.0, 1.0))
 
 
 def test_config_and_input_validation() -> None:

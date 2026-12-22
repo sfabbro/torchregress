@@ -18,9 +18,9 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
-from torchregress.constraints.projections import active_set_qp
+from torchregress.distributions._support import log_density
 from torchregress.distributions.pytree import _map_params, _reference_tensor
-from torchregress.ensemble.density import _em_mixture_weights
+from torchregress.utils.quadratic import simplex_program
 
 __all__ = ["stacking_weights"]
 
@@ -49,9 +49,8 @@ def stacking_weights(
         \hat w = \arg\min_{w \in \Delta_K} \frac1n \sum_{i=1}^n
         S\Bigl(\sum_{k=1}^K w_k P_{k i},\; y_i\Bigr).
 
-    ``score="log"`` is the log score :math:`-\log \sum_k w_k p_k(y_i)`, minimised by EM
-    as in :meth:`DensityEnsemble.fit_weights`. ``score="crps"`` is the CRPS, which for a
-    pool is the quadratic
+    ``score="log"`` is the log score :math:`-\log \sum_k w_k p_k(y_i)`, minimised by EM.
+    ``score="crps"`` is the CRPS, which for a pool is the quadratic
 
     .. math::
 
@@ -183,9 +182,29 @@ def _lift(t: Tensor, lead: int, rows: torch.Size, batch: int) -> Tensor:
 def _member_log_prob(members: _Members, y: Tensor, rows: torch.Size) -> Tensor:
     """Member log densities ``[K, N]``."""
     if isinstance(members, Distribution):
-        lp = members.log_prob(y.unsqueeze(len(rows)))  # [*rows, K]
+        lp = log_density(members, y.unsqueeze(len(rows)))  # [*rows, K]
         return lp.reshape(-1, lp.shape[-1]).T
-    return torch.stack([m.log_prob(y).expand(rows).reshape(-1) for m in members])
+    return torch.stack([log_density(m, y).expand(rows).reshape(-1) for m in members])
+
+
+def _em_mixture_weights(log_density: Tensor, *, max_iter: int = 1000, tol: float = 1e-10) -> Tensor:
+    r"""Weights ``[K]`` that maximise :math:`\frac1N \sum_i \log \sum_k w_k p_k(y_i)`, by EM.
+
+    ``log_density`` is ``[K, N]`` (``-inf``: a member with zero density on a row). From equal
+    weights, each step sets :math:`w_k` to the mean responsibility of member :math:`k`, which
+    never lowers the (concave) objective; it stops once a step gains less than ``tol``.
+    """
+    log_w = log_density.new_full(log_density.shape[:1], -math.log(len(log_density)))
+    previous = -math.inf
+    for _ in range(max_iter):
+        joint = log_density + log_w.unsqueeze(1)
+        pool = torch.logsumexp(joint, dim=0)
+        log_w = torch.logsumexp(joint - pool, dim=1) - math.log(log_density.shape[1])
+        current = float(pool.mean())
+        if current - previous < tol:
+            break
+        previous = current
+    return torch.softmax(log_w, dim=0)
 
 
 def _log_score_weights(members: _Members, y: Tensor, *, max_iter: int, tol: float) -> Tensor:
@@ -195,9 +214,7 @@ def _log_score_weights(members: _Members, y: Tensor, *, max_iter: int, tol: floa
         raise ValueError("member log densities are NaN on some rows")
     if bool((lp == -math.inf).all(dim=0).any()):
         raise ValueError("every member has zero density on some rows of y")
-    if lp.shape[0] == 1:
-        return lp.new_ones(1)
-    return _em_mixture_weights(lp, max_iter=max_iter, loglik_tol=tol)
+    return _em_mixture_weights(lp, max_iter=max_iter, tol=tol)
 
 
 # --------------------------------------------------------------------------- CRPS
@@ -318,15 +335,6 @@ def _crps_weights(members: _Members, y: Tensor, *, n_samples: int) -> Tensor:
     # about 1e-6, far below their sampling error.
     ridge = 1e-6 * (float(b.abs().max()) or 1.0)
     hessian = -b + ridge * torch.eye(k, dtype=_F64, device=b.device)
-    w = active_set_qp(
-        hessian,
-        a,
-        torch.zeros(k, dtype=_F64, device=a.device),
-        torch.full((k,), math.inf, dtype=_F64, device=a.device),
-        eq_matrix=torch.ones(1, k, dtype=_F64, device=a.device),
-        eq_value=torch.ones(1, dtype=_F64, device=a.device),
-        x0=torch.full((k,), 1.0 / k, dtype=_F64, device=a.device),
-        tol=1e-9,
-    )
+    w = simplex_program(hessian, a, torch.full_like(a, 1.0 / k), tol=1e-9)
     w = w.clamp_min(0.0)
     return w / w.sum()

@@ -1,0 +1,403 @@
+"""Recalibration of whole predictive distributions through their PIT values."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Literal, Optional, Union
+
+import torch
+from torch import Tensor
+from torch.distributions import Distribution, Independent
+
+from .._predictions import continuous, distribution, target_like
+from .._rows import mark, not_fitted, records_fit, row_keys
+from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, score_map
+from ..distributions._support import density
+from ..distributions._univariate import _normal_scores
+from ..distributions.empirical import Empirical, QuantileDistribution
+from ..distributions.masking import fill_masked
+from ..distributions.operators import _per_target
+from ..distributions.pytree import _reference_tensor
+from ..utils.numerics import work_dtype
+from ..utils.validation import _values_checked
+
+__all__ = ["BinnedPITCalibrator", "PITCalibrator"]
+
+_Knots = Union[int, None, Literal["all"]]
+
+# Draws (per row, times rows, times targets) sorted at a time.
+_BLOCK = 1 << 22
+
+
+def _univariate(
+    dist: Distribution, n_samples: int, who: str
+) -> tuple[Distribution, Optional[Tensor]]:
+    """The marginals of ``dist`` as one univariate distribution, and draws
+    ``[S, *batch, *event]`` of it where those have no density in closed form."""
+    continuous(dist, who)
+    if len(dist.event_shape) > 1:
+        raise TypeError(
+            f"{who} recalibrates one target or a vector of targets, not an event of shape "
+            f"{tuple(dist.event_shape)}. Elements on batch axes share one map: pass "
+            "dist.base_dist of an Independent distribution"
+        )
+    try:
+        base = _per_target(dist)
+    except NotImplementedError:
+        draws = dist.sample(torch.Size([n_samples]))
+        return Empirical(draws, validate_args=False), draws
+    return base, base.samples if isinstance(base, Empirical) else None
+
+
+def _row_blocks(draws: Tensor) -> list[slice]:
+    """Blocks of the rows of ``draws [S, n, ...]``, which bound the memory of sorting them."""
+    n = draws.shape[1]
+    step = max(1, _BLOCK * n // max(draws.numel(), 1))
+    return [slice(i, i + step) for i in range(0, n, step)]
+
+
+def _smoothed(draws: Tensor) -> QuantileDistribution:
+    """The law whose quantiles at levels ``(k + 1/2) / S`` are the sorted ``draws [S, ...]``."""
+    values = draws.to(work_dtype(draws.device)).sort(dim=0).values.movedim(0, -1)
+    s = values.shape[-1]
+    levels = (torch.arange(s, dtype=values.dtype, device=values.device) + 0.5) / s
+    return QuantileDistribution(levels, values)
+
+
+@torch.no_grad()
+def _fit_maps(
+    dist: Distribution,
+    y: Tensor,
+    cell: Tensor,
+    n_cells: int,
+    n_knots: Any,
+    n_samples: int,
+    who: str,
+) -> tuple[_Spline, ...]:
+    """One recalibration map per cell; ``cell`` says which one each element of ``y`` is in,
+    and is negative for a missing element."""
+    base, draws = _univariate(dist, n_samples, who)
+    y = target_like(y, base.batch_shape, _reference_tensor(base).device, who)
+    if bool((torch.isnan(y) & (cell >= 0)).any()):
+        raise ValueError(f"{who}: y holds NaN; drop those rows, or mask missing targets")
+    y = fill_masked(base, y, cell >= 0)
+    if draws is None:
+        w = _normal_scores(base, y)
+        lp, inside = density(base, y)
+        possible = torch.isfinite(lp) if inside is None else torch.isfinite(lp) & inside
+    else:
+        event = tuple(dist.event_shape)
+        draws, rows = draws.reshape((draws.shape[0], -1) + event), y.reshape((-1,) + event)
+        parts = [_normal_scores(_smoothed(draws[:, b]), rows[b]) for b in _row_blocks(draws)]
+        w = torch.cat(parts).reshape(y.shape)
+        possible = torch.isfinite(w)
+    maps = []
+    for c in range(n_cells):
+        mine = cell == c
+        seen = w[mine & possible]
+        if seen.numel() == 0:
+            raise ValueError(f"{who}: no calibration target has a density under its prediction")
+        # A target where the prediction has no mass counts as the most extreme of the others.
+        maps.append(score_map(w[mine].clamp(*seen.aminmax()), n_knots))
+    return tuple(maps)
+
+
+def _apply_maps(
+    dist: Distribution, maps: tuple[_Spline, ...], cell: Tensor, n_samples: int, who: str
+) -> Distribution:
+    """``dist`` recalibrated, each element by the map of its cell."""
+    base, draws = _univariate(dist, n_samples, who)
+    if draws is None:
+        new = Recalibrated(base, maps, cell)
+        if not dist.event_shape:
+            return new
+        if isinstance(dist, Independent):
+            return Independent(new, 1, validate_args=False)
+        return RecalibratedJoint(dist, new)
+    # Each draw moves to the new quantile at its level, so the ranks of the draws stay.
+    event = tuple(dist.event_shape)
+    old = draws.reshape((draws.shape[0], -1) + event)
+    cell, out = cell.expand(base.batch_shape).reshape(old.shape[1:]), torch.empty_like(old)
+    for b in _row_blocks(old):
+        law = _smoothed(old[:, b])
+        levels = law.levels.reshape((-1,) + (1,) * (old.dim() - 1)).expand(old[:, b].shape)
+        moved = Recalibrated(law, maps, cell[b]).icdf(levels)
+        out[:, b] = out[:, b].scatter(0, old[:, b].argsort(dim=0), moved.to(old))
+    return Empirical(out.reshape(draws.shape), 0, len(event), validate_args=False)
+
+
+def _check_knots(n_knots: Any) -> None:
+    if n_knots not in (None, "all") and not (isinstance(n_knots, int) and n_knots >= 2):
+        raise ValueError(f"n_knots must be an integer >= 2, 'all' or None, got {n_knots!r}")
+
+
+@dataclass
+class PITCalibrator:
+    r"""Recalibrates the predictive distribution of one target, or of each of several, through
+    its PIT values (Kuleshov et al. 2018).
+
+    ``fit(pred, y)`` takes the probability integral transforms :math:`u_i = F(y_i \mid x_i)` of
+    ``m`` held-out rows, sorted as :math:`u_{(1)} < \dots < u_{(m)}`, and builds a smooth
+    increasing map :math:`G` of :math:`[0, 1]` through the points :math:`(u_{(k)}, k / (m + 1))`
+    at :math:`K` evenly spaced ranks :math:`k`, from 1 to ``m``. Calling the fitted calibrator
+    on a distribution returns the one with CDF :math:`G(F(y))`, whose PIT values are uniform on
+    rows like the calibration rows.
+
+    With several targets (an event of shape ``[d]``) each has its own map, and the dependence
+    between targets, the copula of ``pred``, is unchanged:
+
+    .. math::
+        \log p'(y) = \log p(v) + \sum_j \log \frac{\partial v_j}{\partial y_j}, \qquad
+        v_j = F_j^{-1}\bigl(G_j(F_j(y_j))\bigr).
+
+    The elements of a distribution with scalar events share one map, whatever its batch shape.
+    A prediction whose marginals have no density in closed form (a normalizing flow, draws) is
+    recalibrated through ``n_samples`` draws per row, or its own, and the result holds the
+    moved draws.
+
+    **Finite-sample property.** If calibration and test rows are exchangeable, no earlier step
+    was fitted on the calibration rows and :math:`F` is continuous, the rank of a test PIT among
+    the calibration ones is uniform, so the recalibrated PIT :math:`V = G(F(Y \mid X))` of each
+    target has
+
+    .. math::
+        P\bigl(V \le k / (m + 1)\bigr) = k / (m + 1) \quad \text{at each knot } k .
+
+    With ``n_knots="all"`` that is calibration to within :math:`1 / (m + 1)` at every level. It
+    holds on average over :math:`x`, for one target at a time: neither at a given :math:`x`
+    (:class:`BinnedPITCalibrator` does it by cells) nor for the dependence between targets.
+
+    **Knots.** :math:`G` is a monotone rational-quadratic spline between normal scores,
+    :math:`\Phi^{-1}(u) \mapsto \Phi^{-1}(G(u))`, linear beyond the end knots. With more knots
+    it follows the calibration sample, noise included, and the density suffers: on predictions
+    that were calibrated to begin with, the default costs 0.020, 0.008 and 0.004 nats per target
+    at ``m`` = 300, 2000 and 8000, and a knot at every rank 0.45 nats at each of them.
+
+    Args:
+        n_knots: Number of knots :math:`K`. Default: about :math:`\sqrt m / 2`, between 10 and
+            100. ``"all"`` puts one at every rank.
+        n_samples: Draws per row of a prediction whose marginals have no closed form.
+
+    Attributes:
+        maps_: One fitted map per target.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.calibration import PITCalibrator
+        >>> from torchregress.distributions import interval
+        >>> _ = torch.manual_seed(0)
+        >>> y = 2.0 * torch.randn(2000)  # the model below is too narrow by half
+        >>> cal = PITCalibrator().fit(Normal(torch.zeros(2000), 1.0), y)
+        >>> lo, hi = interval(cal(Normal(torch.zeros(1), 1.0)), alpha=0.1)
+        >>> bool(abs(hi.item() - 1.645 * 2.0) < 0.3)  # the true 95 % quantile
+        True
+
+    References:
+        Kuleshov, Fenner & Ermon (2018). Accurate Uncertainties for Deep Learning Using
+        Calibrated Regression. *ICML*. https://arxiv.org/abs/1807.00263
+
+        Vovk, Petej, Toccaceli, Gammerman, Ahlberg & Carlsson (2020). Conformal calibrators.
+        *COPA*, PMLR 128, 84-99. https://proceedings.mlr.press/v128/vovk20a.html
+
+        Gregory & Delbourgo (1982). Piecewise rational quadratic interpolation to monotonic
+        data. *IMA Journal of Numerical Analysis* 2, 123-130.
+        https://doi.org/10.1093/imanum/2.2.123
+    """
+
+    n_knots: _Knots = None
+    n_samples: int = 1000
+
+    def __post_init__(self) -> None:
+        _check_knots(self.n_knots)
+        self.maps_: tuple[_Spline, ...] = ()
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
+
+    @records_fit
+    def fit(
+        self,
+        pred: Distribution,
+        y: Tensor,
+        mask: Optional[Tensor] = None,
+        *,
+        rows: Optional[Tensor] = None,
+    ) -> "PITCalibrator":
+        """Fit the maps on held-out rows: continuous predictions, targets ``y`` of shape
+        ``batch + event`` and an optional ``mask`` of that shape, ``True`` for observed targets.
+        ``rows`` are optional integer ids, for the check that conformal predictors make."""
+        who = "PITCalibrator.fit"
+        shape = distribution(pred, who).batch_shape + pred.event_shape
+        y = target_like(y, shape, _reference_tensor(pred).device, who)
+        cell = _target_index(pred, y.device).expand(shape)
+        if mask is not None:
+            seen = target_like(mask, shape, y.device, who).to(torch.bool)
+            cell = torch.where(seen, cell, -1)
+        n = pred.event_shape.numel()
+        self.maps_ = _fit_maps(pred, y, cell, n, self.n_knots, self.n_samples, who)
+        self._rows = row_keys(pred, y, rows)
+        return self
+
+    def __call__(self, pred: Distribution) -> Distribution:
+        """The recalibrated distribution, with CDF ``G(F(y))`` for each target."""
+        who = "PITCalibrator"
+        if not self.maps_:
+            raise not_fitted(self)
+        d = distribution(pred, who).event_shape.numel()
+        if d != len(self.maps_):
+            raise ValueError(f"{who} was fitted on {len(self.maps_)} targets, not {d}")
+        cell = _target_index(pred, _reference_tensor(pred).device)
+        return mark(_apply_maps(pred, self.maps_, cell, self.n_samples, who), pred, self)
+
+
+def _target_index(pred: Distribution, device: torch.device) -> Tensor:
+    """The target that each element of the event is: ``[0, .., d - 1]``, or 0 without event."""
+    return torch.arange(pred.event_shape.numel(), device=device).reshape(pred.event_shape)
+
+
+@dataclass
+class BinnedPITCalibrator:
+    """Recalibration through PIT values, separately in bins of covariates.
+
+    One map makes the PIT values uniform on average, and trades a region where the predictions
+    are too wide against one where they are too narrow. This calibrator cuts the calibration
+    rows at quantiles of the covariates and fits the map of :class:`PITCalibrator` in each cell,
+    so that the PIT values are uniform given the cell (the taxonomies of Vovk et al. 2005).
+    ``fit(pred, y, covariates)`` and ``cal(pred, covariates)`` take one row ``[n]`` or ``[n, d]``
+    of covariates for each prediction of one target. Covariates are functions of the inputs or
+    of the prediction, such as its width, never of the target.
+
+    Args:
+        n_bins: Quantile bins of each covariate column, or a tuple with one number per column.
+            The cells are their product.
+        min_count: Fewest calibration rows in a cell; ``fit`` raises an error below it.
+        nested: Take the quantiles of each column within the cells of the columns before it.
+            Every cell then holds about as many rows, even with correlated covariates, for
+            which a product grid leaves cells nearly empty.
+        n_knots, n_samples: As in :class:`PITCalibrator`.
+
+    Attributes:
+        maps_: One fitted map per cell.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.calibration import BinnedPITCalibrator
+        >>> _ = torch.manual_seed(0)
+        >>> width = torch.rand(5000) + 0.5  # the true scale; the model says 1
+        >>> y = width * torch.randn(5000)
+        >>> model = Normal(torch.zeros(5000), 1.0)
+        >>> cal = BinnedPITCalibrator(n_bins=5).fit(model, y, width)
+        >>> cal(model, width).stddev[:3], width[:3]
+        (tensor([1.0031, 1.2373, 0.6019]), tensor([0.9963, 1.2682, 0.5885]))
+
+    References:
+        Vovk, Gammerman & Shafer (2005). *Algorithmic Learning in a Random World*, section 4.5.
+        Springer.
+    """
+
+    n_bins: Union[int, tuple[int, ...]] = 5
+    min_count: int = 100
+    nested: bool = False
+    n_knots: _Knots = None
+    n_samples: int = 1000
+
+    def __post_init__(self) -> None:
+        _check_knots(self.n_knots)
+        self._edges: Optional[list[Tensor]] = None
+        self._bins: tuple[int, ...] = ()
+        self.maps_: tuple[_Spline, ...] = ()
+        self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
+
+    @staticmethod
+    def _columns(covariates: Tensor) -> Tensor:
+        c = covariates.detach().double()
+        if c.ndim == 1:
+            c = c[:, None]
+        if c.ndim != 2:
+            raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
+        if _values_checked() and not torch.isfinite(c).all():
+            raise ValueError("covariates must be finite")
+        return c
+
+    def cells(self, covariates: Tensor) -> Tensor:
+        """Cell index of each row, in ``[0, prod(n_bins))``."""
+        if self._edges is None:
+            raise not_fitted(self, "fit(pred, y, covariates)")
+        c = self._columns(covariates)
+        if c.shape[1] != len(self._edges):
+            raise ValueError(f"fitted on {len(self._edges)} covariate columns, got {c.shape[1]}")
+        cell = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
+        for x, b, edges in zip(c.unbind(1), self._bins, self._edges, strict=True):
+            cell = cell * b + self._column_bin(x, edges.to(c.device), cell)
+        return cell
+
+    def _column_bin(self, x: Tensor, edges: Tensor, parent: Tensor) -> Tensor:
+        """Bin of each value, among ``edges [parent cells, bins - 1]``: one row of edges for
+        each cell of the columns before it, or a single one for all (not ``nested``)."""
+        own = edges[parent if self.nested else torch.zeros_like(parent)]
+        return torch.searchsorted(own, x[:, None].contiguous(), right=True)[:, 0]
+
+    @records_fit
+    def fit(
+        self,
+        pred: Distribution,
+        y: Tensor,
+        covariates: Tensor,
+        *,
+        rows: Optional[Tensor] = None,
+    ) -> "BinnedPITCalibrator":
+        """Fit the cells and one map per cell on held-out rows. ``rows`` are optional integer
+        ids, for the check that conformal predictors make."""
+        who = "BinnedPITCalibrator.fit"
+        n = self._n_rows(pred, who)
+        y = target_like(y, pred.batch_shape, _reference_tensor(pred).device, who)
+        c = self._columns(covariates).to(y.device)
+        if c.shape[0] != n:
+            raise ValueError(f"{n} predictions but {c.shape[0]} covariate rows")
+        bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
+        if len(bins) != c.shape[1] or min(bins) < 1:
+            raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
+        self._bins, self._edges = bins, []
+        cell = torch.zeros(n, dtype=torch.long, device=c.device)
+        for j, (x, b) in enumerate(zip(c.unbind(1), bins, strict=True)):
+            levels = torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
+            groups = [x]
+            if self.nested:
+                groups = [x[cell == k] for k in range(math.prod(bins[:j]))]
+                small = [k for k, g in enumerate(groups) if g.numel() < max(self.min_count, 1)]
+                if small:
+                    raise ValueError(
+                        f"column {j}: parent cell {small[0]} holds {groups[small[0]].numel()} "
+                        f"calibration rows (< min_count={self.min_count}); use fewer bins"
+                    )
+            self._edges.append(torch.stack([torch.quantile(g, levels) for g in groups]))
+            cell = cell * b + self._column_bin(x, self._edges[j], cell)
+        counts = torch.bincount(cell, minlength=math.prod(bins))
+        if int(counts.min()) < self.min_count:
+            k = int(counts.argmin())
+            raise ValueError(
+                f"cell {k} holds {int(counts[k])} calibration rows (< min_count={self.min_count}); "
+                "use fewer bins"
+            )
+        cell = cell.reshape(pred.batch_shape)
+        self.maps_ = _fit_maps(pred, y, cell, len(counts), self.n_knots, self.n_samples, who)
+        self._rows = row_keys(pred, y, rows)
+        return self
+
+    @staticmethod
+    def _n_rows(pred: Distribution, who: str) -> int:
+        if distribution(pred, who).event_shape:
+            raise TypeError(f"{who} takes a scalar-event distribution")
+        return pred.batch_shape.numel()
+
+    def __call__(self, pred: Distribution, covariates: Tensor) -> Distribution:
+        """The recalibrated distribution: CDF ``G_c(F(y))`` with each row's cell ``c``."""
+        who = "BinnedPITCalibrator"
+        n = self._n_rows(pred, who)
+        cell = self.cells(covariates)
+        if cell.shape[0] != n:
+            raise ValueError(f"{n} predictions but {cell.shape[0]} covariate rows")
+        cell = cell.reshape(pred.batch_shape).to(_reference_tensor(pred).device)
+        out = _apply_maps(pred, self.maps_, cell, self.n_samples, who)
+        return mark(out, pred, self, covariates=covariates)
