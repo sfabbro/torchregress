@@ -80,7 +80,7 @@ def _icdf_by_bisection(
             width = hi - lo
             lo = torch.where(below, torch.maximum(lo - width, first), lo)
             hi = torch.where(above, torch.minimum(hi + width, last), hi)
-        for _ in range(80):
+        for _ in range(80 if q.dtype == torch.float64 else 48):  # down to the rounding of cdf
             mid = 0.5 * (lo + hi)
             left = cdf(mid) < q
             lo = torch.where(left, mid, lo)
