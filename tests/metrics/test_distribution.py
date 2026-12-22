@@ -223,7 +223,7 @@ def test_pinball():
     assert float(M.pinball(QuantileDistribution(levels, t(q)), t(y))) == pytest.approx(want)
     mu, sd, y = _gaussian()
     want = skm.mean_pinball_loss(y, st.norm.ppf(0.8, mu, sd), alpha=0.8)
-    assert float(M.pinball(normal(mu, sd), t(y), levels=[0.8])) == pytest.approx(want)
+    assert float(M.pinball(normal(mu, sd), t(y), levels=[0.8])) == pytest.approx(want, rel=1e-12)
     with pytest.raises(ValueError, match="levels"):
         M.pinball(normal(mu, sd), t(y))
 

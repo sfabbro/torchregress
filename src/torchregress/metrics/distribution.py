@@ -413,8 +413,7 @@ def pinball(
         tau, q = dist.levels, dist.values
     else:
         tau = torch.as_tensor(levels, dtype=y.dtype, device=y.device).reshape(-1)
-        at = [torch.full(dist.batch_shape, float(t)).to(y) for t in tau]
-        q = torch.stack([_quantile(dist, t) for t in at], dim=-1)
+        q = torch.stack([_quantile(dist, y.new_full(dist.batch_shape, t.item())) for t in tau], -1)
     score = pinball_loss(q, y.unsqueeze(-1), tau).mean(dim=-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
