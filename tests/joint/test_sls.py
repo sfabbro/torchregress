@@ -87,6 +87,25 @@ def test_volume_and_draws_against_uniform_points(n_components):
     assert bool((se == 0).all()) is (n_components == 1)
 
 
+@pytest.mark.parametrize("n_components", [1, 2])
+def test_bounding_box_against_draws(n_components):
+    loss = _loss(n_components, seed=1)
+    x, y = _data(400, 4)
+    region = SLSConformal(loss, [0.1, 0.4]).fit(x, y)(x[:4])
+    torch.manual_seed(0)
+    draws = torch.stack([region.sample((20_000,), level=k) for k in range(2)], dim=2)
+    low, high = draws.amin(0), draws.amax(0)  # [n, L, d], a little inside the region
+    torch.manual_seed(1)
+    lower, upper = region.bounding_box(2048)
+    assert lower.shape == upper.shape == (4, 2, 2)
+    slack = 0.05 if n_components == 1 else 0.15  # the edge itself, or draws from inside
+    assert bool(((lower - low).abs() < slack * (high - low)).all())
+    assert bool(((upper - high).abs() < slack * (high - low)).all())
+    if n_components == 1:  # few points on the edge beat many inside
+        lower, upper = region.bounding_box(256)
+        assert bool(((upper - lower) > 0.97 * (high - low)).all())
+
+
 def test_a_region_that_is_the_whole_space():
     loss = _loss(1)
     x, y = _data(5, 5)
@@ -98,6 +117,7 @@ def test_a_region_that_is_the_whole_space():
     region = cp.region(x[:2], test_weights=weights)
     assert region.contains(1e3 * torch.ones(2, 2)).tolist() == [False, True]
     assert torch.isposinf(region.log_volume()[0]).tolist() == [False, True]
+    assert torch.isposinf(region.bounding_box()[1]).tolist() == [[False, False], [True, True]]
     with pytest.raises(ValueError, match="unbounded"):
         cp(x[:2], test_weights=weights)
 

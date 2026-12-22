@@ -46,11 +46,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, constraints
+from torch.types import _size
 
 from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
 from ._special import _student_t_log_cdf_vec
@@ -327,6 +329,11 @@ class StudentTMixture(Distribution):
         if validate_args:
             self._check_values()
         super().__init__(batch_shape, torch.Size((n_dim,)), validate_args=False)
+
+    def expand(self, batch_shape: _size, _instance: Any = None) -> StudentTMixture:
+        logits = self.log_weights.expand(torch.Size(batch_shape) + self.log_weights.shape[-1:])
+        factor = "scale_diag" if self._form == "diag" else self._form
+        return StudentTMixture(logits, self.loc, df=self.df, **{factor: self._factor})  # type: ignore[arg-type]
 
     def _check_values(self) -> None:
         diag = self._factor if self._form == "diag" else self._factor.diagonal(dim1=-2, dim2=-1)

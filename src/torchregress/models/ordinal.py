@@ -50,13 +50,12 @@ class CORALHead(nn.Module):
 
     def reset_parameters(self) -> None:
         nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
-        # Classes of equal probability where the slope term is 0.
-        k = torch.arange(1, self.n_classes, dtype=self.bias.dtype)
-        biases = torch.logit(1.0 - k / self.n_classes)
-        gaps = biases[:-1] - biases[1:]
-        with torch.no_grad():
-            self.bias.copy_(biases[0])
-            self.raw_gaps.copy_(torch.log(torch.expm1(gaps)))
+        # Evenly spaced thresholds; the two end classes start with probability 1 / K.
+        top = math.log(self.n_classes - 1)
+        nn.init.constant_(self.bias, top)
+        if self.n_classes > 2:
+            gap = 2.0 * top / (self.n_classes - 2)
+            nn.init.constant_(self.raw_gaps, math.log(math.expm1(gap)))
 
     def forward(self, x: Tensor) -> Tensor:
         below = F.pad(F.softplus(self.raw_gaps).cumsum(0), (1, 0))

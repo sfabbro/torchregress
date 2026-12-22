@@ -108,9 +108,9 @@ class Empirical(Distribution):
         return torch.einsum("s...i,s...j->...ij", centred, centred) / denom
 
     def expand(self, batch_shape: _size, _instance: Optional[Distribution] = None) -> "Empirical":
-        batch_shape = torch.Size(batch_shape)
-        shape = (self.n_samples,) + batch_shape + self.event_shape
-        return Empirical(self.samples.expand(shape), 0, self.event_dims, validate_args=False)
+        draws = self.samples.movedim(0, -1)  # expand adds axes in front
+        draws = draws.expand(torch.Size(batch_shape) + self.event_shape + draws.shape[-1:])
+        return Empirical(draws, -1, self.event_dims, validate_args=False)
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         """Draws of the predictive: all stored ones for ``(n_samples,)``, a random subset of

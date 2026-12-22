@@ -75,8 +75,8 @@ class RegressionCalibration:
     def fit(self, x: Distribution) -> Self:
         """Estimate the mean and covariance of the clean inputs from noisy rows ``x``."""
         w, noise = noisy_rows(x)
-        noise = noise.diag_embed() if noise.dim() == 2 else noise
-        noise_var = noise.diagonal(dim1=-2, dim2=-1)
+        dense = noise.dim() == 3
+        noise_var = noise.diagonal(dim1=-2, dim2=-1) if dense else noise
         total = w.var(0)
         scale = torch.where(total > 0, total, 1.0).sqrt()
         signal = total
@@ -84,7 +84,10 @@ class RegressionCalibration:
             v = 1.0 / (signal + noise_var).clamp_min(_FLOOR**2 * scale.square()).expand(w.shape)
             mean = (v * w).sum(0) / v.sum(0)
             residual = v * (w - mean)
-            noise_sum = torch.einsum("ni,nij,nj->ij", v, noise.expand(len(w), -1, -1), v)
+            if dense:
+                noise_sum = torch.einsum("ni,nij,nj->ij", v, noise.expand(len(w), -1, -1), v)
+            else:
+                noise_sum = (v.square() * noise).sum(0).diag()
             covariance = (residual.T @ residual - noise_sum) / (v.T @ v)
             signal = covariance.diagonal().clamp_min(0.0)
         # In units of the observed scatter, the closest covariance without negative variances.

@@ -28,9 +28,11 @@ from torchregress.distributions import (
     convolve,
     marginal,
     mixture,
+    propagate,
     tree_map,
     truncate,
 )
+from torchregress.distributions._affine import AffineTransformed
 from torchregress.distributions.operators import Censored, Convolved, Mixture, Truncated
 
 F64 = torch.float64
@@ -534,6 +536,25 @@ def test_censored_and_truncated_are_pytrees() -> None:
         torch.testing.assert_close(rows.log_prob(y[1:3]), d.log_prob(y)[1:3])
         leaves, spec = pytree.tree_flatten(d)
         assert len(leaves) == 4  # loc, scale, low, high
+
+
+def test_operators_nest_when_one_part_has_more_batch_axes() -> None:
+    """The inner result is expanded, whichever operator made it."""
+    normal, family = D.Normal(_r(4), _pos(4)), SkewNormal(_r(4), _pos(4), _r(4))
+    inner = {
+        Mixture: mixture([normal, family]),
+        Convolved: convolve(family, normal),
+        Censored: censor(normal, low=-1.0),
+        Truncated: truncate(family, high=2.0),
+        AffineTransformed: propagate(D.AffineTransform(1.0, 2.0), D.Gamma(_pos(4), _pos(4))),
+    }
+    y, bound = 1.5 + _pos(4), torch.tensor([[-math.inf], [1.0]], dtype=F64)
+    for kind, d in inner.items():
+        assert type(d) is kind
+        both = truncate(d, low=bound)
+        assert both.batch_shape == (2, 4)
+        expected = torch.stack([d.log_prob(y), truncate(d, low=1.0).log_prob(y)])
+        torch.testing.assert_close(both.log_prob(y), expected)
 
 
 # -------------------------------------------------------------------- marginal

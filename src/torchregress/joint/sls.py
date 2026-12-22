@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any, Optional, Union
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch.types import _size
 
@@ -76,6 +77,22 @@ class _FrontierRegion(JointRegion):
         log_ball = 0.5 * d * math.log(math.pi) - math.lgamma(0.5 * d + 1.0)
         return log_radius.exp(), log_ball + 0.5 * d * log_radius - half_log_det
 
+    def _directions(self, n_draws: int) -> Tensor:
+        """Uniform points ``[B, n, d]`` of the unit sphere."""
+        assert isinstance(self.predictive, _Contexts)
+        context = self.predictive.context
+        shape = (n_draws, context.shape[0], self.predictive.event_dim)
+        return F.normalize(torch.randn(shape, dtype=context.dtype, device=context.device), dim=-1)
+
+    def _place(self, points: Tensor, k: int, radius: Tensor) -> Tensor:
+        """The map of the unit ball ``[B, n, d]`` onto the set of component ``k``."""
+        assert isinstance(self.predictive, _Contexts) and isinstance(self.score, _FrontierScore)
+        context, component = self.predictive.context, self.score.loss.components[k]
+        centre, factor = component.ellipsoid(context)  # type: ignore[operator]
+        z = torch.linalg.solve_triangular(factor.mT, points.unsqueeze(-1), upper=True)
+        z = centre + radius.sqrt().unsqueeze(-1) * z.squeeze(-1)
+        return component.pull(z, context)  # type: ignore[operator, no-any-return]
+
     def _draw_union(self, n_draws: int, level: int) -> tuple[Tensor, Tensor, Tensor]:
         """Uniform points ``[B, n, d]`` of the union of the sets, a component chosen by its
         volume; how many sets hold each, ``[B, n]``; and the log volumes ``[K, n]``."""
@@ -84,16 +101,11 @@ class _FrontierRegion(JointRegion):
         radius, log_volume = self._pieces(level)
         share = torch.softmax(torch.nan_to_num(log_volume, posinf=0.0).mT, dim=-1)
         pick = torch.multinomial(share, n_draws, replacement=True).mT
-        ball = torch.randn(n_draws, *self.predictive.context.shape[:1], self.predictive.event_dim)
-        ball = ball.to(context)
-        length = torch.rand_like(ball[..., :1]) ** (1.0 / ball.shape[-1])
-        ball = ball / torch.linalg.vector_norm(ball, dim=-1, keepdim=True) * length
+        ball = self._directions(n_draws)
+        ball = ball * torch.rand_like(ball[..., :1]) ** (1.0 / ball.shape[-1])
         draws, count = torch.zeros_like(ball), torch.zeros_like(ball[..., 0])
-        for k, component in enumerate(components):
-            centre, factor = component.ellipsoid(context)  # type: ignore[operator]
-            z = torch.linalg.solve_triangular(factor.mT, ball.unsqueeze(-1), upper=True)
-            z = centre + radius[k].sqrt().unsqueeze(-1) * z.squeeze(-1)
-            y = component.pull(z, context)  # type: ignore[operator]
+        for k in range(len(components)):
+            y = self._place(ball, k, radius[k])
             draws = torch.where((pick == k).unsqueeze(-1), y, draws)
         for k, component in enumerate(components):
             count = count + (component(draws, context)[0] <= radius[k]).to(count)
@@ -105,6 +117,24 @@ class _FrontierRegion(JointRegion):
         kept = torch.rand_like(count) < 1.0 / count  # else points in several sets count twice
         bounded = torch.isfinite(self.threshold[:, level]).to(kept.device)
         return draws, self._inside(draws)[..., level] & kept & bounded
+
+    def bounding_box(self, n_samples: int = 512) -> tuple[Tensor, Tensor]:
+        """Lower and upper corners, as for any :class:`JointRegion`.
+
+        The region of one component is the image of a ball, so ``n_samples`` points of its
+        boundary give the box. Several components need draws from inside the region.
+        """
+        assert isinstance(self.score, _FrontierScore)
+        if len(self.score.loss.components) > 1:
+            return super().bounding_box(n_samples)
+        with torch.no_grad():
+            sphere = self._directions(n_samples)
+            edges = [self._place(sphere, 0, self._pieces(i)[0][0]) for i in range(self.n_levels)]
+        edge = torch.stack(edges, dim=2)  # [B, n, L, d]
+        unbounded = torch.isinf(self.threshold).unsqueeze(-1).to(edge.device)
+        lower = torch.where(unbounded, -math.inf, edge.amin(dim=0))
+        upper = torch.where(unbounded, math.inf, edge.amax(dim=0))
+        return self._squeeze(lower, 1), self._squeeze(upper, 1)
 
     def log_volume(self, n_samples: int = 1024) -> tuple[Tensor, Tensor]:
         """Log volume of each region and its standard error, ``[n]`` or ``[n, L]``.

@@ -234,6 +234,10 @@ class Mixture(Distribution):
         self.logits = weights - weights.logsumexp(-1, keepdim=True)
         super().__init__(batch, event, validate_args=False)
 
+    def expand(self, batch_shape: _size, _instance: Any = None) -> Mixture:
+        logits = self.logits.expand(torch.Size(batch_shape) + self.logits.shape[-1:])
+        return Mixture([c.expand(batch_shape) for c in self.components], logits)
+
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
         return False
@@ -521,6 +525,9 @@ class Convolved(Distribution):
             )
         super().__init__(batch, base.event_shape, validate_args=False)
 
+    def expand(self, batch_shape: _size, _instance: Any = None) -> Convolved:
+        return Convolved(self.base.expand(batch_shape), self.noise, self.n_points, self.n_samples)
+
     @property
     def _quadrature(self) -> bool:
         """Gaussian noise on one coordinate: a scalar event, or an event of one element
@@ -629,6 +636,9 @@ class _Bounded(Distribution):
         self.low = None if lo is None else lo.expand(batch)
         self.high = None if hi is None else hi.expand(batch)
         super().__init__(batch, validate_args=False)
+
+    def expand(self, batch_shape: _size, _instance: Any = None) -> _Bounded:
+        return type(self)(self.base.expand(batch_shape), self.low, self.high)
 
     def _value(self, value: Tensor) -> Tensor:
         ref = self.low if self.low is not None else self.high

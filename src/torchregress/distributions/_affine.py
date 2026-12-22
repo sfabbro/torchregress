@@ -23,6 +23,7 @@ import torch.distributions as D
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.distributions.transforms import AffineTransform
+from torch.types import _size
 
 from ._recalibrated import Recalibrated, RecalibratedJoint
 from .empirical import Empirical, Histogram, QuantileDistribution
@@ -209,6 +210,10 @@ class AffineTransformed(D.TransformedDistribution):
         validate_args: Any = None,
     ):
         super().__init__(base_dist, [transform], validate_args=validate_args)
+
+    def expand(self, batch_shape: _size, _instance: Any = None) -> AffineTransformed:
+        new = self._get_checked_instance(AffineTransformed, _instance)
+        return cast(AffineTransformed, super().expand(batch_shape, _instance=new))
 
     @property
     def _affine(self) -> AffineTransform:

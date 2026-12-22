@@ -18,6 +18,7 @@ from torchregress.losses import (
     JointBinnedDensityLoss,
 )
 from torchregress.metrics import crps
+from torchregress.models import CORALHead
 
 F64 = torch.float64
 EDGES = torch.tensor([0.0, 1.0, 2.5, 3.0, 5.0], dtype=F64)
@@ -163,6 +164,16 @@ def test_cumulative_link_loss_is_one_binary_loss_per_threshold() -> None:
 def test_crossed_thresholds_still_give_a_distribution() -> None:
     probs = CumulativeLinkLoss().distribution(torch.tensor([-1.0, 2.0, 0.0])).probs
     assert (probs >= 0).all() and probs.sum() == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("n_classes", [2, 3, 50])
+def test_coral_head_keeps_the_thresholds_in_order(n_classes: int) -> None:
+    head = CORALHead(4, n_classes)
+    start = math.log(n_classes - 1) * torch.linspace(1, -1, n_classes - 1)
+    torch.testing.assert_close(head(torch.zeros(1, 4))[0], start)
+    with torch.no_grad():
+        head.raw_gaps.normal_(0, 5)  # whatever training does to them
+    assert (head(torch.randn(8, 4)).diff(dim=-1) <= 0).all()
 
 
 # --- Wasserstein-1 ----------------------------------------------------------------------------
