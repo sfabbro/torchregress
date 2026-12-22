@@ -29,7 +29,8 @@ from torch.distributions import (
     StudentT,
 )
 
-from ._special import _student_t_log_cdf_vec
+from ..utils.numerics import work_dtype
+from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import log_density
 from ._univariate import _cdf
 from .empirical import Empirical, _LinearCDF
@@ -123,25 +124,17 @@ def _crps_laplace(d: Distribution, y: Tensor) -> Tensor:
 
 @register_crps(StudentT)
 def _crps_student_t(d: Distribution, y: Tensor) -> Tensor:
-    nu = d.df
-    z = (y - d.loc) / d.scale
-    nu_b, z_b = torch.broadcast_tensors(nu, z)
-    cdf = torch.exp(_student_t_log_cdf_vec(z_b, nu_b))
-    log_pdf = (
-        torch.lgamma((nu + 1.0) / 2.0)
-        - torch.lgamma(nu / 2.0)
-        - 0.5 * torch.log(nu * math.pi)
-        - ((nu + 1.0) / 2.0) * torch.log1p(z * z / nu)
-    )
-    # log B(1/2, a) = lgamma(1/2) + lgamma(a) - lgamma(a + 1/2)
-    half = 0.5 * math.log(math.pi)
-    log_b1 = half + torch.lgamma(nu - 0.5) - torch.lgamma(nu)
-    log_b2 = half + torch.lgamma(nu / 2.0) - torch.lgamma((nu + 1.0) / 2.0)
-    const = 2.0 * torch.sqrt(nu) * torch.exp(log_b1 - 2.0 * log_b2) / (nu - 1.0)
-    out = d.scale * (
-        z * (2.0 * cdf - 1.0) + 2.0 * torch.exp(log_pdf) * (nu + z * z) / (nu - 1.0) - const
-    )
-    return torch.where(nu > 1.0, out, torch.full_like(out, float("inf")))
+    nu, z = torch.broadcast_tensors(d.df, (y - d.loc) / d.scale)
+    cdf = _student_t_log_cdf_vec(z, nu).exp()
+    pdf = _t_log_density(z.square(), torch.zeros_like(z), nu, torch.ones_like(nu)).exp()
+    # 2 sqrt(nu) B(1/2, nu - 1/2) / B(1/2, nu / 2)^2, by differences of lgamma that keep their
+    # precision for large nu
+    wide = nu.clamp_min(1.0).to(work_dtype(nu.device))
+    half = torch.full_like(wide, 0.5)
+    ratio = 2.0 * _lgamma_ratio(0.5 * wide, half) - _lgamma_ratio(wide - 0.5, half)
+    const = ((wide**3 / (wide - 0.5) / math.pi).sqrt() * ratio.exp()).to(z)
+    out = d.scale * (z * (2.0 * cdf - 1.0) + (2.0 * pdf * (nu + z.square()) - const) / (nu - 1.0))
+    return torch.where(nu > 1.0, out, math.inf)
 
 
 def _a_term(m: Tensor, s: Tensor) -> Tensor:

@@ -29,7 +29,7 @@ from torch.distributions import Distribution, constraints
 from torch.distributions.utils import broadcast_all
 from torch.types import _size
 
-from ._special import _student_t_log_cdf_vec
+from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 
 __all__ = [
     "AsymmetricLaplace",
@@ -238,11 +238,10 @@ class SkewT(_Skewed):
 
     @property
     def _standard_mean(self) -> Tensor:
-        half = 0.5 * self.df.clamp_min(1.0 + 1e-6)
+        x = 0.5 * (self.df.clamp_min(1.0 + 1e-6) - 1.0)
         delta = self.alpha / torch.sqrt(1.0 + self.alpha.square())
-        return delta * torch.exp(
-            0.5 * (2.0 * half / math.pi).log() + torch.lgamma(half - 0.5) - torch.lgamma(half)
-        )
+        ratio = _lgamma_ratio(x, torch.full_like(x, 0.5))  # of Gamma(df / 2) to Gamma(x)
+        return delta * ((2.0 * x + 1.0) / (math.pi * x)).sqrt() * torch.exp(-ratio)
 
     @property
     def mean(self) -> Tensor:
@@ -260,13 +259,7 @@ class SkewT(_Skewed):
             self._validate_sample(value)
         nu = self.df
         z = (value - self.loc) / self.scale
-        log_t_pdf = (
-            torch.lgamma((nu + 1.0) / 2.0)
-            - torch.lgamma(nu / 2.0)
-            - 0.5 * torch.log(nu * math.pi)
-            - torch.log(self.scale)
-            - ((nu + 1.0) / 2.0) * torch.log1p(z * z / nu)
-        )
+        log_t_pdf = _t_log_density(z.square(), self.scale.log(), nu, torch.ones_like(nu))
         w = self.alpha * z * torch.sqrt((nu + 1.0) / (nu + z * z))
         return math.log(2.0) + log_t_pdf + _student_t_log_cdf_vec(w, nu + 1.0)
 

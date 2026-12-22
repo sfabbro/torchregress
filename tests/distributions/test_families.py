@@ -146,6 +146,10 @@ def test_limits_are_the_simpler_families() -> None:
     torch.testing.assert_close(SinhArcsinh(_t(0.3), _t(1.2), _t(0.0), _t(1.0)).log_prob(y), normal)
     student = torch.distributions.StudentT(_t(5.0), _t(0.3), _t(1.2)).log_prob(y)
     torch.testing.assert_close(SkewT(_t(0.3), _t(1.2), _t(0.0), _t(5.0)).log_prob(y), student)
+    single = [torch.tensor(v) for v in (0.3, 1.2, 2.0)]
+    skew, many = SkewNormal(*single), SkewT(*single, torch.tensor(1e8))  # in single precision
+    torch.testing.assert_close(many.mean, skew.mean, rtol=1e-6, atol=0.0)
+    torch.testing.assert_close(many.log_prob(y.float()), skew.log_prob(y.float()))
     laplace = torch.distributions.Laplace(_t(0.3), _t(1.2 / SQRT2)).log_prob(y)
     torch.testing.assert_close(AsymmetricLaplace(_t(0.3), _t(1.2), _t(1.0)).log_prob(y), laplace)
     # The shape of a GEV may cross zero without a jump.

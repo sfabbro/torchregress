@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import StudentT
 
+from ..distributions._support import log_density
 from ..utils.validation import validate_positive
 from .base import DistributionLoss
 
@@ -99,5 +100,5 @@ class EvidentialRegressionLoss(DistributionLoss):
         gamma, nu, alpha, _ = self.evidence(y_pred)
         target = self._observed_target(gamma, target, mask)
         penalty = (target - gamma).abs() * (2.0 * nu + alpha)
-        loss = self.coeff_nig * penalty - self.distribution(y_pred).log_prob(target)
+        loss = self.coeff_nig * penalty - log_density(self.distribution(y_pred), target)
         return self._reduce(loss, mask, weights)

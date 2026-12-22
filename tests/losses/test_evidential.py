@@ -45,6 +45,14 @@ def test_regularizer_is_the_error_times_the_evidence() -> None:
     )
 
 
+def test_single_precision_is_enough_for_much_evidence() -> None:
+    raw = torch.tensor([[0.0, 1.0, 1e6, 1e6]])
+    loss, y = EvidentialRegressionLoss(1e-9), torch.tensor([[0.5]])
+    torch.testing.assert_close(
+        loss(raw, y).double(), loss(raw.double(), y.double()), rtol=1e-6, atol=0.0
+    )
+
+
 def test_parameters_stay_in_their_domain() -> None:
     raw = torch.full((2, 8), -1e3)
     gamma, nu, alpha, beta = EvidentialRegressionLoss().evidence(raw)

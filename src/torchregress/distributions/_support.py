@@ -21,10 +21,13 @@ from torch.distributions import (
     Gamma,
     Independent,
     MixtureSameFamily,
+    StudentT,
     Transform,
     TransformedDistribution,
     constraints,
 )
+
+from ._special import _t_log_density
 
 
 class _OpenInterval(constraints.interval):
@@ -159,6 +162,9 @@ def density(dist: Distribution, y: Tensor) -> Density:
         event -= len(dist.base_dist.event_shape)
         lp, inside = density(dist.base_dist, y)
         return _sum(lp, event) - log_det, _all(ok, inside, event)
+    if type(dist) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
+        z = (y - dist.loc) / dist.scale
+        return _t_log_density(z.square(), dist.scale.log(), dist.df, torch.ones_like(dist.df)), None
     y, side = into_support(_constraint(dist), y)
     return dist.log_prob(y), None if side is None else side == 0
 

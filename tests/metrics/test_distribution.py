@@ -110,6 +110,20 @@ def test_crps_closed_forms_match_the_integral(family):
     np.testing.assert_allclose(M.crps(pred, t(y), reduction="none").numpy(), want, atol=1e-7)
 
 
+@pytest.mark.parametrize("df", [2.0, 1e3, 1e5, 1e7, 1e9])
+def test_student_t_scores_in_single_precision(df):
+    # log-gamma of a large df has no digits left for the difference that the scores need.
+    y = np.array([0.0, 0.4, -3.0])
+    pred, target = StudentT(df, torch.zeros(3), 1.0), torch.tensor(y, dtype=torch.float32)
+    crps = [
+        quad(lambda z: st.t.cdf(z, df) ** 2, -np.inf, v)[0]
+        + quad(lambda z: st.t.sf(z, df) ** 2, v, np.inf)[0]
+        for v in y
+    ]
+    for score, want in ((M.nll, -st.t.logpdf(y, df)), (M.crps, crps)):
+        np.testing.assert_allclose(score(pred, target, reduction="none"), want, rtol=1e-6)
+
+
 def _crps_by_quadrature(knots, cdf, y):
     lo, hi = min(knots[0], y), max(knots[-1], y)
     points = np.unique([*knots, y])

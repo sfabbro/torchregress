@@ -18,11 +18,8 @@ import torch
 from scipy import stats
 
 from torchregress.distributions import StudentTMixture
-from torchregress.distributions.student_t_mixture import (
-    _lgamma_ratio,
-    _mixture_tail_quantile,
-    _t_tail_bound,
-)
+from torchregress.distributions._special import _lgamma_ratio
+from torchregress.distributions.student_t_mixture import _mixture_tail_quantile, _t_tail_bound
 
 F64 = torch.float64
 FORMS = ("scale_tril", "precision_tril", "scale_diag")
