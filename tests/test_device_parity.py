@@ -27,7 +27,6 @@ import pytest
 import torch
 from torch import nn
 
-import torchregress.calibration as C
 import torchregress.conformal as CP
 import torchregress.inference as INF
 import torchregress.losses as L
@@ -136,28 +135,11 @@ def _leaves(obj: Any) -> list[torch.Tensor]:
     raise TypeError(f"cannot flatten output of type {type(obj).__name__}")
 
 
-class _MetricRunner(nn.Module):
-    """Run a stateful torchmetrics-style metric as ``reset -> update -> compute``."""
-
-    def __init__(self, metric: nn.Module) -> None:
-        super().__init__()
-        self.metric = metric
-
-    def forward(self, *args: Any, **kwargs: Any) -> Any:
-        self.metric.reset()
-        self.metric.update(*args, **kwargs)
-        return self.metric.compute()
-
-
 def _prepare(fn: Callable[..., Any], device: str, dtype: torch.dtype) -> Callable[..., Any]:
     """Deep-copy ``fn`` (so both devices start from identical state) and move it."""
     fn = copy.deepcopy(fn)
     if isinstance(fn, nn.Module):
-        fn = fn.to(device)
-        for m in fn.modules():
-            if hasattr(m, "set_dtype"):  # torchmetrics.Metric
-                m.set_dtype(dtype)
-        fn = fn.to(dtype)
+        fn = fn.to(device=device, dtype=dtype)
     return fn
 
 
@@ -405,18 +387,6 @@ def _gw_bound(r: _Rng) -> Built:
     )
 
 
-def _pseudo_label_nll(r: _Rng) -> Built:
-    return (
-        L.PseudoLabelNLL(),
-        ((r.normal(N, 1), r.positive(N, 1)), r.normal(N, 1)),
-        {
-            "pseudo_target": r.normal(N, 1),
-            "pseudo_confidence": r.uniform(N, 1),
-            "label_mask": r.mask(N, 1),
-        },
-    )
-
-
 def _evidential(r: _Rng) -> Built:
     return L.EvidentialRegressionLoss(), (r.normal(N, 4), r.normal(N, 1)), {}
 
@@ -547,35 +517,6 @@ def _density_weighted(r: _Rng) -> Built:
     return loss, (r.normal(N, 1), r.normal(N, 1)), {}
 
 
-def _propensity(r: _Rng) -> Built:
-    return (
-        L.PropensityWeightedLoss(),
-        (r.normal(N, 1), r.normal(N, 1)),
-        {"propensity": r.uniform(N, 1, lo=0.2, hi=0.9), "observed": r.mask(N, 1)},
-    )
-
-
-def _consistency(r: _Rng) -> Built:
-    return (
-        L.ConsistencyRegLoss(),
-        (r.normal(N, 1), r.normal(N, 1)),
-        {"teacher_pred": r.normal(N, 1)},
-    )
-
-
-def _pseudo_consistency(r: _Rng) -> Built:
-    return (
-        L.PseudoLabelConsistencyLoss(),
-        (r.normal(N, 1), r.normal(N, 1)),
-        {
-            "pseudo_target": r.normal(N, 1),
-            "pseudo_confidence": r.uniform(N, 1),
-            "teacher_pred": r.normal(N, 1),
-            "label_mask": r.mask(N, 1),
-        },
-    )
-
-
 def _ordinal(cls: Callable[..., Any], *, cumulative: bool) -> Builder:
     def build(r: _Rng) -> Built:
         k = 5
@@ -689,7 +630,6 @@ LOSS_CASES: dict[str, Builder] = {
     "LowRankGaussianLoss": _lowrank,
     "GaussianWassersteinBoundLoss": _gw_bound,
     "StudentTLoss": _point(L.StudentTLoss, nu=3.0),
-    "PseudoLabelNLL": _pseudo_label_nll,
     # Mixture density networks
     "MixtureDensityLoss[diagonal]": _mdn(L.MixtureDensityLoss, "diagonal"),
     "MixtureDensityLoss[full]": _mdn(L.MixtureDensityLoss, "full"),
@@ -766,10 +706,6 @@ LOSS_CASES: dict[str, Builder] = {
     "FocalRLoss": _focal_r,
     "LDSLoss": _lds,
     "DensityWeightedLoss": _density_weighted,
-    "PropensityWeightedLoss": _propensity,
-    # Semi-supervised
-    "ConsistencyRegLoss": _consistency,
-    "PseudoLabelConsistencyLoss": _pseudo_consistency,
     # Conformal-style training losses
     "ConformalLoss[split]": _conformal("split"),
     "ConformalLoss[cqr]": _conformal("cqr"),
@@ -814,16 +750,6 @@ def _params(cases: dict[str, Builder], xfail: dict[str, str]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 # Metric cases
 # --------------------------------------------------------------------------- #
-def _quantile_dict(r: _Rng, y: torch.Tensor) -> dict[float, torch.Tensor]:
-    levels = [0.1, 0.25, 0.5, 0.75, 0.9]
-    spread = torch.tensor([-1.28, -0.67, 0.0, 0.67, 1.28], dtype=torch.float64)
-    center = y + 0.3 * r.normal(*y.shape)
-    return {
-        q: center + float(s) * (1.0 + 0.2 * r.uniform(*y.shape))
-        for q, s in zip(levels, spread, strict=True)
-    }
-
-
 def _metric(fn: Callable[..., Any], *make: Callable[[_Rng], Any], **kwargs: Any) -> Builder:
     """Function metric; ``make`` are per-argument factories."""
 
@@ -831,19 +757,6 @@ def _metric(fn: Callable[..., Any], *make: Callable[[_Rng], Any], **kwargs: Any)
         return fn, tuple(m(r) for m in make), kwargs
 
     return build
-
-
-def _stateful(cls: Callable[..., Any], *make: Callable[[_Rng], Any], **init: Any) -> Builder:
-    """Stateful metric run as reset -> update -> compute."""
-
-    def build(r: _Rng) -> Built:
-        return _MetricRunner(cls(**init)), tuple(m(r) for m in make), {}
-
-    return build
-
-
-def _n1(r: _Rng) -> torch.Tensor:
-    return r.normal(N, 1)
 
 
 def _n(r: _Rng) -> torch.Tensor:
@@ -858,20 +771,13 @@ def _pos(r: _Rng) -> torch.Tensor:
     return r.positive(N)
 
 
-def _samples(r: _Rng) -> torch.Tensor:
-    return r.normal(16, N)
+def _labels(r: _Rng) -> torch.Tensor:
+    return r.ints(N, high=5)
 
 
-def _samples_nd(r: _Rng) -> torch.Tensor:
-    return r.normal(16, N, D)
-
-
-def _interval(r: _Rng) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """``(lower, upper, y_true)`` with ``lower <= upper`` and a mix of hits and misses."""
-    y = r.normal(N)
-    centre = y + 0.5 * r.normal(N)
-    width = r.uniform(N, lo=0.2, hi=1.5)
-    return centre - width, centre + width, y
+def _bounds(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    centre, width = 0.5 * r.normal(N), r.uniform(N, lo=0.2, hi=1.5)
+    return centre - width, centre + width
 
 
 class _WithDist(nn.Module):
@@ -894,6 +800,10 @@ def _indep_normal(loc: torch.Tensor, scale: torch.Tensor) -> torch.distributions
     return torch.distributions.Independent(torch.distributions.Normal(loc, scale), 1)
 
 
+def _mvn_dist(loc: torch.Tensor, cov: torch.Tensor) -> torch.distributions.Distribution:
+    return torch.distributions.MultivariateNormal(loc, cov)
+
+
 def _empirical(samples: torch.Tensor) -> torch.distributions.Distribution:
     return Empirical(samples, event_dims=samples.dim() - 2)
 
@@ -902,16 +812,20 @@ def _quantiles(values: torch.Tensor) -> torch.distributions.Distribution:
     return QuantileDistribution([0.1, 0.25, 0.5, 0.75, 0.9], values)
 
 
-def _histogram(edges: torch.Tensor, probs: torch.Tensor) -> torch.distributions.Distribution:
-    return Histogram(edges, probs)
-
-
 def _normal_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
     return r.normal(N), r.positive(N)
 
 
 def _normal_params_nd(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
     return r.normal(N, D), r.positive(N, D)
+
+
+def _mvn_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    return r.normal(N, D), r.spd(N, D)
+
+
+def _member_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
+    return r.normal(5, N), r.positive(5, N)
 
 
 def _sample_params(r: _Rng) -> tuple[torch.Tensor]:
@@ -923,9 +837,7 @@ def _sample_params_nd(r: _Rng) -> tuple[torch.Tensor]:
 
 
 def _quantile_params(r: _Rng) -> tuple[torch.Tensor]:
-    y = r.normal(N)
-    q = _quantile_dict(r, y)
-    return (torch.stack([q[k] for k in sorted(q)], dim=-1),)
+    return (r.sorted_cols(N, 5) + 0.3 * r.normal(N, 1),)
 
 
 def _histogram_params(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
@@ -951,182 +863,8 @@ def _dmetric(
     return build
 
 
-def _dcls(
-    cls: Callable[..., Any],
-    ctor: Callable[..., Any],
-    params: Callable[[_Rng], tuple[torch.Tensor, ...]],
-    *make: Callable[[_Rng], Any],
-    **init: Any,
-) -> Builder:
-    """Stateful metric updated with a distribution built from ``params``."""
-
-    def build(r: _Rng) -> Built:
-        runner = _MetricRunner(cls(**init))
-        return _WithDist(runner, ctor), (params(r), *(m(r) for m in make)), {}
-
-    return build
-
-
-def _wasserstein2(r: _Rng) -> Built:
-    def run(p: tuple[torch.Tensor, torch.Tensor], q: tuple[torch.Tensor, torch.Tensor]) -> Any:
-        return M.wasserstein2(_normal(*p), _normal(*q))
-
-    return run, (_normal_params(r), _normal_params(r)), {}
-
-
-def _distribution_report(r: _Rng) -> Built:
-    def run(values: torch.Tensor, y: torch.Tensor) -> Any:
-        return M.distribution_metrics_report(_quantiles(values), y)
-
-    return run, (*_quantile_params(r), r.normal(N)), {}
-
-
-def _ks_uniform(r: _Rng) -> Built:
-    return M.kolmogorov_smirnov_uniform_statistic, (r.uniform(32),), {}
-
-
-def _calibration_report(r: _Rng) -> Built:
-    # Explicit samples/quantiles: drawing from a Distribution would use device-specific RNG.
-    y = r.normal(N)
-    return (
-        C.calibration_metrics_report,
-        (r.normal(16, N), y),
-        {"y_pred_quantiles": _quantile_dict(r, y), "n_bins": 5},
-    )
-
-
-def _ece_qdict(r: _Rng) -> Built:
-    y = r.normal(N)
-    return C.expected_calibration_error, (_quantile_dict(r, y), y), {}
-
-
-def _ece_cls(r: _Rng) -> Built:
-    y = r.normal(N)
-    return _MetricRunner(C.ExpectedCalibrationError()), (_quantile_dict(r, y), y), {}
-
-
-def _ensemble_mv(r: _Rng) -> tuple[torch.Tensor, torch.Tensor]:
-    return r.normal(5, N), r.positive(5, N)
-
-
-def _typicality(r: _Rng) -> Built:
-    # ``x`` is passed so that no random samples are drawn (RNG streams differ per device).
-    return M.typicality_score, ((r.normal(N, D), r.positive(N, D)),), {"x": r.normal(N, D)}
-
-
-def _interval_metric(fn: Callable[..., Any], *, y: bool, **kwargs: Any) -> Builder:
-    def build(r: _Rng) -> Built:
-        lo, hi, y_true = _interval(r)
-        return fn, ((lo, hi), y_true) if y else ((lo, hi),), kwargs
-
-    return build
-
-
-def _interval_cls(cls: Callable[..., Any], *, y: bool) -> Builder:
-    def build(r: _Rng) -> Built:
-        lo, hi, y_true = _interval(r)
-        return _MetricRunner(cls()), ((lo, hi), y_true) if y else ((lo, hi),), {}
-
-    return build
-
-
-def _regress_report(r: _Rng) -> Built:
-    return M.regression_metrics_report, (r.normal(N), r.normal(N)), {}
-
-
-def _interval_report(r: _Rng) -> Built:
-    lo, hi, y = _interval(r)
-    return M.interval_metrics_report, ({"m": (lo, hi)}, y), {}
-
-
-def _ood_report(r: _Rng) -> Built:
-    return (
-        M.ood_metrics_report,
-        (),
-        {
-            "x_test": r.normal(N, D),
-            "x_reference": r.normal(2 * N, D),
-            "mean": r.normal(D),
-            "cov": r.spd(1, D)[0],
-            "samples": r.normal(16, N, D),
-        },
-    )
-
-
-def _risk_cov_fn(r: _Rng) -> Built:
-    return M.risk_coverage_curve, (r.normal(N), r.normal(N), r.positive(N)), {"n_points": 5}
-
-
-def _ordinal_metric(fn: Callable[..., Any], **kw: Any) -> Builder:
-    def build(r: _Rng) -> Built:
-        return fn, (r.ints(N, high=5), r.ints(N, high=5)), kw
-
-    return build
-
-
-def _ordinal_logits(fn: Callable[..., Any], **kw: Any) -> Builder:
-    def build(r: _Rng) -> Built:
-        return fn, (r.normal(N, 4), r.ints(N, high=5)), {"encoding": "cumulative_logits", **kw}
-
-    return build
-
-
-def _censored_metric(fn: Callable[..., Any]) -> Builder:
-    def build(r: _Rng) -> Built:
-        return fn, (r.normal(N), r.positive(N)), {"censoring": r.ints(N, high=3) - 1}
-
-    return build
-
-
-def _mahalanobis_fn(r: _Rng) -> Built:
-    return M.mahalanobis_distance, (r.normal(N, D), r.normal(D), r.spd(1, D)[0]), {}
-
-
-def _mahalanobis_cls(r: _Rng) -> Built:
-    return _MetricRunner(M.MahalanobisDistance()), (r.normal(N, D), r.normal(D), r.spd(1, D)[0]), {}
-
-
-def _tac(r: _Rng) -> Built:
-    return M.task_agnostic_correlations, (r.normal(N, D), r.normal(N, D), r.spd(N, D)), {}
-
-
-def _uncertain_report(r: _Rng) -> Built:
-    return (
-        M.uncertain_gt_metrics_report,
-        (),
-        {
-            "pred_mean": r.normal(N),
-            "pred_variance": r.positive(N),
-            "target": r.normal(N),
-            "target_variance": 0.1 * r.positive(N),
-            "teacher_pred": r.normal(N),
-            "pseudo_confidence": r.uniform(N),
-        },
-    )
-
-
-def _eim_cls(r: _Rng) -> Built:
-    return _MetricRunner(M.EnsembleIntervalMetrics(alpha=0.2)), (*_ensemble_mv(r), r.normal(N)), {}
-
-
-def _rcc_cls(r: _Rng) -> Built:
-    return (
-        _MetricRunner(M.RiskCoverageCurve(n_points=5)),
-        (r.normal(N), r.normal(N), r.positive(N)),
-        {},
-    )
-
-
-def _rejection_cls(r: _Rng) -> Built:
-    return (
-        _MetricRunner(M.RejectionPolicy(fraction=0.5)),
-        (r.normal(N), r.normal(N), r.positive(N)),
-        {},
-    )
-
-
-def _pcls(cls: Callable[..., Any], *make: Callable[[_Rng], Any], **init: Any) -> Builder:
-    return _stateful(cls, *make, **init)
+def _tail_mae(y_pred: torch.Tensor, y_true: torch.Tensor) -> torch.Tensor:
+    return M.mae(y_pred, y_true, mask=M.tail_mask(y_true, quantile=0.8))
 
 
 # Chunked density-conformal calibrators: calibrate on 3N rows with a chunk size
@@ -1208,37 +946,27 @@ def _waldo_conformal_regressor(r: _Rng) -> Built:
 
 
 METRIC_CASES: dict[str, Builder] = {
-    # Point metrics (functions)
-    "mean_squared_error": _metric(M.mean_squared_error, _n, _n),
-    "mean_absolute_error": _metric(M.mean_absolute_error, _n, _n),
+    # Point predictions
+    "mse": _metric(M.mse, _n, _n),
+    "mae": _metric(M.mae, _n, _n),
+    "mae[tail]": _metric(_tail_mae, _n, _n),
     "rmse": _metric(M.rmse, _n, _n),
-    "median_absolute_error": _metric(M.median_absolute_error, _n, _n),
-    "huber_loss": _metric(M.huber_loss, _n, _n, delta=0.7),
-    "r2_score": _metric(M.r2_score, _n, _n),
-    "bias": _metric(C.bias, _n, _n),
+    "r2": _metric(M.r2, _n, _n),
+    "bias": _metric(M.bias, _n, _n),
+    "nmad": _metric(M.nmad, _n, _n),
+    "outlier_fraction": _metric(M.outlier_fraction, _n, _n, threshold=0.5),
     "attenuation_factor": _metric(M.attenuation_factor, _n, _n),
-    "trimmed_mean_squared_error": _metric(M.trimmed_mean_squared_error, _n, _n),
-    "median_absolute_deviation": _metric(M.median_absolute_deviation, _n, _n),
-    "normalized_rmse": _metric(M.normalized_rmse, _n, _n),
-    "tail_mae": _metric(M.tail_mae, _n, _n, quantile=0.8),
-    "tail_rmse": _metric(M.tail_rmse, _n, _n, quantile=0.8),
-    "regression_metrics_report": _regress_report,
-    # Point metrics (stateful classes)
-    "HuberMetric": _pcls(M.HuberMetric, _n, _n),
-    "MedianAbsoluteError": _pcls(M.MedianAbsoluteError, _n, _n),
-    "MedianAbsoluteDeviation": _pcls(M.MedianAbsoluteDeviation, _n, _n),
-    "NormalizedRMSE": _pcls(M.NormalizedRMSE, _n, _n),
-    "OutlierFraction": _pcls(M.OutlierFraction, _n, _n),
-    "TrimmedMeanSquaredError": _pcls(M.TrimmedMeanSquaredError, _n, _n),
-    "MultivariateMAE": _pcls(M.MultivariateMAE, _nd, _nd),
-    "MultivariateRMSE": _pcls(M.MultivariateRMSE, _nd, _nd),
-    # Probabilistic scores
+    "quadratic_weighted_kappa": _metric(
+        M.quadratic_weighted_kappa, _labels, _labels, num_classes=5
+    ),
+    "concordance_index": _metric(M.concordance_index, _n, _pos),
+    # Proper scores
     "nll": _dmetric(M.nll, _normal, _normal_params, _n),
     "nll[mvn]": _dmetric(M.nll, _indep_normal, _normal_params_nd, _nd),
     "crps": _dmetric(M.crps, _normal, _normal_params, _n),
     "crps[empirical]": _dmetric(M.crps, _empirical, _sample_params, _n),
     "crps[quantiles]": _dmetric(M.crps, _quantiles, _quantile_params, _n),
-    "crps[histogram]": _dmetric(M.crps, _histogram, _histogram_params, _n),
+    "crps[histogram]": _dmetric(M.crps, Histogram, _histogram_params, _n),
     "dawid_sebastiani": _dmetric(M.dawid_sebastiani, _normal, _normal_params, _n),
     "energy_score": _dmetric(M.energy_score, _empirical, _sample_params_nd, _nd),
     "variogram_score": _dmetric(M.variogram_score, _empirical, _sample_params_nd, _nd),
@@ -1246,94 +974,35 @@ METRIC_CASES: dict[str, Builder] = {
         M.variogram_score, _indep_normal, _normal_params_nd, _nd, p=1.0
     ),
     "pinball": _dmetric(M.pinball, _quantiles, _quantile_params, _n),
-    "wasserstein2": _wasserstein2,
-    "NLLScore": _dcls(M.NLLScore, _normal, _normal_params, _n),
-    "ContinuousRankedProbabilityScore": _dcls(
-        M.ContinuousRankedProbabilityScore, _quantiles, _quantile_params, _n
+    "cde_loss": _dmetric(M.cde_loss, Histogram, _histogram_params, _n),
+    "task_agnostic_correlations": _dmetric(
+        M.task_agnostic_correlations, _mvn_dist, _mvn_params, _nd
     ),
-    "PinballScore": _dcls(M.PinballScore, _quantiles, _quantile_params, _n),
-    "DawidSebastianiScore": _dcls(M.DawidSebastianiScore, _normal, _normal_params, _n),
-    "EnergyScore": _dcls(M.EnergyScore, _empirical, _sample_params_nd, _nd),
-    "VariogramScore": _dcls(M.VariogramScore, _empirical, _sample_params_nd, _nd),
-    # Density / PIT / HPD
-    "pit": _dmetric(M.pit, _normal, _normal_params, _n),
-    "kolmogorov_smirnov_uniform_statistic": _ks_uniform,
-    "hpd_level": _dmetric(M.hpd_level, _histogram, _histogram_params, _n),
-    "hpd_level[gaussian]": _dmetric(M.hpd_level, _indep_normal, _normal_params_nd, _nd),
-    "hpd_coverage": _dmetric(M.hpd_coverage, _histogram, _histogram_params, _n),
-    "conditional_density_estimation_loss": _dmetric(
-        M.conditional_density_estimation_loss, _histogram, _histogram_params, _n
-    ),
-    # Calibration
-    "expected_calibration_error": _ece_qdict,
-    "ExpectedCalibrationError": _ece_cls,
-    "marginal_calibration_error": _metric(C.marginal_calibration_error, _samples, _n, n_bins=5),
-    "MarginalCalibrationError": _pcls(C.MarginalCalibrationError, _samples, _n, n_bins=5),
-    "calibration_score": _metric(C.calibration_score, _n, _n, _pos, n_levels=9),
-    "calibration_metrics_report": _calibration_report,
-    "distribution_metrics_report": _distribution_report,
     # Intervals
-    "interval_score": _interval_metric(M.interval_score, y=True),
+    "interval_score": _metric(M.interval_score, _bounds, _n),
     "interval_score[normal]": _dmetric(M.interval_score, _normal, _normal_params, _n),
-    "coverage": _interval_metric(M.coverage, y=True),
-    "interval_width": _interval_metric(M.interval_width, y=False),
-    "interval_metrics_report": _interval_report,
-    "IntervalScore": _interval_cls(M.IntervalScore, y=True),
-    "Coverage": _interval_cls(M.Coverage, y=True),
-    "IntervalWidth": _interval_cls(M.IntervalWidth, y=True),
-    # Ensembles
-    "ensemble_mean": _metric(M.ensemble_mean, lambda r: r.normal(5, N)),
-    "ensemble_std": _metric(M.ensemble_std, lambda r: r.normal(5, N)),
-    "ensemble_statistics": _metric(M.ensemble_statistics, lambda r: r.normal(5, N)),
-    "ensemble_variance_decomposition": _metric(
-        M.ensemble_variance_decomposition, lambda r: r.normal(5, N), lambda r: r.positive(5, N)
+    "coverage": _metric(M.coverage, _bounds, _n),
+    "interval_width": _metric(M.interval_width, _bounds),
+    # Calibration
+    "pit": _dmetric(M.pit, _normal, _normal_params, _n),
+    "pit_ks": _metric(M.pit_ks, lambda r: r.uniform(32)),
+    "pit_cvm": _metric(M.pit_cvm, lambda r: r.uniform(32)),
+    "hpd_level": _dmetric(M.hpd_level, Histogram, _histogram_params, _n),
+    "hpd_level[gaussian]": _dmetric(M.hpd_level, _indep_normal, _normal_params_nd, _nd),
+    "hpd_coverage": _dmetric(M.hpd_coverage, Histogram, _histogram_params, _n),
+    "tarp_level": _dmetric(M.tarp_level, _empirical, _sample_params_nd, _nd, _nd),
+    "sbc_ranks": _dmetric(M.sbc_ranks, _empirical, _sample_params_nd, _nd),
+    "calibration_error": _dmetric(M.calibration_error, _quantiles, _quantile_params, _n),
+    "marginal_calibration_error": _dmetric(
+        M.marginal_calibration_error, _normal, _normal_params, _n
     ),
-    "uncertainty_decomposition": _metric(
-        M.uncertainty_decomposition, lambda r: r.normal(5, N), lambda r: r.positive(5, N)
+    # Uncertainty
+    "uncertainty_decomposition": _dmetric(
+        M.uncertainty_decomposition, _normal, _member_params, dim=0
     ),
-    "ensemble_interval_bounds": _metric(
-        M.ensemble_interval_bounds, lambda r: r.normal(5, N), lambda r: r.positive(5, N), alpha=0.2
-    ),
-    "ensemble_interval_metrics": _metric(
-        M.ensemble_interval_metrics,
-        lambda r: r.normal(5, N),
-        lambda r: r.positive(5, N),
-        _n,
-        alpha=0.2,
-    ),
-    "EnsembleIntervalMetrics": _eim_cls,
-    # Selective prediction
-    "risk_coverage_curve": _risk_cov_fn,
-    "RiskCoverageCurve": _rcc_cls,
-    "RejectionPolicy": _rejection_cls,
-    # OOD
-    "mahalanobis_distance": _mahalanobis_fn,
-    "MahalanobisDistance": _mahalanobis_cls,
-    "entropy_score": _metric(M.entropy_score, _samples_nd, n_bins=5),
-    "EntropyScore": _pcls(M.EntropyScore, _samples_nd, n_bins=5),
-    "kernel_density_score": _metric(
-        M.kernel_density_score, _nd, lambda r: r.normal(2 * N, D), bandwidth=0.8
-    ),
-    "KernelDensityScore": _pcls(
-        M.KernelDensityScore, _nd, lambda r: r.normal(2 * N, D), bandwidth=0.8
-    ),
-    "typicality_score": _typicality,
-    "ood_metrics_report": _ood_report,
-    # Multivariate
-    "task_agnostic_correlations": _tac,
-    # Ordinal
-    "ordinal_accuracy": _ordinal_metric(M.ordinal_accuracy),
-    "mean_absolute_class_error": _ordinal_metric(M.mean_absolute_class_error),
-    "quadratic_weighted_kappa": _ordinal_metric(M.quadratic_weighted_kappa, num_classes=5),
-    "ordinal_accuracy[cumulative_logits]": _ordinal_logits(M.ordinal_accuracy),
-    # Censored
-    "observed_mae": _censored_metric(M.observed_mae),
-    "concordance_index": _censored_metric(M.concordance_index),
-    "censoring_rate": _metric(M.censoring_rate, lambda r: r.ints(N, high=3) - 1),
-    # Uncertain ground truth / semi-supervised
-    "consistency_error": _metric(M.consistency_error, _n, _n),
-    "pseudo_label_acceptance_rate": _metric(M.pseudo_label_acceptance_rate, lambda r: r.uniform(N)),
-    "uncertain_gt_metrics_report": _uncertain_report,
+    "risk_coverage_curve": _metric(M.risk_coverage_curve, _pos, _pos, n_points=5),
+    "mahalanobis_distance": _metric(M.mahalanobis_distance, _nd, _nd, lambda r: r.spd(1, D)[0]),
+    "report": _dmetric(M.report, _quantiles, _quantile_params, _n),
     # Density-conformal calibrators
     "CTI[density, one target]": _cti_density_case(1),
     "CTI[density, three targets]": _cti_density_case(3),
@@ -1370,4 +1039,4 @@ def test_metric_outputs_on_target_device_with_input_dtype(name: str, dtype: torc
 
 def test_case_tables_are_large_enough() -> None:
     assert len({n.split("[")[0] for n in LOSS_CASES}) >= 40
-    assert len({n.split("[")[0] for n in METRIC_CASES}) >= 25
+    assert len({n.split("[")[0] for n in METRIC_CASES}) >= 30

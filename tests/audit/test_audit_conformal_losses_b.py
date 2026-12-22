@@ -42,9 +42,6 @@ from torchregress.losses import (
     GaussianNLLLoss,
     InputNoiseAugmentationLoss,
     LDSLoss,
-    PropensityWeightedLoss,
-    PseudoLabelConsistencyLoss,
-    PseudoLabelNLL,
     SLSLoss,
     StructuralEIVLoss,
     WeightedMSELoss,
@@ -812,14 +809,12 @@ def _make_weighted(name: str, y: torch.Tensor):
         loss = DensityWeightedLoss()
         loss.fit_density(y)
         return loss, {"sample_indices": torch.arange(32)}
-    if name == "lds":
-        loss = LDSLoss()
-        loss.fit(y, n_bins=10)
-        return loss, {"sample_indices": torch.arange(32)}
-    return PropensityWeightedLoss(), {"propensity": torch.full((32, 1), 0.5)}
+    loss = LDSLoss()
+    loss.fit(y, n_bins=10)
+    return loss, {"sample_indices": torch.arange(32)}
 
 
-@pytest.mark.parametrize("name", ["focal", "balanced", "binrew", "density", "lds", "propensity"])
+@pytest.mark.parametrize("name", ["focal", "balanced", "binrew", "density", "lds"])
 def test_B_LOSS_006_weights_follow_reduce_contract(name: str) -> None:
     yp, y = _w_data()
     loss, kw = _make_weighted(name, y)
@@ -881,43 +876,3 @@ def test_B_LOSS_007_nan_targets_ignored() -> None:
     loss2 = DensityWeightedLoss(kernel_width=0.5)
     loss2.fit_density(y_nan)
     assert torch.isfinite(loss2.density_weights).all() and float(loss2.density_weights[0]) == 1.0
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# B-LOSS-008 — pseudo-label placeholders never poison the loss
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-def _pl_data(placeholder: float):
-    g = torch.Generator().manual_seed(0)
-    y_pred = torch.randn(8, 1, generator=g, requires_grad=True)
-    target = torch.randn(8, 1, generator=g)
-    label_mask = torch.ones(8, 1, dtype=torch.bool)
-    label_mask[4:] = False
-    target_ph = target.clone()
-    target_ph[4:] = placeholder
-    pseudo = torch.randn(8, 1, generator=g)
-    return y_pred, target, target_ph, label_mask, pseudo
-
-
-def test_B_LOSS_008_consistency_loss_nan_placeholder() -> None:
-    y_pred, target, target_nan, label_mask, pseudo = _pl_data(float("nan"))
-    pseudo_nan = pseudo.clone()
-    pseudo_nan[:4] = float("nan")  # pseudo labels only used on unlabelled entries
-    loss = PseudoLabelConsistencyLoss()
-    ref = loss(y_pred, target, pseudo_target=pseudo, label_mask=label_mask)
-    got = loss(y_pred, target_nan, pseudo_target=pseudo_nan, label_mask=label_mask)
-    assert torch.allclose(got, ref)
-    got.backward()
-    assert torch.isfinite(y_pred.grad).all()
-
-
-def test_B_LOSS_008_pseudo_label_nll_nan_placeholder() -> None:
-    y_pred, target, target_nan, label_mask, pseudo = _pl_data(float("nan"))
-    head = torch.cat([y_pred, torch.zeros_like(y_pred)], dim=-1)
-    loss = PseudoLabelNLL()
-    ref = loss(head, target, pseudo_target=pseudo, label_mask=label_mask)
-    got = loss(head, target_nan, pseudo_target=pseudo, label_mask=label_mask)
-    assert torch.allclose(got, ref)
-    got.backward()
-    assert torch.isfinite(y_pred.grad).all()

@@ -13,7 +13,7 @@ from torchregress.inference import (
     cross_fit_density_ratio,
     grid_expectation,
 )
-from torchregress.utils import CDFBasis, HistogramBasis, LinearSplineBasis
+from torchregress.utils import HistogramBasis
 
 DT = torch.float64
 EDGES = torch.linspace(-4.0, 6.0, 11, dtype=DT)
@@ -39,18 +39,10 @@ def _truth(basis, g):
     return basis.evaluate(y).mean(0)
 
 
-def test_bases():
+def test_histogram_basis():
     h = HistogramBasis(torch.tensor([0.0, 1.0, 2.0], dtype=DT))
     out = h.evaluate(torch.tensor([-0.1, 0.0, 0.99, 1.0, 2.0, 2.1], dtype=DT))
     assert out.tolist() == [[0, 0], [1, 0], [1, 0], [0, 1], [0, 1], [0, 0]]
-    lin = LinearSplineBasis(torch.tensor([0.0, 1.0, 3.0], dtype=DT))
-    v = lin.evaluate(torch.tensor([0.0, 0.5, 2.0, 3.0, 3.5], dtype=DT))
-    assert torch.allclose(v[:4].sum(1), torch.ones(4, dtype=DT))
-    assert torch.allclose(v[1], torch.tensor([0.5, 0.5, 0.0], dtype=DT))
-    assert torch.allclose(v[2], torch.tensor([0.0, 0.5, 0.5], dtype=DT))
-    assert float(v[4].sum()) == 0.0
-    c = CDFBasis(torch.tensor([0.0, 1.0], dtype=DT)).evaluate(torch.tensor([0.5], dtype=DT))
-    assert c.tolist() == [[0.0, 1.0]]
     with pytest.raises(ValueError):
         HistogramBasis(torch.tensor([0.0, 0.0, 1.0]))
 
@@ -156,9 +148,13 @@ def test_region_and_mean_functional():
     assert bool(reg.contains[0]) and not bool(reg.contains[1])
 
 
-def test_cdf_basis_monotone_summary():
+def test_cdf_features_give_a_monotone_summary():
     g = torch.Generator().manual_seed(5)
-    basis = CDFBasis(torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0], dtype=DT))
+    knots = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0], dtype=DT)
+
+    def basis(y):  # any callable works as features: here the CDF at the knots
+        return (y[:, None] <= knots).to(DT)
+
     xg, yg = _population(200, g)
     xu, _ = _population(5_000, g)
     ppi = DistributionPPI(

@@ -101,12 +101,7 @@ nav = [
       { "Distributions" = "metrics/distribution.md" },
       { "Intervals" = "metrics/interval.md" },
       { "Calibration" = "metrics/calibration.md" },
-      { "Several targets" = "metrics/multivariate.md" },
-      { "Ensembles" = "metrics/ensemble.md" },
-      { "Out-of-distribution" = "metrics/ood.md" },
-      { "Selective prediction" = "metrics/decision.md" },
-      { "Ordinal" = "metrics/ordinal.md" },
-      { "Censored" = "metrics/censored.md" },
+      { "Uncertainty" = "metrics/uncertainty.md" },
       { "Representations" = "metrics/representation.md" },
     ] },
     { "Several targets" = [
@@ -227,7 +222,6 @@ nav = [
     { "Causal" = "api/causal.md" },
     { "Visualisation" = "api/viz.md" },
     { "Utilities" = "api/utils.md" },
-    { "Comparison helpers" = "api/comparison.md" },
     { "Experimental" = "api/experimental.md" },
   ] },
   { "Project" = [

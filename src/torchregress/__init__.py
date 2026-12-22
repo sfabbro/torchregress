@@ -13,6 +13,8 @@ Everything else lives in its subpackage (``tr.losses``, ``tr.metrics``,
 use, so ``import torchregress`` stays fast.
 """
 
+# ruff: noqa: F401 — the names under TYPE_CHECKING are re-exports
+
 from __future__ import annotations
 
 from importlib import import_module
@@ -24,38 +26,26 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+dev"
 
-# Eager import only the small, high-value top-level symbols.
-# Keep top-level import light; large subpackages are resolved lazily to reduce
-# import overhead and avoid pulling optional/heavy plotting dependencies unless used.
-_LAZY_SUBMODULES = {
-    "distributions",
-    "losses",
-    "conformal",
-    "experimental",
-    "metrics",
+# Imported on first use: name of a subpackage, or of the subpackage that defines the name.
+_SUBPACKAGES = (
     "algorithms",
-    "ensemble",
-    "test_time",
-    "inference",
-    "constraints",
     "calibration",
     "causal",
-    "viz",
-    "comparison",
-    "utils",
-    "models",
+    "conformal",
+    "constraints",
+    "distributions",
+    "ensemble",
     "estimators",
+    "experimental",
+    "inference",
     "joint",
-}
-
-
-if TYPE_CHECKING:
-    from .conformal import CQR, SplitConformal
-    from .estimators import CalibratedRegressor, ConformalRegressor
-    from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
-    from .metrics import coverage, crps, interval_score, rmse
-
-# The curated top level: name -> subpackage that defines it.
+    "losses",
+    "metrics",
+    "models",
+    "test_time",
+    "utils",
+    "viz",
+)
 _TOP_LEVEL = {
     "GaussianNLLLoss": "losses",
     "MultiQuantileLoss": "losses",
@@ -70,54 +60,25 @@ _TOP_LEVEL = {
     "CalibratedRegressor": "estimators",
 }
 
+__all__ = [*_SUBPACKAGES, *_TOP_LEVEL, "__version__"]
+
+if TYPE_CHECKING:
+    from .conformal import CQR, SplitConformal
+    from .estimators import CalibratedRegressor, ConformalRegressor
+    from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
+    from .metrics import coverage, crps, interval_score, rmse
+
 
 def __getattr__(name: str) -> Any:
-    if name in _LAZY_SUBMODULES:
-        module = import_module(f".{name}", __name__)
-        globals()[name] = module
-        return module
-    if name in _TOP_LEVEL:
+    if name in _SUBPACKAGES:
+        value = import_module(f".{name}", __name__)
+    elif name in _TOP_LEVEL:
         value = getattr(import_module(f".{_TOP_LEVEL[name]}", __name__), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
 
 
 def __dir__() -> list[str]:
     return sorted(__all__)
-
-
-__all__ = [
-    # Main modules
-    "distributions",
-    "losses",
-    "conformal",
-    "experimental",
-    "metrics",
-    "algorithms",
-    "ensemble",
-    "test_time",
-    "inference",
-    "constraints",
-    "calibration",
-    "causal",
-    "viz",
-    "comparison",
-    "utils",
-    "models",
-    "estimators",
-    "joint",
-    # The curated top level (keep in step with _TOP_LEVEL)
-    "GaussianNLLLoss",
-    "MultiQuantileLoss",
-    "WeightedHuberLoss",
-    "crps",
-    "coverage",
-    "interval_score",
-    "rmse",
-    "SplitConformal",
-    "CQR",
-    "ConformalRegressor",
-    "CalibratedRegressor",
-    "__version__",
-]

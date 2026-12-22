@@ -9,11 +9,7 @@ one sentence, the code, the figure it draws and what to look at. Every block run
 as it is in a few seconds on a laptop CPU (the docs tests run them all). Open
 one, copy the code, change the data.
 
-Longer scripts, including method comparisons with JSON summaries, are in the
-[`examples/` folder](https://github.com/astroai/torchregress/tree/main/examples)
-of the repository.
-
-<!-- generated below: tools/render_gallery.py -->
+<!-- generated below: tools/render_figures.py -->
 
 <div class="grid cards tr-gallery" markdown>
 

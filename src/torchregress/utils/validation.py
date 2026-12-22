@@ -239,41 +239,6 @@ def validate_weights(
     return weights
 
 
-def validate_metric_inputs(y_pred: torch.Tensor, y_true: torch.Tensor) -> None:
-    """Validate metric tensor pairs with broadcast-tolerant shape checks."""
-    if y_pred.dim() == 0 or y_true.dim() == 0:
-        raise ValueError("Inputs cannot be scalars, must have at least one dimension")
-
-    if y_pred.shape[0] != y_true.shape[0]:
-        raise ValueError(
-            f"y_pred and y_true must have same batch size. "
-            f"Got y_pred: {y_pred.shape}, y_true: {y_true.shape}"
-        )
-
-    if y_pred.shape != y_true.shape:
-        try:
-            _ = y_pred + y_true
-        except RuntimeError:
-            raise ValueError(
-                f"y_pred shape {y_pred.shape} and y_true shape {y_true.shape} are not compatible"
-            ) from None
-
-    if not _values_checked():
-        return
-    if torch.isnan(y_pred).any() or torch.isinf(y_pred).any():
-        raise ValueError("y_pred contains NaN or infinite values")
-
-    if torch.isnan(y_true).any() or torch.isinf(y_true).any():
-        raise ValueError("y_true contains NaN or infinite values")
-
-
-def validate_sample_weight(sample_weight: torch.Tensor, batch_size: int) -> torch.Tensor:
-    """Validate and flatten per-sample metric weights."""
-    validated = validate_weights(sample_weight, batch_size, allow_none=False, flatten=True)
-    assert validated is not None
-    return validated
-
-
 def check_tensor(
     tensor: torch.Tensor,
     name: str = "tensor",

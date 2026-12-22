@@ -6,9 +6,8 @@ regression, including tensor conversion and masked reductions.
 """
 
 import math
-from typing import List, Optional, Tuple, Union
+from typing import Optional
 
-import numpy as np
 import torch
 
 # Gaussian consistency constant for the median absolute deviation: 1 / Phi^{-1}(3/4),
@@ -57,43 +56,6 @@ def _median(values: torch.Tensor, dim: Optional[int] = None, keepdim: bool = Fal
     return mid if keepdim else mid.squeeze(dim)
 
 
-def convert_to_tensor(
-    x: Union[torch.Tensor, np.ndarray, List, float, int],
-    *,
-    dtype: Optional[torch.dtype] = None,
-    device: Optional[torch.device] = None,
-) -> torch.Tensor:
-    """Convert common array-like inputs to tensors without silent downcasting.
-
-    Policy:
-    - numpy arrays are **copied** (never aliased) and keep their dtype;
-    - floating-point inputs keep their precision (float64 stays float64);
-      only integer/boolean inputs are promoted to float32;
-    - python scalars become 0-dim tensors;
-    - optional ``dtype``/``device`` are applied after conversion.
-    """
-    if isinstance(x, torch.Tensor):
-        tensor = x
-    elif isinstance(x, np.ndarray):
-        tensor = torch.from_numpy(np.array(x, copy=True))
-    elif isinstance(x, (list, tuple)):
-        tensor = torch.as_tensor(x)
-        if not tensor.is_floating_point():
-            tensor = tensor.to(torch.float32)
-    elif isinstance(x, (float, int, bool)):
-        tensor = torch.as_tensor(x).reshape(())
-        if not tensor.is_floating_point():
-            tensor = tensor.to(torch.float32)
-    else:
-        raise TypeError(f"Cannot convert {type(x)} to torch.Tensor")
-
-    if dtype is not None:
-        tensor = tensor.to(dtype)
-    if device is not None:
-        tensor = tensor.to(device)
-    return tensor
-
-
 def float_dtype(*tensors: object) -> torch.dtype:
     """Floating dtype that boolean/integer intermediates should adopt.
 
@@ -107,13 +69,6 @@ def float_dtype(*tensors: object) -> torch.dtype:
         if isinstance(t, torch.Tensor) and t.is_floating_point():
             dtype = t.dtype if dtype is None else torch.promote_types(dtype, t.dtype)
     return dtype if dtype is not None else torch.get_default_dtype()
-
-
-def ensure_batch_dim(x: torch.Tensor) -> torch.Tensor:
-    """Ensure tensor has a batch dimension."""
-    if x.dim() == 1:
-        return x.unsqueeze(0)
-    return x
 
 
 def apply_mask(tensor: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tensor:
@@ -137,91 +92,6 @@ def apply_mask(tensor: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tens
         return tensor
 
     return torch.where(mask, tensor, torch.zeros_like(tensor))
-
-
-def masked_reduction(
-    tensor: torch.Tensor, mask: Optional[torch.Tensor], reduction: str = "mean"
-) -> torch.Tensor:
-    """
-    Apply reduction to a tensor with optional masking.
-
-    Args:
-        tensor: Input tensor to reduce
-        mask: Optional boolean mask indicating valid values (True for valid)
-        reduction: Reduction method ('none', 'mean', 'sum', 'max', 'min')
-
-    Returns:
-        Reduced tensor based on specified reduction method
-
-    Examples:
-        >>> x = torch.tensor([1.0, 2.0, 3.0, 4.0])
-        >>> mask = torch.tensor([True, False, True, False])
-        >>> masked_reduction(x, mask, reduction='mean')
-        tensor(2.)  # (1 + 3) / 2
-    """
-    if reduction == "none":
-        return tensor
-
-    if mask is None:
-        if reduction == "mean":
-            return torch.mean(tensor)
-        elif reduction == "sum":
-            return torch.sum(tensor)
-        elif reduction == "max":
-            return torch.max(tensor)
-        elif reduction == "min":
-            return torch.min(tensor)
-        else:
-            raise ValueError(f"Unknown reduction: {reduction}")
-
-    if reduction == "mean":
-        return masked_mean(tensor, mask)
-    elif reduction == "sum":
-        return masked_sum(tensor, mask)
-    else:
-        # For max/min, we need to handle masked values specially
-        if reduction == "max":
-            fill_value = torch.finfo(tensor.dtype).min
-        elif reduction == "min":
-            fill_value = torch.finfo(tensor.dtype).max
-        else:
-            raise ValueError(f"Unknown reduction: {reduction}")
-
-        masked_tensor = torch.where(mask, tensor, fill_value)
-        return masked_tensor.max() if reduction == "max" else masked_tensor.min()
-
-
-def masked_mean(
-    tensor: torch.Tensor,
-    mask: Optional[torch.Tensor],
-    dim: Optional[Union[int, Tuple[int, ...]]] = None,
-    keepdim: bool = False,
-) -> torch.Tensor:
-    """
-    Compute masked mean along specified dimension(s).
-    """
-    if mask is None:
-        return torch.mean(tensor, dim=dim, keepdim=keepdim)
-
-    # torch.where (not ``tensor * mask``) so NaN/Inf at masked-out positions cannot leak.
-    mask_b, tensor_b = torch.broadcast_tensors(mask.to(torch.bool), tensor)
-    valid_count = mask_b.sum(dim=dim, keepdim=keepdim).clamp(min=1)
-    return apply_mask(tensor_b, mask_b).sum(dim=dim, keepdim=keepdim) / valid_count
-
-
-def masked_sum(
-    tensor: torch.Tensor,
-    mask: Optional[torch.Tensor],
-    dim: Optional[Union[int, Tuple[int, ...]]] = None,
-    keepdim: bool = False,
-) -> torch.Tensor:
-    """
-    Compute masked sum along specified dimension(s).
-    """
-    if mask is None:
-        return torch.sum(tensor, dim=dim, keepdim=keepdim)
-
-    return apply_mask(tensor, mask.to(torch.bool)).sum(dim=dim, keepdim=keepdim)
 
 
 def prepare_cross_covariance(

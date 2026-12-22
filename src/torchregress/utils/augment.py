@@ -5,122 +5,11 @@ This module provides various data augmentation techniques for enhancing
 regression and classification models.
 """
 
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 
 import torch
 import torch.nn as nn
 from torch.distributions import MultivariateNormal
-
-
-class Augmentation(nn.Module):
-    """
-    Base class for regression-specific data augmentation techniques.
-
-    Args:
-        probability: Probability of applying the augmentation
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.utils import Augmentation
-        >>> class AddNoise(Augmentation):
-        ...     def augment(self, x, y):
-        ...         return x + 0.01 * torch.randn_like(x), y
-        ...
-        >>> x, y = AddNoise(probability=1.0)(torch.zeros(4, 2), torch.zeros(4, 1))
-        >>> x.shape
-        torch.Size([4, 2])
-    """
-
-    def __init__(self, probability: float = 0.5):
-        super().__init__()
-        if not 0 <= probability <= 1:
-            raise ValueError(f"Probability must be between 0 and 1, got {probability}")
-        self.probability = probability
-
-    def forward(
-        self, x: torch.Tensor, y: Optional[torch.Tensor] = None
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-        """
-        Apply augmentation to input data.
-        """
-        if torch.rand(1) < self.probability:
-            return self.augment(x, y)
-        return x, y
-
-    def augment(
-        self, x: torch.Tensor, y: Optional[torch.Tensor]
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-        """
-        Apply the actual augmentation. Must be implemented by subclasses.
-        """
-        raise NotImplementedError("Subclasses must implement this method")
-
-
-class Adversarial(Augmentation):
-    """
-    Generate adversarial examples for regression.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.utils import Adversarial
-        >>> model = torch.nn.Linear(2, 1)
-        >>> aug = Adversarial(model, torch.nn.MSELoss(), epsilon=0.1, probability=1.0)
-        >>> x_adv, y = aug(torch.randn(4, 2), torch.randn(4, 1))
-        >>> x_adv.shape
-        torch.Size([4, 2])
-    """
-
-    def __init__(
-        self,
-        model: nn.Module,
-        loss_fn: nn.Module,
-        epsilon: float = 0.05,
-        steps: int = 3,
-        alpha: Optional[float] = None,
-        probability: float = 0.5,
-        random_start: bool = False,
-    ):
-        super().__init__(probability)
-        if epsilon < 0:
-            raise ValueError(f"epsilon must be non-negative, got {epsilon}")
-        if steps <= 0:
-            raise ValueError(f"steps must be positive, got {steps}")
-        self.model = model
-        self.loss_fn = loss_fn
-        self.epsilon = float(epsilon)
-        self.steps = int(steps)
-        self.alpha = float(alpha) if alpha is not None else float(epsilon) / float(steps)
-        self.random_start = random_start
-
-    def augment(
-        self, x: torch.Tensor, y: Optional[torch.Tensor]
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-        """
-        Generate and apply adversarial perturbation.
-        """
-        if y is None:
-            raise ValueError("Target values must be provided for adversarial augmentation")
-
-        x_base = x.detach()
-        if self.random_start and self.epsilon > 0.0:
-            noise = torch.empty_like(x_base).uniform_(-self.epsilon, self.epsilon)
-            x_adv = (x_base + noise).detach()
-        else:
-            x_adv = x_base.clone()
-
-        if self.model.training:
-            for _ in range(self.steps):
-                x_adv = x_adv.detach().requires_grad_(True)
-                output = self.model(x_adv)
-                loss = self.loss_fn(output, y)
-                grad = torch.autograd.grad(loss, x_adv, retain_graph=False, create_graph=False)[0]
-                with torch.no_grad():
-                    grad_sign = torch.sign(grad)
-                    x_adv = x_adv + self.alpha * grad_sign
-                    delta = torch.clamp(x_adv - x_base, min=-self.epsilon, max=self.epsilon)
-                    x_adv = x_base + delta
-
-        return x_adv.detach(), y
 
 
 class EnsemblePerturbationAugmenter(nn.Module):
@@ -129,7 +18,7 @@ class EnsemblePerturbationAugmenter(nn.Module):
 
     Examples:
         >>> import torch
-        >>> from torchregress.utils import EnsemblePerturbationAugmenter
+        >>> from torchregress.utils.augment import EnsemblePerturbationAugmenter
         >>> views = EnsemblePerturbationAugmenter(n_samples=5, sigma=0.1)(torch.zeros(4, 2))
         >>> len(views), views[0].shape
         (5, torch.Size([4, 2]))

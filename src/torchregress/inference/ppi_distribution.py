@@ -81,10 +81,9 @@ def grid_expectation(
     Examples:
         >>> import torch
         >>> from torchregress.inference import grid_expectation
-        >>> from torchregress.utils import CDFBasis
         >>> grid = torch.linspace(0, 1, 11)
         >>> prob = torch.full((2, 11), 1 / 11)
-        >>> grid_expectation(prob, grid, CDFBasis(torch.tensor([0.5]))).squeeze(-1)
+        >>> grid_expectation(prob, grid, lambda y: y <= 0.5).squeeze(-1)  # P(Y <= 0.5)
         tensor([0.5455, 0.5455], dtype=torch.float64)
     """
     prob = torch.as_tensor(prob).to(_DTYPE)

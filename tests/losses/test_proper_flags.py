@@ -1,4 +1,4 @@
-"""Every loss and score class says whether it is a proper scoring rule."""
+"""Every loss class says whether it is a proper scoring rule."""
 
 from __future__ import annotations
 
@@ -8,13 +8,11 @@ import pytest
 import torch
 
 import torchregress.losses as L
-import torchregress.metrics as M
 from torchregress.algorithms.vir import VIRLoss
 from torchregress.losses.base import BaseLoss, DistributionLoss, RegressionLoss
-from torchregress.metrics.distribution import _ScoreMetric
 
 # Bases that only set the default; every concrete class decides for itself.
-_ABSTRACT = (BaseLoss, RegressionLoss, DistributionLoss, _ScoreMetric)
+_ABSTRACT = (BaseLoss, RegressionLoss, DistributionLoss)
 # Exported from torchregress.losses but not losses (heads, flows, frontiers).
 _NOT_LOSSES = {
     "FeatureDistributionSmoother",
@@ -37,14 +35,6 @@ def _loss_classes() -> list[type]:
     return classes
 
 
-def _score_classes() -> list[type]:
-    return [
-        getattr(M, name)
-        for name in M.__all__
-        if inspect.isclass(getattr(M, name)) and issubclass(getattr(M, name), _ScoreMetric)
-    ]
-
-
 def _declared_by(cls: type) -> type | None:
     for klass in cls.__mro__:
         if "proper" in vars(klass):
@@ -52,7 +42,7 @@ def _declared_by(cls: type) -> type | None:
     return None
 
 
-@pytest.mark.parametrize("cls", _loss_classes() + _score_classes(), ids=lambda c: c.__name__)
+@pytest.mark.parametrize("cls", _loss_classes(), ids=lambda c: c.__name__)
 def test_every_class_decides(cls: type) -> None:
     owner = _declared_by(cls)
     assert owner is not None and owner not in _ABSTRACT, (
@@ -63,7 +53,6 @@ def test_every_class_decides(cls: type) -> None:
 
 def test_the_bases_default_to_unknown() -> None:
     assert BaseLoss.proper is None
-    assert _ScoreMetric.proper is None
     assert len(_loss_classes()) > 90
 
 
@@ -74,9 +63,6 @@ def test_values_of_well_known_scores() -> None:
     assert L.WeightedMSELoss().proper is True
     assert L.CauchyLoss().proper is None
     assert L.BalancedMSELoss.proper is False
-    assert M.ContinuousRankedProbabilityScore().proper is True
-    assert M.IntervalScore().proper is True
-    assert M.Coverage().proper is None
 
 
 def test_instances_report_their_own_arguments() -> None:
@@ -93,5 +79,3 @@ def test_instances_report_their_own_arguments() -> None:
     assert L.JointBinnedDensityLoss([edges, edges], label_smoothing=0.1).proper is False
     assert L.TransformedTargetLoss("log").proper is True
     assert L.TransformedTargetLoss("log", base_loss="huber").proper is None
-    assert L.PropensityWeightedLoss().proper is True
-    assert L.PropensityWeightedLoss(base_loss="huber").proper is None

@@ -146,7 +146,7 @@ PAGES = [
         "Metrics",
         "metrics",
         "lucide/ruler",
-        "Point, interval, distributional, calibration, ensemble and OOD scores.",
+        "Scores of point predictions, intervals and predictive distributions.",
     ),
     Page(
         "conformal",
@@ -230,7 +230,7 @@ PAGES = [
         "Visualisation",
         "viz",
         "lucide/chart-line",
-        "Diagnostic plots: reliability, PIT, intervals, corner plots.",
+        "Plots of a prediction against the observed values, corner plots.",
     ),
     Page(
         "utils",
@@ -238,13 +238,6 @@ PAGES = [
         "utils",
         "lucide/wrench",
         "Target transforms, bases, augmentation and propensity weights.",
-    ),
-    Page(
-        "comparison",
-        "Comparison helpers",
-        "comparison",
-        "lucide/scale",
-        "Helpers used by the example scripts to compare methods.",
     ),
     Page(
         "experimental",

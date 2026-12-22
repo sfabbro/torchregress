@@ -1,8 +1,7 @@
-"""Regression tests for audit batch 5 (PRD-*, UTL-*, VIZ-*) of the 0.3.0 release prep.
+"""Regression tests for audit batch 5 (PRD-*, UTL-*) of the 0.3.0 release prep.
 
 Each test reproduces one audit finding and pins the fixed behaviour. References come from
-closed forms, :mod:`scipy` (core) or :mod:`sklearn` / :mod:`matplotlib` (``test`` / ``viz``
-extras).  PRD-001 and PRD-002 found in the 0.3 quantile-to-grid helper now pin
+closed forms or :mod:`scipy`.  PRD-001 and PRD-002 found in the 0.3 quantile-to-grid helper now pin
 :class:`~torchregress.distributions.QuantileDistribution`, which replaced it in 0.7.
 """
 
@@ -13,61 +12,31 @@ import math
 import pathlib
 import re
 
-import matplotlib
+import numpy as np
+import pytest
+import torch
+from scipy import special, stats
 
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-import pytest  # noqa: E402
-import torch  # noqa: E402
-from scipy import special, stats  # noqa: E402
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score  # noqa: E402
-
-from torchregress.comparison import compute_point_metrics  # noqa: E402
-from torchregress.distributions import QuantileDistribution  # noqa: E402
-from torchregress.utils import (  # noqa: E402
+from torchregress.distributions import QuantileDistribution
+from torchregress.utils import (
     BoxCoxTransform,
     BSplineDensityBasis,
     YeoJohnsonTransform,
-    ipw_weights,
 )
-from torchregress.utils.distributions import normal_cdf  # noqa: E402
+from torchregress.utils.distributions import normal_cdf
 from torchregress.utils.gaussian_output import (
-    parse_heteroscedastic_output,  # noqa: E402
-    split_mean_log_variance,  # noqa: E402
+    parse_heteroscedastic_output,
+    split_mean_log_variance,
 )
-from torchregress.utils.ordinal import labels_to_levels  # noqa: E402
-from torchregress.utils.tensor_ops import (  # noqa: E402
-    calculate_gaussian_nll,  # noqa: E402
-    masked_mean,
-    masked_reduction,
-    masked_sum,
-)
-from torchregress.utils.validation import (  # noqa: E402
-    validate_positive,  # noqa: E402
+from torchregress.utils.ordinal import labels_to_levels
+from torchregress.utils.tensor_ops import calculate_gaussian_nll
+from torchregress.utils.validation import (
+    validate_positive,
     validate_quantile,
     validate_range,
 )
-from torchregress.viz import (  # noqa: E402
-    plot_calibration_curve,
-    plot_causal_uplift_qini,
-    plot_gaussian_reliability_diagram,
-    plot_performance_comparison,
-    plot_pit_histogram,
-    plot_prediction_intervals,
-    plot_qq_plot,
-    plot_reliability_diagram,
-    plot_residual_histogram,
-)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
 
 
 # ---------------------------------------------------------------------- PRD-001
@@ -118,39 +87,6 @@ def test_PRD_002_crossing_quantiles_equal_sorted_quantiles():
     torch.testing.assert_close(d1.log_prob(x), d2.log_prob(x))
 
 
-# ---------------------------------------------------------------------- PRD-003
-# PRD-003: comparison.compute_point_metrics broadcasts [N, 1] predictions against [N]
-
-
-def test_PRD_003_column_predictions_vs_flat_targets():
-    g = torch.Generator().manual_seed(0)
-    y_true = torch.randn(50, generator=g, dtype=torch.float64)
-    y_pred = (y_true + 0.1 * torch.randn(50, generator=g, dtype=torch.float64)).unsqueeze(1)
-    out = compute_point_metrics(y_pred, y_true)
-    yp, yt = y_pred.numpy().ravel(), y_true.numpy()
-    np.testing.assert_allclose(out["MSE"], mean_squared_error(yt, yp), rtol=1e-6)
-    np.testing.assert_allclose(out["MAE"], mean_absolute_error(yt, yp), rtol=1e-6)
-    np.testing.assert_allclose(out["R2"], r2_score(yt, yp), rtol=1e-6)
-
-
-# ---------------------------------------------------------------------- PRD-004
-# PRD-004: compute_point_metrics pools R2 over all outputs around the *global* mean
-
-
-def test_PRD_004_multioutput_r2_matches_sklearn():
-    g = torch.Generator().manual_seed(0)
-    y_true = torch.stack(
-        [
-            torch.randn(200, generator=g, dtype=torch.float64),
-            100.0 + torch.randn(200, generator=g, dtype=torch.float64),
-        ],
-        dim=1,
-    )
-    y_pred = y_true.mean(dim=0, keepdim=True).expand_as(y_true)  # no skill at all
-    out = compute_point_metrics(y_pred, y_true)
-    np.testing.assert_allclose(out["R2"], r2_score(y_true.numpy(), y_pred.numpy()), atol=1e-6)
-
-
 # ---------------------------------------------------------------------- UTL-001
 # UTL-001: masked_mean / masked_sum / masked_reduction propagate NaN from masked-out entries.
 
@@ -161,30 +97,8 @@ def _masked_data():
     return x, m
 
 
-def test_UTL_001_masked_mean_ignores_masked_nan():
-    x, m = _masked_data()
-    assert torch.equal(masked_mean(x, m), torch.tensor(2.0, dtype=torch.float64))
-
-
-def test_UTL_001_masked_sum_ignores_masked_nan():
-    x, m = _masked_data()
-    assert torch.equal(masked_sum(x, m), torch.tensor(4.0, dtype=torch.float64))
-
-
-def test_UTL_001_masked_reduction_mean_ignores_masked_nan():
-    x, m = _masked_data()
-    assert torch.equal(masked_reduction(x, m, "mean"), torch.tensor(2.0, dtype=torch.float64))
-
-
 # ---------------------------------------------------------------------- UTL-002
-# UTL-002: ipw_weights and labels_to_levels hard-code float32 (ignore float64 inputs /
-
-
-def test_UTL_002_ipw_weights_keeps_float64():
-    p = torch.tensor([0.123456789012345, 0.5, 0.987654321], dtype=torch.float64)
-    w = ipw_weights(p, clip_min=1e-4, clip_max=1 - 1e-4, normalize=False)
-    assert w.dtype == torch.float64
-    torch.testing.assert_close(w, 1.0 / p, rtol=1e-12, atol=0)
+# UTL-002: labels_to_levels hard-codes float32 (ignore float64 inputs /
 
 
 def test_UTL_002_labels_to_levels_follows_default_dtype():
@@ -335,7 +249,6 @@ TARGETS = re.findall(r"^::: (torchregress[\w.]*)", TEXT, re.M)
 
 PUBLIC = {
     "torchregress.utils.tensor_ops": ["float_dtype"],
-    "torchregress.health": ["check_health"],
 }
 
 
@@ -370,142 +283,7 @@ def test_UTL_009_no_phantom_symbols_in_api_pages():
     assert phantoms == [], phantoms
 
 
-# ---------------------------------------------------------------------- VIZ-001
-# VIZ-001: plot_pit_histogram calls ax.hist(pit, bins=n_bins) without range=(0, 1), so
-
-
-def _bars(fig):
-    ax = fig.axes[0]
-    rects = [p for p in ax.patches if isinstance(p, matplotlib.patches.Rectangle)]
-    lefts = np.array([r.get_x() for r in rects])
-    widths = np.array([r.get_width() for r in rects])
-    heights = np.array([r.get_height() for r in rects])
-    return lefts, widths, heights
-
-
-def test_VIZ_001_pit_bins_span_unit_interval():
-    rng = np.random.default_rng(0)
-    y_true = rng.normal(size=400)
-    mu = np.zeros(400)
-    sigma = np.full(400, 2.0)  # underconfident: PIT concentrated in ~[0.2, 0.8]
-    n_bins = 10
-    fig = plot_pit_histogram(mu, sigma, y_true, n_bins=n_bins, return_figure=True)
-    lefts, widths, heights = _bars(fig)
-    plt.close(fig)
-    np.testing.assert_allclose(lefts[0], 0.0, atol=1e-12)
-    np.testing.assert_allclose(lefts[-1] + widths[-1], 1.0, atol=1e-12)
-    pit = stats.norm.cdf((y_true - mu) / sigma)
-    ref, _ = np.histogram(pit, bins=n_bins, range=(0.0, 1.0), density=True)
-    np.testing.assert_allclose(heights, ref, rtol=1e-6)
-
-
-# ---------------------------------------------------------------------- VIZ-002
-# VIZ-002: plot_causal_uplift_qini masks single-arm prefixes as NaN (the first prefix of
-
-
-def test_VIZ_002_qini_area_is_finite():
-    rng = np.random.default_rng(0)
-    n = 400
-    t = rng.integers(0, 2, n)
-    tau = rng.normal(size=n)
-    y = rng.normal(size=n) + t * tau
-    fig = plot_causal_uplift_qini(tau, t, y, return_figure=True)
-    texts = [c.get_text() for c in fig.axes[0].texts]
-    plt.close(fig)
-    line = next(s for s in texts if "Qini Area Metric" in s)
-    value = float(line.split(":")[1])
-    assert np.isfinite(value), line
-
-
-# ---------------------------------------------------------------------- VIZ-003
-# VIZ-003: plot_calibration_curve's RMSCE averages over *all* bins, empty bins included
-
-
-def test_VIZ_003_rmsce_ignores_empty_bins():
-    # 100 predictions at p = 0.75, observed frequency 0.25 -> |acc - conf| = 0.5 everywhere.
-    probs = np.full(100, 0.75)
-    y = np.r_[np.ones(25), np.zeros(75)]
-    fig, diag = plot_calibration_curve(
-        probs, y, n_bins=10, return_figure=True, return_diagnostics=True
-    )
-    plt.close(fig)
-    np.testing.assert_allclose(diag["mean_calibration_error"], 0.5, atol=1e-12)
-    np.testing.assert_allclose(diag["root_mean_squared_calibration_error"], 0.5, atol=1e-12)
-
-
-# ---------------------------------------------------------------------- VIZ-004
-# VIZ-004: plot_residual_histogram and plot_qq_plot compute (y_true - y_pred).flatten()
-
-
-def _residual_data():
-    rng = np.random.default_rng(0)
-    y_true = rng.normal(size=60)
-    y_pred = (y_true + 0.1 * rng.normal(size=60))[:, None]  # [N, 1] model output
-    return torch.tensor(y_pred), torch.tensor(y_true)
-
-
-def test_VIZ_004_residual_histogram_stats():
-    y_pred, y_true = _residual_data()
-    fig = plot_residual_histogram(y_pred, y_true, show_kde=False, return_figure=True)
-    text = "\n".join(c.get_text() for c in fig.axes[0].texts)
-    plt.close(fig)
-    res = y_true.numpy() - y_pred.numpy().ravel()
-    std = float(text.split("Std:")[1].split()[0])
-    np.testing.assert_allclose(std, np.std(res), atol=1e-3)
-
-
-def test_VIZ_004_qq_plot_point_count():
-    y_pred, y_true = _residual_data()
-    fig = plot_qq_plot(y_pred, y_true, return_figure=True)
-    offsets = fig.axes[0].collections[0].get_offsets()
-    plt.close(fig)
-    assert len(offsets) == 60
-
-
-# ---------------------------------------------------------------------- VIZ-005
-# VIZ-005: plot_performance_comparison picks the 'best' model with the substring registry
-
-
-@pytest.mark.parametrize(
-    "metric", ["interval_score", "nmad", "mad", "mpiw", "mean_width", "train_s"]
-)
-def test_VIZ_005_lower_is_better_metric_highlights_minimum(metric):
-    metrics = {"good": {metric: 0.1}, "bad": {metric: 5.0}}
-    fig = plot_performance_comparison(metrics, plot_type="bar", return_figure=True)
-    containers = fig.axes[0].containers
-    widths = {c.get_label(): c.patches[0].get_linewidth() for c in containers}
-    plt.close(fig)
-    assert widths["good"] == 2 and widths["bad"] != 2, widths
-
-
 # ---------------------------------------------------------------------- extra coverage
-
-
-def test_PRD_003_flat_predictions_vs_column_targets():
-    g = torch.Generator().manual_seed(1)
-    y_true = torch.randn(40, 1, generator=g, dtype=torch.float64)
-    y_pred = (y_true + 0.2 * torch.randn(40, 1, generator=g, dtype=torch.float64)).squeeze(1)
-    out = compute_point_metrics(y_pred, y_true)
-    yt, yp = y_true.numpy().ravel(), y_pred.numpy()
-    np.testing.assert_allclose(out["MSE"], mean_squared_error(yt, yp), rtol=1e-6)
-    np.testing.assert_allclose(out["R2"], r2_score(yt, yp), rtol=1e-6)
-
-
-def test_UTL_001_masked_mean_broadcast_mask_and_dim():
-    x = torch.tensor([[1.0, float("nan"), 3.0], [4.0, 5.0, float("nan")]], dtype=torch.float64)
-    m = torch.tensor([[True, False, True], [True, True, False]])
-    torch.testing.assert_close(
-        masked_mean(x, m, dim=1), torch.tensor([2.0, 4.5], dtype=torch.float64)
-    )
-    torch.testing.assert_close(
-        masked_sum(x, m, dim=0, keepdim=True), torch.tensor([[5.0, 5.0, 3.0]], dtype=torch.float64)
-    )
-    # A mask that broadcasts (one flag per row) counts every broadcast element.
-    row_mask = torch.tensor([[True], [False]])
-    torch.testing.assert_close(
-        masked_mean(torch.ones(2, 3, dtype=torch.float64), row_mask, dim=1),
-        torch.tensor([1.0, 0.0], dtype=torch.float64),
-    )
 
 
 def test_UTL_008_bin_integrals_explicit_dtype_and_device_for_sequences():
@@ -514,79 +292,3 @@ def test_UTL_008_bin_integrals_explicit_dtype_and_device_for_sequences():
     T32 = basis.bin_integrals([0.0, 1.5, 3.0], dtype=torch.float32, device="cpu")
     assert T32.dtype == torch.float32 and T32.device.type == "cpu"
     torch.testing.assert_close(T32.sum(0), torch.ones(basis.n_basis), rtol=1e-6, atol=1e-6)
-
-
-def test_VIZ_002_qini_area_matches_trapezoid_over_two_arm_prefixes():
-    rng = np.random.default_rng(3)
-    n = 200
-    t = rng.integers(0, 2, n)
-    tau = rng.normal(size=n)
-    y = rng.normal(size=n) + t * tau
-    fig = plot_causal_uplift_qini(tau, t, y, return_figure=True)
-    ax = fig.axes[0]
-    model, rand = ax.get_lines()[0], ax.get_lines()[1]
-    x = np.asarray(model.get_xdata(), dtype=float)
-    diff = np.asarray(model.get_ydata(), dtype=float) - np.asarray(rand.get_ydata(), dtype=float)
-    ok = np.isfinite(diff)
-    expected = np.sum(0.5 * (diff[ok][1:] + diff[ok][:-1]) * np.diff(x[ok]))
-    text = next(c.get_text() for c in ax.texts if "Qini Area Metric" in c.get_text())
-    np.testing.assert_allclose(float(text.split(":")[1]), expected, rtol=1e-3, atol=1e-3)
-
-
-def test_VIZ_002_qini_area_is_nan_without_a_two_arm_prefix():
-    n = 20
-    fig = plot_causal_uplift_qini(
-        np.linspace(1, -1, n), np.ones(n, dtype=int), np.arange(n, dtype=float), return_figure=True
-    )
-    text = next(c.get_text() for c in fig.axes[0].texts if "Qini Area Metric" in c.get_text())
-    assert np.isnan(float(text.split(":")[1]))
-
-
-def _lifecycle_calls():
-    rng = np.random.default_rng(0)
-    n = 30
-    y_true = rng.normal(size=n)
-    y_pred = y_true + 0.1 * rng.normal(size=n)
-    std = np.full(n, 0.5)
-    quantiles = {0.1: y_pred - 0.5, 0.5: y_pred, 0.9: y_pred + 0.5}
-    probs = rng.uniform(size=n)
-    labels = (rng.uniform(size=n) < probs).astype(float)
-    return {
-        "reliability": lambda **kw: plot_reliability_diagram(quantiles, y_true, **kw),
-        "intervals": lambda **kw: plot_prediction_intervals(
-            y_pred, y_pred - 1, y_pred + 1, y_true, **kw
-        ),
-        "qq": lambda **kw: plot_qq_plot(y_pred, y_true, **kw),
-        "residual_hist": lambda **kw: plot_residual_histogram(y_pred, y_true, **kw),
-        "calibration": lambda **kw: plot_calibration_curve(probs, labels, **kw),
-        "pit": lambda **kw: plot_pit_histogram(y_pred, std, y_true, **kw),
-        "gaussian_reliability": lambda **kw: plot_gaussian_reliability_diagram(
-            y_pred, std, y_true, **kw
-        ),
-    }
-
-
-@pytest.mark.parametrize("name", list(_lifecycle_calls()))
-def test_VIZ_figure_lifecycle_closes_only_figures_it_created(name):
-    call = _lifecycle_calls()[name]
-    # ax=None: the function creates, shows and closes its own figure.
-    assert call() is None
-    assert plt.get_fignums() == []
-    # return_figure=True: the caller owns the figure.
-    fig = call(return_figure=True)
-    assert plt.get_fignums() == [fig.number]
-    plt.close(fig)
-    # A caller-provided axes is never closed.
-    fig, ax = plt.subplots()
-    assert call(ax=ax) is None
-    assert plt.get_fignums() == [fig.number]
-    plt.close(fig)
-
-
-def test_VIZ_005_registry_keeps_higher_is_better_metrics():
-    from torchregress.viz.utils import is_lower_better
-
-    for name in ("r2", "accuracy", "coverage", "picp", "ev_score"):
-        assert not is_lower_better(name)
-    for name in ("interval_score", "nmad", "mad", "mpiw", "mean_width", "train_s", "eval_s"):
-        assert is_lower_better(name)

@@ -26,7 +26,15 @@ from torch.distributions import Distribution, Independent, MixtureSameFamily, No
 
 from ..distributions import Histogram, QuantileDistribution, mixture
 from ..distributions.operators import Mixture
-from ..utils import update_ema_teacher_
+
+
+@torch.no_grad()
+def _ema_update(teacher: nn.Module, student: nn.Module, decay: float) -> None:
+    """Move the teacher's parameters towards the student's; copy the buffers."""
+    for old, new in zip(teacher.parameters(), student.parameters()):
+        old.lerp_(new, 1.0 - decay)
+    for old, new in zip(teacher.buffers(), student.buffers()):
+        old.copy_(new)
 
 
 @dataclass(frozen=True)
@@ -903,7 +911,7 @@ class TeacherStudentTrainer:
                 total_loss.backward()
                 self.optimizer.step()
                 if teacher is not model and self.ema_decay is not None:
-                    update_ema_teacher_(teacher, model, momentum=self.ema_decay)
+                    _ema_update(teacher, model, self.ema_decay)
 
                 disagreement = predictive_agreement_score(
                     predictive_views,

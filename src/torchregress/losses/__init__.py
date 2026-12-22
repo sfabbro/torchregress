@@ -100,7 +100,6 @@ from .imbalanced import (
     FeatureDistributionSmoother,
     FocalRLoss,
     LDSLoss,
-    PropensityWeightedLoss,
 )
 from .known_covariance import (
     KnownCovarianceGaussianNLL,
@@ -217,11 +216,6 @@ from .tweedie import (
     TweedieLoss,
     tweedie_loss,
 )
-from .uncertain_gt import (
-    ConsistencyRegLoss,
-    PseudoLabelConsistencyLoss,
-    PseudoLabelNLL,
-)
 from .wasserstein1d import DiscreteWasserstein1Loss, discrete_wasserstein1
 
 __all__ = [
@@ -247,7 +241,6 @@ __all__ = [
     "CompoundPoissonLoss",
     "ConformalLoss",
     "ConR",
-    "ConsistencyRegLoss",
     "ContrastiveFlowLoss",
     "CorrectedScoreEIVLoss",
     "CumulativeCDFLoss",
@@ -304,10 +297,7 @@ __all__ = [
     "PoissonGaussianContaminationMixtureLoss",
     "PoissonLikelihoodRatioLoss",
     "PrimeLoss",
-    "PropensityWeightedLoss",
     "PseudoHuberLoss",
-    "PseudoLabelConsistencyLoss",
-    "PseudoLabelNLL",
     "QuantileCrossoverLoss",
     "QuantileLoss",
     "RankNContrastLoss",

@@ -1,48 +1,10 @@
-"""
-PyTorch compatibility utilities.
-
-This module provides functions for handling compatibility across
-different PyTorch versions.
-"""
+"""Workarounds for PyTorch behaviour."""
 
 import gc
-import random
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Optional
 
-import numpy as np
 import torch
-
-
-def set_all_seeds(seed: int) -> None:
-    """
-    Set all seeds for reproducibility.
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.utils import set_all_seeds
-        >>> set_all_seeds(0)
-        >>> a = torch.rand(1)
-        >>> set_all_seeds(0)
-        >>> bool(torch.equal(a, torch.rand(1)))
-        True
-    """
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-
-
-def get_device(device_str: Optional[str] = None) -> torch.device:
-    """
-    Get the appropriate device based on availability and request.
-    """
-    if device_str:
-        return torch.device(device_str)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 @contextmanager
