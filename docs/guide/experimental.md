@@ -9,14 +9,14 @@ live in `torchregress.experimental`, one module each, and their names can change
 
 | Module | For |
 |:--|:--|
-| [`drift`](../api/experimental.md#experimentaldrift) | Coverage when the relation itself drifts, by an amount that you declare or measure between groups |
-| [`latent`](../api/experimental.md#experimentallatent) | Several noisy, biased and incomplete sources of labels for one true label |
-| [`semi_supervised`](../api/experimental.md#experimentalsemi_supervised) | Few labels and many inputs: a teacher, a student, and doubly robust pseudo-labels |
-| [`ppi_selection`](../api/experimental.md#experimentalppi_selection) | Prediction-powered inference when the chance to be labelled depends on the label |
-| [`imbalanced`](../api/experimental.md#experimentalimbalanced) | ConR, a contrastive loss for rare targets |
-| [`multisource`](../api/experimental.md#experimentalmultisource) | Smooth offsets between surveys or instruments |
-| [`wifi`](../api/experimental.md#experimentalwifi) | Error bars of a learned density ratio, from an ensemble |
-| [`multiple_testing`](../api/experimental.md#experimentalmultiple_testing) | Many hypotheses at once: false discovery rates |
+| [`drift`][torchregress.experimental.drift] | Coverage when the relation itself drifts, by an amount that you declare or measure between groups |
+| [`latent`][torchregress.experimental.latent] | Several noisy, biased and incomplete sources of labels for one true label |
+| [`semi_supervised`][torchregress.experimental.semi_supervised] | Few labels and many inputs: a teacher, a student, and doubly robust pseudo-labels |
+| [`ppi_selection`][torchregress.experimental.ppi_selection] | Prediction-powered inference when the chance to be labelled depends on the label |
+| [`imbalanced`][torchregress.experimental.imbalanced] | ConR, a contrastive loss for rare targets |
+| [`multisource`][torchregress.experimental.multisource] | Smooth offsets between surveys or instruments |
+| [`wifi`][torchregress.experimental.wifi] | Error bars of a learned density ratio, from an ensemble |
+| [`multiple_testing`][torchregress.experimental.multiple_testing] | Many hypotheses at once: false discovery rates |
 
 ## Intervals for a relation that drifts
 

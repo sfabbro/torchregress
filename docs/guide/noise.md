@@ -186,4 +186,4 @@ comparable.
 - Some labels are plainly wrong: see [Outliers](robust.md).
 
 Definitions: [measurement errors](../math/noise.md). API:
-[losses](../api/losses-data.md), [algorithms](../api/algorithms.md).
+[losses](../api/losses.md), [algorithms](../api/algorithms.md).

@@ -8,6 +8,13 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
+__all__ = [
+    "CommonScaleSplineHead",
+    "ConditionBiasHead",
+    "RelativeSurveySplineHead",
+    "bspline_basis_with_derivative",
+]
+
 
 def _basis_inside(x: Tensor, knots: Tensor, degree: int, right_end: Tensor) -> Tensor:
     basis = ((x[..., None] >= knots[:-1]) & (x[..., None] < knots[1:])).to(x.dtype)

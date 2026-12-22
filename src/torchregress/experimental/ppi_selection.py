@@ -26,10 +26,8 @@ This module covers that case.
   estimate; reporting the :math:`\Gamma` at which a conclusion breaks is honest
   whatever :math:`\pi` is.
 
-Sharp bounds
-------------
-For a linear score :math:`h(y) - \theta` with diagonal power tuning :math:`\lambda`,
-each coordinate of the estimate is a constant plus a Hájek ratio,
+**Sharp bounds.** For a linear score :math:`h(y) - \theta` with diagonal power tuning
+:math:`\lambda`, each coordinate of the estimate is a constant plus a Hájek ratio,
 
 .. math::
 
@@ -59,15 +57,14 @@ covariance of an estimate with fitted :math:`\pi` ignores the uncertainty of
 :math:`\pi`; fit :math:`\pi` on folds that exclude the scored blocks and read the
 sensitivity band alongside.
 
-References
-----------
-.. [1] Tan, Z. (2006). A distributional approach for causal inference using
-   propensity scores. *JASA* 101, 1619.
-.. [2] Zhao, Q., Small, D. S. & Bhattacharya, B. B. (2019). Sensitivity analysis for
-   inverse probability weighting estimators via the percentile bootstrap. *JRSS-B*
-   81, 735. arXiv:1711.11286.
-.. [3] Little, R. J. A. & Rubin, D. B. (2019). *Statistical Analysis with Missing
-   Data*, 3rd ed., ch. 15 (selection models).
+References:
+    - Tan, Z. (2006). A distributional approach for causal inference using propensity scores.
+      *JASA* 101, 1619-1637. https://doi.org/10.1198/016214506000000023
+    - Zhao, Q., Small, D. S., & Bhattacharya, B. B. (2019). Sensitivity analysis for inverse
+      probability weighting estimators via the percentile bootstrap. *JRSS B* 81, 735-761.
+      https://arxiv.org/abs/1711.11286
+    - Little, R. J. A., & Rubin, D. B. (2019). *Statistical Analysis with Missing Data*, 3rd ed.,
+      ch. 15 (selection models).
 """
 
 from __future__ import annotations

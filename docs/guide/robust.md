@@ -95,4 +95,4 @@ row. [`BatchedIRLSProblem.gauss_newton`][torchregress.algorithms.BatchedIRLSProb
 problem from any differentiable model.
 
 Definitions: [robust estimation](../math/robust.md). API:
-[losses](../api/losses-point.md), [algorithms](../api/algorithms.md).
+[losses](../api/losses.md), [algorithms](../api/algorithms.md).

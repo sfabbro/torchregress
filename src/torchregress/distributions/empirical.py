@@ -29,7 +29,10 @@ def _validating(validate_args: Optional[bool]) -> bool:
 
 
 class Empirical(Distribution):
-    """Equal-weight distribution of predictive draws.
+    r"""Equal-weight distribution of predictive draws.
+
+    .. math::
+        F(y) = \frac1S \sum_{s=1}^S \mathbf 1\{y^{(s)} \le y\}
 
     Args:
         samples: Draws, with the draw axis at ``sample_dim``.
@@ -430,7 +433,10 @@ class QuantileDistribution(_LinearCDF):
 
 
 class Histogram(_LinearCDF):
-    r"""Distribution with a piecewise-constant density on bin edges.
+    r"""Distribution with a density that is constant in each bin.
+
+    .. math::
+        f(y) = \frac{p_k}{e_{k+1} - e_k} \quad \text{for } e_k \le y < e_{k+1}
 
     Args:
         edges: Strictly increasing bin edges, shape ``[K + 1]`` (shared by every

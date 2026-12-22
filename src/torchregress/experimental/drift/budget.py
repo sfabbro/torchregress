@@ -46,7 +46,6 @@ from torch import Tensor
 from torchregress.conformal._thresholds import _ROUND_OFF, finite_sample_quantile
 
 __all__ = [
-    "BudgetFamily",
     "DriftBudget",
     "DriftRobustConformal",
     "DriftStatement",

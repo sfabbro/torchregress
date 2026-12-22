@@ -57,4 +57,4 @@ A quantile counts how many targets lie beyond it; an expectile also feels how fa
 are smoother to train and more sensitive to outliers.
 
 Definitions: [quantiles and expectiles](../math/quantiles.md). API:
-[losses](../api/losses-point.md).
+[losses](../api/losses.md).

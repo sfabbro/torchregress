@@ -353,10 +353,19 @@ body,
   font-size: 0.9rem;
 }
 
-.md-typeset h3.doc-heading {
+/* One entry per name, separated by a line; methods inside an entry are indented */
+.md-typeset h2.doc-heading {
   margin-top: 2.2em;
   padding-top: 0.6em;
   border-top: 1px solid var(--tr-line);
+}
+
+.md-typeset .doc-children {
+  padding-left: 1rem;
+}
+
+.md-typeset td > .autorefs > code {
+  white-space: nowrap;
 }
 
 .md-typeset .doc-signature,
@@ -417,11 +426,4 @@ body,
 .md-typeset details.proof,
 .md-typeset details.derivation {
   border-left-color: var(--tr-navy-mid);
-}
-
-/* ── Mermaid ────────────────────────────────────────────────── */
-
-.mermaid {
-  text-align: center;
-  margin: 1.5rem 0;
 }

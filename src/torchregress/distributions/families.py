@@ -611,7 +611,11 @@ class AsymmetricLaplace(_Family):
 
 
 class ZeroInflatedPoisson(_Family):
-    """Zero-inflated Poisson: a structural zero with probability ``sigmoid(gate_logits)``.
+    r"""Zero-inflated Poisson: an extra zero with probability ``sigmoid(gate_logits)``.
+
+    .. math::
+        \Pr(y) = \pi\, \mathbf 1\{y = 0\} + (1 - \pi)\, \frac{\lambda^y e^{-\lambda}}{y!},
+        \qquad \pi = \operatorname{sigmoid}(\text{gate\_logits})
 
     Examples:
         >>> import torch

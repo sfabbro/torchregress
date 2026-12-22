@@ -2,148 +2,43 @@
 icon: lucide/chart-line
 ---
 
-# Visualisation
+# Plots {#torchregress.viz}
 
-Diagnostic plots: reliability, PIT, intervals, corner plots.
-
-```python
-import torchregress.viz
-```
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Diagnostic
-
-<small>`torchregress.viz.diagnostic`</small>
-
-::: torchregress.viz.plot_reliability_diagram
+::: torchregress.viz
     options:
-      heading_level: 3
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-::: torchregress.viz.plot_gaussian_reliability_diagram
+| Name | What it is |
+|:--|:--|
+| [`plot_calibration`][torchregress.viz.plot_calibration] | Reliability curve: the share of targets below each predicted quantile against its level. |
+| [`plot_corner`][torchregress.viz.plot_corner] | Corner plot of one row of a joint prediction, or of posterior draws. |
+| [`plot_intervals`][torchregress.viz.plot_intervals] | Prediction intervals with the observed values, misses in red. |
+| [`plot_joint_diagnostics`][torchregress.viz.plot_joint_diagnostics] | Calibration of a joint prediction in one figure, read top to bottom. |
+| [`plot_pit`][torchregress.viz.plot_pit] | Histogram of the PIT values \(F(y \mid x)\), flat when the prediction is calibrated. |
+| [`plot_uncertainty`][torchregress.viz.plot_uncertainty] | Root mean squared error against the predicted standard deviation, in bins of equal size. |
+
+::: torchregress.viz.plot_calibration
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.viz.plot_pit_histogram
+::: torchregress.viz.plot_corner
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.viz.plot_uncertainty_vs_error
+::: torchregress.viz.plot_intervals
     options:
-      heading_level: 3
-
-::: torchregress.viz.plot_binned_metrics
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_residuals
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_prediction_intervals
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_qq_plot
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_residual_histogram
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_distribution_comparison
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_calibration_curve
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_target_density_error_overlap
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_conditional_density_slices
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_censored_survival_curves
-    options:
-      heading_level: 3
-
-## Training monitoring plots for regression models
-
-<small>`torchregress.viz.monitoring`</small>
-
-::: torchregress.viz.plot_learning_curves
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_validation_metrics
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_early_stopping
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_lr_find_results
-    options:
-      heading_level: 3
-
-## Results visualization tools for regression models
-
-<small>`torchregress.viz.results`</small>
-
-::: torchregress.viz.plot_performance_comparison
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_parameter_sensitivity
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_feature_importance
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_model_ensemble_contributions
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_simex_extrapolation
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_risk_coverage_curve
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_causal_uplift_qini
-    options:
-      heading_level: 3
-
-::: torchregress.viz.plot_corner_plot
-    options:
-      heading_level: 3
-
-## Joint
-
-<small>`torchregress.viz.joint`</small>
+      heading_level: 2
 
 ::: torchregress.viz.plot_joint_diagnostics
     options:
-      heading_level: 3
+      heading_level: 2
 
-## Common visualization utilities for regression plots
-
-<small>`torchregress.viz.utils`</small>
-
-::: torchregress.viz.set_style
+::: torchregress.viz.plot_pit
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.viz.save_figure
+::: torchregress.viz.plot_uncertainty
     options:
-      heading_level: 3
+      heading_level: 2

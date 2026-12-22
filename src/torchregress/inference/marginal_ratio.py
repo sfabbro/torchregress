@@ -1,44 +1,4 @@
-r"""Marginal neural ratio estimation and posteriors from learned ratios.
-
-:class:`MarginalRatioEstimator` learns the posterior of chosen subsets
-("marginals") of the parameters directly, one ratio per marginal, without
-learning the joint (Miller, Cole, Forré, Louppe & Weniger 2021, the
-marginal-estimation half of TMNRE).  For a marginal :math:`\vartheta =
-\theta_M` of the parameters :math:`\theta \in \mathbb R^P`, the
-likelihood-to-evidence ratio
-
-.. math::
-
-    r_M(\vartheta, x) = \frac{p(\vartheta \mid x)}{p(\vartheta)}
-    = \frac{p(\vartheta, x)}{p(\vartheta)\, p(x)}
-
-is what a classifier separating joint pairs :math:`(\vartheta_i, x_i)` from
-shuffled pairs :math:`(\vartheta_j, x_i)` estimates.  The other parameters
-never enter the classifier: they are integrated out by the simulator, because
-:math:`(\vartheta_i, x_i)` is a draw of :math:`p(\vartheta, x) = \int
-p(\theta, x)\, d\theta_{-M}`.  The cost of a ratio head therefore depends on
-the size of its marginal and of the embedding of :math:`x`, not on the number
-of nuisance parameters.
-
-:class:`RatioPosterior` turns a learned ratio and draws of the prior into a
-distribution over the parameters of a marginal, :math:`p(\vartheta \mid x) =
-p(\vartheta)\, r(\vartheta, x)`: draws by sampling-importance-resampling of the
-prior draws, a density normalised by the Monte Carlo estimate of
-:math:`E_{p(\vartheta)}[r(\vartheta, x)]`, and that estimate itself as a
-diagnostic (1 for a correctly normalised ratio).  Metrics, plots and the regions
-of :mod:`torchregress.joint` take it like any other distribution.
-
-Not here: truncation of the prior around one observation and sequential rounds
-(the "T" of TMNRE).  The estimator is amortised over the training prior.
-
-References
-----------
-.. [1] Miller, B. K., Cole, A., Forré, P., Louppe, G., & Weniger, C. (2021).
-   Truncated Marginal Neural Ratio Estimation. *NeurIPS*.
-   https://arxiv.org/abs/2107.01214
-.. [2] Miller, B. K., Weniger, C., & Forré, P. (2022). Contrastive Neural Ratio
-   Estimation. *NeurIPS*. https://arxiv.org/abs/2210.06170
-"""
+"""Posteriors of a few parameters of a simulator from learned likelihood-to-evidence ratios."""
 
 from __future__ import annotations
 
@@ -80,37 +40,26 @@ def _marginal_key(marginal: Union[int, Sequence[int]], n_params: int) -> tuple[i
 
 
 class MarginalRatioEstimator(nn.Module):
-    r"""One ratio head per requested marginal of the parameters, on a shared embedding of ``x``.
+    r"""Learns the posterior of chosen subsets ("marginals") of the parameters of a simulator.
 
-    For every marginal :math:`M` (a tuple of parameter indices) a head
-    :math:`s_M(\theta_M, e(x))` estimates :math:`\log r_M = \log p(\theta_M \mid
-    x) - \log p(\theta_M)`, where :math:`e` is a single embedding network shared
-    by all heads.  The heads are :class:`~torchregress.models.RatioClassifier`
-    MLPs on ``(theta_M, e(x))`` and each is trained with its own
-    :class:`~torchregress.losses.NeuralRatioLoss` (default
-    ``criterion="cnre"``, ``gamma=1``): the loss of a batch is the sum over
-    marginals, all marginals scored on the same pairs.
+    One classifier per marginal :math:`\theta_M` estimates the likelihood-to-evidence ratio
 
-    Negatives come from the batch itself
-    (:func:`~torchregress.losses.in_batch_negative_index`): for row ``i`` the
-    parameters of ``K`` other rows, which are prior draws independent of
-    ``x_i``.  ``K`` defaults to half the batch, the regime the CNRE paper
-    recommends (large ``K``; the optimum is the exact ratio at every ``K``).
-    A head scores ``B (K + 1)`` pairs per batch of ``B`` rows, so ``K`` sets the
-    cost of training.  ``n_negatives=16`` trained 4 to 10 times faster through
-    the harness suite ``marginal_ratio`` (50,000 simulations, three fits, gap to
-    the exact posterior 0.008 against 0.006 nats, within the standard errors), but
-    with 10,000 simulations and 64 parameters its best validation loss came at
-    the fifth epoch, with a ratio normalised to 0.90 against 1.01 for the
-    default: keep the default unless the simulation budget is large.
+    .. math::
+        r_M(\theta_M, x) = \frac{p(\theta_M, x)}{p(\theta_M)\, p(x)}
+        = \frac{p(\theta_M \mid x)}{p(\theta_M)}
 
-    Training rows ``(theta, x)`` must be independent draws of the prior and the
-    simulator: the learned ratio is relative to that prior, and
-    :meth:`posterior` must be given draws of the same prior.
+    by telling simulated pairs from shuffled ones. The other parameters never enter the
+    classifier, because the simulator has already integrated them out: the cost depends on the
+    size of the marginal and of the embedding of ``x``, not on the number of parameters. The
+    heads are :class:`~torchregress.models.RatioClassifier` networks on one shared embedding of
+    ``x``, each trained with its own :class:`~torchregress.losses.NeuralRatioLoss`.
 
-    Cost.  A head's input width is ``len(M) + embedding_dim``; neither depends
-    on ``n_params``.  The nuisance parameters only cost the ``[N, P]`` tensor
-    of parameters, which the heads never read beyond their own columns.
+    The training rows ``(theta, x)`` must be independent draws of the prior and the simulator,
+    and :meth:`posterior` needs draws of the same prior. The negatives of a row are the
+    parameters of ``K`` other rows of its batch. A batch of ``B`` rows costs ``B (K + 1)`` pairs
+    per head, so a small ``K`` trains faster, but it can overfit when simulations are few. The
+    ratio is amortised over the prior: there are no rounds that truncate the prior around one
+    observation.
 
     Args:
         n_params: Number of parameters ``P`` in the training ``theta``.
@@ -130,8 +79,7 @@ class MarginalRatioEstimator(nn.Module):
             and the normalisation diagnostic of :class:`RatioPosterior` are then
             not meaningful.
         gamma: CNRE prior odds (``criterion="cnre"``).
-        n_negatives: Negatives per row ``K``; ``None`` (default) is half the
-            batch.  A smaller ``K`` is cheaper per step (see above).
+        n_negatives: Negatives per row ``K``. Default: half the batch.
 
     Example:
         >>> import torch
@@ -143,6 +91,12 @@ class MarginalRatioEstimator(nn.Module):
         >>> posterior = estimator.fit(theta, x, max_epochs=5).posterior(x[:3], theta)
         >>> posterior.sample((1000,)).shape
         torch.Size([1000, 3, 2])
+
+    References:
+        - Miller, B. K., Cole, A., Forré, P., Louppe, G., & Weniger, C. (2021). Truncated
+          Marginal Neural Ratio Estimation. *NeurIPS*. https://arxiv.org/abs/2107.01214
+        - Miller, B. K., Weniger, C., & Forré, P. (2022). Contrastive Neural Ratio Estimation.
+          *NeurIPS*. https://arxiv.org/abs/2210.06170
     """
 
     theta_loc: Tensor

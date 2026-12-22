@@ -2,64 +2,48 @@
 icon: lucide/network
 ---
 
-# Models
+# Models {#torchregress.models}
 
-FT-Transformer, flows, flow matching and density heads.
+::: torchregress.models
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-```python
-import torchregress.models
-```
+| Name | What it is |
+|:--|:--|
+| [`CORALHead`][torchregress.models.CORALHead] | Cumulative logits of ``K`` ordered classes that share one slope. |
+| [`FTTransformer`][torchregress.models.FTTransformer] | Feature-tokenizer Transformer for tabular regression/classification. |
+| [`FeatureTokenizer`][torchregress.models.FeatureTokenizer] | Map each numeric feature to a token with its own scale and bias. |
+| [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] | MLP velocity field \(v(y, t, c)\) for `FlowMatchingLoss`. |
+| [`RatioClassifier`][torchregress.models.RatioClassifier] | MLP over ``(context, x)`` pairs that returns one logit per pair. |
+| [`create_flow_model`][torchregress.models.create_flow_model] | A flow over ``n_targets`` targets given a context, such as the output of a network. |
+| [`recommended_tail_bound`][torchregress.models.recommended_tail_bound] | Half-width of the spline domain that covers standardized training targets ``y``. |
 
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Ft transformer
-
-<small>`torchregress.models.ft_transformer`</small>
+::: torchregress.models.CORALHead
+    options:
+      heading_level: 2
 
 ::: torchregress.models.FTTransformer
     options:
-      heading_level: 3
+      heading_level: 2
 
 ::: torchregress.models.FeatureTokenizer
     options:
-      heading_level: 3
-
-## Lean conditional flow matching (CFM) for tabular regression
-
-<small>`torchregress.models.flow_matching`</small>
+      heading_level: 2
 
 ::: torchregress.models.FlowMatchingMLP
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.models.cfm_loss
+::: torchregress.models.RatioClassifier
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.models.sample_cfm
+::: torchregress.models.create_flow_model
     options:
-      heading_level: 3
+      heading_level: 2
 
-## Copula spline
-
-<small>`torchregress.models.copula_spline`</small>
-
-::: torchregress.models.GaussianCopulaSplineHead
+::: torchregress.models.recommended_tail_bound
     options:
-      heading_level: 3
-
-## Mcd
-
-<small>`torchregress.models.mcd`</small>
-
-::: torchregress.models.MarginalContrastiveDensity
-    options:
-      heading_level: 3
-
-## Tractable tabular Normalizing Flow Maps (NFM)
-
-<small>`torchregress.models.normalizing_flow_map`</small>
-
-::: torchregress.models.NormalizingFlowMap
-    options:
-      heading_level: 3
+      heading_level: 2

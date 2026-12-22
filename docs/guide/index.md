@@ -25,7 +25,8 @@ One page per task: the code first, then when to use it, with links to the math a
 
     [Intervals with a guarantee](intervals.md) ·
     [Calibration](calibration.md) ·
-    [Ensembles](ensembles.md)
+    [Ensembles](ensembles.md) ·
+    [Scores](metrics.md)
 
 -   :lucide-triangle-alert:{ .lg .middle } **Difficult data**
 

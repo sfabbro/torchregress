@@ -207,21 +207,22 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
 
 @functools.lru_cache(maxsize=64)
 def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "gaussian") -> float:
-    r"""Location efficiency ``E[ψ']² / E[ψ²]`` of the ``t_ν`` estimator.
+    r"""Efficiency of the location estimated with the Student-t likelihood.
 
-    ``ψ(z) = (ν+1) z / (ν + z²)`` is the ``t_ν`` location score at unit scale. Its
-    asymptotic variance is ``σ² E[ψ²]/E[ψ']²``, so the ratio is the information the
-    ``t_ν`` M-estimator extracts per unit Gaussian information ``1/σ²``:
+    .. math::
+        e(\nu) = \frac{\mathbb E[\psi_\nu'(z)]^2}{\mathbb E[\psi_\nu(z)^2]}, \qquad
+        \psi_\nu(z) = \frac{(\nu + 1)\, z}{\nu + z^2}
 
-    * ``noise="gaussian"`` -- the noise is ``N(0, σ²)``; a closed form in
-      ``erfc`` for ``ν < 3`` and 200-node Gauss--Hermite quadrature above, both
-      within a few ``1e-15`` (relative) of high-precision quadrature
-      (``≈ 0.942`` at ``ν = 5``, ``→ 0`` like ``√ν`` as ``ν → 0``);
-    * ``noise="student_t"`` -- the noise is ``t_ν(0, σ²)``; the estimator is the
-      MLE and the ratio is the Fisher factor ``(ν + 1)/(ν + 3)`` (``0.75`` at ``ν = 5``).
+    The variance of the estimate is :math:`\sigma^2 / e(\nu)` per row, so multiply a Gaussian
+    (inverse-variance) Fisher information by this factor. The residuals :math:`z` are
 
-    Both are 1 for ``ν = ∞``. Multiply a Gaussian (inverse-variance) Fisher
-    information by this factor to get the asymptotic ``t_ν`` information.
+    * ``noise="gaussian"``: standard normal. The efficiency is 0.942 at :math:`\nu = 5` and goes
+      to 0 like :math:`\sqrt\nu`. It is accurate to a few ``1e-15``: a closed form below
+      :math:`\nu = 3` and Gauss-Hermite quadrature above;
+    * ``noise="student_t"``: Student-t with the same :math:`\nu`. The estimate is then the
+      maximum-likelihood one and the factor is :math:`(\nu + 1) / (\nu + 3)`.
+
+    Both are 1 for :math:`\nu = \infty`.
 
     Examples:
         >>> import torch

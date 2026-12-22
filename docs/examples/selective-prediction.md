@@ -55,4 +55,4 @@ ax.legend()
 - Keeping the tenth of the patients with the smallest predicted spread cuts the mean error from 42 to 17; keeping half, to 36.
 - The dotted curve sorts by the true errors: no measure of uncertainty can do better.
 
-**Used here:** [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve], [`mixture`][torchregress.distributions.mixture], [uses of uncertainty](../metrics/uncertainty.md).
+**Used here:** [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve], [`mixture`][torchregress.distributions.mixture], [risk and coverage](../math/checks.md#which-rows-to-trust).

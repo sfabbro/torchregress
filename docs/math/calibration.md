@@ -25,7 +25,7 @@ median variance, fitted by maximum likelihood.
 
 ## PIT recalibration
 
-If the [PIT](scores.md#eq-pit) \(u = F(y \given x)\) has the CDF \(G\) instead of a uniform one,
+If the [PIT](checks.md#eq-pit) \(u = F(y \given x)\) has the CDF \(G\) instead of a uniform one,
 \(G \circ F\) is calibrated ([`PITCalibrator`][torchregress.calibration.PITCalibrator];
 [Kuleshov, Fenner and Ermon 2018](https://arxiv.org/abs/1807.00263)):
 

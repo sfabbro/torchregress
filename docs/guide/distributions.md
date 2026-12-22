@@ -126,4 +126,4 @@ repair that.
   predictions, not as a variance. An [ensemble](ensembles.md) measures it.
 
 Definitions: [likelihood losses](../math/likelihood.md), [scoring rules](../math/scores.md). API:
-[losses](../api/losses-distributional.md), [distributions](../api/distributions.md).
+[losses](../api/losses.md), [distributions](../api/distributions.md).

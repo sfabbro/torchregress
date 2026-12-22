@@ -136,7 +136,13 @@ def _entropies(
 
 
 def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> dict[str, Tensor]:
-    """Mean risk of the rows a model keeps when it rejects its most uncertain ones.
+    r"""Mean risk of the rows a model keeps when it rejects its most uncertain ones.
+
+    With the rows sorted from the most certain to the least, the risk at coverage :math:`k / n`
+    is
+
+    .. math::
+        R\!\left(\tfrac{k}{n}\right) = \frac1k \sum_{i=1}^{k} \ell_{(i)} .
 
     An uncertainty that ranks the errors well gives a curve that falls as the coverage
     falls, and a small area.

@@ -4,9 +4,7 @@ A measurement head gives ``log p_s(y_obs | y, context)`` for source ``s``,
 evaluated at every latent node. Heads return ``[B, Q]`` log-densities summed
 over the observed components of a row; components masked out add nothing.
 
-Gauge
------
-If every source carries a free additive bias (or slope), the latent label is
+**Gauge.** If every source carries a free additive bias (or slope), the latent label is
 only defined up to that common shift: the likelihood is exactly invariant to
 ``y -> y + c`` together with ``b_s -> b_s - c`` for all ``s``. At least one
 source (an anchor: a reference survey, benchmark objects, a simulator) must

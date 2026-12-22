@@ -58,7 +58,7 @@ def bias(
 def mse(
     y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None, reduction: str = "mean"
 ) -> Tensor:
-    """Mean squared error.
+    r"""Mean squared error, :math:`\overline{(\hat y - y)^2}`.
 
     Example:
         >>> import torch
@@ -71,7 +71,7 @@ def mse(
 
 
 def rmse(y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None) -> Tensor:
-    """Root mean squared error, the square root of :func:`mse`.
+    r"""Root mean squared error, :math:`\sqrt{\overline{(\hat y - y)^2}}`.
 
     Several targets are pooled: this is not the mean of the per-target RMSEs.
 
@@ -87,7 +87,7 @@ def rmse(y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None) -> 
 def mae(
     y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None, reduction: str = "mean"
 ) -> Tensor:
-    """Mean absolute error.
+    r"""Mean absolute error, :math:`\overline{|\hat y - y|}`.
 
     Example:
         >>> import torch
@@ -172,7 +172,10 @@ def outlier_fraction(
 def attenuation_factor(
     y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None
 ) -> Tensor:
-    """Least-squares slope of ``y_pred`` on ``y_true`` (with intercept).
+    r"""Least-squares slope of the predictions on the targets.
+
+    .. math::
+        \frac{\operatorname{Cov}(\hat y, y)}{\operatorname{Var}(y)}
 
     1 means no attenuation; below 1 the predictions compress the range of the targets,
     as noise in the inputs or in the labels makes them do.

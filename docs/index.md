@@ -125,7 +125,7 @@ pip install torchregress
 |:--|:--|:--|
 | A predictive distribution | `nn.GaussianNLLLoss`, Gaussian only | the families of torch and seven more, mixtures, flows, quantiles; masks and weights on every loss |
 | Coverage that you can state | split conformal by hand | [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], per group, local, cross-validated, weighted for new inputs |
-| Honest evaluation | MSE | [CRPS, likelihood, interval, energy and variogram scores](metrics/index.md), PIT and calibration errors, tested against reference implementations |
+| Honest evaluation | MSE | [CRPS, likelihood, interval, energy and variogram scores](guide/metrics.md), PIT and calibration errors, tested against reference implementations |
 | Several targets | independent heads | covariances, copulas and flows, [one region per row](guide/several-targets.md) |
 | A number for a paper | a mean of predictions, with their bias | [prediction-powered and doubly robust estimates](guide/inference.md), with confidence intervals |
 

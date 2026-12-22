@@ -380,10 +380,9 @@ class LatentRecalibrator:
         >>> bool(after < before)
         True
 
-    References
-    ----------
-    .. [1] Dheur, V., & Ben Taieb, S. (2025). Multivariate Latent Recalibration for Conditional
-       Normalizing Flows. In *NeurIPS 2025*. https://arxiv.org/abs/2505.16636
+    References:
+        - Dheur, V., & Ben Taieb, S. (2025). Multivariate Latent Recalibration for Conditional
+          Normalizing Flows. *NeurIPS*. https://arxiv.org/abs/2505.16636
     """
 
     def __init__(self, n_knots: Optional[int] = None) -> None:

@@ -134,8 +134,7 @@ def _check_knots(n_knots: Any) -> None:
 
 @dataclass
 class PITCalibrator:
-    r"""Recalibrates the predictive distribution of one target, or of each of several, through
-    its PIT values (Kuleshov et al. 2018).
+    r"""Recalibrates each target of a prediction through its PIT values (Kuleshov et al. 2018).
 
     ``fit(pred, y)`` takes the probability integral transforms :math:`u_i = F(y_i \mid x_i)` of
     ``m`` held-out rows, sorted as :math:`u_{(1)} < \dots < u_{(m)}`, and builds a smooth
@@ -257,12 +256,13 @@ def _target_index(pred: Distribution, device: torch.device) -> Tensor:
 
 @dataclass
 class BinnedPITCalibrator:
-    """Recalibration through PIT values, separately in bins of covariates.
+    r"""Recalibrates through PIT values separately in bins of covariates.
 
     One map makes the PIT values uniform on average, and trades a region where the predictions
     are too wide against one where they are too narrow. This calibrator cuts the calibration
-    rows at quantiles of the covariates and fits the map of :class:`PITCalibrator` in each cell,
-    so that the PIT values are uniform given the cell (the taxonomies of Vovk et al. 2005).
+    rows at quantiles of the covariates and fits the map of :class:`PITCalibrator` in each cell
+    :math:`c`. The calibrated CDF :math:`G_{c(x)}(F(y \mid x))` has PIT values that are uniform
+    given the cell (the taxonomies of Vovk et al. 2005).
     ``fit(pred, y, covariates)`` and ``cal(pred, covariates)`` take one row ``[n]`` or ``[n, d]``
     of covariates for each prediction of one target. Covariates are functions of the inputs or
     of the prediction, such as its width, never of the target.

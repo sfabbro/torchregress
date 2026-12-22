@@ -153,4 +153,4 @@ than an error by one. `CORALHead` keeps these probabilities in order.
 
 Definitions: [special targets](../math/special.md),
 [counts](../math/likelihood.md#counts-and-positive-targets). API:
-[losses](../api/losses-targets.md), [distributions](../api/distributions.md).
+[losses](../api/losses.md), [distributions](../api/distributions.md).

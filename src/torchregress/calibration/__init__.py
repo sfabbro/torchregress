@@ -1,8 +1,9 @@
-"""Post-hoc calibration: objects fitted on the predictions of held-out rows, ``cal.fit(pred, y)``,
-and then called on others, ``cal(pred)``, which returns calibrated distributions.
+"""Post-hoc calibration of predictive distributions.
 
-Calls chain as ordinary Python, ``pit(scaler(model(x)))``. Each prediction remembers the rows
-its calibrators were fitted on, so that a conformal predictor downstream refuses to reuse them.
+Fit an object on the predictions of held-out rows, ``cal.fit(pred, y)``, and call it on others:
+``cal(pred)`` returns calibrated distributions. Calls chain, ``pit(scaler(model(x)))``, and each
+prediction remembers the rows its calibrators were fitted on, so that a conformal predictor
+downstream refuses to reuse them.
 """
 
 from .isotonic import IsotonicMeanCalibrator

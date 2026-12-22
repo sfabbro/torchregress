@@ -1,8 +1,7 @@
-"""Predictive distributions accepted by torchregress losses and metrics.
+"""Predictive distributions, and the operators that combine them.
 
-Every distributional loss and probabilistic metric takes a
-:class:`torch.distributions.Distribution` as its prediction. This package adds
-what :mod:`torch.distributions` lacks:
+Every prediction is a :class:`torch.distributions.Distribution`. This package adds what
+:mod:`torch.distributions` lacks:
 
 - :class:`Empirical`, :class:`QuantileDistribution` and :class:`Histogram` wrap
   predictive draws, quantile sets and binned densities, so they are scored like any

@@ -108,4 +108,4 @@ needs no groups: it averages the worst fraction `alpha` of the rows, and therefo
 outliers.
 
 Definitions: [Imbalanced targets](../math/special.md#imbalanced-targets). API:
-[losses](../api/losses-data.md).
+[losses](../api/losses.md).

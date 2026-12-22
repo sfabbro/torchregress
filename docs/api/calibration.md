@@ -2,100 +2,33 @@
 icon: lucide/gauge
 ---
 
-# Calibration
+# Calibration {#torchregress.calibration}
 
-Post-hoc recalibration and shift calibration.
-
-```python
-import torchregress.calibration
-```
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Multisource
-
-<small>`torchregress.calibration.multisource`</small>
-
-::: torchregress.calibration.CommonScaleSplineHead
+::: torchregress.calibration
     options:
-      heading_level: 3
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-::: torchregress.calibration.ConditionBiasHead
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.RelativeSurveySplineHead
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.bspline_basis_with_derivative
-    options:
-      heading_level: 3
-
-## Post-hoc calibration of predictive distributions
-
-<small>`torchregress.calibration.posthoc`</small>
-
-::: torchregress.calibration.VarianceTemperatureScaler
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.IsotonicMeanCalibrator
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.PITCalibrator
-    options:
-      heading_level: 3
+| Name | What it is |
+|:--|:--|
+| [`BinnedPITCalibrator`][torchregress.calibration.BinnedPITCalibrator] | Recalibrates through PIT values separately in bins of covariates. |
+| [`IsotonicMeanCalibrator`][torchregress.calibration.IsotonicMeanCalibrator] | Corrects predictive means that are ordered well but biased. |
+| [`PITCalibrator`][torchregress.calibration.PITCalibrator] | Recalibrates each target of a prediction through its PIT values (Kuleshov et al. 2018). |
+| [`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler] | Rescales the predictive variance to the errors of held-out rows. |
 
 ::: torchregress.calibration.BinnedPITCalibrator
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.calibration.VarianceRestoringCalibrator
+::: torchregress.calibration.IsotonicMeanCalibrator
     options:
-      heading_level: 3
+      heading_level: 2
 
-## Metrics
-
-<small>`torchregress.calibration.metrics`</small>
-
-::: torchregress.calibration.ExpectedCalibrationError
+::: torchregress.calibration.PITCalibrator
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.calibration.MarginalCalibrationError
+::: torchregress.calibration.VarianceTemperatureScaler
     options:
-      heading_level: 3
-
-::: torchregress.calibration.bias
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.calibration_metrics_report
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.calibration_score
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.expected_calibration_error
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.marginal_calibration_error
-    options:
-      heading_level: 3
-
-## Shift
-
-<small>`torchregress.calibration.shift`</small>
-
-::: torchregress.calibration.RepresentationShiftInflator
-    options:
-      heading_level: 3
-
-::: torchregress.calibration.BinnedLabelShiftEstimator
-    options:
-      heading_level: 3
+      heading_level: 2

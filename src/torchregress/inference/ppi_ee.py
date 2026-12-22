@@ -1,85 +1,8 @@
-r"""Prediction-powered inference for general estimating equations, with block resampling.
+"""Prediction-powered inference for a parameter defined by an estimating equation.
 
-:func:`~torchregress.inference.ppi_mean` and :func:`~torchregress.inference.ppi_quantile`
-cover a mean and a quantile of independent rows.  This module takes any parameter
-:math:`\theta \in \mathbb{R}^P` defined by a moment condition
-:math:`\mathbb{E}[\psi(\theta; Z)] = 0` with :math:`Q \ge P` components, and combines a small
-*gold* set (true labels) with a large set carrying only predictions.  For the coefficients of
-a linear regression, for example::
-
-    def score(beta, batch):  # batch: {"x": [rows, P], "y": [rows]}
-        return (batch["y"] - batch["x"] @ beta).unsqueeze(-1) * batch["x"]
-
-Estimating equation
--------------------
-With gold rows :math:`i \in \mathcal G` (weights :math:`b_i`), unlabeled rows
-:math:`j \in \mathcal U` (weights :math:`a_j`), the score on true data
-:math:`\psi_i(\theta)` and the same score on predicted data :math:`m_i(\theta)`
-(identical prediction in both terms), the power-tuned PPI score is
-
-.. math::
-
-    \hat U_\lambda(\theta) =
-        \lambda\,\frac{\sum_{\mathcal U} a_j m_j(\theta)}{\sum_{\mathcal U} a_j}
-        + \frac{\sum_{\mathcal G} b_i\,[\psi_i(\theta) - \lambda\, m_i(\theta)]}
-               {\sum_{\mathcal G} b_i}.
-
-:math:`\lambda = 0` is the gold-only estimator, :math:`\lambda = 1` classical PPI
-(Angelopoulos et al., 2023) and ``lam="auto"`` the PPI++ choice (Angelopoulos, Duchi
-& Zrnic, 2023) computed from the block influence functions below.  Unbiasedness of
-:math:`\hat U_\lambda` needs only that the predictions do not use the gold row's own
-label: pass out-of-fold predictions (see :func:`block_folds` and
-:func:`cross_fit_predict`, after Zrnic & Candès, 2024).  The weights are Hájek
-(self-normalized); use them for inclusion-probability or transport corrections.
-
-Dependent rows
---------------
-Rows carry an integer *block* label (a spatial cell, an exposure, a field).  Gold and
-unlabeled rows sharing a label are one resampling unit, so correlation inside a block
-and between the gold and unlabeled terms of a block is kept.  With block totals
-:math:`E_k = \sum_{i \in k} b_i(\psi_i - \lambda m_i)`, :math:`A_k = \sum_{j \in k} a_j
-m_j`, :math:`n_k = \sum_{i\in k} b_i`, :math:`N_k = \sum_{j \in k} a_j`, the score is a
-ratio of block sums, its linearised block influence is
-
-.. math::
-
-    \mathrm{IF}_k = \frac{E_k - \bar r\,n_k}{\sum n} + \lambda\,\frac{A_k - \bar m\,N_k}{\sum N},
-
-and :math:`\hat\Sigma = \tfrac{K}{K-1}\sum_k \mathrm{IF}_k\mathrm{IF}_k^\mathsf T`.
-Without labels every row is its own block (independent rows).
-
-Confidence regions
-------------------
-A hypothesis :math:`\theta_0` (interest coordinates fixed, nuisance coordinates
-profiled by iterated GMM) is tested with the score statistic
-
-.. math::
-
-    T(\theta_0) = \hat U^\mathsf T M \hat U, \qquad
-    M = \hat\Sigma^{-1} - \hat\Sigma^{-1}H_N
-        (H_N^\mathsf T\hat\Sigma^{-1}H_N)^{-1}H_N^\mathsf T\hat\Sigma^{-1},
-
-with :math:`H_N` the Jacobian columns of the nuisance coordinates.  It does not need a
-consistent point estimate, so the region stays valid along a degeneracy such as
-:math:`(\Omega_m, w_0)`.  Its critical value is either :math:`\chi^2_{Q - P_N}` or
-from a studentized block bootstrap: blocks are resampled with replacement and the
-bootstrap score and covariance are recomputed *exactly* from the block totals (the
-score is a ratio of block sums), so a draw costs :math:`O(K Q^2)` and never
-re-evaluates :math:`\psi`.  The region is :math:`\{\theta_0 : p(\theta_0) > \alpha\}`.
-
-References
-----------
-.. [1] Angelopoulos, Bates, Fannjiang, Jordan & Zrnic (2023). Prediction-powered
-   inference. *Science* 382, 669. arXiv:2301.09633.
-.. [2] Angelopoulos, Duchi & Zrnic (2023). PPI++: Efficient prediction-powered
-   inference. arXiv:2311.01453.
-.. [3] Zrnic & Candès (2024). Cross-prediction-powered inference. *PNAS* 121.
-   arXiv:2309.16598.
-.. [4] Hansen (1982). Large sample properties of generalized method of moments
-   estimators. *Econometrica* 50, 1029.
-.. [5] Stock & Wright (2000). GMM with weak identification. *Econometrica* 68, 1055.
-.. [6] Cameron, Gelbach & Miller (2008). Bootstrap-based improvements for inference
-   with clustered errors. *Rev. Econ. Stat.* 90, 414.
+Everything is computed from sums over blocks of rows. The score is a ratio of block sums, so
+the block bootstrap recomputes the score and its covariance exactly from those sums, at a cost
+of ``O(K Q^2)`` per draw, without evaluating the user's function again.
 """
 
 from __future__ import annotations
@@ -263,7 +186,7 @@ class PPIRegion:
 
 @dataclass
 class _BlockTotals:
-    """Lambda-free block sums of one parameter value (see module docstring)."""
+    """Block sums at one value of the parameter, before the choice of ``lam``."""
 
     psi: Tensor  # [K, Q]   sum b * psi over gold rows
     mg: Tensor  # [K, Q]    sum b * m over gold rows
@@ -306,7 +229,25 @@ class _BlockTotals:
 
 
 class EstimatingEquationPPI:
-    """Cross-fitted, block-aware prediction-powered inference for an estimating equation.
+    r"""Prediction-powered inference for a parameter defined by an estimating equation.
+
+    For a parameter with :math:`\mathbb E[\psi(\theta; Z)] = 0`, such as the coefficients of a
+    regression, from a small *gold* sample with true labels (weights :math:`b_i`) and many rows
+    with predictions only (weights :math:`a_j`). It solves :math:`\hat U_\lambda(\theta) = 0` for
+
+    .. math::
+        \hat U_\lambda(\theta) =
+            \lambda\,\frac{\sum_{j} a_j m_j(\theta)}{\sum_{j} a_j}
+            + \frac{\sum_{i} b_i\,[\psi_i(\theta) - \lambda\, m_i(\theta)]}{\sum_{i} b_i},
+
+    where :math:`m` is the score :math:`\psi` with the predicted label. :math:`\lambda = 0` uses
+    the gold rows alone, :math:`\lambda = 1` is the original estimator, and the default has the
+    smallest variance. It is unbiased for any model that did not see the gold row's own label:
+    pass out-of-fold predictions (:func:`block_folds`, :func:`cross_fit_predict`).
+
+    Rows that share a *block* label (a field, a patient, an exposure) are resampled together, so
+    their correlation is kept. :meth:`fit` gives the estimate, and :meth:`region` the confidence
+    region, by inverting a score test that stays valid when the parameter is hardly identified.
 
     Args:
         score: ``score(theta, batch) -> [rows, Q]``.  Row ``i`` of the output depends
@@ -332,15 +273,29 @@ class EstimatingEquationPPI:
 
     Example:
         >>> import torch
-        >>> def score(theta, z):  # mean of a 1-D label
-        ...     return (z - theta).unsqueeze(-1)
-        >>> y = torch.randn(200, dtype=torch.float64)
-        >>> f = y + 0.3 * torch.randn(200, dtype=torch.float64)
-        >>> fu = torch.randn(5000, dtype=torch.float64)
-        >>> ee = EstimatingEquationPPI(score, y, f, fu)
-        >>> est = ee.fit(torch.zeros(1))
-        >>> est.theta.shape
-        torch.Size([1])
+        >>> from torchregress.inference import EstimatingEquationPPI
+        >>> def score(beta, rows):  # least squares: x (y - x beta)
+        ...     return (rows["y"] - rows["x"] @ beta).unsqueeze(-1) * rows["x"]
+        >>> _ = torch.manual_seed(0)
+        >>> x, x_new = torch.randn(200, 2), torch.randn(5000, 2)
+        >>> beta = torch.tensor([1.0, -2.0])
+        >>> y = x @ beta + torch.randn(200)
+        >>> f, f_new = 0.8 * (x @ beta), 0.8 * (x_new @ beta)  # predictions of some model
+        >>> gold, gold_pred = {"x": x, "y": y}, {"x": x, "y": f}
+        >>> ppi = EstimatingEquationPPI(score, gold, gold_pred, {"x": x_new, "y": f_new})
+        >>> est = ppi.fit(torch.zeros(2))
+        >>> bool(((est.theta - beta).abs() < 3 * est.se).all())
+        True
+
+    References:
+        - Angelopoulos, A. N., et al. (2023). Prediction-powered inference. *Science* 382.
+          https://arxiv.org/abs/2301.09633
+        - Angelopoulos, A. N., Duchi, J. C., & Zrnic, T. (2023). PPI++: Efficient
+          Prediction-Powered Inference. https://arxiv.org/abs/2311.01453
+        - Zrnic, T., & Candès, E. J. (2024). Cross-prediction-powered inference. *PNAS* 121.
+          https://arxiv.org/abs/2309.16598
+        - Stock, J. H., & Wright, J. H. (2000). GMM with weak identification. *Econometrica* 68.
+          https://doi.org/10.1111/1468-0262.00151
     """
 
     def __init__(

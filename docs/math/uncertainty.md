@@ -141,7 +141,7 @@ The likelihood fixes the Student-t but not \(\nu\), so the epistemic part depend
 weight of the regulariser. Treat it as a ranking of rows, not as a variance.
 
 None of these methods guarantees calibrated intervals: check the
-[PIT and the coverage](scores.md#eq-pit), then [recalibrate](calibration.md) or
+[PIT and the coverage](checks.md#eq-pit), then [recalibrate](calibration.md) or
 use [conformal prediction](conformal.md).
 
 ## References

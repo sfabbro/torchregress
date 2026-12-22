@@ -4,140 +4,24 @@ icon: lucide/book-open
 
 # API reference
 
-One entry per public object: signature, what it computes, the arguments and an example. Signatures come from the code. The math behind each family is in the [Math](../math/index.md) section.
-
-```python
-import torchregress as tr
-```
-
-The top level holds the subpackages below and the names most workflows start with, so `tr.crps` is `tr.metrics.crps`: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss], [`crps`][torchregress.metrics.crps], [`coverage`][torchregress.metrics.coverage], [`interval_score`][torchregress.metrics.interval_score], [`rmse`][torchregress.metrics.rmse], [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalRegressor`][torchregress.estimators.ConformalRegressor], [`CalibratedRegressor`][torchregress.estimators.CalibratedRegressor].
-
-<div class="grid cards" markdown>
-
--   :lucide-waves:{ .lg .middle } **[Losses: distributional](losses-distributional.md)**
-
-    ---
-
-    Negative log-likelihoods and proper scores for predictive distributions. <small>80 names</small>
-
--   :lucide-crosshair:{ .lg .middle } **[Losses: point, robust, quantile](losses-point.md)**
-
-    ---
-
-    Point, outlier-resistant, quantile and expectile losses. <small>21 names</small>
-
--   :lucide-shapes:{ .lg .middle } **[Losses: special targets](losses-targets.md)**
-
-    ---
-
-    Censored, ordinal and count targets. <small>17 names</small>
-
--   :lucide-triangle-alert:{ .lg .middle } **[Losses: data problems](losses-data.md)**
-
-    ---
-
-    Imbalanced targets, noisy or uncertain labels, input measurement error. <small>35 names</small>
-
--   :lucide-chart-area:{ .lg .middle } **[Distributions](distributions.md)**
-
-    ---
-
-    Predictive distributions that losses and metrics accept (draws, quantiles, histograms, flexible-shape families), operators that compose them, their prediction intervals, and tables that store them. <small>24 names</small>
-
--   :lucide-ruler:{ .lg .middle } **[Metrics](metrics.md)**
-
-    ---
-
-    Point, interval, distributional, calibration, ensemble and OOD scores. <small>91 names</small>
-
--   :lucide-brackets:{ .lg .middle } **[Conformal](conformal.md)**
-
-    ---
-
-    Split, CQR, Mondrian, jackknife+ and other conformal predictors. <small>19 names</small>
-
--   :lucide-scatter-chart:{ .lg .middle } **[Joint (several targets)](joint.md)**
-
-    ---
-
-    Joint predictive distributions over several targets, regions and diagnostics. <small>59 names</small>
-
--   :lucide-layers:{ .lg .middle } **[Ensembles and Bayesian](ensemble.md)**
-
-    ---
-
-    Deep ensembles, MC dropout, SWAG, Laplace, BNN, combiners and stacking weights. <small>26 names</small>
-
--   :lucide-gauge:{ .lg .middle } **[Calibration](calibration.md)**
-
-    ---
-
-    Post-hoc recalibration and shift calibration. <small>18 names</small>
-
--   :lucide-sigma:{ .lg .middle } **[Inference](inference.md)**
-
-    ---
-
-    Prediction-powered inference, estimating equations, likelihood and Neyman sets. <small>46 names</small>
-
--   :lucide-cog:{ .lg .middle } **[Algorithms](algorithms.md)**
-
-    ---
-
-    IRLS, measurement-error correction, Bayesian heads and robust optimisation. <small>41 names</small>
-
--   :lucide-radar:{ .lg .middle } **[Test-time adaptation](test_time.md)**
-
-    ---
-
-    Adapting a trained model to shifted test data. <small>31 names</small>
-
--   :lucide-network:{ .lg .middle } **[Models](models.md)**
-
-    ---
-
-    FT-Transformer, flows, flow matching and density heads. <small>8 names</small>
-
--   :lucide-box:{ .lg .middle } **[Estimators](estimators.md)**
-
-    ---
-
-    sklearn-style wrappers that return intervals. <small>2 names</small>
-
--   :lucide-lock:{ .lg .middle } **[Constraints](constraints.md)**
-
-    ---
-
-    Output heads and projections that respect bounds, sums and monotonicity. <small>5 names</small>
-
--   :lucide-git-fork:{ .lg .middle } **[Causal](causal.md)**
-
-    ---
-
-    Doubly robust effect estimates and overlap diagnostics. <small>4 names</small>
-
--   :lucide-chart-line:{ .lg .middle } **[Visualisation](viz.md)**
-
-    ---
-
-    Diagnostic plots: reliability, PIT, intervals, corner plots. <small>29 names</small>
-
--   :lucide-wrench:{ .lg .middle } **[Utilities](utils.md)**
-
-    ---
-
-    Target transforms, bases, augmentation and propensity weights. <small>22 names</small>
-
--   :lucide-scale:{ .lg .middle } **[Comparison helpers](comparison.md)**
-
-    ---
-
-    Helpers used by the example scripts to compare methods. <small>6 names</small>
-
--   :lucide-flask-conical:{ .lg .middle } **[Experimental](experimental.md)**
-
-    ---
-
-    Research-track subpackages; their API may change in any release. <small>7 names</small>
-
-</div>
+One entry per public name: its signature, what it computes, its arguments and an example that the tests run. The definitions are collected in [Math](../math/index.md).
+
+| Package | What it holds | Names |
+|:--|:--|--:|
+| :lucide-waves: [Losses](losses.md) | Losses to predict a value, quantiles, a distribution, a region or a likelihood ratio. | 47 |
+| :lucide-chart-area: [Distributions](distributions.md) | Predictive distributions, and the operators that combine them. | 24 |
+| :lucide-ruler: [Metrics](metrics.md) | Scores for regression: point predictions, intervals and predictive distributions. | 49 |
+| :lucide-brackets: [Conformal prediction](conformal.md) | Conformal prediction: sets with a guaranteed coverage, for any model. | 6 |
+| :lucide-gauge: [Calibration](calibration.md) | Post-hoc calibration of predictive distributions. | 4 |
+| :lucide-layers: [Ensembles](ensemble.md) | Posteriors over the weights of a network, layers that hold several members, and mixture weights. | 7 |
+| :lucide-chart-scatter: [Several targets](joint.md) | Joint predictions of several targets: dependence, recalibration and conformal regions. | 29 |
+| :lucide-sigma: [Inference](inference.md) | Estimates of a parameter with their uncertainty. | 22 |
+| :lucide-cog: [Algorithms](algorithms.md) | Algorithms around a fit: robust reweighting, noisy inputs, and many small problems at once. | 12 |
+| :lucide-radar: [Shift](test_time.md) | Shifts between training and use: of the labels, of the inputs, and drifts over time. | 3 |
+| :lucide-network: [Models](models.md) | Networks for the losses that need more than a linear output layer. | 7 |
+| :lucide-box: [Estimators](estimators.md) | Conformal prediction for models with the interface of scikit-learn. | 1 |
+| :lucide-chart-line: [Plots](viz.md) | Plots of predictive distributions (needs matplotlib: ``torchregress[viz]``). | 6 |
+| :lucide-wrench: [Utilities](utils.md) | Bases for densities and features on an interval. | 2 |
+| :lucide-flask-conical: [Experimental](experimental.md) | Research-track methods: useful, tested, but their API and defaults may change. | 8 |
+
+The names of a first model are at the top level too: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`interval`][torchregress.distributions.interval], [`mixture`][torchregress.distributions.mixture], [`nll`][torchregress.metrics.nll], [`crps`][torchregress.metrics.crps], [`coverage`][torchregress.metrics.coverage], [`interval_score`][torchregress.metrics.interval_score], [`rmse`][torchregress.metrics.rmse], [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalRegressor`][torchregress.estimators.ConformalRegressor].

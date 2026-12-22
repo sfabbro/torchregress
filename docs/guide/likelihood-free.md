@@ -142,4 +142,4 @@ print(accepted.min(), accepted.max())
 
 Definitions: [likelihood ratios](../math/inference.md#likelihood-ratios). API:
 [joint](../api/joint.md), [inference](../api/inference.md),
-[losses](../api/losses-distributional.md).
+[losses](../api/losses.md).

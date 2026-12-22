@@ -1,109 +1,23 @@
-r"""Maximum-likelihood estimates and likelihood-ratio intervals from score functions.
+r"""Maximum-likelihood estimates and likelihood-ratio intervals from a score function.
 
-This module turns any learned or analytic *score function* into frequentist
-point estimates and confidence intervals for a continuous, multivariate
-parameter :math:`\theta \in \mathbb{R}^P` restricted to a box.  It maximizes
-the score by batched multistart Newton ascent and inverts the likelihood-ratio
-test by profile root finding.  The cost scales with the number of rows ``N``
-and polynomially in ``P`` (not exponentially as a grid does).
+A score function is any callable ``score(theta [M, P], x [M, ...]) -> [M]`` equal to
+:math:`\log p(x \mid \theta)` up to a function of ``x``, evaluated row by row and twice
+differentiable in ``theta``: a trained :class:`~torchregress.models.RatioClassifier` in
+``eval()`` mode, the ``log_prob`` of a conditional flow, or a formula.
 
-Score convention
-----------------
-A score function is any callable
+All rows are solved at once, in coordinates where the box is :math:`[0, 1]^P`, so that
+parameters in very different units need no scaling:
 
-.. math::
-
-    s(\theta, x) = \log p(x \mid \theta) + c(x),
-
-``score(theta: Tensor[M, P], x: Tensor[M, ...]) -> Tensor[M]``, evaluated row by
-row (row ``m`` of the output depends only on row ``m`` of ``theta`` and ``x``)
-and twice differentiable in ``theta``.  The additive term :math:`c(x)` is
-arbitrary and cancels in every quantity computed here.  Examples:
-
-* a :class:`~torchregress.models.RatioClassifier` trained with
-  :class:`~torchregress.losses.NeuralRatioLoss`, in ``eval()`` mode (its logit is
-  :math:`\log p(x\mid\theta) - \log p(x)`);
-* a conditional normalizing flow over :math:`x`:
-  ``lambda theta, x: flow(theta).log_prob(x)``;
-* an analytic log-likelihood written in torch.
-
-Statistics
-----------
-With :math:`\hat\theta(x) = \arg\max_{\theta \in B} s(\theta, x)` and
-:math:`s_{\max} = s(\hat\theta, x)`, the likelihood-ratio statistic of a
-hypothesis :math:`\theta_0` is
-
-.. math::
-
-    \lambda(\theta_0; x) = s_{\max}(x) - s(\theta_0, x) \;\ge\; 0,
-
-i.e. half the usual :math:`-2 \log \Lambda`.  The profile interval of
-coordinate :math:`j` at threshold :math:`c` is
-
-.. math::
-
-    I_j(x) = \Big\{ t : \max_{\theta:\ \theta_j = t} s(\theta, x)
-             \;\ge\; s_{\max}(x) - c \Big\}.
-
-Under Wilks' theorem :math:`2\lambda` follows a :math:`\chi^2` law with as many
-degrees of freedom as :math:`\theta_0` fixes parameters: one for a profile
-interval, so :math:`c` is half its :math:`1 - \alpha` quantile (0.5 for 68.3 %,
-1.92 for 95 %), the default of :func:`profile_interval`.  A joint region of all
-:math:`P` parameters keeps :math:`\lambda \le` ``scipy.stats.chi2.ppf(1 - alpha,
-P) / 2``.  The theorem needs much data and a maximum inside the box; otherwise
-learn the critical value with
-:class:`~torchregress.inference.CriticalValueRegressor`.
-
-Algorithms
-----------
-All optimization runs in unit-box coordinates :math:`u \in [0, 1]^P` with
-:math:`\theta = \mathrm{lo} + u\,(\mathrm{hi} - \mathrm{lo})`, so tolerances and
-step caps are relative to the box and parameters with very different units
-(e.g. effective temperature and metallicity) need no rescaling.
-
-* **Multistart.** ``n_candidates`` scrambled Sobol points (shared by all rows)
-  are scored in chunks.  Starts are chosen topographically (Torn & Viitanen,
-  1994): a candidate whose score is at least that of its ``2P`` nearest
-  candidates is a discrete local maximum, and the ``n_starts`` best such
-  maxima per row (topped up with the best remaining candidates, plus an
-  optional ``init``) are refined together.  Ranking all candidates by score
-  instead would spend every start in the basin with the broadest high region
-  and miss a narrow global mode whose candidates all score below it; ``2P``
-  is the number of axis neighbours of a lattice point, the smallest
-  neighbourhood that surrounds a candidate on every side.
-* **Refinement.** Projected Newton ascent (Bertsekas, 1982) with exact
-  per-row Hessians from autograd.  Coordinates on a bound whose gradient points
-  out of the box are held fixed; on the free block the Hessian's eigenvalues
-  are replaced by their absolute values with a floor of
-  :math:`\sqrt{\epsilon}\,\max|\lambda|` (saddle-free Newton), which makes every
-  direction an ascent direction; the step is capped at one box width and an
-  Armijo backtracking line search along the projection arc guarantees
-  monotone ascent.  Newton is affine invariant and converges quadratically,
-  which for ``P <= ~10`` outweighs the ``P`` extra backward passes per
-  iteration compared to first-order methods (that need hundreds of steps and a
-  learning rate in parameter units).
-* **Profile intervals.** For each side of :math:`\hat\theta_j` the profile is
-  scanned on ``n_scan`` equally spaced points up to the bound (the inner
-  maximization over :math:`\theta_{-j}` is warm-started from the previous
-  point, i.e. numerical continuation), the *outermost* scan point above the
-  threshold brackets the crossing, and the crossing is refined with Illinois
-  regula falsi on the signed root
-  :math:`r(t) = \sqrt{2(s_{\max} - p(t))}`.  For a Gaussian likelihood
-  :math:`r` is exactly linear in :math:`t`, so the first interpolation is
-  exact; in general the bracket is kept and convergence is superlinear.
-
-References
-----------
-.. [1] Bertsekas, D. P. (1982). Projected Newton methods for optimization
-   problems with simple constraints. *SIAM J. Control Optim.*, 20(2), 221-246.
-.. [2] Torn, A. & Viitanen, S. (1994). Topographical global optimization using
-   pre-sampled points. *J. Global Optim.*, 5, 267-276.
-.. [3] Dauphin, Y. et al. (2014). Identifying and attacking the saddle point
-   problem in high-dimensional non-convex optimization. *NeurIPS*.
-.. [4] Venzon, D. J. & Moolgavkar, S. H. (1988). A method for computing
-   profile-likelihood-based confidence intervals. *Appl. Statist.*, 37, 87-94.
-.. [5] Dowell, M. & Jarratt, P. (1971). A modified regula falsi method for
-   computing the root of an equation. *BIT*, 11, 168-174.
+* **Starts.** Sobol candidates are scored and the starts are the best *local* maxima among
+  them: a candidate at least as high as its ``2P`` nearest neighbours (Törn and Viitanen,
+  1994). Ranking by the score alone would put every start in the broadest mode.
+* **Ascent.** Projected Newton steps (Bertsekas, 1982) with the Hessian from autograd. Its
+  eigenvalues are replaced by their absolute values, which keeps every step uphill (Dauphin et
+  al., 2014), and a line search along the bounds makes the ascent monotone.
+* **Intervals.** The profile is followed from the maximum to the bound, each inner maximization
+  starting at the previous one (Venzon and Moolgavkar, 1988), and the crossing is found by
+  regula falsi (Dowell and Jarratt, 1971) on :math:`\sqrt{2 (s_{\max} - p(t))}`, which is linear
+  in :math:`t` for a Gaussian likelihood.
 """
 
 from __future__ import annotations
@@ -757,9 +671,9 @@ def profile_interval(
         chunk_size: Maximum pairs per score call.  Defaults to ``32768``.
 
     Returns:
-        :class:`ProfileInterval` ``(lower [N], upper [N], lower_at_bound [N],
-        upper_at_bound [N])``.  An endpoint whose side of the profile stays
-        above the threshold up to the box edge is set to that bound and
+        :class:`ProfileInterval`: ``lower``, ``upper``, ``lower_at_bound`` and
+        ``upper_at_bound``, each ``[N]``.  An endpoint whose side of the profile
+        stays above the threshold up to the box edge is set to that bound and
         flagged.
 
     Notes:

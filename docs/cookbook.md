@@ -246,7 +246,7 @@ The epistemic part is the disagreement of the members
     ```
 
 The prediction comes first, as in torch and torchmetrics. The CRPS scores a whole distribution, in
-the units of \(y\) ([S5](math/scores.md#eq-crps-gaussian)); [Metrics](metrics/index.md) has the others.
+the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metrics.md) has the others.
 
 ## Several targets
 

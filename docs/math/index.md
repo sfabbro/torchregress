@@ -12,7 +12,8 @@ it comes from. Every class and function has its own formula in the
 | Page | What it covers |
 |:--|:--|
 | [Likelihood losses](likelihood.md) | Gaussian (diagonal, full, low-rank), Student-t, mixtures, flows, counts, histograms, flow matching |
-| [Scoring rules](scores.md) | Log score, CRPS and its closed forms, energy, variogram, Dawid-Sebastiani, interval score, PIT, coverage, calibration of a vector |
+| [Scoring rules](scores.md) | Log score, CRPS and its closed forms, energy, variogram, Dawid-Sebastiani, interval score |
+| [Calibration and coverage](checks.md) | PIT, calibration errors, coverage by group and by \(x\), levels and correlations of a vector, selective prediction, point scores, error bars |
 | [Quantiles and expectiles](quantiles.md) | Pinball and expectile losses, what they estimate |
 | [Robust estimation](robust.md) | M-estimators, influence functions, IRLS |
 | [Special targets](special.md) | Censored, truncated, ordinal and imbalanced targets |

@@ -1,41 +1,4 @@
-r"""Prediction-powered inference for population distributions of a scalar label.
-
-The estimand is a vector of population functionals :math:`\theta = \mathbb E_T[h(Y)]`
-over a *target* population :math:`T` with analysis weights, for a feature map
-:math:`h` (histogram masses, CDF values, spline coefficients, a mean, any
-kernel integral; see :mod:`torchregress.utils.bases`).  A model gives each target row
-a predictive distribution :math:`q(y \mid x)`; :math:`m(x) = \mathbb E_q[h(Y) \mid x]`
-is the per-row prediction: ``mass @ h(grid)`` for predictive masses ``[N, G]`` on a grid, or
-the average of ``h`` over draws.  A small *gold* sample has true labels.  The estimating
-equation is :math:`\psi(\theta; y) = h(y) - \theta`, solved
-with :class:`~torchregress.inference.EstimatingEquationPPI`:
-
-.. math::
-
-    \hat\theta = \Lambda\,\bar m_T + \overline{\,b\,[h(Y) - \Lambda m(X)]\,}_{\mathcal G},
-
-with Hájek weights :math:`b` on the gold rows, block resampling and a diagonal
-:math:`\Lambda` (``lam="auto_diag"``: coordinate-wise PPI++).
-
-The gold weights :math:`b` carry the sampling design:
-
-* **Probability sample of the target** (a labelled subsample drawn with known
-  inclusion probabilities :math:`\pi_i`): :math:`b_i = a_i / \pi_i`.  This is the
-  generalised-regression (GREG / model-assisted) estimator of survey sampling
-  (Särndal, Swensson & Wretman 1992), with the prediction as auxiliary variable.
-* **Covariate shift** (gold drawn from a different population, :math:`p_G(y \mid x) =
-  p_T(y \mid x)`): :math:`b_i = a_i\,r(x_i)` with :math:`r = p_T / p_G`, giving the
-  augmented inverse-probability-weighted (doubly robust) estimator: it is consistent
-  if either :math:`r` or the prediction is correct (Robins, Rotnitzky & Zhao 1994).
-  :func:`cross_fit_density_ratio` estimates :math:`r` out of fold.
-
-For a partition-of-unity basis (histogram, linear hats) the features sum to one, so
-the last coordinate is implied by the others and is dropped from the free
-parameters; its estimate and covariance are restored in
-:class:`DistributionEstimate`.  :meth:`DistributionEstimate.constrained` projects the
-estimate onto the simplex or onto monotone CDFs as a point summary; the confidence
-region comes from :meth:`DistributionPPI.region`.
-"""
+"""Prediction-powered inference for the distribution of a scalar label."""
 
 from __future__ import annotations
 
@@ -217,7 +180,27 @@ def _sum_zero_basis(q: int, device: torch.device) -> Tensor:
 
 
 class DistributionPPI:
-    """Prediction-powered estimate of ``E_T[h(Y)]`` with block resampling (see module docs).
+    r"""Prediction-powered estimate of the distribution of a label in a population.
+
+    The estimand is :math:`\theta = \mathbb E_T[h(Y)]` over the target population :math:`T`: masses
+    of a histogram, values of a CDF or coefficients of a spline, as the features :math:`h` say.
+    A model predicts :math:`m(x) = \mathbb E[h(Y) \mid x]`: the sum of its masses times
+    :math:`h` on a grid, or the mean of :math:`h` over its draws. With the gold rows' weights
+    :math:`b`, this is :class:`EstimatingEquationPPI` for :math:`\psi = h(y) - \theta`:
+
+    .. math::
+        \hat\theta = \Lambda\,\bar m_T + \frac{\sum_i b_i\,[h(y_i) - \Lambda m(x_i)]}{\sum_i b_i},
+
+    with a diagonal :math:`\Lambda`, one power per feature. The weights of the gold rows are
+
+    * :math:`b_i = a_i / \pi_i` for a sample of the target drawn with probability :math:`\pi_i`
+      (the regression estimator of survey sampling);
+    * :math:`b_i = a_i\, p_T(x_i) / p_G(x_i)` for labels from another population :math:`G` with the
+      same :math:`p(y \mid x)` (:func:`cross_fit_density_ratio`). The estimate is then right when
+      the ratio or the prediction is (Robins, Rotnitzky and Zhao, 1994).
+
+    Features that sum to one (a histogram) leave their last coordinate out of the equation, and
+    the estimate restores it.
 
     Args:
         features: Feature map ``h`` (a basis from :mod:`torchregress.utils.bases`, or a

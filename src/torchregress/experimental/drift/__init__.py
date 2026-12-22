@@ -22,7 +22,6 @@ from .audit import (
     worst_subgroup_budget,
 )
 from .budget import (
-    BudgetFamily,
     DriftBudget,
     DriftRobustConformal,
     DriftStatement,
@@ -32,7 +31,6 @@ from .environment import EnvironmentThreshold, environment_threshold, ratios_fro
 
 __all__ = [
     "BudgetCheck",
-    "BudgetFamily",
     "BudgetMonitor",
     "DriftBudget",
     "DriftRobustConformal",

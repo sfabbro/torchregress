@@ -103,7 +103,10 @@ def mixture(
     *,
     dim: Optional[int] = None,
 ) -> Distribution:
-    """Mixture of predictive distributions.
+    r"""Mixture of predictive distributions.
+
+    .. math::
+        F(y) = \sum_{k=1}^K w_k F_k(y), \qquad w = \operatorname{softmax}(\text{logits})
 
     Args:
         components: Distributions with the same event shape (batch shapes
@@ -448,7 +451,10 @@ def convolve(
     n_points: int = 32,
     n_samples: Optional[int] = None,
 ) -> Distribution:
-    """Distribution of ``y = f + e`` for independent ``f ~ dist`` and ``e ~ noise``.
+    r"""Distribution of ``y = f + e`` for independent ``f ~ dist`` and ``e ~ noise``.
+
+    .. math::
+        p(y) = \int p_{\text{dist}}(y - e)\, p_{\text{noise}}(e)\, \mathrm d e
 
     With ``noise`` the known measurement error of each label, training on the
     result fits ``dist`` to the noise-free target.
@@ -638,7 +644,14 @@ class _Bounded(Distribution):
 
 
 def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distribution:
-    """``dist`` with values below ``low`` reported at ``low`` and above ``high`` at ``high``.
+    r"""``dist`` with values below ``low`` reported at ``low`` and above ``high`` at ``high``.
+
+    .. math::
+        p(y) = \begin{cases}
+            F(\text{low}) & y = \text{low} \\
+            f(y) & \text{low} < y < \text{high} \\
+            1 - F(\text{high}) & y = \text{high}
+        \end{cases}
 
     The bounds carry point masses ``F(low)`` and ``1 - F(high)``: an upper limit
     (only ``y <= limit`` is known) is a row with ``low=limit`` and ``y = limit``,
@@ -717,7 +730,11 @@ class Censored(_Bounded):
 
 
 def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distribution:
-    """``dist`` restricted to ``[low, high]`` and renormalised.
+    r"""``dist`` restricted to ``[low, high]`` and renormalised.
+
+    .. math::
+        p(y) = \frac{f(y)\, \mathbf 1\{\text{low} \le y \le \text{high}\}}
+                    {F(\text{high}) - F(\text{low})}
 
     Use it when rows outside the bounds were never observed (selection in the
     likelihood). Bounds are per row; ``-inf``/``inf`` means none. Sampling needs
@@ -941,7 +958,7 @@ def _register_marginal(cls: type, *, subclasses: bool = False) -> Callable[[_Mar
 
 
 def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distribution:
-    """Marginal distribution of the event components ``dims``.
+    r"""Marginal distribution of the event components ``dims``, with the others integrated out.
 
     An integer drops the event axis (a univariate result); a sequence keeps it.
     Exact for multivariate Normals (full and low-rank), ``Independent``

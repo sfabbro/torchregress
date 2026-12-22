@@ -64,7 +64,7 @@ def nll(
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Negative log score ``-log p(y)``.
+    r"""Negative log score, :math:`-\log f(y \mid x)`.
 
     A partially masked row of a vector event is scored by the exact marginal of
     its observed entries (independent dimensions, Gaussians, Gaussian mixtures,
@@ -170,14 +170,17 @@ def energy_score(
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Energy score ``E||X - y||^beta - E||X - X'||^beta / 2`` (fair estimator).
+    r"""Energy score, the CRPS of a vector (fair estimator from draws).
 
-    ``pred`` is an :class:`~torchregress.distributions.Empirical` (``event_dims=1``
-    scores rows jointly; ``event_dims=0`` scores each entry, which is the CRPS at
-    ``beta=1``) or any distribution with ``n_samples`` draws. ``beta`` lies in
-    ``(0, 2)``. ``mask`` drops whole rows (shape ``batch_shape``).
+    .. math::
+        \operatorname{ES}_\beta(F, y) = \mathbb E \lVert X - y \rVert^\beta
+        - \tfrac12\, \mathbb E \lVert X - X' \rVert^\beta, \qquad X, X' \sim F,
+        \quad 0 < \beta < 2
 
-    The vario score of Zamo & Naveau is ``-energy_score(Empirical(s), y, beta=rho)``.
+    ``pred`` is an :class:`~torchregress.distributions.Empirical` (``event_dims=1`` scores a row
+    as one vector; ``event_dims=0`` scores each entry, which is the CRPS at ``beta=1``) or any
+    distribution, scored on ``n_samples`` draws. ``mask`` drops whole rows (shape
+    ``batch_shape``).
 
     Example:
         >>> import torch

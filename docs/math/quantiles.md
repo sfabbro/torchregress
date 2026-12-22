@@ -40,7 +40,7 @@ cross (\(q_{0.9} < q_{0.1}\) on some rows); `crossing_penalty` \(= \lambda\) add
 [`QuantileDistribution`][torchregress.distributions.QuantileDistribution] sorts them. A set
 of quantiles at levels \(\tau_1 < \dots < \tau_Q\) defines a piecewise-linear
 predictive CDF, and averaging (Q1) over a uniform grid of levels approximates half the
-CRPS ([S4](scores.md#eq-crps-quantile)).
+CRPS ([S5](scores.md#eq-crps-quantile)).
 
 **Intervals.** The pair \((q_{\alpha/2}, q_{1-\alpha/2})\) is a
 \((1-\alpha)\) interval if the quantiles are right. Conformalized quantile

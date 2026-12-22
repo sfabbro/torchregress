@@ -151,6 +151,9 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
 def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tensor:
     r"""Mass of the smallest highest-density region that contains ``y``.
 
+    .. math::
+        h = \Pr_{y' \sim F}\bigl(f(y') > f(y)\bigr)
+
     Uniform on ``[0, 1]`` for a calibrated prediction, in any dimension:
     over-confident predictions pile up near 1, under-confident ones near 0.
     Exact for :class:`~torchregress.distributions.Histogram`, ``Normal``,
@@ -186,6 +189,9 @@ def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tenso
 
 def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: int = 256) -> Tensor:
     r"""Mass of the ball around ``reference`` whose surface passes through ``y`` (TARP).
+
+    .. math::
+        t = \Pr_{y' \sim F}\bigl(\lVert y' - r \rVert < \lVert y - r \rVert\bigr)
 
     The fraction of draws closer to the reference point than the target is (ties count
     half). Uniform on ``[0, 1]`` for a calibrated prediction, whatever the reference, as
@@ -373,7 +379,12 @@ def hpd_coverage(
     mask: Any = None,
     weights: Any = None,
 ) -> Tensor:
-    r"""Empirical coverage of the highest-density regions of mass ``credibility``.
+    r"""Share of the targets inside the highest-density region of mass :math:`c`.
+
+    .. math::
+        \frac1n \sum_{i=1}^n \mathbf 1\{h_i \le c\}
+
+    with :math:`h_i` the :func:`hpd_level` of row :math:`i`.
 
     ``credibility`` is the nominal mass (``0.9`` is a 90% region), not a
     miscoverage rate. Returns one coverage per level, shape ``[L]``.

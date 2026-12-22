@@ -203,4 +203,4 @@ support.
 Definitions: [joint prediction](../math/joint.md),
 [Gaussians with a covariance](../math/likelihood.md#full-and-low-rank-covariance),
 [energy score](../math/scores.md#energy-score). API: [joint](../api/joint.md),
-[losses](../api/losses-distributional.md).
+[losses](../api/losses.md).

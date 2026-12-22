@@ -1,4 +1,4 @@
-"""Loss functions for regression.
+"""Losses to predict a value, quantiles, a distribution, a region or a likelihood ratio.
 
 Every loss is a module called as ``loss(y_pred, target, mask=None, weights=None)``; see
 :class:`BaseLoss` for the shapes. A loss that fits a distribution also has

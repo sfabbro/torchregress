@@ -72,29 +72,18 @@ def disagreement_to_weight(
     Computes ``w = min(exp(-d / tau), 1) ** power`` per sample, with optional
     batch-relative normalisation and gating.
 
-    Parameters
-    ----------
-    disagreement
-        Per-sample disagreement scores (lower means more trustworthy).
-    tau
-        Temperature; larger values give flatter weights. Must be positive.
-    power
-        Exponent applied to the weights. Must be positive.
-    eps
-        Floor on the batch standard deviation used by ``batch_relative_mode``.
-    hard_weight_threshold
-        If set, weights below this value are set to zero (applied last).
-    batch_relative_mode
-        If true, z-score the disagreement within the batch,
-        ``d <- (d - mean(d)) / max(std(d), eps)``, before the exponential, so the
-        weighting adapts to the batch's disagreement scale.
-    batch_trust_top_k
-        If set, only the ``k`` samples with the lowest disagreement in the batch
-        keep their weight; all others get weight zero. Must be a positive integer.
+    Args:
+        disagreement: Disagreement scores, lower for a sample that can be trusted more.
+        tau: Temperature: a larger value gives flatter weights.
+        power: Exponent of the weights.
+        eps: Floor of the batch's standard deviation in ``batch_relative_mode``.
+        hard_weight_threshold: Weights below this value become zero (applied last).
+        batch_relative_mode: Standardize the disagreement within the batch,
+            ``d <- (d - mean(d)) / max(std(d), eps)``, before the exponential.
+        batch_trust_top_k: Only the ``k`` samples of the batch with the lowest disagreement
+            keep their weight.
 
-    Returns
-    -------
-    Tensor
+    Returns:
         Weights in ``[0, 1]`` with the shape of ``disagreement``.
     """
     if tau <= 0.0:
@@ -147,18 +136,13 @@ def conformal_width_to_weight(
     *,
     threshold: float | None = None,
 ) -> Tensor:
-    """Compute pseudo-label weights or masks based on conformal prediction interval width.
+    """Pseudo-label weights ``[N]`` from the width of a prediction interval.
 
-    Parameters
-    ----------
-    lower : Tensor
-        Lower prediction intervals, shape (N,).
-    upper : Tensor
-        Upper prediction intervals, shape (N,).
-    tau : float, optional
-        If set, returns soft weights exp(-width / tau).
-    threshold : float, optional
-        If set, returns binary mask (width <= threshold).
+    Args:
+        lower: Lower ends ``[N]``.
+        upper: Upper ends ``[N]``.
+        tau: Return the soft weights ``exp(-width / tau)``.
+        threshold: Return 1 where ``width <= threshold`` and 0 elsewhere.
     """
     width = (upper - lower).clamp_min(0.0)
     if tau is not None:

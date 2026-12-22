@@ -104,7 +104,7 @@ $$
 [`LatentRecalibrator`][torchregress.joint.LatentRecalibrator] moves each latent point
 radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J4) vanishes on the
 calibration rows. Levels for predictions without such a map are in
-[Scoring rules](scores.md#calibration-of-a-vector).
+[Calibration and coverage](checks.md#several-targets).
 
 ## References
 

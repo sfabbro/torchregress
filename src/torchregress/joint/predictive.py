@@ -87,12 +87,18 @@ _MIN_MEMBER_DRAWS = 32  # fewest draws asked of a member for a moment of a mixtu
 class JointPredictive(Distribution):
     r"""A batch of ``n`` joint predictive distributions over ``d`` targets.
 
-    A :class:`torch.distributions.Distribution` with batch shape ``[n]``, event shape ``[d]``
-    and the operations listed at the top of this module. :func:`as_joint` makes one of any
-    distribution, so subclass it only for a predictive that torch cannot express, such as a
-    simulator or a generative network. A subclass defines ``sample`` (or ``rsample``, for draws
-    that carry gradients); a density, a latent map and closed-form moments are optional, and it
-    sets the matching flags when it has them.
+    A :class:`torch.distributions.Distribution` with batch shape ``[n]`` and event shape
+    ``[d]``, and what regions, recalibration and diagnostics need: ``log_prob(y, mask=...)``
+    integrates out the missing targets of a row, ``marginal(dims)`` keeps some of the targets,
+    the moments and ``center`` always exist (from draws where the family has no closed form),
+    and ``to_latent`` and ``from_latent`` map targets to a space where the prediction is
+    standard normal, and back.
+
+    :func:`as_joint` makes one of any distribution, so subclass it only for a predictive that
+    torch cannot express, such as a simulator or a generative network. A subclass defines
+    ``sample`` (or ``rsample``, for draws that carry gradients). A density, a latent map and
+    closed-form moments are optional, and the flags ``has_density``, ``has_latent``,
+    ``has_rsample`` and ``exact_marginals`` say which it has.
 
     Draws have torch's layout ``[*sample_shape, n, d]``. ``dtype`` and ``device`` are those of
     the first floating tensor, module or distribution among its attributes; targets are moved

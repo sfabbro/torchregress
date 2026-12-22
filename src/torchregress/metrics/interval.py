@@ -91,7 +91,7 @@ def coverage(
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Fraction of targets inside the prediction set (closed at both ends).
+    r"""Fraction of targets inside the prediction set, :math:`\overline{\mathbf 1\{y \in C(x)\}}`.
 
     For a distribution, membership is :func:`~torchregress.distributions.contains`: in
     the calibrated set of a level-set conformal output (one answer per row), else in
@@ -123,7 +123,7 @@ def interval_width(
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    """Interval width ``upper - lower`` (sharpness; lower is sharper).
+    r"""Mean width of the intervals, :math:`\overline{u(x) - l(x)}`: lower is sharper.
 
     For the output of a level-set conformal predictor, the width of the smallest interval
     that holds its set. ``alpha`` defaults as in :func:`coverage`.

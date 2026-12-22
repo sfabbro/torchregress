@@ -11,9 +11,7 @@ residual cannot change the first-order score of ``theta`` at the current
 ``theta``, so ``theta`` keeps the meaning it has in the cheap model ``g``
 (its local maximum-likelihood fit is unchanged to first order).
 
-Identifiability
----------------
-Projecting out the Jacobian span is a *choice of gauge*, not a discovery. A
+**Identifiability.** Projecting out the Jacobian span is a *choice of gauge*, not a discovery. A
 true discrepancy ``delta`` splits into ``P delta`` and ``(I - P) delta``.
 The orthogonal part is learnable from the observations. The parallel part is
 locally indistinguishable from a shift of ``theta``
