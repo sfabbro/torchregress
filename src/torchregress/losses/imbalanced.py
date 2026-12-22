@@ -142,10 +142,15 @@ class BalancedMSELoss(BaseLoss):
         \ell_i = -2\sigma^2 \log \frac{\exp\left(-\|\hat y_i - y_i\|^2 / 2\sigma^2\right)}
             {\sum_{j \in \mathcal B} \exp\left(-\|\hat y_i - y_j\|^2 / 2\sigma^2\right)} .
 
-    The prediction is then the mean of :math:`p(y \mid x)` under a uniform target
-    distribution. Use it when the test targets are balanced; for test data distributed like
-    the training data, plain MSE is the right loss. Batches need enough rows to
-    represent the target density.
+    The prediction is then the mean of :math:`p(y \mid x)` as if every target value from
+    :math:`-\infty` to :math:`\infty` were equally common. For targets that stop at known ends
+    :math:`a` and :math:`b`, take the mean of the law cut there,
+    ``truncate(Normal(y_pred, loss_fn.sigma), a, b).mean``: it matters where :math:`\sigma` is
+    not small against :math:`b - a`.
+
+    Use it when the test targets are balanced; for test data distributed like the training
+    data, plain MSE is the right loss. Batches need enough rows to represent the target
+    density.
 
     Args:
         sigma: Noise scale :math:`\sigma` in target units, the standard deviation of

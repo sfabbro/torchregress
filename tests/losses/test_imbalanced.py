@@ -8,7 +8,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 from scipy.stats import gaussian_kde
+from torch.distributions import Normal
 
+from torchregress.distributions import truncate
 from torchregress.losses import (
     BalancedMSELoss,
     DensityWeights,
@@ -16,6 +18,7 @@ from torchregress.losses import (
     RankSimLoss,
     WeightedMSELoss,
 )
+from torchregress.metrics import rmse
 
 F64 = torch.float64
 
@@ -45,6 +48,30 @@ def test_balanced_mse_learns_its_noise_only_when_asked() -> None:
         loss(noisy[:500], y[:500]).backward()
         optimizer.step()
     assert loss.sigma.item() == pytest.approx(0.5, rel=0.1)
+
+
+def test_balanced_mse_cut_at_the_range_is_the_best_balanced_prediction() -> None:
+    torch.manual_seed(0)
+    y = -2 * torch.log1p(-0.9933 * torch.rand(4000, 1))  # from 0 to 10, 150 times rarer at 10
+    x = y + 2 * torch.randn_like(y)
+    loss = BalancedMSELoss(1.0, learn_sigma=True)
+    net = torch.nn.Sequential(torch.nn.Linear(1, 32), torch.nn.SiLU(), torch.nn.Linear(32, 1))
+    optimizer = torch.optim.Adam([*net.parameters(), *loss.parameters()], lr=0.01)
+    for _ in range(800):
+        rows = torch.randint(4000, (256,))
+        optimizer.zero_grad()
+        loss(net(x[rows]), y[rows]).backward()
+        optimizer.step()
+    assert loss.sigma.item() == pytest.approx(2.0, rel=0.1)
+
+    y = 10 * torch.rand(20_000, 1)  # every value equally common
+    x = y + 2 * torch.randn_like(y)
+    with torch.no_grad():
+        raw, exact = net(x), truncate(Normal(x, 2.0), 0.0, 10.0).mean
+        cut = truncate(Normal(raw, loss.sigma), 0.0, 10.0).mean
+    best = rmse(exact, y).item()
+    assert rmse(cut, y).item() < 1.03 * best
+    assert rmse(raw, y).item() > 1.15 * best
 
 
 def test_density_weights_are_the_inverse_kernel_density() -> None:

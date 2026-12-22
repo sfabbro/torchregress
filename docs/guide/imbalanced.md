@@ -50,9 +50,22 @@ for name, loss_fn in losses.items():
 | [`BalancedMSELoss`][torchregress.losses.BalancedMSELoss] | −0.07 | −0.17 |
 
 `DensityWeights` gives weights for any loss, a likelihood or quantiles included. `strength` goes from
-0, no correction, to 1, full. `BalancedMSELoss` is for point predictions: `sigma` is the error of the
-prediction, and `learn_sigma=True` fits it. Weights only move a network that cannot fit every row
-anyway: one that interpolates its training data hardly feels them.
+0, no correction, to 1, full. Weights only move a network that cannot fit every row anyway: one that
+interpolates its training data hardly feels them.
+
+`BalancedMSELoss` is for point predictions: `sigma` is the error of the prediction, and
+`learn_sigma=True` fits it. It corrects as if the targets went on beyond both ends. Where they stop,
+take the mean of the law cut there:
+
+```python
+from torch.distributions import Normal
+from torchregress.distributions import truncate
+
+balanced = truncate(Normal(pred, 1.0), 0.0, 10.0).mean  # the same sigma, and the range of the targets
+```
+
+With an error of 2 instead of 1 in this example, that lowers the RMSE from 1.95 to 1.60, and the best
+possible is 1.59.
 
 A distribution trained with weights describes the balanced world. For new data with the frequencies
 of the training set, [recalibrate it](calibration.md) on rows without weights.

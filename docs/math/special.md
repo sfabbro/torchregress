@@ -115,7 +115,9 @@ $$
 \tag{T5}
 $$
 
-Its prediction is the mean of \(y\) given \(x\) if all target values were equally common.
+Its prediction is the mean of \(y\) given \(x\) if all target values on the real line were equally
+common. For targets in a range \([a, b]\) it is the mean of \(\mathcal N(\yhat, \sigma^2)\)
+[cut at its ends](#eq-truncated).
 
 **The worst group** ([`GroupDROLoss`][torchregress.losses.GroupDROLoss];
 [Sagawa et al. 2020](https://arxiv.org/abs/1911.08731)) minimises the largest of the mean
