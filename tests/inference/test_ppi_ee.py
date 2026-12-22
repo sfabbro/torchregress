@@ -78,6 +78,30 @@ def test_linear_score_and_one_step():
     assert torch.all((solved.theta - beta).abs() < 4 * solved.se)
 
 
+def test_single_precision_rows_reach_the_score_in_double():
+    g = torch.Generator().manual_seed(2)
+    x = torch.stack([torch.ones(2000), torch.randn(2000, generator=g)], dim=-1)
+    y = x @ torch.tensor([1.0, 2.0]) + torch.randn(2000, generator=g)
+    block = torch.arange(2000) // 10
+
+    def fit(x, y):
+        labeled = {"x": x[:300], "y": y[:300], "row": torch.arange(300)}
+        rest = {"x": x[300:], "y": y[300:], "row": torch.arange(1700)}
+        ppi = EstimatingEquationPPI(
+            linear_score,
+            labeled,
+            labeled,
+            rest,
+            labeled_blocks=block[:300],
+            unlabeled_blocks=block[300:],
+        )
+        return ppi.fit(torch.zeros(2))
+
+    single, double = fit(x, y), fit(x.double(), y.double())
+    torch.testing.assert_close(single.theta, double.theta)
+    torch.testing.assert_close(single.se, double.se)
+
+
 def _brute_force_score(ee, theta, lam, rows_g, rows_u):
     """Score recomputed from resampled rows (block bootstrap by duplication)."""
     psi = ee.score_fn(theta, ee.labeled[rows_g])

@@ -531,9 +531,9 @@ class CTI(_Predictor):
 
     def _shape(self, pred: Prediction) -> torch.Size:
         dist = _pred.distribution(pred, self._who)
-        if len(dist.batch_shape) != 1:
+        if dist.batch_shape[1:].numel() != 1:
             raise ValueError(
-                f"CTI scores one density per row: the batch shape must be [n], got "
+                f"CTI scores one density per row: the batch shape must be [n] or [n, 1], got "
                 f"{tuple(dist.batch_shape)}; Independent(dist, k) makes the last k axes one event"
             )
         return super()._shape(dist)
@@ -545,11 +545,12 @@ class CTI(_Predictor):
             scores = -log_density(dist, y)
         if bool(torch.isnan(scores).any()):
             raise ValueError("CTI: some log-densities are NaN; leave out rows with missing targets")
-        return scores.unsqueeze(-1)
+        return _pred.rows2d(scores)
 
     def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:
         dist = cast(Distribution, pred)
         threshold = _out.warn_unbounded_sets(q[:, 0], self.alpha, self._who, hint)
+        threshold = threshold.reshape(dist.batch_shape)  # [n] or [n, 1]
         return _out.with_set(dist, _out.DensitySet(dist, threshold, self.alpha, self.grid_size))
 
 

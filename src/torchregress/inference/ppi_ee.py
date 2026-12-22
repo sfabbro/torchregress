@@ -130,6 +130,13 @@ def _take(batch: Batch, index: slice | Tensor) -> Batch:
     return {k: v[index] for k, v in batch.items()}
 
 
+def _double(batch: Batch) -> Batch:
+    """The rows in the dtype of ``theta``: a matrix product of two dtypes is an error."""
+    if isinstance(batch, Tensor):
+        return batch.to(_DTYPE) if batch.is_floating_point() else batch
+    return {k: v.to(_DTYPE) if v.is_floating_point() else v for k, v in batch.items()}
+
+
 def _device(batch: Batch) -> torch.device:
     if isinstance(batch, Tensor):
         return batch.device
@@ -304,7 +311,8 @@ class EstimatingEquationPPI:
     Args:
         score: ``score(theta, batch) -> [rows, Q]``.  Row ``i`` of the output depends
             only on row ``i`` of ``batch``; differentiable in ``theta``.  The same
-            callable is applied to true and to predicted batches.
+            callable is applied to true and to predicted batches.  It is called in float64,
+            whatever the dtype of the rows.
         labeled: Gold rows with their true labels (a Tensor or a mapping of
             row-aligned Tensors).
         labeled_pred: The same gold rows with the label replaced by its out-of-fold
@@ -406,7 +414,7 @@ class EstimatingEquationPPI:
     # -- block totals -------------------------------------------------------
 
     def _call(self, theta: Tensor, batch: Batch, rows: int) -> Tensor:
-        out = self.score_fn(theta, batch)
+        out = self.score_fn(theta, _double(batch))
         if out.dim() == 1:
             out = out.unsqueeze(-1)
         if out.dim() != 2 or out.shape[0] != rows:

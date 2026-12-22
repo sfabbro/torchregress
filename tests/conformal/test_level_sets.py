@@ -185,6 +185,24 @@ def test_a_flow_with_groups() -> None:
     assert bool((inside <= ((lower <= y[new]) & (y[new] <= upper)).squeeze(-1)).all())
 
 
+def test_a_column_of_targets_is_one_target_per_row() -> None:
+    """``GaussianNLLLoss().distribution(net(x))`` has the batch shape ``[n, 1]``."""
+    y, pred = _problem(900, 6)
+    cal, new = slice(0, 500), slice(500, None)
+    flat = CTI(alpha=ALPHA).fit(_rows(pred, cal), y[cal])
+    column = CTI(alpha=ALPHA).fit(Normal(pred.loc[cal, None], pred.scale[cal, None]), y[cal])
+    assert flat.threshold_ == column.threshold_
+    want, out = flat(_rows(pred, new)), column(Normal(pred.loc[new, None], pred.scale[new, None]))
+    assert contains(out, y[new, None]).squeeze(-1).equal(contains(want, y[new]))
+    bounds = torch.stack(interval(out))
+    assert bounds.shape == (2, 400, 1)
+    torch.testing.assert_close(bounds.squeeze(-1), torch.stack(interval(want)))
+    first = tree_map(lambda t: t[:7], out)  # the sets follow the rows
+    torch.testing.assert_close(interval(first)[1], bounds[1, :7])
+    share = contains(out, y[new, None]).double().mean()
+    torch.testing.assert_close(M.coverage(out, y[new]), share)
+
+
 def test_an_empty_set_has_the_mode_for_an_interval() -> None:
     """A row whose whole density stays below the level."""
     y, pred = _problem(600, 7)

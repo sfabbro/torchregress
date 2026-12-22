@@ -630,10 +630,10 @@ def propagate(fn: Callable[[Tensor], Tensor], dist: Distribution) -> Distributio
     predictions for draws of the input:
     ``mixture(loss_fn.distribution(net(dist.rsample((64,)))), dim=0)``.
 
-    Training on the result, with the noise of the targets, fits the network to the noise-free
-    relation between ``x`` and ``y`` (an errors-in-variables likelihood)::
-
-        nll(convolve(propagate(net, Normal(x, sigma_x)), Normal(0.0, sigma_y)), y)
+    To learn a relation from inputs with errors, ``dist`` has to be the distribution of the true
+    input given the observed one, ``RegressionCalibration().fit(x_obs)(x_obs)``: around the
+    observed value itself, ``Normal(x_obs, sigma_x)``, the slope stays as attenuated as with the
+    errors ignored. See :func:`~torchregress.algorithms.simex` for curved functions.
 
     Args:
         fn: Function of one row at a time, such as a network without batch normalization,

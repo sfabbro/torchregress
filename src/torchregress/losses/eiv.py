@@ -46,10 +46,10 @@ class OrthogonalDistanceRegressionLoss(BaseLoss):
     when :math:`f` is linear. The gradient holds :math:`\xi` fixed, which is exact at the
     minimum. A row that the steps do not improve keeps :math:`\xi = x`.
 
-    This is the likelihood of :math:`f` with every true input fitted along with it. To
-    average over the true inputs instead, use
-    :func:`~torchregress.distributions.propagate` (to first order) or
-    :func:`~torchregress.distributions.mixture` (draws).
+    This is the likelihood of :math:`f` with every true input fitted along with it: use it for a
+    line, or a curve with few parameters. A flexible network can bend to pass near every point
+    and end up further from the truth than with the errors ignored; use
+    :func:`~torchregress.algorithms.simex` for one.
 
     Args:
         model: The function :math:`f`, a network from ``[N, D]`` to ``[N]`` or ``[N, M]``.
