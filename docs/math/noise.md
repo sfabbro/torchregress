@@ -22,19 +22,27 @@ $$
 Fitting (E1) to the noisy labels fits \(f\) to the noise-free target. For
 Gaussians it is exact, \(\N(\mu, \Sigma) * \N(m, S) = \N(\mu + m, \Sigma + S)\),
 also per component of a Gaussian mixture: this is extreme deconvolution
-([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). For other
-families and Gaussian noise \(\N(m, s^2)\) on a scalar target, `n_points`
-Gauss-Hermite nodes \(t_j\) with weights \(w_j\) give
+([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). For any
+other two distributions of one target, a sum over nodes \(e_i\) with weights
+\(w_i\) gives
 
-<a id="eq-gauss-hermite"></a>
+<a id="eq-quadrature"></a>
 
 $$
-f_y(y \given x) \approx \frac{1}{\sqrt\pi} \sum_{j=1}^{n} w_j\, f\big(y - m - \sqrt2\, s\, t_j \given x\big),
+f_y(y \given x) \approx \sum_i w_i\, f(y - e_i \given x)\, g(e_i) .
 \tag{E2}
 $$
 
-accurate while \(f\) changes little over the width \(s\); otherwise the
-average over `n_samples` draws of the noise estimates (E1).
+The nodes are those of Gauss-Legendre rules of four points between marks: points
+that follow the width and the tails of \(g\), the same for \(f\), and the places
+where a density jumps. They resolve the narrower of the two densities, whether the
+noise is a hundredth or a hundred times the width of \(f\), and the values far from
+both. Several dependent targets without a closed form take the average of
+\(f(y - e)\) over `n_samples` draws of the noise.
+
+If the instrument measures a function \(t\) of the target, as a flux for its
+logarithm, \(f\) is the distribution of \(t(y^\ast)\):
+`convolve(propagate(t, pred), noise)`.
 
 ## Errors in the inputs
 

@@ -47,10 +47,28 @@ from torch.types import _size
 
 from ..utils.validation import as_dist
 from ._special import _icdf_by_bisection, _log1mexp
-from ._support import Density, density, elementwise, log_density, pooled, stacked
-from ._univariate import _cdf, _log_cdf, _log_sf, _quantile, _quantile_exp
+from ._support import (
+    Density,
+    _bounds,
+    _constraint,
+    density,
+    elementwise,
+    log_density,
+    pooled,
+    stacked,
+)
+from ._univariate import (
+    _cdf,
+    _log_cdf,
+    _log_sf,
+    _log_tail,
+    _quantile,
+    _quantile_exp,
+    is_discrete,
+)
 from .crps import register_crps
-from .empirical import Empirical
+from .empirical import Empirical, _LinearCDF
+from .families import SkewNormal, SkewT
 from .pytree import _expand_transform, _map_params, _reference_tensor, _register
 from .student_t_mixture import StudentTMixture
 
@@ -433,9 +451,7 @@ def _conv_low_rank(d: LowRankMultivariateNormal, e: Distribution) -> Optional[Di
 def _conv_independent(d: Independent, e: Independent) -> Optional[Distribution]:
     if d.reinterpreted_batch_ndims != e.reinterpreted_batch_ndims:
         return None
-    inner = _closed_convolution(d.base_dist, e.base_dist)
-    if inner is None:
-        return None
+    inner = convolve(d.base_dist, e.base_dist)
     return Independent(inner, d.reinterpreted_batch_ndims, validate_args=False)
 
 
@@ -445,12 +461,10 @@ def _conv_mixture(d: MixtureSameFamily, e: Distribution) -> Optional[Distributio
     noise = _map_params(lambda t: t.unsqueeze(nb), e)  # a component axis of size 1
     comp = _closed_convolution(d.component_distribution, noise)
     if comp is None:
-        return None
+        if d.event_shape:
+            return None
+        comp = convolve(d.component_distribution, noise)
     return MixtureSameFamily(d.mixture_distribution, comp, validate_args=False)
-
-
-for _noise_type in (Normal, MultivariateNormal, LowRankMultivariateNormal, Independent):
-    _CONVOLUTIONS[(MixtureSameFamily, _noise_type)] = _conv_mixture
 
 
 def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distribution]:
@@ -487,28 +501,43 @@ for _noise_type in (MultivariateNormal, LowRankMultivariateNormal, Independent):
     _CONVOLUTIONS[(_noise_type, StudentTMixture)] = lambda d, e: _conv_t_mixture(e, d)
 
 
-_GH_NODES: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+# The density of the sum of two univariate laws is an integral over the noise. Between two
+# neighbouring marks of either law, both densities are smooth enough for four Gauss-Legendre
+# nodes; so the nodes follow the narrower law, whichever it is, and wherever the value lies.
+_NODES = tuple(zip(*(a.tolist() for a in np.polynomial.legendre.leggauss(4)), strict=True))
+_LEVELS = (0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99, 0.999)
+_LADDER = (0.0, 0.15, 0.7, 1.5, 3.0, 6.0, 12.0, 30.0)
+_STEPS = {  # marks at loc +- step * scale, for the families whose quantiles take a solver
+    Normal: (0.0, 1.5, 3.0, 5.0, 8.0),
+    StudentT: _LADDER,
+    SkewNormal: _LADDER,
+    SkewT: _LADDER,
+}
 
 
-def _gauss_hermite(n: int, like: Tensor) -> tuple[Tensor, Tensor]:
-    """Nodes and log weights of ``n``-point Gauss-Hermite quadrature for
-    ``E[g(Z)]``, ``Z ~ N(0, 1)``."""
-    if n not in _GH_NODES:
-        x, w = np.polynomial.hermite.hermgauss(n)
-        _GH_NODES[n] = (math.sqrt(2.0) * x, np.log(w) - 0.5 * math.log(math.pi))
-    x, logw = _GH_NODES[n]
-    return (
-        torch.as_tensor(x, dtype=like.dtype, device=like.device),
-        torch.as_tensor(logw, dtype=like.dtype, device=like.device),
-    )
+def _marks(d: Any) -> Tensor:
+    """Points ``[J, *batch]`` of a univariate ``d`` between which its density is smooth: some that
+    follow its width and its tails, and those where it jumps. Only the latter carry a gradient,
+    since the sum of the integrals between them depends on their places."""
+    with torch.no_grad():
+        if type(d) in _STEPS:
+            half = _STEPS[type(d)]
+            steps = d.loc.new_tensor([*(-k for k in half[:0:-1]), *half])
+            return d.loc + d.scale * steps.reshape((-1,) + (1,) * d.loc.dim())
+        levels = _ref(d).new_tensor(_LEVELS).reshape((-1,) + (1,) * len(d.batch_shape))
+        q = _quantile(d, levels.expand((-1, *d.batch_shape)))
+        middle, ends = q[len(_LEVELS) // 2], q[[0, -1]]
+        marks = [q, *(middle + k * (ends - middle) for k in (1.7, 3.5))]
+    if isinstance(d, _LinearCDF):  # a histogram, or a law given by its quantiles
+        marks.append(d._x.expand((*d.batch_shape, d._x.shape[-1])).movedim(-1, 0))
+    low, high = (d.low, d.high) if isinstance(d, Truncated) else _bounds(_constraint(d))
+    out = torch.cat(marks)
+    out = out if low is None else torch.maximum(out, torch.as_tensor(low).to(out))
+    return out if high is None else torch.minimum(out, torch.as_tensor(high).to(out))
 
 
 def convolve(
-    dist: Distribution,
-    noise: Distribution,
-    *,
-    n_points: int = 32,
-    n_samples: Optional[int] = None,
+    dist: Distribution, noise: Distribution, *, n_samples: Optional[int] = None
 ) -> Distribution:
     r"""Distribution of ``y = f + e`` for independent ``f ~ dist`` and ``e ~ noise``.
 
@@ -519,19 +548,17 @@ def convolve(
     result fits ``dist`` to the noise-free target.
 
     Exact (an ordinary torch family) for two Gaussians, of one target or of several with
-    diagonal, low-rank or full covariances, and for a Gaussian mixture + Gaussian noise.
-    Otherwise a :class:`Convolved`: with a scalar event and Normal noise its
-    density and CDF use ``n_points``-point Gauss-Hermite quadrature over the noise,
-    accurate while the density of ``dist`` changes little within the noise width;
-    for any other pair, ``n_samples`` noise draws estimate them.
+    diagonal, low-rank or full covariances, for a Gaussian mixture or an ``Empirical`` +
+    Gaussian noise. For any other two distributions of one target, or of independent ones, a
+    :class:`Convolved` integrates numerically, with nodes that follow both: it is accurate for
+    noise much narrower or much wider than ``dist``, and for outlying values. Only the
+    dependent targets of other families need ``n_samples`` draws of the noise.
 
     Args:
         dist: Predictive distribution of the noise-free target.
         noise: Noise distribution; its batch shape broadcasts against ``dist``'s. For one
             target, ``Normal(0.0, sigma)`` with one ``sigma`` per row fits any ``dist``.
-        n_points: Quadrature nodes for the scalar Gaussian-noise case.
-        n_samples: Monte Carlo draws, needed when neither a closed form nor
-            quadrature applies.
+        n_samples: Monte Carlo draws, for several targets without a closed form.
 
     Example:
         >>> import torch
@@ -543,16 +570,14 @@ def convolve(
     dist, noise = (as_dist(d, "convolve(dist, noise)") for d in (dist, noise))
     noise = _in_layout(noise, dist)
     exact = _closed_convolution(dist, noise)
-    if exact is not None:
-        return exact
-    return Convolved(dist, noise, n_points=n_points, n_samples=n_samples)
+    return exact if exact is not None else Convolved(dist, noise, n_samples=n_samples)
 
 
 class Convolved(Distribution):
     """``f + e`` for independent ``f ~ base`` and ``e ~ noise``, without a closed form.
 
-    Built by :func:`convolve`. Scalar events with Normal noise use Gauss-Hermite
-    quadrature over the noise; other cases average over ``n_samples`` noise draws.
+    Built by :func:`convolve`. For one target, by Gauss-Legendre quadrature between the marks
+    of both; for several, the average over ``n_samples`` draws of the noise.
     """
 
     arg_constraints: dict = {}
@@ -562,37 +587,34 @@ class Convolved(Distribution):
         self,
         base: Distribution,
         noise: Distribution,
-        n_points: int = 32,
         n_samples: Optional[int] = None,
         validate_args: Optional[bool] = None,
     ) -> None:
         batch = torch.broadcast_shapes(base.batch_shape, noise.batch_shape)
         self.base = base if base.batch_shape == batch else base.expand(batch)
         self.noise = noise if noise.batch_shape == batch else noise.expand(batch)
-        self.n_points = int(n_points)
         self.n_samples = None if n_samples is None else int(n_samples)
-        if not self._quadrature and self.n_samples is None:
+        names = f"{type(base).__name__} + {type(noise).__name__}"
+        if self._one_target:
+            if any(is_discrete(d) or isinstance(d, Censored) for d in (base, noise)):
+                raise ValueError(
+                    f"{names}: a distribution with point masses has no density to convolve. "
+                    "Censor after the convolution; for counts, mix the noise around each count: "
+                    "mixture(Normal(k, sigma), counts.log_prob(k), dim=0)"
+                )
+        elif self.n_samples is None:
             raise ValueError(
-                f"no closed form for {type(base).__name__} + {type(noise).__name__}; pass "
-                "n_samples= to estimate the density from that many noise draws"
+                f"no closed form for {names}; pass n_samples= to estimate the density from that "
+                "many noise draws"
             )
         super().__init__(batch, base.event_shape, validate_args=False)
 
     def expand(self, batch_shape: _size, _instance: Any = None) -> Convolved:
-        return Convolved(self.base.expand(batch_shape), self.noise, self.n_points, self.n_samples)
+        return Convolved(self.base.expand(batch_shape), self.noise, self.n_samples)
 
     @property
-    def _quadrature(self) -> bool:
-        """Gaussian noise on one coordinate: a scalar event, or an event of one element
-        (a flow over a single target) with ``Independent(Normal)`` noise."""
-        if type(self.noise) is Normal:
-            return not self.base.event_shape
-        return self.base.event_shape.numel() == 1 and _diag_normal(self.noise) is not None
-
-    def _noise_normal(self) -> Normal:
-        noise = self.noise if type(self.noise) is Normal else _diag_normal(self.noise)
-        assert noise is not None
-        return noise
+    def _one_target(self) -> bool:
+        return self.base.event_shape.numel() == 1
 
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
@@ -606,42 +628,59 @@ class Convolved(Distribution):
     def variance(self) -> Tensor:
         return self.base.variance + self.noise.variance
 
-    def _shifts(self) -> tuple[Tensor, Tensor]:
-        """Noise values ``[J, *batch]`` and their log weights ``[J, 1, ...]``."""
-        if self._quadrature:
-            noise = self._noise_normal()
-            x, logw = _gauss_hermite(self.n_points, noise.loc)
-            x = x.reshape((-1,) + (1,) * noise.loc.dim())
-            e = noise.loc + noise.scale * x
-            return e, logw.reshape(x.shape)
-        assert self.n_samples is not None
-        e = self.noise.sample(torch.Size([self.n_samples]))
-        logw = torch.full((self.n_samples,), -math.log(self.n_samples), dtype=e.dtype)
-        return e, logw.to(e.device).reshape((-1,) + (1,) * (e.dim() - 1))
+    def _univariate(self) -> tuple[Distribution, Distribution]:
+        parts = (self.base, self.noise)
+        return parts if not self.event_shape else tuple(marginal(d, 0) for d in parts)
 
-    def _shifted(self, value: Tensor) -> tuple[Tensor, Tensor]:
-        e, logw = self._shifts()
-        value = torch.as_tensor(value, dtype=e.dtype, device=e.device)
-        extra = value.dim() - len(self.batch_shape) - len(self.event_shape)
-        if extra > 0:  # sample axes of value go after the node axis
-            e = e.reshape(e.shape[:1] + (1,) * extra + e.shape[1:])
-            logw = logw.reshape(logw.shape[:1] + (1,) * extra + logw.shape[1:])
-        return value.unsqueeze(0) - e, logw
+    def _rule(self, base: Distribution, noise: Distribution, y: Tensor) -> tuple[Tensor, ...]:
+        """For ``y [*S, *batch]``: the marks of both laws as sorted values of the noise, then the
+        nodes ``[J, *S, *batch]`` between them and their log weights."""
+        extra = (1,) * (y.dim() - len(self.batch_shape))
+        x, e = (m.reshape(m.shape[:1] + extra + m.shape[1:]) for m in map(_marks, (base, noise)))
+        cuts = torch.cat([y - x, e.expand(-1, *y.shape)]).sort(0).values
+        half = (0.5 * cuts.diff(dim=0)).clamp_min(torch.finfo(cuts.dtype).tiny)
+        nodes = torch.cat([cuts[:-1] + half * (1.0 + t) for t, _ in _NODES])
+        return cuts, nodes, torch.cat([(half * w).log() for _, w in _NODES])
+
+    def _value(self, value: Tensor) -> Tensor:
+        ref = _ref(self.noise)
+        y = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
+        y = y.squeeze(-1) if self.event_shape else y
+        return y.expand(torch.broadcast_shapes(y.shape, self.batch_shape))
 
     def _density(self, value: Tensor) -> Density:
-        shifted, logw = self._shifted(value)
-        lp, inside = density(self.base, shifted)
-        logw = logw.reshape(logw.shape[: lp.dim()]) if logw.dim() > lp.dim() else logw
-        return pooled(lp + logw, inside, 0)
+        if not self._one_target:
+            assert self.n_samples is not None
+            e = self.noise.sample(torch.Size([self.n_samples]))
+            extra = (1,) * (value.dim() - e.dim() + 1)
+            lp, inside = density(self.base, value - e.reshape(e.shape[:1] + extra + e.shape[1:]))
+            return pooled(lp - math.log(self.n_samples), inside, 0)
+        y, (base, noise) = self._value(value), self._univariate()
+        _, e, log_w = self._rule(base, noise, y)
+        lp, inside = stacked([density(base, y - e), density(noise, e)])
+        inside = None if inside is None else inside.all(-1)
+        return pooled(lp.sum(-1) + log_w, inside, 0)
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def cdf(self, value: Tensor) -> Tensor:
+    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
+        """``log F(value)``, or ``log(1 - F(value))`` if ``upper``."""
         if self.event_shape:
             raise NotImplementedError("cdf is defined for a scalar event only")
-        shifted, logw = self._shifted(value)
-        return (_cdf(self.base, shifted) * logw.exp()).sum(0)
+        y = self._value(value)
+        cuts, e, log_w = self._rule(self.base, self.noise, y)
+        mass = log_density(self.base, y - e) + log_w
+
+        def tail(up: bool) -> Tensor:  # beyond the marks of the base, its own tail is enough
+            beyond = _log_tail(self.base, y - cuts[0 if up else -1], up)
+            return torch.logaddexp((mass + _log_tail(self.noise, e, up)).logsumexp(0), beyond)
+
+        low, high = tail(False), tail(True)
+        return (high if upper else low) - torch.logaddexp(low, high)
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return self._log_tail(value, upper=False).exp()
 
     def icdf(self, value: Tensor) -> Tensor:
         ref = _ref(self.base)
@@ -654,6 +693,33 @@ class Convolved(Distribution):
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
             return self.base.sample(sample_shape) + self.noise.sample(sample_shape)
+
+
+def _conv_twice(d: Convolved, e: Distribution) -> Optional[Distribution]:
+    """A second noise joins the first where their sum has a closed form."""
+    both = _closed_convolution(d.noise, _in_layout(e, d.noise))
+    return None if both is None else convolve(d.base, both, n_samples=d.n_samples)
+
+
+def _conv_components(d: Mixture, e: Distribution) -> Optional[Distribution]:
+    if d.event_shape.numel() != 1:
+        return None
+    return Mixture([convolve(c, e) for c in d.components], d.logits)
+
+
+def _conv_draws(d: Empirical, e: Distribution) -> Distribution:
+    """Draws + noise: the mixture of the noise around each draw."""
+    from ._affine import shift
+
+    d = d.expand(torch.broadcast_shapes(d.batch_shape, e.batch_shape))
+    return mixture(shift(e, d.samples), dim=0)
+
+
+for _noise_type in (Normal, MultivariateNormal, LowRankMultivariateNormal, Independent):
+    _CONVOLUTIONS[(MixtureSameFamily, _noise_type)] = _conv_mixture
+    _CONVOLUTIONS[(Mixture, _noise_type)] = _conv_components
+    _CONVOLUTIONS[(Convolved, _noise_type)] = _conv_twice
+    _CONVOLUTIONS[(Empirical, _noise_type)] = _conv_draws
 
 
 # ---------------------------------------------------------------------------
@@ -1165,9 +1231,7 @@ def _marginal_mixture(d: Mixture, idx: list[int], squeeze: bool) -> Distribution
 @_register_marginal(Convolved)
 def _marginal_convolved(d: Convolved, idx: list[int], squeeze: bool) -> Distribution:
     dims: Union[int, list[int]] = idx[0] if squeeze else idx
-    return convolve(
-        marginal(d.base, dims), marginal(d.noise, dims), n_points=d.n_points, n_samples=d.n_samples
-    )
+    return convolve(marginal(d.base, dims), marginal(d.noise, dims), n_samples=d.n_samples)
 
 
 @_register_marginal(Empirical)
@@ -1304,8 +1368,8 @@ def _register_wrappers() -> None:
 
     _register(
         Convolved,
-        lambda d: (("base", "noise"), [d.base, d.noise], (d.n_points, d.n_samples)),
-        lambda c, ctx: Convolved(c[0], c[1], ctx[0], ctx[1], validate_args=False),
+        lambda d: (("base", "noise"), [d.base, d.noise], d.n_samples),
+        lambda c, n_samples: Convolved(c[0], c[1], n_samples),
     )
 
     for cls in (Censored, Truncated):

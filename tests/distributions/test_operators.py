@@ -21,6 +21,8 @@ from torch.func import vmap
 import torchregress.metrics as M
 from torchregress.distributions import (
     Empirical,
+    Histogram,
+    QuantileDistribution,
     SinhArcsinh,
     SkewNormal,
     StudentTMixture,
@@ -134,10 +136,10 @@ def test_convolve_closed_forms_match_quadrature() -> None:
     d, e = D.Normal(_r(5), _pos(5)), D.Normal(0.1 * _r(5, seed=1), _pos(5, seed=1))
     exact = convolve(d, e)
     assert isinstance(exact, D.Normal)
-    generic = Convolved(d, e, n_points=48)
+    generic = Convolved(d, e)
     y = _r(5, seed=2)
-    torch.testing.assert_close(exact.log_prob(y), generic.log_prob(y), atol=1e-8, rtol=0)
-    torch.testing.assert_close(exact.cdf(y), generic.cdf(y), atol=1e-8, rtol=0)
+    torch.testing.assert_close(exact.log_prob(y), generic.log_prob(y), atol=1e-5, rtol=0)
+    torch.testing.assert_close(exact.cdf(y), generic.cdf(y), atol=1e-6, rtol=0)
 
 
 def test_convolve_gaussian_vectors() -> None:
@@ -206,8 +208,8 @@ def test_convolve_gaussian_mixture_per_row_noise() -> None:
         torch.sqrt(mix.component_distribution.scale.square() + sigma.unsqueeze(-1).square()),
     )
     y = _r(6, seed=8)
-    generic = Convolved(mix, D.Normal(torch.zeros(6, dtype=F64), sigma), n_points=48)
-    torch.testing.assert_close(out.log_prob(y), generic.log_prob(y), atol=1e-8, rtol=0)
+    generic = Convolved(mix, D.Normal(torch.zeros(6, dtype=F64), sigma))
+    torch.testing.assert_close(out.log_prob(y), generic.log_prob(y), atol=1e-5, rtol=0)
 
 
 def test_convolve_quadrature_against_monte_carlo() -> None:
@@ -227,8 +229,140 @@ def test_convolve_quadrature_against_monte_carlo() -> None:
     torch.testing.assert_close(mean, draws.mean(0), atol=1e-2, rtol=0)
 
 
-def test_convolve_monte_carlo_needs_n_samples() -> None:
-    base = D.Independent(SkewNormal(_r(2, 3), _pos(2, 3), _r(2, 3, seed=1)), 1)
+_WIDTHS = [0.01, 0.1, 0.5, 2.0, 10.0, 100.0]
+
+
+@pytest.mark.parametrize("sigma", _WIDTHS)
+def test_convolve_follows_the_narrower_law(sigma: float) -> None:
+    """Laws with jumps and heavy tails, with noise from much narrower to much wider."""
+    z = torch.tensor([-4.0, -2.0, -1.0, -0.3, 0.0, 0.4, 1.0, 2.5, 6.0, 30.0], dtype=F64)
+    noise = D.Normal(torch.zeros((), dtype=F64), sigma)
+    y = 1.0 + math.hypot(sigma, 1.0) * z
+    got = convolve(D.Exponential(torch.ones((), dtype=F64)), noise)
+    exact = stats.exponnorm(1.0 / sigma, scale=sigma)
+    seen = exact.logpdf(y.numpy()) > -50
+    np.testing.assert_allclose(got.log_prob(y)[seen], exact.logpdf(y.numpy())[seen], atol=5e-3)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), atol=2e-6)
+
+    edges, probs = torch.linspace(-2, 2, 9, dtype=F64), torch.arange(1.0, 9.0, dtype=F64) / 36
+    steps = stats.norm.cdf((y.numpy()[:, None] - edges.numpy()) / sigma)
+    want = ((steps[:, :-1] - steps[:, 1:]) * probs.numpy() / 0.5).sum(-1)
+    got = convolve(Histogram(edges, probs), noise)
+    np.testing.assert_allclose(got.log_prob(y).exp(), want, rtol=3e-3, atol=1e-12)
+
+    # Cauchy + Cauchy is a Cauchy: marks and tails of a noise that is not Gaussian.
+    base = D.StudentT(torch.ones((), dtype=F64), 1.0, 1.0)
+    got = convolve(base, D.StudentT(torch.ones((), dtype=F64), 0.0, sigma))
+    exact = stats.cauchy(1.0, 1.0 + sigma)
+    np.testing.assert_allclose(got.log_prob(y), exact.logpdf(y.numpy()), atol=2e-2)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), rtol=1e-3)
+
+
+def test_a_latent_measured_through_an_exponential() -> None:
+    """The recipe of the changelog and of the guide, against a sum over the latent."""
+    mean, std = _r(40), 0.1 + 0.5 * _pos(40, seed=1)
+    y = (mean + 1.5 * std * _r(40, seed=2)).exp() + 0.2 * _r(40, seed=3)
+    law = propagate(D.ExpTransform(), D.Normal(mean, std))
+    t = torch.linspace(-9, 9, 20_001, dtype=F64)[:, None]
+    inside = D.Normal((mean + std * t).exp(), 0.15).log_prob(y) - 0.5 * t.square()
+    want = inside.logsumexp(0) - (-0.5 * t.square()).logsumexp(0)
+    got = convolve(law, D.Normal(0.0, 0.15)).log_prob(y)
+    torch.testing.assert_close(got, want, atol=2e-3, rtol=0)
+
+
+def test_convolve_of_two_positive_laws() -> None:
+    rate, y = torch.ones((), dtype=F64), torch.tensor([-1.0, 0.0, 0.5, 4.0, 20.0], dtype=F64)
+    got = convolve(D.Gamma(2.0 * rate, rate), D.Gamma(3.0 * rate, rate))
+    exact = stats.gamma(5.0)
+    np.testing.assert_allclose(got.log_prob(y).exp(), exact.pdf(y.numpy()), atol=1e-6)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), atol=1e-6)
+
+
+@pytest.mark.parametrize("sigma", [0.05, 1.0, 20.0])
+def test_convolve_gradients(sigma: float) -> None:
+    """The derivatives of an exponential with Gaussian noise, by both parameters and the value."""
+    rate, scale, y = (torch.tensor(v, dtype=F64, requires_grad=True) for v in (1.3, sigma, 0.7))
+    convolve(D.Exponential(rate), D.Normal(torch.zeros((), dtype=F64), scale)).log_prob(
+        y
+    ).backward()
+
+    def exact(r: float, s: float, v: float) -> float:
+        return float(stats.exponnorm(1.0 / (r * s), scale=s).logpdf(v))
+
+    at = [1.3, sigma, 0.7]
+    for k, p in enumerate((rate, scale, y)):
+        h = 1e-5 * at[k]
+        up, down = [*at], [*at]
+        up[k], down[k] = at[k] + h, at[k] - h
+        slope = (exact(*up) - exact(*down)) / (2 * h)
+        np.testing.assert_allclose(p.grad, slope, rtol=2e-2, atol=1e-4)
+
+
+def test_convolve_gradients_where_the_density_jumps() -> None:
+    """The quantiles of a prediction move its jumps, and the gradient knows it."""
+    levels = torch.tensor([0.1, 0.4, 0.6, 0.9], dtype=F64)
+    values = torch.tensor([-1.0, -0.2, 0.4, 1.5], dtype=F64)
+
+    def loss(v: torch.Tensor) -> torch.Tensor:
+        noise = D.Normal(torch.zeros((), dtype=F64), 0.3)
+        return convolve(QuantileDistribution(levels, v), noise).log_prob(0.35 * values.new_ones(()))
+
+    assert torch.autograd.gradcheck(loss, values.requires_grad_(), eps=1e-5, atol=1e-3)
+
+
+def test_convolve_keeps_both_tails_of_the_result() -> None:
+    """A censored row far out has the log mass of the tail, not the rounding of 1 - F."""
+    wide = SkewNormal(torch.zeros(2), torch.full((2,), 0.1), torch.full((2,), 2.0))
+    law = convolve(wide, D.Normal(torch.zeros(2), 1.0))
+    limit = torch.tensor([-7.0, 7.0])
+    got = censor(law, low=limit[:1].expand(2), high=limit[1:].expand(2)).log_prob(limit)
+    mean = 0.1 * math.sqrt(2 / math.pi) * 2 / math.sqrt(5)  # its shape does not matter here
+    near = [stats.norm.logcdf(-7.0 - mean), stats.norm.logsf(7.0 - mean)]
+    np.testing.assert_allclose(got, near, atol=0.3)
+
+
+def test_convolve_draws_mixtures_and_a_second_noise() -> None:
+    torch.manual_seed(0)
+    noise, y = D.Normal(torch.zeros(4, dtype=F64), 0.3), _r(4, seed=9)
+    draws = Empirical(_r(50, 4))
+    got = convolve(draws, noise)
+    want = torch.logsumexp(noise.log_prob(y - draws.samples), 0) - math.log(50)
+    torch.testing.assert_close(got.log_prob(y), want)
+    joint = Empirical(_r(50, 4, 2), event_dims=1)
+    error = D.MultivariateNormal(torch.zeros(2, dtype=F64), scale_tril=_tril(p=2, seed=3))
+    want = torch.logsumexp(error.log_prob(_r(4, 2, seed=1) - joint.samples), 0) - math.log(50)
+    torch.testing.assert_close(convolve(joint, error).log_prob(_r(4, 2, seed=1)), want)
+
+    parts = [D.Normal(_r(4), 0.5), D.Laplace(_r(4, seed=1), 0.5)]
+    mixed = convolve(mixture(parts), noise)
+    want = torch.stack([convolve(p, noise).log_prob(y) for p in parts]).logsumexp(0) - math.log(2)
+    torch.testing.assert_close(mixed.log_prob(y), want)
+
+    twice = convolve(convolve(parts[1], noise), D.Normal(0.0, 0.4))
+    torch.testing.assert_close(
+        twice.log_prob(y), convolve(parts[1], D.Normal(0.0, 0.5)).log_prob(y)
+    )
+
+
+@pytest.mark.parametrize("law", [D.Poisson(3.0), censor(D.Normal(0.0, 1.0), low=0.0)])
+def test_convolve_refuses_point_masses(law: D.Distribution) -> None:
+    with pytest.raises(ValueError, match="point masses"):
+        convolve(law, D.Normal(0.0, 0.3))
+
+
+def test_counts_with_noise_are_a_mixture_over_the_counts() -> None:
+    """The recipe that the error of ``convolve`` gives."""
+    from torchregress.losses import PoissonGaussianLoss
+
+    rate, y = torch.tensor([0.5, 3.0]), torch.tensor([0.2, 4.4])
+    k = torch.arange(40.0)[:, None]
+    observed = mixture(D.Normal(k.expand(40, 2), 0.3), D.Poisson(rate).log_prob(k).T, dim=0)
+    loss_fn = PoissonGaussianLoss(read_noise_variance=0.09, reduction="none")
+    torch.testing.assert_close(-observed.log_prob(y), loss_fn(rate, y), atol=1e-4, rtol=1e-4)
+
+
+def test_convolve_dependent_targets_need_n_samples() -> None:
+    base = D.MultivariateNormal(_r(2, 3), scale_tril=_tril(2))
     noise = D.Independent(D.Laplace(torch.zeros(2, 3, dtype=F64), _pos(2, 3)), 1)
     with pytest.raises(ValueError, match="n_samples"):
         convolve(base, noise)
@@ -297,8 +431,8 @@ def test_convolve_gaussian_mdn_head_is_exact() -> None:
     noise = D.Independent(D.Normal(torch.zeros(6, 1, dtype=F64), sigma[:, :1]), 1)
     torch.testing.assert_close(
         convolve(one, noise).log_prob(y[:, :1]),
-        Convolved(one, noise, n_points=64).log_prob(y[:, :1]),
-        atol=1e-8,
+        Convolved(one, noise).log_prob(y[:, :1]),
+        atol=1e-4,
         rtol=0,
     )
 
@@ -309,7 +443,7 @@ def test_convolve_student_t_mdn_head_needs_quadrature_or_draws() -> None:
     noise = D.Independent(D.Normal(torch.zeros(4, 2, dtype=F64), _pos(4, 2, seed=3)), 1)
     with pytest.raises(ValueError, match="n_samples"):
         convolve(heavy, noise)
-    # One target: Gauss-Hermite quadrature over the noise, no draws needed.
+    # One target: quadrature, no draws needed.
     one = StudentTMixture(logits, loc[..., :1], scale_diag=_pos(4, 2, 1, seed=2), df=5.0)
     noise = D.Independent(D.Normal(torch.zeros(4, 1, dtype=F64), _pos(4, 1, seed=3)), 1)
     conv = convolve(one, noise)
@@ -329,7 +463,7 @@ def test_convolve_one_element_event_matches_the_scalar_event() -> None:
         D.Independent(SinhArcsinh(*(t.unsqueeze(-1) for t in params)), 1),
         D.Independent(D.Normal(torch.zeros(3, 1, dtype=F64), sigma.unsqueeze(-1)), 1),
     )
-    assert isinstance(vector, Convolved)
+    assert isinstance(vector, D.Independent) and isinstance(vector.base_dist, Convolved)
     y = _r(4, 6, 3, seed=3)  # sample axes in front of the batch
     torch.testing.assert_close(vector.log_prob(y.unsqueeze(-1)), scalar.log_prob(y))
 
@@ -344,8 +478,10 @@ def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
     context = torch.randn(12, 4, requires_grad=True)
     y = torch.randn(12, 1)
     pred = head.distribution(context)
-    zero = D.Independent(D.Normal(torch.zeros(12, 1), 0.0, validate_args=False), 1)
-    torch.testing.assert_close(convolve(pred, zero).log_prob(y), pred.log_prob(y))
+    tiny = D.Independent(D.Normal(torch.zeros(12, 1), 1e-6), 1)
+    torch.testing.assert_close(
+        convolve(pred, tiny).log_prob(y), pred.log_prob(y), atol=1e-4, rtol=1e-4
+    )
     sigma = 0.1
     observed = convolve(pred, D.Independent(D.Normal(torch.zeros(12, 1), sigma), 1))
     x, w = np.polynomial.hermite.hermgauss(32)
@@ -353,7 +489,7 @@ def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
     reference = torch.logsumexp(
         shifted + torch.tensor(np.log(w) - 0.5 * math.log(math.pi), dtype=y.dtype)[:, None], 0
     )
-    torch.testing.assert_close(observed.log_prob(y), reference)
+    torch.testing.assert_close(observed.log_prob(y), reference, atol=1e-3, rtol=1e-3)
     bad = D.Independent(D.StudentT(3.0, torch.zeros(12, 1), 2.0), 1)
     contaminated = mixture([observed, bad], logits=torch.tensor([0.95, 0.05]).log())
     loss = M.nll(contaminated, y)

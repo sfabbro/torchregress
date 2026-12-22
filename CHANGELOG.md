@@ -99,7 +99,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `KnownCovarianceGaussianNLL`, `known_covariance_gaussian_nll`, `KnownCovarianceGaussianResult` | `nll(MultivariateNormal(mean, cov), y, mask=mask)`; add the scatter that you learn to `cov` |
 | `MarginalizedMultiSourceGaussianNLLLoss`, `PackedObservations` | The same, with the shared error in the covariance: `noise_cov + shared @ shared.mT` |
 | `RobustMultiSourceGaussianNLLLoss` | `mixture` of these Gaussians, one for each set of outlying sources |
-| `GaussianLatentForwardObservationNLLLoss` | `nll(mixture(Normal(forward(latent.rsample((64,))), sigma), dim=0), y)` |
+| `GaussianLatentForwardObservationNLLLoss` | `nll(convolve(propagate(forward, latent), Normal(0.0, sigma)), y)`, with `forward` a torch transform such as `ExpTransform()` |
 | `MixtureDensityLoss(k, d)`: `.predict_mean_std(out)`, `.predict_interval(out)`, `.expected_output_size` | `MixtureDensityLoss(k, d)`: `.distribution(out)` with its `mean` and `stddev`, `interval(...)`, `.n_outputs` |
 | `EvidentialRegressionLoss.predict_with_uncertainty(out)` | `.distribution(out)` (Student-t), or `.evidence(out)` for the two parts of the variance |
 | `SkewNormalNLLLoss`, `SkewTLoss`, `JohnsonSUNLLLoss`, `SinhArcsinhNLLLoss`, `GEVNLLLoss`, `AsymmetricLaplaceNLLLoss`, `BetaRegressionNLLLoss`, `NegativeBinomialNLLLoss`, `ZeroInflatedPoissonNLLLoss` | `DistributionNLLLoss(SkewNormal)` and so on, with the family from `torchregress.distributions` or torch |
