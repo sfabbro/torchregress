@@ -176,6 +176,29 @@ def test_coral_head_keeps_the_thresholds_in_order(n_classes: int) -> None:
     assert (head(torch.randn(8, 4)).diff(dim=-1) <= 0).all()
 
 
+def test_coral_head_learns_classes_that_hardly_overlap() -> None:
+    # The outer thresholds end near +-16, far for an optimizer whose steps have a fixed size.
+    torch.manual_seed(0)
+    x = torch.randn(2000, 1)
+    edges = torch.tensor([-0.8, -0.2, 0.2, 0.8])
+    y = torch.bucketize(x[:, 0] + 0.1 * torch.randn(2000), edges)
+    head, loss_fn = CORALHead(1, 5), CumulativeLinkLoss()
+    adam = torch.optim.Adam(head.parameters(), lr=0.01)
+    newton = torch.optim.LBFGS(head.parameters(), max_iter=500, line_search_fn="strong_wolfe")
+
+    def loss() -> torch.Tensor:
+        head.zero_grad()
+        value = loss_fn(head(x), y)
+        value.backward()
+        return value.detach()
+
+    for _ in range(800):
+        adam.step(loss)
+    after_adam = loss()
+    newton.step(loss)
+    assert after_adam < 1.01 * loss()
+
+
 # --- Wasserstein-1 ----------------------------------------------------------------------------
 
 

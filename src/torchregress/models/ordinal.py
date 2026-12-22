@@ -16,11 +16,13 @@ class CORALHead(nn.Module):
 
     .. math::
 
-        \operatorname{logit} P(y > k \mid x) = w^\top x + b_k, \qquad
-        b_0 \ge b_1 \ge \dots \ge b_{K-2} .
+        \operatorname{logit} P(y > k \mid x) = s\, (w^\top x + b_k), \qquad
+        b_0 \ge b_1 \ge \dots \ge b_{K-2}, \quad s > 0 .
 
     The thresholds stay in order by construction, so the exceedance probabilities never
-    cross. Train the head with :class:`~torchregress.losses.CumulativeLinkLoss`.
+    cross. The factor :math:`s` adds nothing to the model: it lets Adam, whose steps have a
+    fixed size, reach the large thresholds of well-separated classes. Train the head with
+    :class:`~torchregress.losses.CumulativeLinkLoss`.
 
     Args:
         in_features: Number of input features.
@@ -46,10 +48,12 @@ class CORALHead(nn.Module):
         self.weight = nn.Parameter(torch.empty(1, self.in_features))
         self.bias = nn.Parameter(torch.empty(()))  # b_0
         self.raw_gaps = nn.Parameter(torch.empty(self.n_classes - 2))  # b_{k-1} - b_k
+        self.log_scale = nn.Parameter(torch.empty(()))  # log s
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+        nn.init.zeros_(self.log_scale)
         # Evenly spaced thresholds; the two end classes start with probability 1 / K.
         top = math.log(self.n_classes - 1)
         nn.init.constant_(self.bias, top)
@@ -59,7 +63,7 @@ class CORALHead(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         below = F.pad(F.softplus(self.raw_gaps).cumsum(0), (1, 0))
-        return F.linear(x, self.weight) + self.bias - below
+        return self.log_scale.exp() * (F.linear(x, self.weight) + self.bias - below)
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, n_classes={self.n_classes}"
