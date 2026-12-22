@@ -19,11 +19,7 @@ import torch
 from scipy.optimize import brentq
 from scipy.stats import norm
 
-from torchregress.conformal.predictors import (
-    _weighted_conformal_threshold,
-    _weighted_conformal_thresholds,
-    finite_sample_quantile,
-)
+from torchregress.conformal import finite_sample_quantile
 from torchregress.experimental.drift import (
     DriftBudget,
     DriftRobustConformal,
@@ -86,15 +82,14 @@ def test_zero_budget_is_bitwise_weighted_conformal(budget: DriftBudget, dtype: t
     weights = torch.exp(torch.randn(300, generator=g, dtype=torch.float64)).to(dtype)
     test_w = torch.exp(torch.randn(40, generator=g, dtype=torch.float64)).to(dtype)
     cp = DriftRobustConformal(ALPHA, budget).fit(scores, weights)
-    assert torch.equal(cp.threshold_, _weighted_conformal_threshold(scores, weights, ALPHA))
-    assert torch.equal(
-        cp.thresholds(test_w), _weighted_conformal_threshold(scores, weights, ALPHA, test_w)
-    )
-    # Unit calibration weights with explicit test weights, as the existing helper.
+    expected = finite_sample_quantile(scores, ALPHA, weights=weights)
+    assert torch.equal(cp.threshold_, expected)
+    expected = finite_sample_quantile(scores, ALPHA, weights=weights, test_weights=test_w)
+    assert torch.equal(cp.thresholds(test_w), expected)
+    # Without calibration weights, test weights are relative to one per row.
     cp_unit = DriftRobustConformal(ALPHA, budget).fit(scores)
-    assert torch.equal(
-        cp_unit.thresholds(test_w), _weighted_conformal_threshold(scores, None, ALPHA, test_w)
-    )
+    expected = finite_sample_quantile(scores, ALPHA, test_weights=test_w)
+    assert torch.equal(cp_unit.thresholds(test_w), expected)
 
 
 def test_exact_weights_match_degenerate_box() -> None:
@@ -492,7 +487,7 @@ def _vertex_envelopes(scores, lo, hi, ut_lo, ut_hi, alpha, points):
     for choice in itertools.product((0, 1), repeat=n + 1):
         w = torch.where(torch.tensor(choice[:n], dtype=torch.bool), hi, lo)
         wt = ut_hi if choice[n] else ut_lo
-        thr = float(_weighted_conformal_thresholds(scores, 1 - alpha, w, wt.reshape(1))[0])
+        thr = float(finite_sample_quantile(scores, alpha, weights=w, test_weights=wt.reshape(1)))
         best_thr = max(best_thr, thr)
         total = w.sum() + wt
         le = (scores.reshape(1, -1) <= points.reshape(-1, 1)).to(w.dtype)

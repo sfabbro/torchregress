@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from torchregress.conformal.predictors import finite_sample_quantile
+from torchregress.conformal import finite_sample_quantile
 from torchregress.experimental.drift import DriftRobustConformal
 
 

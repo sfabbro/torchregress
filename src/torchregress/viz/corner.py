@@ -27,7 +27,7 @@ from scipy.signal import fftconvolve
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress._crossfit import n_rows, take_rows
+from torchregress.conformal._crossfit import n_rows, take_rows
 from torchregress.joint.regions import JointRegion, MahalanobisScore, MaxResidualScore
 
 from ._common import MAIN, PALETTE, as_numpy

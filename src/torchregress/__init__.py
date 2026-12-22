@@ -30,9 +30,7 @@ except PackageNotFoundError:
 _SUBPACKAGES = (
     "algorithms",
     "calibration",
-    "causal",
     "conformal",
-    "constraints",
     "distributions",
     "ensemble",
     "estimators",
@@ -57,14 +55,13 @@ _TOP_LEVEL = {
     "SplitConformal": "conformal",
     "CQR": "conformal",
     "ConformalRegressor": "estimators",
-    "CalibratedRegressor": "estimators",
 }
 
 __all__ = [*_SUBPACKAGES, *_TOP_LEVEL, "__version__"]
 
 if TYPE_CHECKING:
     from .conformal import CQR, SplitConformal
-    from .estimators import CalibratedRegressor, ConformalRegressor
+    from .estimators import ConformalRegressor
     from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
     from .metrics import coverage, crps, interval_score, rmse
 

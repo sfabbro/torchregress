@@ -43,11 +43,7 @@ import torch
 from scipy.special import betaincinv
 from torch import Tensor
 
-from torchregress.conformal.predictors import (
-    _LEVEL_RTOL,
-    _weight_diagnostics,
-    _weighted_conformal_threshold,
-)
+from torchregress.conformal._thresholds import _ROUND_OFF, finite_sample_quantile
 
 __all__ = [
     "BudgetFamily",
@@ -473,6 +469,19 @@ def _as_1d_float64(values: Tensor, name: str, device: torch.device) -> Tensor:
     return out
 
 
+def _weight_diagnostics(weights: Optional[Tensor], n: int) -> Dict[str, float]:
+    """Kish effective sample size, largest weight share and TV distance from uniform weights
+    (``weights=None``)."""
+    w = torch.ones(n, dtype=torch.float64) if weights is None else weights.reshape(-1).double()
+    p = w / w.sum()
+    return {
+        "n": float(n),
+        "effective_sample_size": float(w.sum() ** 2 / (w * w).sum()),
+        "max_weight_ratio": float(p.max()),
+        "tv_from_uniform": float(0.5 * (p - 1.0 / n).abs().sum()),
+    }
+
+
 class DriftRobustConformal:
     """Split or weighted conformal threshold that keeps ``1 - alpha`` under a drift budget.
 
@@ -483,8 +492,7 @@ class DriftRobustConformal:
     sums); with ``calibration_conditional=delta`` (unweighted only) it is the
     order statistic that holds with probability ``1 - delta`` over the
     calibration set (Vovk 2012).  A zero budget reproduces
-    :func:`~torchregress.conformal.predictors.finite_sample_quantile` and the
-    weighted helper bit for bit.
+    :func:`~torchregress.conformal.finite_sample_quantile` bit for bit.
 
     Scores are any nonconformity scores (larger = worse); ``interval``
     assumes absolute residuals, optionally divided by a scale.  Test weights
@@ -654,7 +662,7 @@ class DriftRobustConformal:
         rev = torch.flip(torch.cumsum(torch.flip(hi, [0]), dim=0), [0])
         b_rest = torch.cat([rev[1:], rev.new_zeros(1)])  # sum of upper over i > k
         lhs = ((1.0 - q) * a_cum - q * b_rest).contiguous()
-        need = q * ut - _LEVEL_RTOL * q * (rev[0] + ut)
+        need = q * ut - _ROUND_OFF * q * (rev[0] + ut)
         idx = torch.searchsorted(lhs, need.contiguous())
         out = torch.full(idx.shape, float("inf"), dtype=s.dtype, device=s.device)
         hit = idx < s.numel()
@@ -670,7 +678,7 @@ class DriftRobustConformal:
             betaincinv(ks.numpy(), (n - ks + 1).numpy(), self.calibration_conditional),
             dtype=torch.float64,
         )
-        need = q - _LEVEL_RTOL * q
+        need = q - _ROUND_OFF * q
         idx = int(torch.searchsorted(lower, torch.tensor([need], dtype=torch.float64))[0])
         if idx >= n:
             return torch.full((1,), float("inf"), dtype=scores.dtype, device=scores.device)
@@ -689,7 +697,9 @@ class DriftRobustConformal:
                 raise ValueError("calibration_conditional supports unweighted scores only")
             out = self._pac_threshold(1.0 - a_eff)
         else:
-            thr = _weighted_conformal_threshold(scores, self._weights, a_eff, test_upper)
+            thr = finite_sample_quantile(
+                scores, a_eff, weights=self._weights, test_weights=test_upper
+            )
             out = thr.reshape(-1).expand(m).clone() if thr.dim() == 0 else thr
             out = out.to(scores.dtype)
         if budget.threshold_shift != 0.0:

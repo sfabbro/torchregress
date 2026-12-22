@@ -26,6 +26,7 @@ from torch.distributions import Distribution, Independent, MixtureSameFamily, No
 
 from ..distributions import Histogram, QuantileDistribution, mixture
 from ..distributions.operators import Mixture
+from ..utils.numerics import interp
 
 
 @torch.no_grad()
@@ -202,9 +203,9 @@ def _bounds(
 ) -> tuple[Tensor, Tensor]:
     """A range that holds (nearly) all of ``dist``'s mass, broadcastable to its value shape.
 
-    Histograms and quantile distributions use the ends of their support widened by
-    ``margin`` times its width, mixtures the union of their components' ranges, and
-    any other family ``mean -/+ span * stddev``.
+    Histograms use the ends of their support widened by ``margin`` times its width,
+    quantile distributions their central 99.8% interval, mixtures the union of their
+    components' ranges, and any other family ``mean -/+ span * stddev``.
     """
     if isinstance(dist, Independent):
         return _bounds(dist.base_dist, span=span, margin=margin, min_scale=min_scale)
@@ -225,21 +226,21 @@ def _bounds(
         return lo, hi
     if isinstance(dist, Histogram):
         lo, hi = dist.edges[..., 0], dist.edges[..., -1]
-    elif isinstance(dist, QuantileDistribution):
-        lo, hi = dist.knots[..., 0], dist.knots[..., -1]
-    else:
-        try:
-            mean, std = dist.mean, dist.stddev
-        except NotImplementedError as exc:
-            raise TypeError(
-                f"SAGE-Reg needs a mean and a standard deviation to place its grid, and "
-                f"{type(dist).__name__} has none; pass a Histogram or QuantileDistribution "
-                "of the prediction instead"
-            ) from exc
-        std = std.clamp_min(min_scale)
-        return mean - span * std, mean + span * std
-    width = (hi - lo).clamp_min(min_scale)
-    return lo - margin * width, hi + margin * width
+        width = (hi - lo).clamp_min(min_scale)
+        return lo - margin * width, hi + margin * width
+    if isinstance(dist, QuantileDistribution):
+        tail = torch.full_like(dist.values[..., 0], 1e-3)
+        return dist.icdf(tail), dist.icdf(1.0 - tail)
+    try:
+        mean, std = dist.mean, dist.stddev
+    except NotImplementedError as exc:
+        raise TypeError(
+            f"SAGE-Reg needs a mean and a standard deviation to place its grid, and "
+            f"{type(dist).__name__} has none; pass a Histogram or QuantileDistribution "
+            "of the prediction instead"
+        ) from exc
+    std = std.clamp_min(min_scale)
+    return mean - span * std, mean + span * std
 
 
 def _support_grid(lo: Tensor, hi: Tensor, *, n_support: int) -> Tensor:
@@ -308,9 +309,10 @@ def predictive_agreement_score(
     """Average pairwise symmetric KL divergence between predictive views, per row.
 
     Each view's density is evaluated on a common per-row grid of ``n_support``
-    points, which spans every view (``mean -/+ gaussian_std_span * stddev``, or the
-    support of a histogram or quantile distribution widened by ``range_margin``), and
-    normalised there; the divergences are trapezoid integrals on that grid.
+    points, which spans every view (``mean -/+ gaussian_std_span * stddev``, the central
+    99.8% of a quantile distribution, or the support of a histogram widened by
+    ``range_margin``), and normalised there; the divergences are trapezoid integrals on
+    that grid.
     """
     views = list(predictive_views)
     if len(views) < 2:
@@ -385,15 +387,6 @@ def _row_moments(dist: Distribution, n: int, min_scale: float) -> tuple[Tensor, 
     return mean, var
 
 
-def _interp_rows(x: Tensor, xp: Tensor, fp: Tensor) -> Tensor:
-    """Per-row linear interpolation of ``fp`` at ``x`` (clamped to the ends of ``xp``)."""
-    idx = torch.searchsorted(xp.contiguous(), x.contiguous()).clamp(1, xp.shape[-1] - 1)
-    x0, x1 = torch.gather(xp, -1, idx - 1), torch.gather(xp, -1, idx)
-    y0, y1 = torch.gather(fp, -1, idx - 1), torch.gather(fp, -1, idx)
-    t = ((x - x0) / (x1 - x0).clamp_min(torch.finfo(xp.dtype).tiny)).clamp(0.0, 1.0)
-    return y0 + t * (y1 - y0)
-
-
 def _bin_masses(
     consensus: Distribution, edges: Tensor, grid: Callable[[], Tensor], eps: float
 ) -> Tensor:
@@ -410,7 +403,7 @@ def _bin_masses(
         density = _density_on(consensus, support, eps)
         cum = torch.cumulative_trapezoid(density, support, dim=-1)
         cum = torch.cat([torch.zeros_like(cum[:, :1]), cum], dim=-1)
-        cdf = _interp_rows(edges.to(support.dtype), support, cum)
+        cdf = interp(edges.to(support.dtype), support, cum)
     mass = cdf.diff(dim=-1).clamp_min(0.0)
     return mass / mass.sum(dim=-1, keepdim=True).clamp_min(eps)
 

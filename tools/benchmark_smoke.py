@@ -17,6 +17,7 @@ from statistics import median
 from time import perf_counter
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 from torch.distributions import MultivariateNormal, Normal
@@ -24,37 +25,52 @@ from torch.distributions import MultivariateNormal, Normal
 import torchregress.conformal as conformal
 import torchregress.losses as losses
 import torchregress.metrics as metrics
-from torchregress.causal import dr_ate
+from torchregress.algorithms import (
+    BatchedIRLSProblem,
+    batched_iteratively_reweighted_fit,
+)
 from torchregress.distributions import (
     Empirical,
     QuantileDistribution,
+    StudentTMixture,
     censor,
     convolve,
     interval,
     mixture,
+    propagate,
 )
-from torchregress.inference import ppi_mean_ci, ppi_ols_ci, ppi_quantile_ci
+from torchregress.inference import (
+    doubly_robust_scores,
+    maximize_score,
+    ppi_mean,
+    ppi_quantile,
+    profile_interval,
+)
+from torchregress.models import create_flow_model
 
 LIMITS = Path(__file__).with_name("benchmark_limits.json")
 N, D, K, S = 1024, 4, 5, 128  # rows, targets, components or levels, draws
 
 
-class Ridge:
-    """A small ridge regression with ``fit`` and ``predict``."""
+class LeastSquares:
+    """A linear regression, also used as a classifier of two classes."""
 
-    def fit(self, x: Any, y: Any) -> Ridge:
-        x = torch.as_tensor(x, dtype=torch.float32)
-        gram = x.T @ x + 1e-3 * torch.eye(x.shape[1])
-        self.w = torch.linalg.solve(gram, x.T @ torch.as_tensor(y, dtype=torch.float32))
+    def fit(self, x: np.ndarray, y: np.ndarray) -> LeastSquares:
+        self.w = np.linalg.lstsq(x, y)[0]
         return self
 
-    def predict(self, x: Any) -> torch.Tensor:
-        return torch.as_tensor(x, dtype=torch.float32) @ self.w
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        return x @ self.w
+
+    def predict_proba(self, x: np.ndarray) -> np.ndarray:
+        p = (0.5 + self.predict(x)).clip(0.1, 0.9)
+        return np.stack([1 - p, p], axis=1)
 
 
 def cases() -> dict[str, Callable[[], Any]]:
     """Name -> a call on inputs that are already built."""
     y, yd, x = torch.randn(N), torch.randn(N, D), torch.randn(N, 8)
+    net = nn.Sequential(nn.Linear(8, 16), nn.Tanh(), nn.Linear(16, 1))
     mean, scale = torch.randn(N), torch.rand(N) + 0.5
     a = torch.randn(N, D, D)
     cov = a @ a.mT + torch.eye(D)
@@ -66,39 +82,43 @@ def cases() -> dict[str, Callable[[], Any]]:
     half = N // 2
     first, last = Normal(mean[:half], scale[:half]), Normal(mean[half:], scale[half:])
     treated = torch.rand(N) < 0.5
-
-    losses_ = {
-        "gaussian": (losses.GaussianNLLLoss(), torch.randn(N, 2), y[:, None]),
-        "gaussian_full": (losses.MultivariateGaussianLoss(), (yd.flip(0), cov), yd),
-        "gaussian_low_rank": (
-            losses.LowRankGaussianLoss(),
-            (yd.flip(0), a[..., :2], torch.rand(N, D) + 0.1),
-            yd,
-        ),
-        "ordinal": (losses.CumulativeLinkLoss(), torch.randn(N, K - 1), torch.randint(K, (N,))),
-        "eiv": (
-            losses.FunctionalEIVLoss(
-                nn.Sequential(nn.Linear(8, 16), nn.Tanh(), nn.Linear(16, 1)),
-                sigma_x=0.1,
-                sigma_y=0.2,
-                monte_carlo=False,
-            ),
-            x[:64],
-            y[:64, None],
-        ),
-    }
-    for kind in ("diagonal", "full"):
-        mdn = losses.MixtureDensityLoss(n_components=K, n_features=D, covariance_type=kind)
-        losses_[f"mdn_{kind}"] = (mdn, torch.randn(N, mdn.expected_output_size), yd)
-    flow = losses.create_flow_loss(
-        n_features=D, context_dim=8, flow_type="nsf", n_transforms=2, hidden_features=[32, 32]
+    grid = torch.linspace(-1, 1, 512)
+    basis = torch.stack([grid**k for k in range(6)], -1)
+    spectra, precision = torch.randn(64, 512), torch.rand(64, 512) + 0.5
+    robust = BatchedIRLSProblem.gauss_newton(lambda theta, rows: theta @ basis.T)
+    tril = 0.1 * a[:, None].tril(-1) + torch.eye(D)
+    t_mixture = StudentTMixture(
+        torch.randn(N, K), torch.randn(N, K, D), scale_tril=tril.expand(-1, K, -1, -1), df=5.0
     )
-    losses_["flow"] = (flow, x, yd)
+    design = torch.randn(N, K, 16, D)
+    box = [[-5.0, 5.0]] * 2
+
+    def score(theta: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return -(x[:, :2] - theta).square().sum(1) / 2 + 0.1 * torch.tanh(theta * x[:, 2:4]).sum(1)
+
+    best = maximize_score(score, x, box)
+
+    heads = {
+        "gaussian": losses.GaussianNLLLoss(),
+        "gaussian_full": losses.MultivariateGaussianLoss(D),
+        "gaussian_low_rank": losses.LowRankGaussianLoss(D, 2),
+        "mdn_diagonal": losses.MixtureDensityLoss(K, D),
+        "mdn_full": losses.MixtureDensityLoss(K, D, "full"),
+    }
+    inputs = {k: (f, torch.randn(N, f.n_outputs or 2 * D), yd) for k, f in heads.items()}
+    inputs["ordinal"] = (
+        losses.CumulativeLinkLoss(),
+        torch.randn(N, K - 1).sort(-1, descending=True).values,
+        torch.randint(K, (N,)),
+    )
+    flow = create_flow_model(D, 8, n_transforms=2, hidden_dims=(32, 32))
+    inputs["flow"] = (losses.NormalizingFlowLoss(flow), x, yd)
 
     return {
-        **{f"loss_{k}": (lambda f=f, a=a, b=b: f(a, b)) for k, (f, a, b) in losses_.items()},
+        **{f"loss_{k}": (lambda f=f, a=a, b=b: f(a, b)) for k, (f, a, b) in inputs.items()},
         "nll_censored": lambda: metrics.nll(censor(normal, high=1.0), y.clamp(max=1.0)),
         "nll_convolved": lambda: metrics.nll(convolve(normal, Normal(0.0, 0.3)), y),
+        "nll_propagated": lambda: metrics.nll(propagate(net, Normal(x, 0.1)), y),
         "crps_draws": lambda: metrics.crps(draws, y),
         "crps_quantiles": lambda: metrics.crps(quantiles, y),
         "energy_score": lambda: metrics.energy_score(joint_draws, yd),
@@ -109,11 +129,21 @@ def cases() -> dict[str, Callable[[], Any]]:
             conformal.SplitConformal(0.1).fit(mean[:half], y[:half])(mean[half:])
         ),
         "level_set_conformal": lambda: interval(conformal.CTI(0.1).fit(first, y[:half])(last)),
-        "ppi_mean": lambda: ppi_mean_ci(y[:200], mean[:200], mean[200:]),
-        "ppi_quantile": lambda: ppi_quantile_ci(y[:200], mean[:200], mean[200:], q=0.9),
-        "ppi_ols": lambda: ppi_ols_ci(x[:200], y[:200], x[200:], mean[:200], mean[200:]),
-        "doubly_robust": lambda: dr_ate(
-            x, treated.float(), y, outcome_model=Ridge, propensity_model=Ridge, folds=2
+        "ppi_mean": lambda: ppi_mean(y[:200], mean[:200], mean[200:]),
+        "ppi_quantile": lambda: ppi_quantile(y[:200], mean[:200], mean[200:], 0.9),
+        "marginalize_linear_nuisance": lambda: losses.marginalize_linear_nuisance(
+            torch.zeros_like(spectra), spectra, precision, basis
+        ),
+        "batched_irls": lambda: batched_iteratively_reweighted_fit(
+            robust, torch.zeros(64, 6), spectra, precision
+        ),
+        "student_t_mixture": lambda: t_mixture.component_observation_log_prob(
+            torch.randn(N, 16), design, torch.full((N, 16), 0.1)
+        ),
+        "maximize_score": lambda: maximize_score(score, x, box),
+        "profile_interval": lambda: profile_interval(score, x, best.theta, best.score, 0, box),
+        "doubly_robust": lambda: doubly_robust_scores(
+            y, treated, x, outcome_model=LeastSquares(), propensity_model=LeastSquares()
         ),
     }
 
@@ -145,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     slow = [name for name, ms in times.items() if ms > limits.get(name, 0.0)]
     for name, ms in times.items():
         flag = "  TOO SLOW" if name in slow else ""
-        print(f"{name:24s}{ms:10.2f} ms   limit {limits.get(name, 0.0):8.1f}{flag}")
+        print(f"{name:28s}{ms:10.2f} ms   limit {limits.get(name, 0.0):8.1f}{flag}")
     return int(bool(slow))
 
 

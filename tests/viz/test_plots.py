@@ -9,17 +9,19 @@ import numpy as np
 import pytest
 import torch
 from matplotlib.contour import ContourSet
+from matplotlib.patches import StepPatch
 from torch.distributions import MultivariateNormal, Normal, StudentT
 
 from torchregress.distributions import Empirical, interval, mixture
 from torchregress.joint import (
-    GaussianJoint,
+    CrossConformalRegion,
     HPDScore,
     JointConformal,
     MahalanobisScore,
     MaxResidualScore,
-    SampleJoint,
+    SLSConformal,
 )
+from torchregress.losses import SLSLoss
 from torchregress.metrics import calibration_error
 from torchregress.viz import (
     plot_calibration,
@@ -139,8 +141,9 @@ def _gaussian_region(score, alpha=0.1, n=400, d=3):
     chol = torch.linalg.cholesky(torch.eye(d, dtype=F64) + 0.5 * torch.ones(d, d, dtype=F64))
     y = mean + torch.randn(n, d, generator=gen, dtype=F64) @ chol.T
     half = n // 2
-    test = GaussianJoint(mean[half:], chol)
-    fitted = JointConformal(score, alpha=alpha).fit(GaussianJoint(mean[:half], chol), y[:half])
+    test = MultivariateNormal(mean[half:], scale_tril=chol)
+    calibration = MultivariateNormal(mean[:half], scale_tril=chol)
+    fitted = JointConformal(alpha, score).fit(calibration, y[:half])
     return test, fitted.region(test), y[half:]
 
 
@@ -172,9 +175,8 @@ def test_corner_legend_stays_off_the_panels(d):
     "make",
     [
         lambda loc, cov: MultivariateNormal(loc, cov),
-        lambda loc, cov: GaussianJoint(loc, torch.linalg.cholesky(cov)),
         lambda loc, cov: MultivariateNormal(loc, cov).sample((500,)),  # [S, n, d]
-        lambda loc, cov: SampleJoint(MultivariateNormal(loc, cov).sample((500,))),
+        lambda loc, cov: Empirical(MultivariateNormal(loc, cov).sample((500,)), event_dims=1),
     ],
 )
 def test_corner_plots_the_asked_row(make):
@@ -235,7 +237,7 @@ def test_corner_drops_non_finite_draws_with_a_warning():
 
 def test_corner_overlays_other_predictions():
     a, b = _gaussian_draws(3000), 2.0 * _gaussian_draws(3000, seed=2)
-    joint = SampleJoint(torch.as_tensor(b).unsqueeze(1))
+    joint = Empirical(torch.as_tensor(b).unsqueeze(1), event_dims=1)
     fig, axes = plot_corner(a, label="Posterior", others={"Prior": b, "Prior (joint)": joint})
     text = _legend(fig)
     assert "Posterior (3,000 draws)" in text and "Prior (3,000 draws)" in text
@@ -264,6 +266,20 @@ def test_corner_box_and_sampled_regions():
     fig, axes = plot_corner(test, region=region, n_samples=1000)
     assert "outline of accepted draws" in _legend(fig)
     assert len(_line_contours(axes[1, 0])) == 2  # density contours and the outline
+
+
+def test_corner_outlines_cross_conformal_and_frontier_regions():
+    gen = torch.Generator().manual_seed(1)
+    mean = torch.zeros(4, 2, dtype=F64)
+    folds = [MultivariateNormal(mean + shift, torch.eye(2, dtype=F64)) for shift in (0.0, 0.2)]
+    scores = [torch.rand(40, generator=gen, dtype=F64) * 3.0 for _ in folds]
+    cross = CrossConformalRegion(folds[0], MahalanobisScore(), 0.2, folds, scores)
+    loss = SLSLoss(n_targets=2, context_dim=2, hidden_dim=8)
+    frontier = SLSConformal(loss).fit(torch.randn(60, 2), torch.randn(60, 2))(torch.randn(4, 2))
+    for region in (cross, frontier):
+        fig, axes = plot_corner(folds[0], region=region, row=2, n_samples=1000)
+        assert "outline of accepted draws" in _legend(fig)
+        assert len(_line_contours(axes[1, 0])) == 2
 
 
 def test_corner_rejects_bad_inputs():
@@ -296,36 +312,34 @@ def test_joint_diagnostics_panels():
     test, region, y = _gaussian_region(MahalanobisScore(), alpha=[0.5, 0.1])
     x = torch.randn(y.shape[0], 2, dtype=F64)
     fig, axes = plot_joint_diagnostics(test, y, x=x, region=region, n_samples=64)
-    assert {"hpd", "corr_predicted", "corr_empirical", "corr_difference"} <= set(axes)
-    assert {"coverage", "volume", "slab", "ert", "pit_0", "pit_1", "pit_2"} <= set(axes)
-    assert {f"prerank_{n}" for n in ("location", "dependence", "energy")} <= set(axes)
+    assert {"coverage", "corr_predicted", "corr_empirical", "corr_difference"} <= set(axes)
+    assert {"region_coverage", "region_volume", "slab", "gap"} <= set(axes)
+    assert {"pit_0", "pit_1", "pit_2", "rank_location", "rank_energy"} <= set(axes)
+    labels = {line.get_label().split(" ")[0] for line in axes["coverage"].get_lines()}
+    assert {"HPD", "TARP"} <= labels
     texts = " ".join(t.get_text() for ax in fig.axes for t in ax.texts)
-    assert "Below the diagonal: regions too small" in texts
+    assert "200 rows, 3 targets, 64 draws per row" in " ".join(t.get_text() for t in fig.texts)
+    assert texts  # every panel says how to read it
 
 
-def test_joint_diagnostics_from_draws_of_one_target():
-    draws = torch.randn(40, 80, 1, dtype=F64)
-    _, axes = plot_joint_diagnostics(SampleJoint(draws), torch.randn(80, 1), n_samples=40)
-    labels = [line.get_label() for line in axes["hpd"].get_lines()]
-    assert any(lab.startswith("TARP") for lab in labels)  # needs only draws
-    assert not any(lab.startswith("HPD") for lab in labels)  # needs a density
-    assert "prerank_dependence" not in axes
-
-
-def test_joint_diagnostics_shows_the_worst_pits_of_many_targets():
+def test_joint_diagnostics_from_draws_show_the_worst_pits_of_many_targets():
     gen = torch.Generator().manual_seed(0)
-    draws = torch.randn(30, 60, 9, generator=gen, dtype=F64)
+    draws = Empirical(torch.randn(30, 60, 9, generator=gen, dtype=F64), event_dims=1)
     y = torch.randn(60, 9, generator=gen, dtype=F64)
-    _, axes = plot_joint_diagnostics(SampleJoint(draws), y, n_samples=30)
+    _, axes = plot_joint_diagnostics(draws, y, n_samples=30)
     assert sum(name.startswith("pit_") for name in axes) == 6
+    labels = {line.get_label().split(" ")[0] for line in axes["coverage"].get_lines()}
+    assert "TARP" in labels and "HPD" not in labels  # draws have no density
 
 
 def test_joint_diagnostics_input_errors():
     test, _, y = _gaussian_region(MahalanobisScore())
-    with pytest.raises(ValueError, match="y must be"):
+    with pytest.raises(ValueError, match="target has shape"):
         plot_joint_diagnostics(test, y[:, :2])
     with pytest.raises(ValueError, match="names must have"):
         plot_joint_diagnostics(test, y, names=["a"])
+    with pytest.raises(ValueError, match="at least two targets"):
+        plot_joint_diagnostics(Empirical(torch.randn(40, 80, 1), event_dims=1), torch.randn(80, 1))
     with pytest.raises(TypeError):
         plot_joint_diagnostics(y, y)
 
@@ -335,8 +349,10 @@ def test_joint_diagnostics_seed_makes_the_figure_reproducible():
 
     def curves(seed: int) -> list:
         fig, axes = plot_joint_diagnostics(test, y, region=region, n_samples=32, seed=seed)
-        out = [line.get_ydata().copy() for line in axes["hpd"].get_lines()]
-        return out + [p.get_height() for p in axes["prerank_location"].patches]
+        out = [line.get_ydata().copy() for line in axes["coverage"].get_lines()]
+        steps = [p for p in axes["rank_location"].patches if isinstance(p, StepPatch)]
+        assert steps
+        return out + [p.get_data().values for p in steps]
 
     torch.manual_seed(5)
     state = torch.get_rng_state()
@@ -352,9 +368,11 @@ def test_joint_coverage_panel_flags_an_over_confident_prediction(scale, inside):
     gen = torch.Generator().manual_seed(2)
     n, d = 800, 3
     y = torch.randn(n, d, generator=gen, dtype=F64)
-    pred = GaussianJoint(torch.zeros(n, d, dtype=F64), scale * torch.eye(d, dtype=F64))
+    pred = MultivariateNormal(
+        torch.zeros(n, d, dtype=F64), scale_tril=scale * torch.eye(d, dtype=F64)
+    )
     _, axes = plot_joint_diagnostics(pred, y, n_samples=200)
-    lines = {line.get_label().split(" ")[0]: line for line in axes["hpd"].get_lines()}
+    lines = {line.get_label().split(" ")[0]: line for line in axes["coverage"].get_lines()}
     for name in ("HPD", "TARP"):
         nominal, held = (np.asarray(v) for v in lines[name].get_data())
         mid = (nominal > 0.3) & (nominal < 0.7)
