@@ -244,10 +244,9 @@ class MixtureNetworkEngine(_NetworkEngine):
     standardised by the caller).  Distinct means break the symmetry between
     components, which identical components would keep for ever.
 
-    Defaults.  ``n_components = 5``: on the problem of
-    ``examples/joint_regression.py`` 3, 5 and 8 components were within
-    0.05 nats of each other in held-out marginal log density, and five follow skewed
-    or heavy-tailed marginals better than three.  ``min_std = 1e-2`` (in units of the
+    Defaults.  ``n_components = 5``: on a problem with three correlated targets 3, 5 and
+    8 components were within 0.05 nats of each other in held-out marginal log density,
+    and five follow skewed or heavy-tailed marginals better than three.  ``min_std = 1e-2`` (in units of the
     standardised target): a component narrower than one hundredth of the target's
     spread is a spike on a few training points rather than a feature of the
     conditional distribution, and the floor keeps the log density bounded when values

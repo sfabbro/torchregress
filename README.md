@@ -91,8 +91,8 @@ The [documentation](https://astroai.github.io/torchregress/) has a
 [quick start](https://astroai.github.io/torchregress/getting-started/quickstart/), one short guide per task,
 [examples](https://astroai.github.io/torchregress/examples/) with figures, the
 [math](https://astroai.github.io/torchregress/math/) and the
-[API](https://astroai.github.io/torchregress/api/). Scores are tested against scoringrules, properscoring, SciPy
-and scikit-learn, and [benchmarks](https://astroai.github.io/torchregress/benchmarks/) compare the methods with
+[API](https://astroai.github.io/torchregress/api/). Scores are tested against scoringrules, SciPy and
+scikit-learn, and [benchmarks](https://astroai.github.io/torchregress/benchmarks/) compare the methods with
 other libraries.
 
 torchregress needs Python 3.12 or newer and PyTorch 2.13 or newer. `pip install "torchregress[viz]"` adds

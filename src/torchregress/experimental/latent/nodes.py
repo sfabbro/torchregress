@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -201,7 +201,7 @@ def sample_nodes(samples: Tensor) -> LatentNodes:
     return LatentNodes(samples, log_w)
 
 
-def gaussian_log_prob(mean: Tensor, std: Tensor):
+def gaussian_log_prob(mean: Tensor, std: Tensor) -> Callable[[Tensor], Tensor]:
     """Log-density callable ``values [B, Q, D] -> [B, Q]`` of ``N(mean, diag(std**2))``."""
     mean = _as_2d(mean, "mean")
     std = _as_2d(std, "std").expand_as(mean)
@@ -214,7 +214,7 @@ def gaussian_log_prob(mean: Tensor, std: Tensor):
 
 
 def focused_nodes(
-    log_prob,
+    log_prob: Callable[[Tensor], Tensor],
     predictive: tuple[Tensor, Tensor],
     focus: tuple[Tensor, Tensor] | list[tuple[Tensor, Tensor]],
     order: int = 16,

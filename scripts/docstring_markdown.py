@@ -76,9 +76,29 @@ def _table(rows: list[str]) -> Iterator[str]:
     yield ""
 
 
+def _one_name_each(lines: list[str]) -> list[str]:
+    """``a, b: text`` in a list of arguments as one entry per name, with its type and default."""
+    out: list[str] = []
+    section, i = "", 0
+    while i < len(lines):
+        section = lines[i] if re.fullmatch(r"\S.*:", lines[i]) else section
+        entry = re.fullmatch(r"    (\w+(?:(?:,| /) \w+)+)(: .+)", lines[i])
+        i += 1
+        if entry is None or section not in ("Args:", "Attributes:"):
+            out.append(lines[i - 1])
+            continue
+        end = i
+        while end < len(lines) and _indent(lines[end]) > 4:
+            end += 1
+        for name in re.split(r", | / ", entry[1]):
+            out += [f"    {name}{entry[2]}", *lines[i:end]]
+        i = end
+    return out
+
+
 def to_markdown(text: str, names: Mapping[str, str]) -> str:
     """A whole docstring."""
-    lines, out, i = text.split("\n"), [], 0
+    lines, out, i = _one_name_each(text.split("\n")), [], 0
     while i < len(lines):
         line = lines[i]
         pad = " " * _indent(line)

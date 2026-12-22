@@ -10,21 +10,12 @@ from tools import render_figures as figures
 
 matplotlib.use("Agg", force=True)
 
-PAGES = (
-    "index",
-    "cookbook",
-    "getting-started/quickstart",
-    "guide/compose",
-    "guide/multi-target-regression",
-    "losses/noise_aware_density",
-    "methods/constraints",
-    "metrics/index",
-    "metrics/point",
-    "metrics/interval",
-    "metrics/distribution",
-    "metrics/calibration",
-    "metrics/uncertainty",
-    *figures.PAGES,
+# Every page with code, except the fragments of the math pages.
+PAGES = sorted(
+    path.relative_to(figures.DOCS).with_suffix("").as_posix()
+    for path in figures.DOCS.rglob("*.md")
+    if path.relative_to(figures.DOCS).parts[0] not in {"api", "benchmarks", "math", "project"}
+    and figures.blocks(path)
 )
 
 
@@ -33,7 +24,6 @@ def test_page_runs(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     import matplotlib.pyplot as plt
 
     page = (figures.DOCS / f"{name}.md").resolve()
-    assert figures.blocks(page), f"{name} has no python blocks"
     monkeypatch.chdir(tmp_path)  # a block that writes a file writes it here
     try:
         for path, _ in figures.run(page):

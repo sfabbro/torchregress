@@ -27,11 +27,9 @@ pytest = ">=9.1.1,<10"
 pytest-cov = ">=7.1.0,<8"
 polars = ">=2.1.0,<3"
 pyarrow = ">=25.0.0,<26"
-pyyaml = ">=6.0.3,<7"
 scikit-learn = ">=1.9.1,<2"
 pandas = ">=3.1.0,<4"
 scoringrules = ">=0.11.0"
-properscoring = ">=0.1"
 statsmodels = ">=0.15.0,<0.16"
 hypothesis = ">=6.170.11"
 torchmetrics = ">=1.9.0,<2"
@@ -59,8 +57,8 @@ release = { features = ["dev", "test", "docs", "release"], solve-group = "defaul
 cuda = { features = ["cuda", "dev", "test"], solve-group = "cuda" }
 
 [tasks]
-lint = { cmd = "ruff check src/torchregress tests tools && ruff format --check src/torchregress tests tools" }
-format = "ruff format src/torchregress tests tools"
+lint = "ruff check src/torchregress tests tools scripts && ruff format --check src/torchregress tests tools scripts"
+format = "ruff format src/torchregress tests tools scripts"
 typecheck = "ty check --python .pixi/envs/default src/torchregress"
 test = "pytest --cov=torchregress --cov-report=term --cov-report=xml"
 test-cuda = "bash scripts/ci_cuda.sh"

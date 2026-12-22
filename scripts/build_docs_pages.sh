@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# Build the GitHub Pages tree with two channels (adapted from torchfits):
+# Build the GitHub Pages tree with two channels:
 #
 #   site_pages/        stable: newest final vX.Y.Z tag reachable from HEAD, or HEAD
 #                      when this checkout is that release and the tag is not pushed yet
 #   site_pages/edge/   edge: tip of origin/main (or HEAD), with an "Edge docs" banner
 #
-# A tag build uses the tip-of-main zensical.toml, overrides/, stylesheets and
-# javascripts, so a docs-structure fix reaches stable without a release. It also
-# takes the tip's docs/benchmarks/: those pages report a dated benchmark run, not
-# the release's API. Other nav pages missing from the tagged docs/ (pages added
-# since the release) are dropped from that nav, and so are sections left empty.
+# Each channel is built from its own tree: pages, configuration and assets. The one
+# exception is docs/benchmarks/, which stable takes from this checkout: those pages
+# report a dated benchmark run, not the API of a release.
 #
 # Usage:
 #   pixi run bash scripts/build_docs_pages.sh
@@ -25,7 +23,7 @@ ROOT_FROM_HEAD=0
 for arg in "$@"; do
   case "$arg" in
     --root-from-head) ROOT_FROM_HEAD=1 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -40,49 +38,13 @@ else
 fi
 PYTHON="$(command -v python || command -v python3)"
 
-# write_config SRC DEST SITE_URL SITE_NAME CHANNEL DOCS_DIR
-# Rewrites site_url / site_name, adds extra.docs_channel and drops nav pages missing
-# from DOCS_DIR (scripts/docs_pages.py prune_nav).
-write_config() {
-  "$PYTHON" - "$ROOT/scripts" "$@" <<'PY'
-import re, sys, tomllib
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from docs_pages import prune_nav, replace_nav
-
-src, dst, site_url, site_name, channel, docs = sys.argv[2:8]
-text = Path(src).read_text(encoding="utf-8")
-nav, dropped = prune_nav(tomllib.loads(text)["project"].get("nav", []), Path(docs))
-if dropped:
-    print(f"    nav: {len(dropped)} page(s) not in this tree left out, e.g. {dropped[0]}")
-    text = replace_nav(text, nav)
-text = re.sub(r'^site_url = .*$', f'site_url = "{site_url}"', text, count=1, flags=re.M)
-text = re.sub(r'^site_name = .*$', f'site_name = "{site_name}"', text, count=1, flags=re.M)
-text = text.rstrip() + f'\n\n[project.extra]\ndocs_channel = "{channel}"\n'
-cfg = tomllib.loads(text)["project"]
-assert cfg["site_url"] == site_url and cfg["extra"]["docs_channel"] == channel, "config rewrite failed"
-assert cfg.get("nav", []) == nav, "nav rewrite failed"
-Path(dst).write_text(text, encoding="utf-8")
-PY
-}
-
 # build_tree WORKDIR SITE_URL SITE_NAME CHANNEL DEST
 build_tree() {
   local workdir=$1 site_url=$2 site_name=$3 channel=$4 dest=$5
-  local src_cfg="$workdir/zensical.toml"
-  if [[ "$workdir" != "$ROOT" ]]; then
-    echo "    using tip-of-main config, overrides and assets"
-    src_cfg="$ROOT/zensical.toml"
-    rm -rf "$workdir/overrides"
-    cp -a "$ROOT/overrides" "$workdir/overrides"
-    for d in stylesheets javascripts benchmarks; do
-      [[ -d "$ROOT/docs/$d" ]] || continue
-      rm -rf "$workdir/docs/$d"
-      cp -a "$ROOT/docs/$d" "$workdir/docs/$d"
-    done
-  fi
-  write_config "$src_cfg" "$workdir/zensical.pages.toml" "$site_url" "$site_name" "$channel" "$workdir/docs"
+  sed -e "s|^site_url = .*|site_url = \"$site_url\"|" \
+      -e "s|^site_name = .*|site_name = \"$site_name\"|" \
+      "$workdir/zensical.toml" > "$workdir/zensical.pages.toml"
+  printf '\n[project.extra]\ndocs_channel = "%s"\n' "$channel" >> "$workdir/zensical.pages.toml"
   (
     cd "$workdir"
     rm -rf site
@@ -106,6 +68,8 @@ if [[ "$STABLE_REF" == "HEAD" ]]; then
 else
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/torchregress-docs-stable.XXXXXX")"
   git worktree add --quiet --detach "$WORK" "$STABLE_REF"
+  rm -rf "$WORK/docs/benchmarks"
+  cp -a "$ROOT/docs/benchmarks" "$WORK/docs/benchmarks"
   build_tree "$WORK" "${SITE_URL_BASE}/" "torchregress" "stable" "$OUT"
   git worktree remove --force "$WORK"
 fi
