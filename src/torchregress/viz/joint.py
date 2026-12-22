@@ -10,22 +10,16 @@ from __future__ import annotations
 import math
 import textwrap
 from collections.abc import Sequence
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Optional, Union
 
-try:
-    import matplotlib.pyplot as plt
-except ImportError as exc:  # pragma: no cover - hit only without the viz extra
-    raise ImportError(
-        "torchregress.viz requires matplotlib; pip install 'torchregress[viz]'"
-    ) from exc
-
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from scipy.stats import kstest
 
+from torchregress.distributions import Empirical
 from torchregress.joint._common import f64_device, seeded
 from torchregress.joint.diagnostics import (
     conditional_coverage_gap,
@@ -38,15 +32,11 @@ from torchregress.joint.diagnostics import (
 )
 from torchregress.joint.predictive import JointPredictive
 from torchregress.joint.regions import JointRegion
-from torchregress.metrics.sbi import tarp_coverage
-from torchregress.viz._corner import TOL_BRIGHT, as_numpy
+from torchregress.metrics import pit_ks, tarp_level
+
+from ._common import ALERT, BAND, GREY, MAIN, PALETTE, as_numpy
 
 __all__ = ["plot_joint_diagnostics"]
-
-_MAIN = TOL_BRIGHT[0]
-_ALERT = TOL_BRIGHT[1]
-_GREY = "#8a8a8a"
-_BAND = "#dddddd"
 
 # One-line reading aids.
 _PRERANK_AIDS = {
@@ -114,7 +104,7 @@ def _unavailable(ax: Axes, title: str, why: str) -> None:
         ha="center",
         va="center",
         fontsize=8.5,
-        color=_GREY,
+        color=GREY,
         wrap=True,
     )
 
@@ -130,8 +120,8 @@ def _clean(ax: Axes) -> None:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _tarp(samples: torch.Tensor, y: torch.Tensor, seed: int) -> Dict[str, Any]:
-    """TARP curve with another row's observed targets as each row's reference point.
+def _tarp(samples: torch.Tensor, y: torch.Tensor, seed: int) -> torch.Tensor:
+    """TARP levels with another row's observed targets as each row's reference point.
 
     Distances are in units of each target's standard deviation over ``y``; the
     reference of row ``i`` is ``y`` of row ``perm[i] != i`` (independent of row
@@ -144,49 +134,46 @@ def _tarp(samples: torch.Tensor, y: torch.Tensor, seed: int) -> Dict[str, Any]:
     perm[fixed] = (perm[fixed] + 1) % n  # no row is its own reference
     y64 = y.cpu().double()  # on the CPU: MPS has no float64
     scale = y64.std(0).clamp_min(1e-12)
-    s = samples.movedim(0, 1).cpu().double() / scale  # tarp_coverage takes [n, S, d]
     t = y64 / scale
-    out = tarp_coverage(s, t, t[perm], alphas=torch.linspace(0, 1, 201))
-    # TARP ranks are uniform under calibration: the coverage curve is their ECDF.
-    return {"alpha": as_numpy(out["alpha"]), "coverage": as_numpy(out["coverage"])}
+    draws = Empirical(samples.cpu().double() / scale, event_dims=1)
+    return tarp_level(draws, t, t[perm])
 
 
 def _panel_hpd(
     ax: Axes,
     levels: Optional[torch.Tensor],
-    confidence: float,
-    tarp: Dict[str, Any],
+    tarp: torch.Tensor,
     n: int,
 ) -> None:
     """Joint coverage curves: HPD levels (with a density) and TARP (from draws)."""
-    eps = math.sqrt(math.log(2.0 / (1.0 - confidence)) / (2.0 * n))
+    eps = math.sqrt(math.log(2.0 / 0.05) / (2.0 * n))
     grid = np.linspace(0.0, 1.0, 201)
     ax.fill_between(
         grid,
         np.clip(grid - eps, 0, 1),
         np.clip(grid + eps, 0, 1),
-        color=_BAND,
+        color=BAND,
         lw=0,
-        label=f"{100 * confidence:.0f}% simultaneous band (DKW)",
+        label="95% simultaneous band (DKW)",
     )
-    ax.plot([0, 1], [0, 1], color=_GREY, lw=1.0, ls="--", label="Calibrated")
+    ax.plot([0, 1], [0, 1], color=GREY, lw=1.0, ls="--", label="Calibrated")
     outside = []
     if levels is not None:
-        res = hpd_calibration(levels, n_bins=40, confidence=confidence)
+        res = hpd_calibration(levels, n_bins=40)
         ax.plot(
             as_numpy(res.nominal),
             as_numpy(res.empirical),
-            color=_MAIN,
+            color=MAIN,
             lw=2.0,
             label=f"HPD (KS {_p(float(res.p_value))})",
         )
         if not bool(res.within_band):
             outside.append("HPD")
-    gap = float(np.max(np.abs(tarp["coverage"] - tarp["alpha"])))
+    gap = float(pit_ks(tarp))
     ax.plot(
-        tarp["alpha"],
-        tarp["coverage"],
-        color=_ALERT,
+        grid,
+        (as_numpy(tarp)[:, None] <= grid).mean(0),
+        color=ALERT,
         lw=1.6,
         ls="-.",
         label=f"TARP (max gap {gap:.3f})",
@@ -270,13 +257,13 @@ def _panel_prerank(
         np.r_[0, centres, 1],
         1 - np.r_[half[0], half, half[-1]],
         1 + np.r_[half[0], half, half[-1]],
-        color=_BAND,
+        color=BAND,
         lw=0,
         step="mid",
     )
-    colour = _ALERT if p_holm < 0.05 else _MAIN
+    colour = ALERT if p_holm < 0.05 else MAIN
     ax.bar(centres, rel, width=1.0 / n_bins, color=colour, alpha=0.8, edgecolor="white", lw=0.6)
-    ax.axhline(1.0, color=_GREY, lw=1.0, ls="--")
+    ax.axhline(1.0, color=GREY, lw=1.0, ls="--")
     ax.set_xlim(0, 1)
     ax.set_ylim(0, max(2.0, float(rel.max()) * 1.1))
     ax.set_xlabel("Normalised rank", fontsize=8)
@@ -293,9 +280,9 @@ def _panel_pit(ax: Axes, pit: np.ndarray, name: str, p_holm: float, eps: float) 
     grid = np.linspace(0.0, 1.0, 201)
     ecdf = np.searchsorted(np.sort(pit), grid, side="right") / pit.size
     diff = ecdf - grid
-    ax.fill_between(grid, -eps, eps, color=_BAND, lw=0)
-    ax.axhline(0.0, color=_GREY, lw=1.0, ls="--")
-    colour = _ALERT if np.abs(diff).max() > eps else _MAIN
+    ax.fill_between(grid, -eps, eps, color=BAND, lw=0)
+    ax.axhline(0.0, color=GREY, lw=1.0, ls="--")
+    colour = ALERT if np.abs(diff).max() > eps else MAIN
     ax.plot(grid, diff, color=colour, lw=1.8)
     lim = max(1.6 * eps, float(np.abs(diff).max()) * 1.15)
     ax.set_xlim(0, 1)
@@ -320,13 +307,13 @@ def _panel_coverage(ax: Axes, covered: np.ndarray, nominal: Sequence[float]) -> 
         se.append(float(res.standard_error[0]))
     nom = np.asarray(nominal)
     lo = min(float(nom.min()), min(cov)) - 0.08
-    ax.plot([0, 1], [0, 1], color=_GREY, ls="--", lw=1.0, label="Nominal")
+    ax.plot([0, 1], [0, 1], color=GREY, ls="--", lw=1.0, label="Nominal")
     ax.errorbar(
         nom,
         cov,
         yerr=1.96 * np.asarray(se),
         fmt="o",
-        color=_MAIN,
+        color=MAIN,
         ms=5,
         capsize=3,
         label="Empirical ± 1.96 se",
@@ -349,7 +336,8 @@ def _panel_volume(ax: Axes, log_vol: np.ndarray, nominal: Sequence[float]) -> No
     finite = np.isfinite(log_vol)
     lo = float(log_vol[finite].min()) if finite.any() else 0.0
     hi = float(log_vol[finite].max()) if finite.any() else 1.0
-    bins = np.linspace(lo, hi + 1e-9, 35)
+    pad = max(0.5 - (hi - lo) / 2, 1e-9)  # the panel is at least one unit wide
+    bins = np.linspace(lo - pad, hi + pad, 35)
     n_inf = int((~finite).sum())
     for lvl in range(log_vol.shape[1]):
         v = log_vol[:, lvl]
@@ -360,7 +348,7 @@ def _panel_volume(ax: Axes, log_vol: np.ndarray, nominal: Sequence[float]) -> No
                 bins=bins,
                 histtype="step",
                 lw=1.6,
-                color=TOL_BRIGHT[lvl % len(TOL_BRIGHT)],
+                color=PALETTE[lvl % len(PALETTE)],
                 label=f"{100 * nominal[lvl]:.3g}% (median {np.median(v):.2f})",
             )
     ax.set_xlabel("log volume of the region", fontsize=8.5)
@@ -384,9 +372,9 @@ def _panel_slab(
     n_eval = x.shape[0] - x.shape[0] // 2
     se_all = math.sqrt(max(vals[0] * (1 - vals[0]), 1e-12) / n_eval)
     errs = [1.96 * se_all, 1.96 * float(res.standard_error)]
-    colours = [_MAIN, _ALERT if vals[1] + errs[1] < nominal else _MAIN]
+    colours = [MAIN, ALERT if vals[1] + errs[1] < nominal else MAIN]
     ax.bar([0, 1], vals, yerr=errs, color=colours, alpha=0.85, capsize=4, width=0.55)
-    ax.axhline(nominal, color=_GREY, ls="--", lw=1.0, label=f"Nominal {100 * nominal:.3g}%")
+    ax.axhline(nominal, color=GREY, ls="--", lw=1.0, label=f"Nominal {100 * nominal:.3g}%")
     ax.set_xticks([0, 1])
     ax.set_xticklabels(labels, fontsize=7.5)
     ax.set_ylabel("Coverage", fontsize=8.5)
@@ -403,8 +391,8 @@ def _panel_slab(
 def _panel_ert(ax: Axes, x: torch.Tensor, covered: torch.Tensor, alpha: float, seed: int) -> None:
     res = conditional_coverage_gap(x, covered, alpha, seed=seed)
     prob = as_numpy(res.probability)
-    ax.hist(prob, bins=np.linspace(0, 1, 41), color=_MAIN, alpha=0.8, edgecolor="white", lw=0.4)
-    ax.axvline(1 - alpha, color=_GREY, ls="--", lw=1.0, label=f"Nominal {100 * (1 - alpha):.3g}%")
+    ax.hist(prob, bins=np.linspace(0, 1, 41), color=MAIN, alpha=0.8, edgecolor="white", lw=0.4)
+    ax.axvline(1 - alpha, color=GREY, ls="--", lw=1.0, label=f"Nominal {100 * (1 - alpha):.3g}%")
     ax.set_xlim(0, 1)
     ax.set_xlabel("Out-of-fold P(covered | x)", fontsize=8.5)
     ax.set_ylabel("Rows", fontsize=8.5)
@@ -423,7 +411,7 @@ def _panel_ert(ax: Axes, x: torch.Tensor, covered: torch.Tensor, alpha: float, s
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _alphas(region: JointRegion) -> List[float]:
+def _alphas(region: JointRegion) -> list[float]:
     a = region.alpha
     return [float(a)] if isinstance(a, (int, float)) else [float(v) for v in a]
 
@@ -434,19 +422,11 @@ def plot_joint_diagnostics(
     *,
     x: Optional[Union[torch.Tensor, np.ndarray]] = None,
     region: Optional[JointRegion] = None,
+    names: Optional[Sequence[str]] = None,
     n_samples: int = 256,
-    preranks: Optional[Sequence[str]] = None,
-    target_names: Optional[Sequence[str]] = None,
     max_targets: int = 6,
-    region_level: Optional[int] = None,
-    confidence: float = 0.95,
     seed: int = 0,
-    title: Optional[str] = None,
-    figsize: Optional[Tuple[float, float]] = None,
-    save_path: Optional[Union[str, Path]] = None,
-    return_figure: bool = False,
-    return_axes: bool = False,
-) -> Union[Figure, Tuple[Figure, Dict[str, Any]], None]:
+) -> tuple[Figure, dict[str, Axes]]:
     r"""Calibration diagnostics of a joint predictive in one figure, read top to bottom.
 
     Rows (every statistic from :mod:`torchregress.joint.diagnostics`):
@@ -455,7 +435,7 @@ def plot_joint_diagnostics(
        curve (:func:`~torchregress.joint.hpd_calibration` of
        :meth:`~torchregress.joint.JointPredictive.hpd_level`, when the
        predictive has a density) and the **TARP** curve
-       (:func:`~torchregress.metrics.tarp_coverage`, from draws only: balls
+       (:func:`~torchregress.metrics.tarp_level`, from draws only: balls
        around another row's observed targets, in units of each target's
        standard deviation), next to the **predicted and empirical correlation
        matrices** and their difference
@@ -474,8 +454,8 @@ def plot_joint_diagnostics(
        <torchregress.joint.JointRegion.log_volume>`); with ``x`` as well, the
        **worst-slab coverage** (:func:`~torchregress.joint.worst_slab_coverage`)
        and the **ERT conditional-coverage** estimate
-       (:func:`~torchregress.joint.conditional_coverage_gap`) at level
-       ``region_level``.
+       (:func:`~torchregress.joint.conditional_coverage_gap`) at the highest
+       coverage level of the region.
 
     Every panel has a one-line reading aid.  All checks are about calibration on
     average over rows (or over slabs of ``x``), never at an individual ``x``.
@@ -485,30 +465,19 @@ def plot_joint_diagnostics(
         y: Observed targets ``[n, d]``.
         x: Features ``[n, p]`` for the conditional-coverage panels.
         region: A :class:`~torchregress.joint.JointRegion` for the same rows.
+        names: Names of the targets.
         n_samples: Draws per row for the pre-ranks, PITs, dependence and HPD
             levels.
-        preranks: Pre-rank names (default: all applicable).
-        target_names: Names of the targets.
         max_targets: Largest number of PIT panels.
-        region_level: Index into the region's ``alpha`` for the conditional
-            panels (default: the level with the highest coverage).
-        confidence: Confidence of the simultaneous bands.
         seed: Seed of every random choice in the figure: the predictive draws,
             the HPD reference draws, the region volumes, the random tie-breaking,
             the slab split and the ERT folds.  The figure is reproducible for a
             given seed, and the caller's torch RNG state is left as it was.
-        title: Figure title.
-        figsize: Figure size (default from the number of rows).
-        save_path: Save the figure there (200 dpi).
-        return_figure: Return the figure (otherwise it is shown and closed).
-        return_axes: Return ``(figure, axes)`` with ``axes`` a dict from panel
-            name (``"hpd"``, ``"corr_predicted"``, ``"corr_empirical"``,
-            ``"corr_difference"``, ``"prerank_<name>"``, ``"pit_<j>"``,
-            ``"coverage"``, ``"volume"``, ``"slab"``, ``"ert"``) to its axes.
 
     Returns:
-        ``(Figure, axes)`` with ``return_axes``, the ``Figure`` with
-        ``return_figure``, else ``None``.
+        The figure and a dict from panel name (``"hpd"``, ``"corr_predicted"``,
+        ``"corr_empirical"``, ``"corr_difference"``, ``"prerank_<name>"``,
+        ``"pit_<j>"``, ``"coverage"``, ``"volume"``, ``"slab"``, ``"ert"``) to its axes.
 
     Example:
         >>> import torch
@@ -518,9 +487,9 @@ def plot_joint_diagnostics(
         >>> eye = torch.eye(2).expand(300, 2, 2)
         >>> dist = GaussianJoint.from_covariance(torch.zeros(300, 2), eye)
         >>> y = torch.randn(300, 2)  # held-out targets
-        >>> fig = plot_joint_diagnostics(dist, y, n_samples=64, return_figure=True)
-        >>> type(fig).__name__
-        'Figure'
+        >>> fig, axes = plot_joint_diagnostics(dist, y, n_samples=64)
+        >>> axes["hpd"].get_xlabel()
+        'Nominal mass'
     """
     if not isinstance(predictive, JointPredictive):
         raise TypeError("predictive must be a torchregress.joint.JointPredictive")
@@ -545,14 +514,12 @@ def plot_joint_diagnostics(
         region.predictive.batch_size != n or region.predictive.event_dim != d
     ):
         raise ValueError("region must cover the same rows and targets as predictive")
-    names = (
-        list(target_names) if target_names is not None else [f"$y_{{{j + 1}}}$" for j in range(d)]
-    )
+    names = [f"$y_{{{j + 1}}}$" for j in range(d)] if names is None else list(names)
     if len(names) != d:
-        raise ValueError(f"target_names must have {d} entries")
+        raise ValueError(f"names must have {d} entries, got {len(names)}")
 
     # ── statistics ───────────────────────────────────────────────────────────
-    pr = prerank_histograms(samples, y_t, preranks=preranks, seed=seed)
+    pr = prerank_histograms(samples, y_t, seed=seed)
     gen = torch.Generator().manual_seed(seed + 1)
     pit_cols, pit_p = [], []
     for j in range(d):
@@ -570,7 +537,7 @@ def plot_joint_diagnostics(
     pit_holm = as_numpy(holm_adjust(torch.tensor(pit_p, dtype=torch.float64)))
     order = np.argsort(pit_holm, kind="stable")
     shown = sorted(order[:max_targets].tolist()) if d > max_targets else list(range(d))
-    eps = math.sqrt(math.log(2.0 * len(shown) / (1.0 - confidence)) / (2.0 * n))
+    eps = math.sqrt(math.log(2.0 * len(shown) / 0.05) / (2.0 * n))
 
     hpd_levels = None
     if predictive.has_density:
@@ -581,10 +548,8 @@ def plot_joint_diagnostics(
     has_region = region is not None
     rows = 3 + int(has_region)
     heights = [3.6, 2.5, 2.5] + ([3.4] if has_region else [])
-    width = 16.0
-    if figsize is None:
-        figsize = (width, sum(heights) + 0.75 * rows + (0.6 if title else 0.3))
-    fig = plt.figure(figsize=figsize)
+    height = sum(heights) + 0.75 * rows + 0.3
+    fig = plt.figure(figsize=(16.0, height))
     outer = fig.add_gridspec(
         rows,
         1,
@@ -593,13 +558,13 @@ def plot_joint_diagnostics(
         left=0.05,
         right=0.98,
         bottom=0.05,
-        top=1 - (1.35 if title else 1.0) / figsize[1],
+        top=1 - 1.0 / height,
     )
-    axes: Dict[str, Any] = {}
+    axes: dict[str, Axes] = {}
 
     top = outer[0].subgridspec(1, 4, wspace=0.42)
     axes["hpd"] = fig.add_subplot(top[0])
-    _panel_hpd(axes["hpd"], hpd_levels, confidence, _tarp(samples, y_t, seed + 3), n)
+    _panel_hpd(axes["hpd"], hpd_levels, _tarp(samples, y_t, seed + 3), n)
     dep_axes = [fig.add_subplot(top[k]) for k in (1, 2, 3)]
     axes["corr_predicted"], axes["corr_empirical"], axes["corr_difference"] = dep_axes
     if d >= 2:
@@ -647,22 +612,17 @@ def plot_joint_diagnostics(
         _panel_coverage(axes["coverage"], covered, nominal)
         axes["volume"] = fig.add_subplot(reg[1])
         _panel_volume(axes["volume"], lv_np, nominal)
-        if region_level is None:
-            region_level = int(np.argmin(alphas))
-        if not 0 <= region_level < len(alphas):
-            raise ValueError(f"region_level must be in [0, {len(alphas)})")
         if x_t is not None:
-            cov_l = torch.as_tensor(covered[:, region_level]).to(x_t.device)
+            top_level = int(np.argmin(alphas))
+            cov_l = torch.as_tensor(covered[:, top_level]).to(x_t.device)
             axes["slab"] = fig.add_subplot(reg[2])
-            _panel_slab(axes["slab"], x_t, cov_l, nominal[region_level], seed)
+            _panel_slab(axes["slab"], x_t, cov_l, nominal[top_level], seed)
             axes["ert"] = fig.add_subplot(reg[3])
-            _panel_ert(axes["ert"], x_t, cov_l, alphas[region_level], seed)
+            _panel_ert(axes["ert"], x_t, cov_l, alphas[top_level], seed)
 
-    if title:
-        fig.suptitle(title, fontsize=13, fontweight="bold", y=1 - 0.12 / figsize[1], va="top")
     fig.text(
         0.05,
-        1 - (0.5 if title else 0.15) / figsize[1],
+        1 - 0.15 / height,
         f"{n} rows, {d} targets, {n_samples} draws per row. Read top to bottom: joint "
         "calibration and dependence, multivariate ranks, per-target PITs"
         + (", regions." if has_region else ".")
@@ -672,14 +632,4 @@ def plot_joint_diagnostics(
         va="top",
     )
 
-    if save_path is not None:
-        save_path = Path(save_path)
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=200, bbox_inches="tight")
-    if return_axes:
-        return fig, axes
-    if return_figure:
-        return fig
-    plt.show()
-    plt.close(fig)  # Close figures we created
-    return None
+    return fig, axes
