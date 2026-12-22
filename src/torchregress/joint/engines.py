@@ -244,17 +244,14 @@ class MixtureNetworkEngine(_NetworkEngine):
     standardised by the caller).  Distinct means break the symmetry between
     components, which identical components would keep for ever.
 
-    Defaults.  ``n_components = 5``: on a problem with three correlated targets 3, 5 and
-    8 components were within 0.05 nats of each other in held-out marginal log density,
-    and five follow skewed or heavy-tailed marginals better than three.  ``min_std = 1e-2`` (in units of the
-    standardised target): a component narrower than one hundredth of the target's
-    spread is a spike on a few training points rather than a feature of the
-    conditional distribution, and the floor keeps the log density bounded when values
-    repeat.
-    No component is wider than 1.25 times the largest deviation of its target from
-    the training mean, and none is centred further than that from the mean: beyond
-    the range of the data a component of small weight costs the likelihood nothing and
-    gives absurd draws.
+    With the default of five components the model follows skewed and heavy-tailed marginals
+    (3, 5 and 8 components were within 0.05 nats of each other on a problem with three
+    correlated targets). ``min_std`` is in units of the standardised target: a component
+    narrower than one hundredth of its spread is a spike on a few training points, and the
+    floor keeps the density bounded when values repeat. No component is wider than 1.25 times
+    the largest deviation of its target from the training mean, or centred further away than
+    that: beyond the data, a component of small weight costs the likelihood nothing and gives
+    absurd draws.
 
     Args:
         n_components: Mixture components per target, ``K``.

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import math
-import sys
-from pathlib import Path
 
 import pytest
 import torch
 from torch import nn
 
 from torchregress.experimental.latent import (
+    ConstantSelection,
     ForwardModelMeasurement,
+    GaussianMeasurement,
     LatentLabelNLL,
+    LogisticSelection,
     OrthogonalResidualForward,
+    OutlierMixtureMeasurement,
     gaussian_nodes,
     jacobian_rows,
     leave_one_source_out,
@@ -168,35 +170,81 @@ def test_leave_one_source_out_calls_fit_and_score_once_per_source():
     )
 
 
-def test_synthetic_example_recovers_ground_truth():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
-    try:
-        import latent_labels as ex
-    finally:
-        sys.path.pop(0)
-    torch.set_default_dtype(torch.float32)
-    out = ex.main(n=2000, epochs=40, run_loso=False)
-    assert out["rmse_latent"] < 0.5 * out["rmse_naive_spec"]
-    assert out["rmse_latent"] < 0.5 * out["rmse_naive_pooled"]
-    assert abs(out["phot_bias"] - ex.TRUE["phot_bias"]) < 0.08
-    assert out["spec_slope"] < -0.5  # the y-dependent selection is detected with the right sign
-    assert out["outlier_auc"] > 0.85
+def _train(net, loss_fn, params, n, epochs=40):
+    opt = torch.optim.Adam(params, lr=3e-3)
+    for _ in range(epochs):
+        for rows in torch.randperm(n).split(256):
+            opt.zero_grad()
+            loss_fn(*net(rows), rows).backward()
+            opt.step()
 
 
-def test_distributional_example_runs_end_to_end():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
-    try:
-        import latent_label_pdfs as ex
-    finally:
-        sys.path.pop(0)
-    torch.set_default_dtype(torch.float32)
-    out = ex.main(n=400, epochs=3)
-    expected = {"naive_spec", "naive_pooled", "latent_no_prior", "latent", "latent_without_pdf"}
-    assert expected | {"pdf_scores_held_out", "pdf_scores_in_sample"} == set(out)
-    for name in expected:
-        assert all(math.isfinite(v) for v in out[name].values()), name
-    assert {"pdf_bias", "pdf_extra_scatter", "spec_outlier_rate"} <= set(out["latent"])
-    assert math.isfinite(out["pdf_scores_held_out"]["log_score"])
+def test_fit_recovers_the_truth_behind_a_selected_and_a_biased_source():
+    """``anchor`` labels low values more often and is wrong in 5% of its rows; ``cheap`` is off by
+    0.4. The fit finds the curve, the offset, the selection and the wrong labels."""
+    torch.manual_seed(0)
+    n = 2000
+    x = torch.rand(n, 1) * 4 - 2
+    curve = torch.sin(1.5 * x[:, 0]) + 0.5 * x[:, 0]
+    y = curve + 0.25 * torch.randn(n)
+    wrong = torch.rand(n) < 0.05
+    anchor = torch.where(wrong, 8 * torch.rand(n) - 4, y + 0.05 * torch.randn(n))
+    anchor[torch.rand(n) > torch.sigmoid(1 - 2.5 * y)] = math.nan
+    cheap = y + 0.4 + 0.3 * torch.randn(n)
+    cheap[torch.rand(n) > 0.6] = math.nan
+    obs = {"anchor": anchor, "cheap": cheap}
+    sigma = {"anchor": torch.full((n,), 0.05), "cheap": torch.full((n,), 0.3)}
+
+    def fit(objective, extra=()):
+        torch.manual_seed(0)
+        net = nn.Sequential(
+            nn.Linear(1, 64), nn.SiLU(), nn.Linear(64, 64), nn.SiLU(), nn.Linear(64, 2)
+        )
+
+        def head(rows):
+            out = net(x[rows])
+            return out[:, 0], nn.functional.softplus(out[:, 1]) + 1e-3
+
+        _train(head, objective, [*net.parameters(), *extra], n)
+        with torch.no_grad():
+            mean, std = head(slice(None))
+        return mean, std, float((mean - curve).square().mean().sqrt())
+
+    def ignored(mean, std, rows):  # every label taken as it is
+        labels = torch.stack([v[rows] for v in obs.values()])
+        z = (labels.nan_to_num(0.0) - mean) / std
+        return (0.5 * z.square() + std.log())[labels.isfinite()].mean()
+
+    heads = {
+        "anchor": OutlierMixtureMeasurement(
+            GaussianMeasurement(1, learn_bias=False), rate=0.02, low=-4.0, high=4.0
+        ),
+        "cheap": GaussianMeasurement(1),
+    }
+    selection = {
+        "anchor": LogisticSelection(1, depends_on_latent=True),
+        "cheap": ConstantSelection(0.5),
+    }
+    loss_fn = LatentLabelNLL(heads, selection)
+
+    def pick(values, rows):
+        return {k: v[rows] for k, v in values.items()}
+
+    def latent(mean, std, rows):
+        labels, errors = pick(obs, rows), pick(sigma, rows)
+        nodes = loss_fn.adaptive_nodes(mean, std, labels, noise_std=errors, order=12)
+        return loss_fn(nodes, labels, noise_std=errors)
+
+    mean, std, error = fit(latent, loss_fn.parameters())
+    assert error < 0.5 * fit(ignored)[2]
+    assert abs(float(loss_fn.measurement["cheap"].bias) - 0.4) < 0.08
+    assert float(loss_fn.selection["anchor"].net.weight[0, 0]) < -0.5
+    with torch.no_grad():
+        nodes = loss_fn.adaptive_nodes(mean, std, obs, noise_std=sigma, order=12)
+        found = loss_fn.posterior(nodes, obs, noise_std=sigma).outlier_probability["anchor"]
+    seen = anchor.isfinite()
+    bad, good = found[seen & wrong], found[seen & ~wrong]
+    assert (bad[:, None] > good).double().mean() > 0.85
 
 
 def test_source_holdout_scores_broadcast_a_per_row_predictive_over_label_dims():
