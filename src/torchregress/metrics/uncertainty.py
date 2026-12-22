@@ -9,6 +9,8 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ..distributions._support import log_density
+from ..distributions.operators import mixture
 from ._common import as_float
 
 __all__ = ["mahalanobis_distance", "risk_coverage_curve", "uncertainty_decomposition"]
@@ -19,28 +21,42 @@ def uncertainty_decomposition(
     logits: Optional[Tensor] = None,
     *,
     dim: Optional[int] = None,
+    measure: str = "variance",
+    n_samples: int = 256,
 ) -> dict[str, Tensor]:
-    r"""Split the variance of an ensemble into aleatoric and epistemic parts.
+    r"""Split the uncertainty of an ensemble into aleatoric and epistemic parts.
 
-    The law of total variance of the mixture of the members, with weights :math:`w_k`:
+    ``measure="variance"`` is the law of total variance of the mixture of the members, with
+    weights :math:`w_k`:
 
     .. math::
         \operatorname{Var}(y) = \underbrace{\sum_k w_k \sigma_k^2}_{\text{aleatoric}}
         + \underbrace{\sum_k w_k (\mu_k - \bar\mu)^2}_{\text{epistemic}}
 
-    The epistemic part is the disagreement between the members; it means what the members
-    mean, and is zero for one model. The arguments are those of
-    :func:`torchregress.distributions.mixture`, whose variance is ``total``.
+    ``measure="entropy"`` compares whole densities, for members with several modes or several
+    targets (Depeweg et al. 2018):
+
+    .. math::
+        H[p] = \underbrace{\sum_k w_k H[p_k]}_{\text{aleatoric}}
+        + \underbrace{\sum_k w_k \operatorname{KL}(p_k \,\|\, p)}_{\text{epistemic}},
+        \qquad p = \sum_k w_k p_k
+
+    The epistemic part is the disagreement between the members: zero for one model, and at
+    most the entropy of the weights (:math:`\log K` for ``K`` equal ones) for the second
+    measure. The arguments are those of :func:`torchregress.distributions.mixture`.
 
     Args:
         components: Predictions of the members: a list, or one distribution whose batch
             axis ``dim`` indexes them.
         logits: Member weights as logits, ``[K]`` or ``[*batch, K]``. Default: equal.
         dim: The member axis when ``components`` is one distribution.
+        measure: ``"variance"``, or ``"entropy"``, which is estimated from draws and needs
+            members with a density.
+        n_samples: Draws per member and row for the entropies.
 
     Returns:
-        ``mean``, ``aleatoric``, ``epistemic`` and ``total`` (variances), per row and
-        target.
+        ``aleatoric``, ``epistemic`` and ``total``: variances per row and target, with the
+        ``mean`` of the mixture, or entropies (in nats) per row.
 
     Example:
         >>> import torch
@@ -50,7 +66,15 @@ def uncertainty_decomposition(
         >>> out = uncertainty_decomposition(members, dim=0)
         >>> out["aleatoric"], out["epistemic"]
         (tensor([1.]), tensor([1.]))
+
+    References:
+        Depeweg, Hernandez-Lobato, Doshi-Velez & Udluft (2018). Decomposition of Uncertainty
+        in Bayesian Deep Learning for Efficient and Risk-sensitive Learning. *ICML*.
+        https://arxiv.org/abs/1710.07283
     """
+    if measure not in ("variance", "entropy"):
+        raise ValueError(f"measure must be 'variance' or 'entropy', got {measure!r}")
+    axis = 0
     if isinstance(components, Distribution):
         if dim is None:
             raise ValueError("pass dim= to say which batch axis indexes the members")
@@ -58,16 +82,15 @@ def uncertainty_decomposition(
         if not -batch <= dim < batch:
             raise ValueError(f"dim={dim} is not a batch axis of {tuple(components.batch_shape)}")
         axis = dim % batch
+    if measure == "entropy":
+        return _entropies(components, logits, dim, axis, n_samples)
+    if isinstance(components, Distribution):
         means, variances = (t.movedim(axis, 0) for t in (components.mean, components.variance))
     else:
         members = list(components)
         means = torch.stack([m.mean for m in members])
         variances = torch.stack([m.variance for m in members])
-    if logits is None:
-        weight = torch.full_like(means, 1.0 / means.shape[0])
-    else:
-        weight = torch.softmax(logits.to(means), dim=-1).movedim(-1, 0)  # [K] or [K, *batch]
-        weight = weight.reshape(weight.shape + (1,) * (means.dim() - weight.dim()))
+    weight = _member_weights(logits, means)
     mean = (weight * means).sum(0)
     aleatoric = (weight * variances).sum(0)
     epistemic = (weight * (means - mean).square()).sum(0)
@@ -77,6 +100,39 @@ def uncertainty_decomposition(
         "epistemic": epistemic,
         "total": aleatoric + epistemic,
     }
+
+
+def _member_weights(logits: Optional[Tensor], values: Tensor) -> Tensor:
+    """Weights of the members, broadcastable to ``values [K, *batch, ...]``."""
+    if logits is None:
+        return torch.full_like(values, 1.0 / values.shape[0])
+    weight = torch.softmax(logits.to(values), dim=-1).movedim(-1, 0)  # [K] or [K, *batch]
+    return weight.reshape(weight.shape + (1,) * (values.dim() - weight.dim()))
+
+
+def _entropies(
+    components: Union[Distribution, Sequence[Distribution]],
+    logits: Optional[Tensor],
+    dim: Optional[int],
+    axis: int,
+    n_samples: int,
+) -> dict[str, Tensor]:
+    """Entropies from draws of every member, scored under itself and under the mixture."""
+    pool = mixture(components, logits, dim=dim)
+    shape = torch.Size([n_samples])
+    with torch.no_grad():
+        if isinstance(components, Distribution):
+            draws = components.sample(shape)  # [S, *batch, *event], with the members in the batch
+            own = log_density(components, draws).mean(0).movedim(axis, 0)
+            pooled = log_density(pool, draws.movedim(1 + axis, 0)).mean(1)
+        else:
+            members = [m.expand(pool.batch_shape) for m in components]
+            samples = [m.sample(shape) for m in members]
+            own = torch.stack([log_density(m, y).mean(0) for m, y in zip(members, samples)])
+            pooled = torch.stack([log_density(pool, y).mean(0) for y in samples])
+        weight = _member_weights(logits, own)
+        aleatoric, total = -(weight * own).sum(0), -(weight * pooled).sum(0)
+    return {"aleatoric": aleatoric, "epistemic": total - aleatoric, "total": total}
 
 
 def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> dict[str, Tensor]:

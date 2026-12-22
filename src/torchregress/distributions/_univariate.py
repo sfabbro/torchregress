@@ -1,0 +1,283 @@
+"""CDF, quantiles and normal scores of any univariate distribution (private).
+
+torch gives a CDF or an inverse CDF to some families only. The helpers here cover the rest:
+Student-t's, Betas and counts by the incomplete beta and gamma functions, mixtures from their
+components, and quantiles by Newton steps (mixtures of Normals and Student-t's) or by bisection
+on the CDF. In the tails, where ``F`` or ``1 - F`` rounds to 1, they work with logarithms.
+
+A distribution that knows more about itself says so by methods: ``_log_tail(x, upper)`` and
+``_tail_quantile(q, upper)`` for its tails, or ``_to_normal(y)`` and ``_from_normal(z)`` when it
+is a map of a standard normal. Univariate transforms of another distribution need neither.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from statistics import NormalDist
+from typing import Any, Optional, cast
+
+import torch
+from torch import Tensor
+from torch.distributions import (
+    Beta,
+    Binomial,
+    Distribution,
+    Laplace,
+    MixtureSameFamily,
+    NegativeBinomial,
+    Normal,
+    Poisson,
+    StudentT,
+    TransformedDistribution,
+)
+
+from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf, work_dtype
+from ._special import (
+    _icdf_by_bisection,
+    _implicit_gradient,
+    _reg_inc_beta,
+    _student_t_log_cdf_vec,
+)
+from ._support import _constraint, into_support
+from .student_t_mixture import _mixture_tail_quantile
+
+_SYMMETRIC = (Normal, StudentT, Laplace)
+_SOLVER_BLOCK = 1 << 20  # elements (points times components) in one block of the solver
+_HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
+
+
+def _log_cdf_standard(d: Distribution, z: Tensor) -> Tensor:
+    """``log F`` at standardized ``z`` for Normal, Student-t and Laplace."""
+    if type(d) is Normal:
+        return torch.special.log_ndtr(z)
+    if type(d) is StudentT:
+        df, zb = torch.broadcast_tensors(d.df, z)
+        return _student_t_log_cdf_vec(zb, df).to(z.dtype)
+    neg, pos = z.clamp(max=0.0), z.clamp(min=0.0)  # Laplace
+    return torch.where(z < 0, neg - math.log(2.0), torch.log1p(-0.5 * torch.exp(-pos)))
+
+
+def _normal_maps(
+    d: Distribution,
+) -> Optional[tuple[Callable[[Tensor], Tensor], Callable[[Tensor], Tensor]]]:
+    """The maps from outcomes of ``d`` to normal scores and back, if it is defined by them or
+    transforms another distribution."""
+    if hasattr(d, "_to_normal"):
+        return d._to_normal, cast(Any, d)._from_normal
+    if not isinstance(d, TransformedDistribution) or d.event_shape or d.base_dist.event_shape:
+        return None
+    if not all(t.bijective for t in d.transforms):
+        return None
+    base, transforms = d.base_dist, d.transforms
+    sign = math.prod(t.sign for t in transforms)
+
+    def to(y: Tensor) -> Tensor:
+        beyond, so_far = torch.zeros_like(y), 1  # -1 or 1 once a value has left the range of a map
+        for t in reversed(transforms):
+            y, side = into_support(t.codomain, y)
+            if side is not None:
+                beyond = torch.where(beyond == 0, so_far * side, beyond)
+            y, so_far = t.inv(y), so_far * t.sign
+        return torch.where(beyond == 0, sign * _normal_scores(base, y), beyond * math.inf)
+
+    def back(z: Tensor) -> Tensor:
+        y = _from_normal_scores(base, sign * z)
+        for t in transforms:
+            y = t(y)
+        return y
+
+    return to, back
+
+
+def is_discrete(d: Distribution) -> bool:
+    return bool(getattr(_constraint(d), "is_discrete", False))
+
+
+def _inside(d: Distribution, x: Tensor) -> tuple[Tensor, Optional[Tensor]]:
+    """:func:`into_support` for a CDF, which a discrete ``d`` also has between its values."""
+    return into_support(_constraint(d), x.floor() if is_discrete(d) else x)
+
+
+def _own_cdf(d: Any, x: Tensor) -> Tensor:
+    """``d.cdf(x)`` inside the support, and the CDFs that torch leaves out."""
+    if type(d) is Beta:
+        return _reg_inc_beta(d.concentration1, d.concentration0, x)
+    if type(d) is Poisson:
+        return torch.special.gammaincc(x + 1.0, d.rate)
+    if type(d) is NegativeBinomial:
+        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs)
+    if type(d) is Binomial:
+        more = d.total_count - x  # none left at the last value, where the CDF is 1
+        below = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs)
+        return torch.where(more > 0, below, 1.0)
+    try:
+        return d.cdf(x)
+    except NotImplementedError as err:
+        raise NotImplementedError(f"{type(d).__name__} has no cdf") from err
+
+
+def _log_tail(d: Distribution, x: Tensor, upper: bool) -> Tensor:
+    """``log F(x)``, or ``log(1 - F(x))`` if ``upper``: accurate in that tail for Normal,
+    Student-t, Laplace, their mixtures and transforms, and distributions with a method for it."""
+    maps = _normal_maps(d)
+    if maps is not None:
+        z = maps[0](x)
+        return normal_log_cdf(-z if upper else z)
+    if hasattr(d, "_log_tail"):
+        return d._log_tail(x, upper)
+    if type(d) in _SYMMETRIC:
+        z = (d.loc - x if upper else x - d.loc) / d.scale
+        return _log_cdf_standard(d, z)
+    if isinstance(d, MixtureSameFamily) and not d.event_shape:
+        each = _log_tail(d.component_distribution, x.unsqueeze(-1), upper)
+        log_w = torch.log_softmax(cast(Tensor, d.mixture_distribution.logits), dim=-1)
+        return torch.logsumexp(log_w + each, dim=-1)
+    x, side = _inside(d, x)
+    c = _cdf(d, x)
+    info = torch.finfo(c.dtype)
+    # 1 - c is a multiple of eps / 2: 0 only says that it is smaller.
+    log_tail = ((1.0 - c).clamp_min(info.eps / 2) if upper else c.clamp_min(info.tiny)).log()
+    if side is None:
+        return log_tail
+    return torch.where(side == 0, log_tail, torch.where((side > 0) == upper, -math.inf, 0.0))
+
+
+def _log_cdf(d: Distribution, x: Tensor) -> Tensor:
+    """``log F(x)`` (see :func:`_log_tail`)."""
+    return _log_tail(d, x, upper=False)
+
+
+def _log_sf(d: Distribution, x: Tensor) -> Tensor:
+    """``log(1 - F(x))`` (see :func:`_log_tail`)."""
+    return _log_tail(d, x, upper=True)
+
+
+def _cdf(d: Distribution, x: Tensor) -> Tensor:
+    """``d.cdf(x)``, also outside the support, and for torch's Student-t, Beta, Poisson and
+    (negative) binomial distributions, which have none, their mixtures and transforms."""
+    if isinstance(d, MixtureSameFamily) and not d.event_shape:
+        each = _cdf(d.component_distribution, x.unsqueeze(-1))
+        return (each * cast(Tensor, d.mixture_distribution.probs)).sum(-1)
+    if type(d) is StudentT or _normal_maps(d) is not None:
+        return _log_cdf(d, x).exp()
+    x, side = _inside(d, x)
+    c = _own_cdf(d, x)
+    return c if side is None else torch.where(side == 0, c, (side > 0).to(c.dtype))
+
+
+def _quantile(d: Distribution, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
+    r"""``F^{-1}(q)`` of a univariate ``d``, and ``F^{-1}(1 - q)`` where ``upper`` is true;
+    for a discrete ``d`` the smallest value whose CDF reaches the level.
+
+    From ``d.icdf`` where it exists. Student-t's and mixtures of Normals or Student-t's are
+    solved by safeguarded Newton steps on the nearer tail, so extreme quantiles keep their
+    relative accuracy; the rest by bisection on the CDF. Solved quantiles carry the gradient
+    of the implicit function theorem.
+    """
+    maps = _normal_maps(d)
+    if maps is not None:
+        z = normal_icdf(q)
+        return maps[1](z if upper is None else torch.where(upper, -z, z))
+    if upper is None:
+        level = q
+    elif type(d) in (Normal, Laplace):
+        low = d.loc + d.scale * normal_icdf(q) if type(d) is Normal else d.icdf(q)
+        return torch.where(upper, 2.0 * d.loc - low, low)
+    elif hasattr(d, "_tail_quantile"):
+        return d._tail_quantile(q, upper)
+    else:  # a level that rounds to 1 has an infinite quantile
+        level = torch.where(upper, 1.0 - q, q).clamp(max=1.0 - torch.finfo(q.dtype).eps / 2)
+    solved = _solve_mixture(d, q, upper)
+    if solved is not None:
+        if torch.is_grad_enabled():
+            return _implicit_gradient(d, solved, level, lambda x: _cdf(d, x))
+        return solved
+    try:
+        return d.icdf(level)
+    except NotImplementedError:
+        x = _icdf_by_bisection(d, level, cdf=lambda x: _cdf(d, x))
+        return x.round() if is_discrete(d) else x  # onto the value where the CDF steps
+
+
+@torch.no_grad()
+def _solve_mixture(d: Distribution, q: Tensor, upper: Optional[Tensor]) -> Optional[Tensor]:
+    """Quantiles of a Student-t, or of a mixture of Normals or Student-t's, else ``None``.
+
+    Also ``None`` under ``vmap`` and ``torch.compile``, which cannot stop the solver on a value.
+    """
+    mixed = isinstance(d, MixtureSameFamily)
+    part: Any = d.component_distribution if mixed else d
+    if type(part) not in ((Normal, StudentT) if mixed else (StudentT,)):
+        return None
+    if torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
+        return None
+    if mixed:
+        log_w = torch.log_softmax(cast(Tensor, d.mixture_distribution.logits), dim=-1)
+    else:
+        log_w = torch.zeros_like(part.loc).unsqueeze(-1)
+    df = part.df if type(part) is StudentT else torch.full_like(part.loc, math.inf)
+    params = [p if mixed else p.unsqueeze(-1) for p in (part.loc, part.scale, df)]
+    shape = torch.broadcast_shapes(q.shape, d.batch_shape)
+    k = log_w.shape[-1]
+    rows = shape[len(shape) - len(d.batch_shape) :]
+    work = work_dtype(q.device)
+    flat = [p.expand(rows + (k,)).reshape(-1, k).to(work) for p in (log_w, *params)]
+    if upper is None:
+        upper = q > 0.5
+        q = torch.where(upper, 1.0 - q, q)
+    tail = q.to(work).expand(shape).reshape(-1)
+    side = upper.expand(shape).reshape(-1)
+    out = []
+    # Sample axes lead and batch axes trail, so point e belongs to row e modulo their number.
+    for point in torch.arange(tail.numel(), device=q.device).split(max(1, _SOLVER_BLOCK // k)):
+        at = [p[point % max(1, flat[0].shape[0])] for p in flat]
+        out.append(_mixture_tail_quantile(tail[point], side[point], *at, tol=1e-12, max_iter=100))
+    solved = torch.cat(out) if out else tail
+    return solved.reshape(shape).to(part.loc.dtype)
+
+
+def _ndtri_exp(log_p: Tensor) -> Tensor:
+    r""":math:`\Phi^{-1}(e^{\ell})` for :math:`\ell \le \log \tfrac12`, also where
+    :math:`e^{\ell}` underflows: there by Newton steps on :math:`\log \Phi`."""
+    none = log_p == -math.inf
+    log_p = torch.where(none, -1.0, log_p)
+    floor = math.log(torch.finfo(log_p.dtype).tiny)
+    near = normal_icdf(log_p.clamp_min(floor).exp())
+    t = (-2.0 * log_p).clamp_min(-floor)
+    z = -(t - (2.0 * math.pi * t).log()).sqrt()  # from the tail expansion of Phi
+    for _ in range(3):
+        log_cdf = normal_log_cdf(z)
+        z = z - (log_cdf - log_p) * (log_cdf + 0.5 * z.square() + _HALF_LOG_2PI).exp()
+    return torch.where(none, -math.inf, torch.where(log_p < floor, z, near))
+
+
+def _normal_scores(d: Distribution, y: Tensor, eps: float = 0.0) -> Tensor:
+    r""":math:`\Phi^{-1}(F(y))`, with ``F(y)`` kept in ``[eps, 1 - eps]``; affine for a Normal,
+    where nothing is clipped."""
+    if type(d) is Normal:
+        return (y - d.loc) / d.scale
+    maps = _normal_maps(d)
+    if maps is not None:
+        z = maps[0](y)
+    else:
+        below, above = _log_tail(d, y, upper=False), _log_tail(d, y, upper=True)
+        z = _ndtri_exp(torch.minimum(below, above))
+        z = torch.where(above < below, -z, z)
+    return _clip(z, eps)
+
+
+def _from_normal_scores(d: Distribution, z: Tensor, eps: float = 0.0) -> Tensor:
+    r"""Inverse of :func:`_normal_scores`: :math:`F^{-1}(\Phi(z))`."""
+    if type(d) is Normal:
+        return d.loc + d.scale * z
+    z = _clip(z, eps)
+    maps = _normal_maps(d)
+    if maps is not None:
+        return maps[1](z)
+    tail = normal_cdf(-z.abs())
+    return _quantile(d, tail.clamp_min(torch.finfo(tail.dtype).tiny), upper=z > 0)
+
+
+def _clip(z: Tensor, eps: float) -> Tensor:
+    return z.clamp(NormalDist().inv_cdf(eps), NormalDist().inv_cdf(1.0 - eps)) if eps else z

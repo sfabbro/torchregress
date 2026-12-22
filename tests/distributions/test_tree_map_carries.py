@@ -14,9 +14,9 @@ import torch.utils._pytree as pytree
 from torch import Tensor
 from torch.distributions import Distribution, MultivariateNormal, Normal
 
-from torchregress.conformal import CTI, MultivariateScoreConformal, R2CConformal, SplitConformal
+from torchregress.conformal import CTI, SplitConformal
 from torchregress.distributions import Histogram, contains, interval, mixture, tree_map
-from torchregress.joint import GaussianJoint, JointConformal, MahalanobisScore
+from torchregress.joint import JointConformal
 
 ALPHA = 0.2
 F64 = torch.float64
@@ -76,21 +76,11 @@ def _histograms(x: Tensor) -> Histogram:
     return Histogram(edges, torch.softmax(-((edges[:-1] - x[:, None]) ** 2), -1))
 
 
-def _r2c() -> tuple[Distribution, Tensor]:
-    return R2CConformal(alpha=ALPHA).fit(_histograms(X_CAL), Y_CAL)(_histograms(X_TEST)), Y_TEST
+def _bins() -> tuple[Distribution, Tensor]:
+    return CTI(alpha=ALPHA).fit(_histograms(X_CAL), Y_CAL)(_histograms(X_TEST)), Y_TEST
 
 
-def _ellipsoids() -> tuple[Distribution, Tensor]:
-    cov = torch.tensor([[0.3, 0.1], [0.1, 0.3]], dtype=F64)
-
-    def mvn(x: Tensor) -> MultivariateNormal:
-        return MultivariateNormal(torch.stack([x, 0.5 * x], -1), cov)
-
-    cp = MultivariateScoreConformal(alpha=ALPHA).fit(mvn(X_CAL), torch.stack([Y_CAL, Y_CAL], -1))
-    return cp(mvn(X_TEST)), torch.stack([Y_TEST, Y_TEST], -1)
-
-
-LEVEL_SETS = {"CTI": _cti, "R2CConformal": _r2c, "MultivariateScoreConformal": _ellipsoids}
+LEVEL_SETS = {"density": _cti, "histogram": _bins}
 
 
 @pytest.mark.parametrize("name", list(LEVEL_SETS))
@@ -112,19 +102,14 @@ def test_sets_that_cannot_follow_raise():
     cti, _ = _cti()
     with pytest.raises(TypeError, match="some of these predictions carry a calibrated set"):
         tree_map(lambda a, b: torch.cat([a, b]), cti, _model(X_TEST))
-    r2c, _ = _r2c()
-    with pytest.raises(TypeError, match="not a change of batch shape"):
-        tree_map(lambda a, b: torch.stack([a, b]), r2c, r2c)
-    cov = torch.tensor([[0.3, 0.1], [0.1, 0.3]], dtype=F64)
 
-    def joint(x: Tensor) -> GaussianJoint:
-        return GaussianJoint.from_covariance(torch.stack([x, x], -1), cov.expand(len(x), 2, 2))
+    def pair(x: Tensor) -> MultivariateNormal:
+        cov = torch.tensor([[0.3, 0.1], [0.1, 0.3]], dtype=F64)
+        return MultivariateNormal(torch.stack([x, x], -1), cov)
 
-    region = JointConformal(MahalanobisScore(), alpha=ALPHA).fit(
-        joint(X_CAL), torch.stack([Y_CAL, Y_CAL], -1)
-    )(joint(X_TEST))
+    cp = JointConformal(alpha=ALPHA).fit(pair(X_CAL), torch.stack([Y_CAL, Y_CAL], -1))
     with pytest.raises(TypeError, match="does not follow tree_map"):
-        tree_map(lambda d: d.select(IDX), region)
+        tree_map(lambda t: t[IDX], cp(pair(X_TEST)))
 
 
 def test_operators_build_distributions_that_carry_nothing():

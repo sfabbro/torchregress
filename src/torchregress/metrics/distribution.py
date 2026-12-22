@@ -8,9 +8,10 @@ binned densities are distributions too: wrap them in
 :class:`~torchregress.distributions.QuantileDistribution` or
 :class:`~torchregress.distributions.Histogram`.
 
-``y_true`` has shape ``pred.batch_shape + pred.event_shape``. Scores that are
-exact for a type use the exact form; a type without one needs ``n_samples`` and
-is then scored on that many draws. Nothing falls back silently.
+``y_true`` has shape ``pred.batch_shape + pred.event_shape``. A score uses the exact form
+of a type that has one, and ``n_samples`` draws of the others. The scores of one target,
+:func:`crps` and :func:`pinball`, score each target of a vector event under its own
+marginal.
 
 Masks (``True`` = scored) and weights follow the losses: ``"mean"`` divides the
 weighted sum by the total effective weight, ``"none"`` returns the zero-filled
@@ -32,9 +33,13 @@ from torch.distributions import (
     Normal,
 )
 
-from torchregress.distributions import Histogram, QuantileDistribution
-from torchregress.distributions.crps import crps as _crps
-from torchregress.distributions.masking import observed_log_prob
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.distributions._univariate import _quantile
+from torchregress.distributions.crps import crps_closed_form, ensemble_crps
+from torchregress.distributions.masking import masked_quadratic, observed_log_prob
+from torchregress.distributions.operators import _covariance, _per_target
+from torchregress.utils.numerics import pinball as pinball_loss
+from torchregress.utils.reduction import effective_weights
 
 from ._common import as_dist, as_target, draws_of, reduce_scores
 
@@ -45,6 +50,7 @@ __all__ = [
     "energy_score",
     "nll",
     "pinball",
+    "reduced_chi2",
     "task_agnostic_correlations",
     "variogram_score",
 ]
@@ -75,7 +81,7 @@ def nll(
     y = as_target(dist, y_true)
     row_weights = weights
     if mask is not None:
-        mask = torch.as_tensor(mask, device=y.device).to(torch.bool)
+        mask = torch.as_tensor(mask, dtype=torch.bool, device=y.device)
         y = torch.where(mask, y, torch.zeros_like(y)) if mask.shape == y.shape else y
     log_prob, row_mask = observed_log_prob(dist, y, mask)
     if (
@@ -85,7 +91,7 @@ def nll(
         and len(dist.event_shape) == 1
         and torch.as_tensor(weights).shape == mask.shape
     ):
-        w = torch.as_tensor(weights, device=y.device).to(log_prob.dtype)
+        w = torch.as_tensor(weights, dtype=log_prob.dtype, device=y.device)
         w = torch.where(mask, w, torch.zeros_like(w))
         row_weights = w.sum(-1) / mask.sum(-1).clamp_min(1).to(w.dtype)
     return reduce_scores(-log_prob, mask=row_mask, weights=row_weights, reduction=reduction)
@@ -95,12 +101,12 @@ def crps(
     pred: Distribution,
     y_true: Any,
     *,
-    n_samples: Optional[int] = None,
+    n_samples: int = 256,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Continuous ranked probability score of a univariate prediction.
+    r"""Continuous ranked probability score, one per target.
 
     .. math:: \mathrm{CRPS}(F, y) = \int (F(t) - \mathbf 1\{y \le t\})^2\,dt
        = \mathbb E|X - y| - \tfrac12 \mathbb E|X - X'|.
@@ -109,8 +115,10 @@ def crps(
     :class:`~torchregress.distributions.Empirical` (fair estimator),
     :class:`~torchregress.distributions.QuantileDistribution` and
     :class:`~torchregress.distributions.Histogram` (piecewise-linear CDF), and any
-    type registered with :func:`torchregress.distributions.register_crps`. Other
-    types need ``n_samples`` (fair estimator on that many draws).
+    type registered with :func:`torchregress.distributions.register_crps`. Other types are
+    scored on ``n_samples`` draws by the same fair estimator, which has no bias at any number
+    of draws. A vector event is scored target by target, ``[N, D]``; :func:`energy_score` is
+    its joint counterpart.
 
     Example:
         >>> import torch
@@ -123,13 +131,16 @@ def crps(
         tensor(0.)
     """
     dist = as_dist(pred, "crps")
-    if len(dist.event_shape) and not isinstance(dist, Independent):
-        raise ValueError("crps is univariate; use energy_score for vector events")
+    try:
+        dist = _per_target(dist)
+    except NotImplementedError:  # no closed-form marginals: those of the draws
+        dist = Empirical(draws_of(dist, n_samples))
     y = as_target(dist, y_true)
     if mask is not None:
-        keep = torch.as_tensor(mask, device=y.device).to(torch.bool)
-        y = torch.where(keep, y, torch.zeros_like(y))
-    score = _crps(dist, y, n_samples)
+        y = torch.where(effective_weights(y, mask) > 0, y, 0.0)
+    score = crps_closed_form(dist, y)
+    if score is None:
+        score = ensemble_crps(draws_of(dist, n_samples), y)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
@@ -154,7 +165,7 @@ def energy_score(
     y_true: Any,
     *,
     beta: float = 1.0,
-    n_samples: Optional[int] = None,
+    n_samples: int = 256,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
@@ -185,19 +196,17 @@ def energy_score(
     if len(dist.event_shape) > 1:
         raise ValueError("energy_score needs a scalar or a vector event (event_shape [D])")
     y = as_target(dist, y_true)
-    draws = draws_of(dist, n_samples, "energy_score")
+    draws = draws_of(dist, n_samples)
     if not dist.event_shape:
         draws, y = draws.unsqueeze(-1), y.unsqueeze(-1)
     return reduce_scores(_energy(draws, y, beta), mask=mask, weights=weights, reduction=reduction)
 
 
-def _covariance(dist: Distribution, what: str) -> Tensor:
+def _covariance_of(dist: Distribution, what: str) -> Tensor:
     """Covariance ``[..., D, D]`` of a vector event."""
     if len(dist.event_shape) != 1:
         raise ValueError(f"{what} needs a vector event (event_shape [D])")
-    if isinstance(dist, Independent):
-        return torch.diag_embed(dist.variance)
-    cov = getattr(dist, "covariance_matrix", None)
+    cov = _covariance(dist)
     if cov is None:
         raise NotImplementedError(f"{what} needs a covariance; {type(dist).__name__} has none")
     return cov
@@ -210,7 +219,7 @@ def _gaussian_variogram(dist: Distribution, p: float) -> Optional[Tensor]:
     )
     if p not in (1.0, 2.0) or not gaussian:
         return None
-    cov = _covariance(dist, "variogram_score")
+    cov = _covariance_of(dist, "variogram_score")
     dm = dist.mean.unsqueeze(-1) - dist.mean.unsqueeze(-2)
     var = torch.diagonal(cov, dim1=-2, dim2=-1)
     dv = (var.unsqueeze(-1) + var.unsqueeze(-2) - 2.0 * cov).clamp_min(0.0)
@@ -227,7 +236,7 @@ def variogram_score(
     y_true: Any,
     *,
     p: float = 0.5,
-    n_samples: Optional[int] = None,
+    n_samples: int = 256,
     mask: Any = None,
     weights: Any = None,
     reduction: str = "mean",
@@ -240,8 +249,7 @@ def variogram_score(
     does. ``pred`` has event shape ``[D]``. Exact for
     :class:`~torchregress.distributions.Empirical` (``event_dims=1``) and, for
     ``p`` = 1 or 2, for Gaussians (``MultivariateNormal``,
-    ``LowRankMultivariateNormal``, ``Independent(Normal)``); otherwise it needs
-    ``n_samples``.
+    ``LowRankMultivariateNormal``, ``Independent(Normal)``), else from ``n_samples`` draws.
 
     Example:
         >>> import torch
@@ -263,7 +271,7 @@ def variogram_score(
     y = as_target(dist, y_true)
     expected = _gaussian_variogram(dist, p)
     if expected is None:
-        draws = draws_of(dist, n_samples, "variogram_score")
+        draws = draws_of(dist, n_samples)
         expected = (draws.unsqueeze(-1) - draws.unsqueeze(-2)).abs().pow(p).mean(dim=0)
     observed = (y.unsqueeze(-1) - y.unsqueeze(-2)).abs().pow(p)
     score = torch.triu((observed - expected).square(), diagonal=1).sum(dim=(-1, -2))
@@ -297,11 +305,75 @@ def dawid_sebastiani(
         var = dist.variance
         score = (y - dist.mean).square() / var + torch.log(var)
     else:
-        chol = torch.linalg.cholesky(_covariance(dist, "dawid_sebastiani"))
+        chol = torch.linalg.cholesky(_covariance_of(dist, "dawid_sebastiani"))
         r = torch.linalg.solve_triangular(chol, (y - dist.mean).unsqueeze(-1), upper=False)
         logdet = 2.0 * torch.log(torch.diagonal(chol, dim1=-2, dim2=-1)).sum(-1)
         score = logdet + r.squeeze(-1).square().sum(-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
+
+
+def reduced_chi2(
+    pred: Distribution,
+    y_true: Any,
+    *,
+    mask: Any = None,
+    weights: Any = None,
+    reduction: str = "mean",
+) -> Tensor:
+    r"""Squared error in units of the predicted covariance, per target.
+
+    .. math:: \chi^2_\mathrm{red} = \frac{\sum_i r_i^\top \Sigma_i^{-1} r_i}{\sum_i |O_i|},
+       \qquad r_i = y_i - \mu_i ,
+
+    over the :math:`|O_i|` observed targets of row :math:`i` (``mask`` drops the others, with
+    their rows and columns of :math:`\Sigma_i`). It is 1 on average when the predicted
+    covariance is right, above 1 when it is too small (over-confident) and below 1 when it is
+    too large. For Gaussian predictions, the sum over :math:`N` observed targets follows
+    :math:`\chi^2_N`, so values outside about :math:`1 \pm 2 \sqrt{2 / N}` are significant.
+    Also known as the normalised estimation error squared (NEES; Bar-Shalom, Li &
+    Kirubarajan 2001, sec. 5.4).
+
+    ``reduction="none"`` gives :math:`r_i^\top \Sigma_i^{-1} r_i / |O_i|` per row, and
+    ``"sum"`` the total :math:`\chi^2`.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.metrics import reduced_chi2
+        >>> _ = torch.manual_seed(0)
+        >>> cov = torch.tensor([[1.0, 0.8], [0.8, 1.0]])
+        >>> y = MultivariateNormal(torch.zeros(2), cov).sample((2000,))
+        >>> right = MultivariateNormal(torch.zeros(2000, 2), cov)
+        >>> narrow = MultivariateNormal(torch.zeros(2000, 2), 0.25 * cov)
+        >>> reduced_chi2(right, y).round(decimals=1), reduced_chi2(narrow, y).round(decimals=1)
+        (tensor(1.), tensor(3.9000))
+    """
+    dist = as_dist(pred, "reduced_chi2")
+    y = as_target(dist, y_true)
+    if len(dist.event_shape) > 1:
+        raise ValueError("reduced_chi2 needs a scalar or a vector event (event_shape [D])")
+    if not dist.event_shape:
+        if mask is not None:
+            y = torch.where(effective_weights(y, mask) > 0, y, 0.0)
+        score = (y - dist.mean).square() / dist.variance
+        return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
+    seen = torch.ones_like(y, dtype=torch.bool)
+    if mask is not None:
+        seen = effective_weights(y, mask) > 0
+    resid = torch.where(seen, y - dist.mean, 0.0)
+    if isinstance(dist, Independent):
+        chi2, count = (resid.square() / dist.variance).sum(-1), seen.sum(-1).to(y.dtype)
+    else:
+        cov = _covariance_of(dist, "reduced_chi2")
+        chi2, count = masked_quadratic(resid, cov, seen.expand(cov.shape[:-1]))
+    if reduction != "none":  # rows count by their number of observed targets
+        weights = (
+            count
+            if weights is None
+            else count * torch.as_tensor(weights, dtype=count.dtype, device=count.device)
+        )
+    score = chi2 / count.clamp_min(1.0)
+    return reduce_scores(score, mask=count > 0, weights=weights, reduction=reduction)
 
 
 def pinball(
@@ -316,9 +388,9 @@ def pinball(
     r"""Mean pinball (quantile) loss over ``levels``.
 
     For a :class:`~torchregress.distributions.QuantileDistribution` the levels
-    default to its own; any other type needs ``levels`` and an ``icdf``. The
-    score per entry is the average over levels of
-    :math:`\max(\tau (y - q_\tau), (\tau - 1)(y - q_\tau))`.
+    default to its own; any other type needs ``levels``. The score per entry is the
+    average over levels of :math:`\max(\tau (y - q_\tau), (\tau - 1)(y - q_\tau))`. A
+    vector event is scored target by target.
 
     Example:
         >>> import torch
@@ -328,7 +400,7 @@ def pinball(
         >>> pinball(q, torch.tensor([0.0]))
         tensor(0.0667)
     """
-    dist = as_dist(pred, "pinball")
+    dist = _per_target(as_dist(pred, "pinball"))
     y = as_target(dist, y_true)
     if levels is None:
         if not isinstance(dist, QuantileDistribution):
@@ -336,9 +408,9 @@ def pinball(
         tau, q = dist.levels, dist.values
     else:
         tau = torch.as_tensor(levels, dtype=y.dtype, device=y.device).reshape(-1)
-        q = torch.stack([dist.icdf(torch.full_like(y, float(t))) for t in tau], dim=-1)
-    diff = y.unsqueeze(-1) - q
-    score = torch.maximum(tau * diff, (tau - 1.0) * diff).mean(dim=-1)
+        at = [torch.full(dist.batch_shape, float(t)).to(y) for t in tau]
+        q = torch.stack([_quantile(dist, t) for t in at], dim=-1)
+    score = pinball_loss(q, y.unsqueeze(-1), tau).mean(dim=-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
@@ -404,7 +476,7 @@ def task_agnostic_correlations(
         True
     """
     dist = as_dist(pred, "task_agnostic_correlations")
-    cov = _covariance(dist, "task_agnostic_correlations")
+    cov = _covariance_of(dist, "task_agnostic_correlations")
     y = as_target(dist, y_true)
     ridge = 1e-6 * cov.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).abs()
     ridge = ridge.clamp_min(torch.finfo(cov.dtype).tiny).expand(cov.shape[:-1])

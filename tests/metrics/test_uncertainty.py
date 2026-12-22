@@ -41,6 +41,44 @@ def test_uncertainty_decomposition_of_a_list_and_other_axes():
         M.uncertainty_decomposition(Normal(mean, sd))
 
 
+@pytest.mark.parametrize("weights", [None, [0.2, 0.8]])
+def test_entropy_decomposition_in_its_limits(weights):
+    """Members that agree have no epistemic part; members far apart have the entropy of the
+    weights; the aleatoric part is the mean entropy of the members."""
+    torch.manual_seed(0)
+    logits = None if weights is None else torch.tensor(weights).log()
+    w = torch.tensor(weights or [0.5, 0.5])
+    scale = torch.tensor([[0.5, 2.0], [0.5, 3.0]])  # [2 members, 2 rows]
+    entropy = (w[:, None] * Normal(0.0, scale).entropy()).sum(0)
+    apart = Normal(torch.tensor([[0.0, 0.0], [100.0, 100.0]]), scale)
+    out = M.uncertainty_decomposition(apart, logits, dim=0, measure="entropy", n_samples=20_000)
+    torch.testing.assert_close(out["aleatoric"], entropy, atol=0.02, rtol=0)
+    torch.testing.assert_close(out["epistemic"], -(w * w.log()).sum().expand(2), atol=1e-3, rtol=0)
+    torch.testing.assert_close(out["total"], out["aleatoric"] + out["epistemic"])
+    same = [Normal(torch.zeros(2), scale[0])] * 2
+    out = M.uncertainty_decomposition(same, logits, measure="entropy")
+    torch.testing.assert_close(out["epistemic"], torch.zeros(2), atol=1e-5, rtol=0)
+
+
+def test_entropy_decomposition_of_joint_members():
+    """The epistemic part is a mutual information: check it by quadrature for one target, and
+    see that it adds up over two independent targets when only one of them has disagreement."""
+    torch.manual_seed(1)
+    loc = torch.tensor([[-1.0], [1.0]])
+    members = Normal(loc, 1.0)
+    y = torch.linspace(-9, 9, 4001)
+    pool = mixture(members, dim=0)
+    density = pool.log_prob(y[:, None])[:, 0]
+    total = -torch.trapezoid(density.exp() * density, y)
+    out = M.uncertainty_decomposition(members, dim=0, measure="entropy", n_samples=40_000)
+    assert float(out["total"]) == pytest.approx(float(total), abs=0.02)
+    joint = Independent(Normal(torch.cat([loc, loc * 0], 1).unsqueeze(1), 1.0), 1)
+    both = M.uncertainty_decomposition(joint, dim=0, measure="entropy", n_samples=40_000)
+    assert float(both["epistemic"]) == pytest.approx(float(out["epistemic"]), abs=0.02)
+    with pytest.raises(ValueError, match="measure"):
+        M.uncertainty_decomposition(members, dim=0, measure="std")
+
+
 def test_risk_coverage_curve_is_the_running_mean_of_sorted_risks():
     rng = np.random.default_rng(0)
     risk, score = rng.random(80), rng.random(80)
@@ -99,15 +137,19 @@ def test_report_of_each_kind_of_prediction():
 
 def test_report_scores_vectors_jointly_and_skips_what_does_not_apply():
     y = torch.randn(50, 2)
-    joint = MultivariateNormal(torch.zeros(50, 2), torch.eye(2))
-    assert set(M.report(joint, y, n_samples=64)) == POINT | {"nll", "energy_score", "hpd_ks"}
-    assert set(M.report(joint, y)) == POINT | {"nll", "hpd_ks"}  # no draws, no energy score
+    mean, sd = torch.randn(50, 2), torch.tensor([1.0, 2.0])
+    joint = MultivariateNormal(mean, sd.square().diag())
+    one_target = POINT | INTERVAL | {"nll", "crps", "calibration_error"}
+    out = M.report(joint, y, n_samples=64)
+    assert set(out) == one_target | {"energy_score", "hpd_ks"}
+    apart = [M.report(Normal(mean[:, j], sd[j]), y[:, j]) for j in range(2)]
+    for name in ("crps", "coverage", "interval_width", "interval_score"):  # means over targets
+        assert out[name] == pytest.approx(sum(a[name] for a in apart) / 2, rel=1e-5)
     draws = Empirical(torch.randn(64, 50, 2), event_dims=1)
-    assert set(M.report(draws, y)) == POINT | {"energy_score"}  # no density
+    assert set(M.report(draws, y)) == one_target - {"nll"} | {"energy_score"}  # no density
     y = torch.randn(50)
     assert "nll" not in M.report(Empirical(torch.randn(64, 50)), y)
-    assert "crps" not in M.report(Gumbel(torch.zeros(50), 1.0), y)
-    assert "crps" in M.report(Gumbel(torch.zeros(50), 1.0), y, n_samples=32)
+    assert "crps" in M.report(Gumbel(torch.zeros(50), 1.0), y)
     heavy = M.report(StudentT(1.0, torch.zeros(50), 1.0), y)  # no mean: no point scores
     assert "rmse" not in heavy and "nll" in heavy
 

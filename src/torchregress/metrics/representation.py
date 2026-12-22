@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.tensor_ops import _MAD_TO_SIGMA, _median
+from ..utils.numerics import MAD_TO_SIGMA, median
 
 # Distance rows are computed in chunks of about this many (row, column) cells, so
 # peak memory is O(chunk * N) rather than O(N^2) (2**24 float64 cells = 128 MiB).
@@ -85,7 +85,7 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     f = _standardize(f)
     idx = _knn_indices(f, f, k, exclude_self=True)
     gaps = (y[idx] - y[:, None]).abs().mean(dim=1)
-    return _median(gaps) / y.std().clamp_min(1e-12)
+    return median(gaps) / y.std().clamp_min(1e-12)
 
 
 def target_ordering(
@@ -198,7 +198,7 @@ def frozen_readout_metrics(
         err = pred - ye
         out[f"{name}_RMSE"] = float(torch.sqrt(torch.mean(err**2)))
         out[f"{name}_MAE"] = float(torch.mean(err.abs()))
-        out[f"{name}_NMAD"] = float(_MAD_TO_SIGMA * _median(err.abs()))
+        out[f"{name}_NMAD"] = float(MAD_TO_SIGMA * median(err.abs()))
     return out
 
 

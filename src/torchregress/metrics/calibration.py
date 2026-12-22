@@ -1,21 +1,25 @@
 r"""Calibration of predictive distributions.
 
 Three functions map a prediction and its target to a *level* that is uniform on
-``[0, 1]`` when the predictions are calibrated: :func:`pit` (one target, from the CDF),
+``[0, 1]`` when the predictions are calibrated: :func:`pit` (each target, from the CDF),
 :func:`hpd_level` (any dimension, from the density) and :func:`tarp_level` (any
 dimension, from draws). :func:`pit_ks` and :func:`pit_cvm` measure how far a set of
 levels is from uniform, and :func:`calibration_error` and :func:`hpd_coverage` compare
 the share of levels below nominal values with those values.
 
-Simulation-based inference checks a posterior the same way on simulated data whose true
-parameters are known: :func:`sbc_ranks` and :func:`sbc_pvalues` for each parameter,
-:func:`tarp_level` for all of them jointly.
+Predictions known by their draws are checked by *ranks*, uniform on
+:math:`\{0, \dots, S\}`: :func:`sbc_ranks` for each target or parameter and
+:func:`multivariate_ranks` for several together, each with its test
+:func:`rank_pvalues`. :func:`dependence_error` compares the predicted correlations with
+those of the residuals.
 
 References:
 - Gneiting, Balabdaoui & Raftery (2007), JRSS B 69, 243-268 (probabilistic and marginal
   calibration).
 - Talts et al. (2018), arXiv:1804.06788 (simulation-based calibration).
 - Lemos et al. (2023), ICML, arXiv:2302.03026 (TARP).
+- Thorarinsdottir, Scheuerer & Heinz (2016), J. Comput. Graph. Stat. 25, 105-122, and
+  Allen, Ziegel & Ginsbourger (2024), arXiv:2307.05846 (multivariate ranks).
 """
 
 from __future__ import annotations
@@ -34,24 +38,28 @@ from torch.distributions import (
 )
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
-from torchregress.distributions.operators import _cdf
+from torchregress.distributions._support import log_density
+from torchregress.distributions._univariate import _cdf, is_discrete
+from torchregress.distributions.operators import _covariance, _per_target
+from torchregress.utils.numerics import work_dtype
+from torchregress.utils.validation import _values_checked
 
 from ._common import as_dist, as_float, as_target, draws_of, reduce_scores
 
 __all__ = [
     "calibration_error",
+    "dependence_error",
     "hpd_coverage",
     "hpd_level",
     "marginal_calibration_error",
+    "multivariate_ranks",
     "pit",
     "pit_cvm",
     "pit_ks",
-    "sbc_pvalues",
+    "rank_pvalues",
     "sbc_ranks",
     "tarp_level",
 ]
-
-_PIT_TAIL_SEED = 0
 
 Levels = Union[Sequence[float], Tensor]
 
@@ -61,17 +69,20 @@ Levels = Union[Sequence[float], Tensor]
 # ---------------------------------------------------------------------------
 
 
-def pit(pred: Distribution, y_true: Any, *, generator: Optional[torch.Generator] = None) -> Tensor:
-    r"""Probability integral transform :math:`F(y)`, unreduced (shape ``batch_shape``).
+def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
+    r"""Probability integral transform :math:`F(y)`, one value per target.
 
-    For a calibrated prediction the values are uniform on ``[0, 1]``. A
-    :class:`~torchregress.distributions.QuantileDistribution` says nothing about
-    its tails, so a target below the lowest quantile :math:`q_1` gets
-    :math:`U \tau_1` and one above the highest gets
-    :math:`\tau_K + U (1 - \tau_K)`, with :math:`U \sim \mathrm{Uniform}(0, 1)`
-    drawn from ``generator`` (default: a fixed seed). That randomised PIT is
-    exactly uniform for a calibrated forecast, where the CDF of the linear tails
-    would pile targets on 0 and 1.
+    For a calibrated prediction the values are uniform on ``[0, 1]``. A vector event gives
+    the transform of each target under its own marginal, ``[N, D]``.
+
+    Beyond its outer levels a :class:`~torchregress.distributions.QuantileDistribution` was
+    told nothing, so its tails are a convention that says nothing about calibration. There
+    the PIT is random: a target below the lowest quantile gets :math:`U \tau_1` and one above
+    the highest :math:`\tau_K + U (1 - \tau_K)` with :math:`U \sim \mathrm{Uniform}(0, 1)`
+    drawn from ``seed``, which is exactly uniform if the quantiles are right.
+
+    So is the PIT of a discrete distribution: uniform between :math:`F(y - 1)` and
+    :math:`F(y)` (Czado, Gneiting & Held 2009).
 
     Example:
         >>> import torch
@@ -80,15 +91,14 @@ def pit(pred: Distribution, y_true: Any, *, generator: Optional[torch.Generator]
         >>> pit(Normal(torch.zeros(2), torch.ones(2)), torch.tensor([0.0, 1.0]))
         tensor([0.5000, 0.8413])
     """
-    dist = as_dist(pred, "pit")
-    if len(dist.event_shape):
-        raise ValueError("pit is univariate; use hpd_level or tarp_level for vector events")
+    dist = _per_target(as_dist(pred, "pit"))
     y = as_target(dist, y_true)
     value = _cdf(dist, y).clamp(0.0, 1.0)
+    if is_discrete(dist):
+        u = _uniform(value.shape, torch.Generator().manual_seed(seed)).to(value)
+        return torch.lerp(_cdf(dist, y - 1.0), value, u)
     if isinstance(dist, QuantileDistribution):
-        if generator is None:
-            generator = torch.Generator().manual_seed(_PIT_TAIL_SEED)
-        u = torch.rand(value.shape, generator=generator, dtype=value.dtype).to(value.device)
+        u = _uniform(value.shape, torch.Generator().manual_seed(seed)).to(value)
         lo, hi = dist.values[..., 0], dist.values[..., -1]
         tau_lo, tau_hi = dist.levels[..., 0], dist.levels[..., -1]
         value = torch.where(y < lo, u * tau_lo, value)
@@ -96,10 +106,19 @@ def pit(pred: Distribution, y_true: Any, *, generator: Optional[torch.Generator]
     return value
 
 
-def _rank_level(value: Tensor, draws: Tensor) -> Tensor:
+def _uniform(shape: torch.Size, generator: torch.Generator) -> Tensor:
+    """Uniform numbers in double precision on the CPU, the same whatever the device."""
+    return torch.rand(shape, generator=generator, dtype=torch.float64)
+
+
+def _refuse_nan(value: Tensor, draws: Tensor, what: str) -> None:
+    if _values_checked() and bool(value.isnan().any() | draws.isnan().any()):
+        raise ValueError(f"{what} hold NaN; score the complete rows only")
+
+
+def _rank_level(value: Tensor, draws: Tensor, what: str) -> Tensor:
     """Fraction of draws (axis 0) above ``value``; ties count half."""
-    if not (torch.isfinite(value).all() and torch.isfinite(draws).all()):
-        raise ValueError("log-densities must be finite")
+    _refuse_nan(value, draws, what)
     above = (draws > value).to(draws.dtype).mean(dim=0)
     ties = (draws == value).to(draws.dtype).mean(dim=0)
     return above + 0.5 * ties
@@ -107,10 +126,10 @@ def _rank_level(value: Tensor, draws: Tensor) -> Tensor:
 
 def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     if isinstance(dist, Histogram):
-        d_y = dist.log_prob(y).exp().unsqueeze(-1)
-        probs = dist.probs.expand(d_y.shape[:-1] + dist.probs.shape[-1:])
-        dens = dist.density.expand_as(probs)
-        level = (probs * (dens > d_y)).sum(-1) + 0.5 * (probs * (dens == d_y)).sum(-1)
+        log_p = dist.log_prob(y).unsqueeze(-1)
+        probs = dist.probs.expand(log_p.shape[:-1] + dist.probs.shape[-1:])
+        bins = dist.density.log().expand_as(probs)  # log_p is one of them, to the last bit
+        level = (probs * (bins > log_p)).sum(-1) + 0.5 * (probs * (bins == log_p)).sum(-1)
         return level.clamp(0.0, 1.0)
     if type(dist) is Normal:
         return torch.special.erf(((y - dist.loc) / dist.scale).abs() / math.sqrt(2.0))
@@ -121,24 +140,24 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     ):
         m2 = ((y - dist.mean) / dist.stddev).square().sum(-1)
     elif isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        chol = torch.linalg.cholesky(dist.covariance_matrix)
-        r = torch.linalg.solve_triangular(chol, (y - dist.mean).unsqueeze(-1), upper=False)
+        resid = (y - dist.mean).unsqueeze(-1)
+        r = torch.linalg.solve_triangular(dist.scale_tril, resid, upper=False)
         m2 = r.squeeze(-1).square().sum(-1)
     else:
         return None
     return torch.special.gammainc(torch.full_like(m2, dist.event_shape[-1] / 2.0), m2 / 2.0)
 
 
-def hpd_level(pred: Distribution, y_true: Any, *, n_samples: Optional[int] = None) -> Tensor:
+def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tensor:
     r"""Mass of the smallest highest-density region that contains ``y``.
 
     Uniform on ``[0, 1]`` for a calibrated prediction, in any dimension:
     over-confident predictions pile up near 1, under-confident ones near 0.
     Exact for :class:`~torchregress.distributions.Histogram`, ``Normal``,
     ``MultivariateNormal``, ``LowRankMultivariateNormal`` and
-    ``Independent(Normal)`` (chi-square of the Mahalanobis distance). Other types
-    need ``n_samples``: the level is then the fraction of draws with a higher
-    density than ``y`` (ties count half), which needs ``log_prob``.
+    ``Independent(Normal)`` (chi-square of the Mahalanobis distance). For other types it is
+    the fraction of ``n_samples`` draws with a higher density than ``y`` (ties count half),
+    which needs ``log_prob``.
 
     Returns the unreduced levels, shape ``batch_shape``.
 
@@ -160,15 +179,12 @@ def hpd_level(pred: Distribution, y_true: Any, *, n_samples: Optional[int] = Non
         raise NotImplementedError(
             "hpd_level needs a density and Empirical draws have none; use tarp_level"
         )
-    if n_samples is None:
-        raise NotImplementedError(f"no exact HPD level for {type(dist).__name__}; pass n_samples=")
     with torch.no_grad():
-        return _rank_level(dist.log_prob(y), dist.log_prob(dist.sample(torch.Size([n_samples]))))
+        draws = dist.sample(torch.Size([n_samples]))
+        return _rank_level(log_density(dist, y), log_density(dist, draws), "log-densities")
 
 
-def tarp_level(
-    pred: Distribution, y_true: Any, reference: Any, *, n_samples: Optional[int] = None
-) -> Tensor:
+def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: int = 256) -> Tensor:
     r"""Mass of the ball around ``reference`` whose surface passes through ``y`` (TARP).
 
     The fraction of draws closer to the reference point than the target is (ties count
@@ -205,11 +221,13 @@ def tarp_level(
     if len(dist.event_shape) != 1:
         raise ValueError("tarp_level needs a vector event (event_shape [D])")
     y = as_target(dist, y_true)
-    draws = draws_of(dist, n_samples, "tarp_level")
-    ref = torch.as_tensor(reference).to(y)
+    draws = draws_of(dist, n_samples)
+    ref = torch.as_tensor(reference, dtype=y.dtype, device=y.device)
     distance = torch.linalg.vector_norm(y - ref, dim=-1)
     # The draws nearer to the reference are the ones above ``-distance``.
-    return _rank_level(-distance, -torch.linalg.vector_norm(draws - ref, dim=-1))
+    return _rank_level(
+        -distance, -torch.linalg.vector_norm(draws - ref, dim=-1), "targets, draws and references"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +295,7 @@ def calibration_error(
 
     ``levels`` default to those of a
     :class:`~torchregress.distributions.QuantileDistribution`, else to 0.05, 0.1, ...,
-    0.95.
+    0.95. A vector event gives the average of the errors of its targets.
 
     Example:
         >>> import torch
@@ -294,7 +312,18 @@ def calibration_error(
         shared = isinstance(pred, QuantileDistribution) and pred.levels.dim() == 1
         levels = pred.levels if shared else torch.linspace(0.05, 0.95, 19)
     tau = _levels(levels, value)
-    return (_share_below(value, tau, mask, weights) - tau).abs().mean()
+    if not pred.event_shape:
+        return (_share_below(value, tau, mask, weights) - tau).abs().mean()
+
+    def column(entry: Any, j: int) -> Any:  # per-target masks and weights; per-row ones stay
+        entry = None if entry is None else torch.as_tensor(entry)
+        return entry[..., j] if entry is not None and entry.shape == value.shape else entry
+
+    shares = [
+        _share_below(value[..., j], tau, column(mask, j), column(weights, j))
+        for j in range(value.shape[-1])
+    ]
+    return (torch.stack(shares) - tau).abs().mean()
 
 
 def marginal_calibration_error(
@@ -322,8 +351,10 @@ def marginal_calibration_error(
         True
     """
     dist = as_dist(pred, "marginal_calibration_error")
-    if len(dist.event_shape):
-        raise ValueError("marginal_calibration_error is univariate")
+    if dist.event_shape:
+        raise ValueError(
+            "marginal_calibration_error takes one target at a time: pass marginal(pred, j)"
+        )
     y = as_target(dist, y_true)
     flat = torch.sort(y.reshape(-1)).values
     tau = _levels(torch.linspace(0.05, 0.95, 19) if levels is None else levels, y)
@@ -338,7 +369,7 @@ def hpd_coverage(
     y_true: Any,
     *,
     credibility: Union[float, Levels] = (0.5, 0.68, 0.9, 0.95),
-    n_samples: Optional[int] = None,
+    n_samples: int = 256,
     mask: Any = None,
     weights: Any = None,
 ) -> Tensor:
@@ -361,7 +392,7 @@ def hpd_coverage(
 
 
 def _levels(levels: Any, like: Tensor) -> Tensor:
-    tau = torch.as_tensor(levels).to(like).reshape(-1)
+    tau = torch.as_tensor(levels, dtype=like.dtype, device=like.device).reshape(-1)
     if bool(((tau < 0) | (tau > 1)).any()):
         raise ValueError("levels must lie in [0, 1]")
     return tau
@@ -375,29 +406,38 @@ def _share_below(value: Tensor, tau: Tensor, mask: Any, weights: Any) -> Tensor:
 
 
 # ---------------------------------------------------------------------------
-# Simulation-based calibration
+# Ranks among draws
 # ---------------------------------------------------------------------------
 
 
-def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: Optional[int] = None) -> Tensor:
-    r"""Rank of each true parameter among its posterior draws.
+def _rank(value: Tensor, draws: Tensor, generator: torch.Generator) -> Tensor:
+    """Rank ``0, ..., S`` of ``value`` among ``draws [S, *]``, ties broken at random."""
+    below, ties = (draws < value).sum(0), (draws == value).sum(0)
+    shift = (_uniform(value.shape, generator) * (ties.cpu() + 1)).long()
+    return below + shift.to(below.device)
 
-    :math:`\#\{s : \theta_s < \theta^\star\} + \tfrac12 \#\{s : \theta_s = \theta^\star\}`,
-    for every row and parameter. Draw the true parameters from the prior and simulate one
-    data set from each: if the posteriors are right, the ranks are uniform on
-    :math:`\{0, \dots, S\}` (test them with :func:`sbc_pvalues`). A U-shaped histogram
-    means over-confident posteriors, a hump under-confident ones, a slope a bias. Each
-    parameter is checked on its own; :func:`tarp_level` checks them jointly. The draws
-    must be independent: thin an MCMC chain first.
+
+def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: int = 0) -> Tensor:
+    r"""Rank :math:`\#\{s : \theta_s < \theta^\star\}` of each target among its draws.
+
+    Simulation-based calibration: draw true parameters from the prior and simulate one data
+    set from each. If the posteriors are right, the ranks are uniform on
+    :math:`\{0, \dots, S\}`; test them with :func:`rank_pvalues`. The same holds for the
+    targets of any calibrated prediction. A U-shaped histogram means over-confident
+    predictions, a hump under-confident ones, a slope a bias. Each target is checked on its
+    own: :func:`tarp_level` and :func:`multivariate_ranks` check them together. The draws
+    must be independent, so thin an MCMC chain first. Ties are broken at random, which
+    keeps the ranks of discrete targets uniform.
 
     Args:
-        pred: Posterior: an :class:`~torchregress.distributions.Empirical` of draws
-            ``[S, N, D]`` or ``[S, N]``, or any distribution with ``n_samples`` draws.
-        y_true: True parameters, ``[N, D]`` or ``[N]``.
+        pred: Prediction or posterior: an :class:`~torchregress.distributions.Empirical` of
+            draws ``[S, N, D]`` or ``[S, N]``, or any distribution with ``n_samples`` draws.
+        y_true: Targets or true parameters, ``[N, D]`` or ``[N]``.
         n_samples: Number of draws for a distribution that is not an ``Empirical``.
+        seed: Seed of the random order of ties.
 
     Returns:
-        Ranks in ``[0, S]``, shaped like ``y_true``.
+        Integer ranks in ``[0, S]``, shaped like ``y_true``.
 
     Example:
         >>> import torch
@@ -405,37 +445,121 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: Optional[int] = Non
         >>> from torchregress.metrics import sbc_ranks
         >>> draws = torch.tensor([[0.0], [1.0], [2.0]])  # 3 draws for one row
         >>> sbc_ranks(Empirical(draws), torch.tensor([1.5]))
-        tensor([2.])
+        tensor([2])
     """
     dist = as_dist(pred, "sbc_ranks")
     y = as_target(dist, y_true)
-    draws = draws_of(dist, n_samples, "sbc_ranks")
-    return (draws < y).sum(0).to(draws.dtype) + 0.5 * (draws == y).sum(0).to(draws.dtype)
+    draws = draws_of(dist, n_samples)
+    _refuse_nan(y, draws, "targets and draws")
+    return _rank(y, draws, torch.Generator().manual_seed(seed))
 
 
-def sbc_pvalues(ranks: Any, n_samples: int, *, n_bins: Optional[int] = None) -> Tensor:
-    r"""P-value of a chi-square test that the ranks of each parameter are uniform.
+def _mean_distance(pool: Tensor) -> Tensor:
+    """Mean distance of each member of ``pool [M, N, D]`` to the others, ``[M, N]``."""
+    m = len(pool)
+    rows = pool.movedim(0, 1).split(max(1, (1 << 22) // m**2))  # at most 4M pairs at once
+    return torch.cat([torch.cdist(r, r).sum(-1) for r in rows]).mT / (m - 1)
+
+
+def multivariate_ranks(
+    pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: int = 0
+) -> dict[str, Tensor]:
+    r"""Ranks of each observation among its draws by six summaries of all the targets.
+
+    Pool the observation :math:`x_0 = y` with its draws :math:`x_1, \dots, x_S`, standardise
+    each target over the pool, summarise every member by one number :math:`\rho(x)` (a
+    *pre-rank*) and rank :math:`\rho(x_0)` among the :math:`\rho(x_s)`. If the joint
+    prediction is right, each rank is uniform on :math:`\{0, \dots, S\}`, whatever
+    :math:`\rho`, and each :math:`\rho` shows another way to be wrong. With :math:`D`
+    targets, and :math:`r_j` the rank of :math:`x_j` in the pool:
+
+    ================  ================================================  =======================
+    Key               :math:`\rho(x)`                                   Not uniform when
+    ================  ================================================  =======================
+    ``location``      :math:`\bar x = \frac1D \sum_j x_j`               the mean is off
+    ``scale``         :math:`\frac1D \sum_j (x_j - \bar x)^2`           the spread is off
+    ``dependence``    :math:`\binom D2^{-1} \sum_{j<k} x_j x_k`         the correlation is off
+    ``energy``        mean distance to the other members                too narrow or too wide
+    ``average_rank``  :math:`\frac1D \sum_j r_j`                        the mean is off
+    ``band_depth``    :math:`\frac1D \sum_j r_j (S - r_j)`              too narrow or too wide
+    ================  ================================================  =======================
+
+    A few hundred draws are enough; ``energy`` compares all pairs of them.
+
+    Args:
+        pred: Prediction with event shape ``[D]``, ``D >= 2``: an
+            :class:`~torchregress.distributions.Empirical` (``event_dims=1``), or any
+            distribution with ``n_samples`` draws.
+        y_true: Targets ``[N, D]``.
+        n_samples: Number of draws for a distribution that is not an ``Empirical``.
+        seed: Seed of the random order of ties.
+
+    Returns:
+        Integer ranks ``[N]`` per pre-rank; test them with :func:`rank_pvalues`.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.distributions import Empirical
+        >>> from torchregress.metrics import multivariate_ranks, rank_pvalues
+        >>> _ = torch.manual_seed(0)
+        >>> z = torch.randn(500, 2)
+        >>> y = torch.stack([z[:, 0], 0.8 * z[:, 0] + 0.6 * z[:, 1]], -1)  # correlation 0.8
+        >>> independent = Empirical(torch.randn(199, 500, 2), event_dims=1)  # ignores it
+        >>> ranks = multivariate_ranks(independent, y)
+        >>> bool(rank_pvalues(ranks["dependence"], 199) < 1e-6)
+        True
+    """
+    dist = as_dist(pred, "multivariate_ranks")
+    if len(dist.event_shape) != 1 or dist.event_shape[0] < 2:
+        raise ValueError("multivariate_ranks needs a vector of targets; use sbc_ranks for one")
+    y = as_target(dist, y_true)
+    draws = draws_of(dist, n_samples)
+    _refuse_nan(y, draws, "targets and draws")
+    batch, d = y.shape[:-1], y.shape[-1]
+    pool = torch.cat([y.unsqueeze(0), draws.expand(-1, *y.shape)]).to(work_dtype(y.device))
+    pool = pool.reshape(len(pool), -1, d)  # [S + 1, N, D]
+    pool = (pool - pool.mean(0)) / pool.std(0).clamp_min(torch.finfo(pool.dtype).tiny)
+    # Ranks in the pool, 0 .. S; tied members share their average rank.
+    values = pool.movedim(0, -1).contiguous()
+    ordered = values.sort(-1).values
+    last = torch.searchsorted(ordered, values, right=True)
+    rank = (torch.searchsorted(ordered, values) + last - 1).to(pool.dtype).movedim(-1, 0) / 2.0
+    preranks = {
+        "location": pool.mean(-1),
+        "scale": pool.var(-1, correction=0),
+        "dependence": (pool.sum(-1).square() - pool.square().sum(-1)) / (d * (d - 1)),
+        "energy": _mean_distance(pool),
+        "average_rank": rank.mean(-1),
+        "band_depth": (rank * (len(pool) - 1 - rank)).mean(-1),
+    }
+    generator = torch.Generator().manual_seed(seed)
+    return {k: _rank(v[0], v[1:], generator).reshape(batch) for k, v in preranks.items()}
+
+
+def rank_pvalues(ranks: Any, n_samples: int, *, n_bins: Optional[int] = None) -> Tensor:
+    r"""P-value of a chi-square test that ranks are uniform on :math:`\{0, \dots, S\}`.
 
     The :math:`S + 1` possible ranks are grouped in ``n_bins`` bins of nearly equal width
     and the counts are compared with their expectation :math:`N w_b / (S + 1)`, where
     :math:`w_b` is the number of ranks in bin :math:`b`. Few bins see broad departures
-    best. With several parameters, compare the smallest p-value with the significance
-    level divided by their number (Bonferroni).
+    best. With several tests, compare the smallest p-value with the significance level
+    divided by their number (Bonferroni).
 
     Args:
-        ranks: Ranks from :func:`sbc_ranks`, ``[N]`` or ``[N, D]``.
-        n_samples: Number of posterior draws :math:`S` behind each rank.
+        ranks: Ranks from :func:`sbc_ranks` or :func:`multivariate_ranks`, ``[N]`` or
+            ``[N, D]``.
+        n_samples: Number of draws :math:`S` behind each rank.
         n_bins: Number of bins, at least 2. Default: one for every 10 rows, at most 20.
 
     Returns:
-        One p-value per parameter, shape ``[]`` or ``[D]``.
+        One p-value per column of ranks, shape ``[]`` or ``[D]``.
 
     Example:
         >>> import torch
-        >>> from torchregress.metrics import sbc_pvalues
+        >>> from torchregress.metrics import rank_pvalues
         >>> _ = torch.manual_seed(0)
         >>> uniform = torch.randint(0, 100, (1000,))
-        >>> bool(sbc_pvalues(uniform, 99) > 0.01), bool(sbc_pvalues(uniform // 2, 99) < 0.01)
+        >>> bool(rank_pvalues(uniform, 99) > 0.01), bool(rank_pvalues(uniform // 2, 99) < 0.01)
         (True, True)
     """
     r = as_float(ranks)
@@ -448,15 +572,64 @@ def sbc_pvalues(ranks: Any, n_samples: int, *, n_bins: Optional[int] = None) -> 
         n_bins = max(2, min(20, values, n // 10))
     if not 2 <= n_bins <= values:
         raise ValueError(f"n_bins must lie in [2, n_samples + 1 = {values}], got {n_bins}")
-    edges = torch.arange(n_bins + 1, device=r.device) * values // n_bins
+    edges = torch.arange(n_bins + 1) * values // n_bins
     expected = n * edges.diff().to(torch.float64) / values
     if float(expected.min()) < 5.0:
         raise ValueError(
             f"{n} ranks in {n_bins} bins leave {float(expected.min()):.2g} expected ranks in a "
-            "bin; the test needs 5: use fewer bins or more simulations"
+            "bin; the test needs 5: use fewer bins or more rows"
         )
-    index = torch.bucketize(r.contiguous(), edges.to(r.dtype), right=True) - 1
+    index = torch.bucketize(r.cpu().contiguous(), edges.to(r.dtype), right=True) - 1
     counts = torch.nn.functional.one_hot(index, n_bins).sum(0).to(torch.float64)  # [(D,) n_bins]
     chi2 = ((counts - expected).square() / expected).sum(-1)
     dof = torch.full_like(chi2, (n_bins - 1) / 2.0)
-    return torch.special.gammaincc(dof, chi2 / 2.0).to(r.dtype)
+    return torch.special.gammaincc(dof, chi2 / 2.0).to(r)
+
+
+def dependence_error(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> dict[str, Tensor]:
+    r"""Predicted correlations of the targets against those of the residuals.
+
+    With the predictive mean :math:`m_i` and standard deviations :math:`s_i` of row
+    :math:`i`, a right prediction has
+    :math:`\operatorname{corr}(r_j, r_k) = \mathbb E_x[\rho_{jk}(x)]` for the standardised
+    residuals :math:`r_{ij} = (y_{ij} - m_{ij}) / s_{ij}`: their correlation is the average
+    predicted one. A wrong mean or scale moves it too, so read it next to :func:`pit`.
+
+    Args:
+        pred: Prediction with event shape ``[D]``. Its covariance is used where it has one,
+            else that of ``n_samples`` draws.
+        y_true: Targets ``[N, D]``.
+        n_samples: Number of draws for a distribution without a covariance.
+
+    Returns:
+        ``predicted`` and ``empirical`` correlations ``[D, D]``, and the ``frobenius`` norm
+        of their difference.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import MultivariateNormal
+        >>> from torchregress.metrics import dependence_error
+        >>> _ = torch.manual_seed(0)
+        >>> cov = torch.tensor([[1.0, 0.9], [0.9, 1.0]])
+        >>> y = MultivariateNormal(torch.zeros(2), cov).sample((400,))
+        >>> independent = MultivariateNormal(torch.zeros(400, 2), torch.eye(2))
+        >>> dependence_error(independent, y)["frobenius"].round(decimals=1)  # about 0.9 * sqrt(2)
+        tensor(1.2000)
+    """
+    dist = as_dist(pred, "dependence_error")
+    if len(dist.event_shape) != 1:
+        raise ValueError("dependence_error needs a vector event (event_shape [D])")
+    y = as_target(dist, y_true)
+    covariance = _covariance(dist)
+    if covariance is None:
+        dist = Empirical(draws_of(dist, n_samples), event_dims=1)
+        covariance = dist.covariance_matrix
+    scale = covariance.diagonal(dim1=-2, dim2=-1).sqrt()
+    correlation = covariance / (scale.unsqueeze(-1) * scale.unsqueeze(-2))
+    predicted = correlation.reshape(-1, *correlation.shape[-2:]).mean(0)
+    empirical = torch.corrcoef(((y - dist.mean) / scale).reshape(-1, y.shape[-1]).mT)
+    return {
+        "predicted": predicted,
+        "empirical": empirical,
+        "frobenius": torch.linalg.matrix_norm(empirical - predicted),
+    }

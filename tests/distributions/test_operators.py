@@ -26,7 +26,6 @@ from torchregress.distributions import (
     StudentTMixture,
     censor,
     convolve,
-    crps_closed_form,
     marginal,
     mixture,
     tree_map,
@@ -162,6 +161,35 @@ def test_convolve_gaussian_vectors() -> None:
     )
     both = convolve(D.Independent(D.Normal(_r(4, 3), _pos(4, 3)), 1), diag)
     assert isinstance(both, D.Independent) and isinstance(both.base_dist, D.Normal)
+    shared = D.LowRankMultivariateNormal(_r(3), _r(3, 1, seed=5), _pos(3))  # for every row
+    for d, family in ((lowrank, D.LowRankMultivariateNormal), (mvn, D.MultivariateNormal)):
+        for out in (convolve(d, shared), convolve(shared, d)):
+            assert isinstance(out, family) and out.batch_shape == (4,)
+            torch.testing.assert_close(
+                out.covariance_matrix, d.covariance_matrix + shared.covariance_matrix
+            )
+
+
+@pytest.mark.parametrize("model", ["low_rank", "diagonal"])
+def test_known_noise_covariance_per_row_with_missing_targets(model: str) -> None:
+    """A model covariance plus a known one per row, scored on the observed targets."""
+    n, d = 6, 4
+    mean, y, noise = _r(n, d), _r(n, d, seed=1), _tril(n, p=d, seed=2)
+    if model == "low_rank":
+        pred = D.LowRankMultivariateNormal(mean, _r(n, d, 2, seed=3), _pos(n, d))
+        cov = pred.covariance_matrix
+    else:
+        pred = D.Independent(D.Normal(mean, _pos(n, d)), 1)
+        cov = torch.diag_embed(pred.variance)
+    observed = convolve(pred, D.MultivariateNormal(torch.zeros(d, dtype=F64), scale_tril=noise))
+    total, seen = (cov + noise @ noise.mT).numpy(), _r(n, d, seed=4) > -0.5
+    seen[0] = True
+    want = [
+        -stats.multivariate_normal(mean[i, m].numpy(), total[i][np.ix_(m, m)]).logpdf(y[i, m])
+        for i, m in enumerate(seen.numpy())
+    ]
+    got = M.nll(observed, torch.where(seen, y, math.nan), mask=seen, reduction="none")
+    np.testing.assert_allclose(got.numpy(), want, rtol=1e-10)
 
 
 def test_convolve_gaussian_mixture_per_row_noise() -> None:
@@ -304,13 +332,11 @@ def test_convolve_one_element_event_matches_the_scalar_event() -> None:
 
 def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
     """Known label noise on a normalizing-flow head, plus a wide component for wrong labels."""
-    from torchregress.losses import NormalizingFlowLoss, create_flow_model
+    from torchregress.losses import NormalizingFlowLoss
+    from torchregress.models import create_flow_model
 
     torch.manual_seed(1)
-    flow = create_flow_model(
-        n_features=1, context_dim=4, flow_type="nsf", n_transforms=2, hidden_features=[16, 16]
-    )
-    head = NormalizingFlowLoss(flow=flow)
+    head = NormalizingFlowLoss(create_flow_model(1, 4, n_transforms=2, hidden_dims=(16, 16)))
     context = torch.randn(12, 4, requires_grad=True)
     y = torch.randn(12, 1)
     pred = head.distribution(context)
@@ -385,7 +411,9 @@ def test_censored_normal_crps_matches_scoringrules() -> None:
     y = torch.tensor([-0.5, 0.7, 0.3, 1.1, 2.5, 0.0], dtype=F64)
     d = censor(D.Normal(loc, scale), low, high)
     expected = sr.crps_cnormal(y.numpy(), loc.numpy(), scale.numpy(), low.numpy(), high.numpy())
-    np.testing.assert_allclose(crps_closed_form(d, y).numpy(), expected, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(
+        M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-9, atol=1e-12
+    )
     np.testing.assert_allclose(M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-9)
 
 
@@ -403,6 +431,31 @@ def test_censor_independent_is_per_component() -> None:
     assert isinstance(d, D.Independent) and isinstance(d.base_dist, Censored)
     y = torch.tensor([[0.0, 0.5, 2.0], [-1.0, 1.0, 0.1]], dtype=F64)
     assert d.log_prob(y).shape == (2,)
+
+
+def test_interval_censoring_is_the_log_mass_of_a_truncation() -> None:
+    """A target known only to lie in ``[low, high]``, far in either tail as well."""
+    mean = torch.zeros(3, dtype=F64, requires_grad=True)
+    low = torch.tensor([-1.0, 7.0, -12.0], dtype=F64)
+    high = torch.tensor([1.0, 8.0, -11.0], dtype=F64)
+    got = truncate(D.Normal(mean, 1.0), low=low, high=high).log_mass
+    want = [
+        stats.norm.cdf(1.0) - stats.norm.cdf(-1.0),
+        stats.norm.sf(7.0) - stats.norm.sf(8.0),
+        stats.norm.cdf(-11.0) - stats.norm.cdf(-12.0),
+    ]
+    np.testing.assert_allclose(got.detach().numpy(), np.log(want), rtol=1e-8)
+    got.sum().backward()
+    assert torch.isfinite(mean.grad).all()
+
+    y, width = _r(4), 2e-6  # a narrow interval is an exact observation
+    d = D.Normal(_r(4, seed=1), _pos(4))
+    torch.testing.assert_close(
+        truncate(d, y - width / 2, y + width / 2).log_mass - math.log(width),
+        d.log_prob(y),
+        atol=1e-6,
+        rtol=0,
+    )
 
 
 # -------------------------------------------------------------------- truncate
@@ -458,7 +511,9 @@ def test_truncated_normal_crps_matches_scoringrules() -> None:
     y = torch.tensor([0.2, 0.4, -0.5, 4.0, -3.5], dtype=F64)
     d = truncate(D.Normal(loc, scale), low, high)
     expected = sr.crps_tnormal(y.numpy(), loc.numpy(), scale.numpy(), low.numpy(), high.numpy())
-    np.testing.assert_allclose(crps_closed_form(d, y).numpy(), expected, rtol=1e-8, atol=1e-12)
+    np.testing.assert_allclose(
+        M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-8, atol=1e-12
+    )
 
 
 def test_truncate_gradients_stay_finite_with_open_bounds() -> None:
@@ -558,5 +613,5 @@ def test_marginal_rejects_what_it_cannot_do() -> None:
         marginal(D.Normal(0.0, 1.0), 0)
     with pytest.raises(ValueError, match="out of range"):
         marginal(D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)), 2)
-    with pytest.raises(NotImplementedError, match="no marginal"):
+    with pytest.raises(NotImplementedError, match="no closed-form marginals"):
         marginal(D.Dirichlet(torch.ones(3)), 0)

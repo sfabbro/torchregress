@@ -1,0 +1,177 @@
+"""Predictive distribution of a conditional normalizing flow."""
+
+from __future__ import annotations
+
+import gc
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Any, cast
+
+import torch
+from torch import Tensor, nn
+from torch.distributions import Distribution, Independent, constraints
+from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
+
+from ..utils.numerics import normal_cdf, normal_icdf
+from ._univariate import _from_normal_scores, _normal_scores
+from .operators import _no_marginals, _register_marginal
+from .pytree import _register
+
+__all__ = ["FlowDistribution"]
+
+# Draws inverted in one block. An autoregressive inverse rebuilds the transforms of every
+# layer once per target, and that garbage is only freed when a block ends.
+_BLOCK = 8192
+
+
+@contextmanager
+def _collect_transform_cycles() -> Generator[None]:
+    """Free the reference cycles that inverting freshly built transforms leaves behind.
+
+    ``Transform.inv`` of torch caches the inverse, which refers back to the transform, so each
+    of the transforms that zuko builds per call and per autoregressive pass keeps its parameter
+    tensors (about 11 KiB per 6-D draw) until Python's cyclic collector runs. That one counts
+    objects, not bytes, so on a GPU the garbage can fill the memory first. Automatic collection
+    is paused inside the block, whose objects then all stay in the youngest generation, and only
+    that generation is collected at its end.
+    """
+    if torch.compiler.is_compiling():  # a compiled graph builds no Python objects per call
+        yield
+        return
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+        gc.collect(0)
+
+
+class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
+    r"""The distribution over ``D`` targets that a flow gives for each row of its context.
+
+    .. math::
+
+        \log p(y \mid c) = \log p_Z\bigl(f_c(y)\bigr)
+            + \log \left| \det \frac{\partial f_c(y)}{\partial y} \right|
+
+    ``sample`` draws in blocks, so its memory does not grow with the number of draws. With
+    one target the CDF and the quantiles are exact, and
+    :func:`~torchregress.distributions.interval` uses them; with several, take the intervals
+    of draws, ``Empirical(dist.sample((1000,)), event_dims=1)``.
+
+    Args:
+        flow: A conditional flow such as
+            :func:`~torchregress.models.create_flow_model` returns, or any
+            :class:`zuko.flows.Flow` over a vector of targets.
+        context: Context of each row, ``[*batch, C]``. The rows of an unconditional flow
+            share one distribution, and ``C`` may be 0.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.distributions import FlowDistribution, interval
+        >>> from torchregress.models import create_flow_model
+        >>> flow = create_flow_model(n_targets=1, context_dim=3)
+        >>> dist = FlowDistribution(flow, torch.randn(5, 3))
+        >>> dist.sample((100,)).shape, dist.log_prob(torch.zeros(5, 1)).shape
+        (torch.Size([100, 5, 1]), torch.Size([5]))
+        >>> low, high = interval(dist, alpha=0.1)
+        >>> low.shape
+        torch.Size([5, 1])
+    """
+
+    support = constraints.real_vector
+
+    def __init__(self, flow: nn.Module, context: Tensor) -> None:
+        self.flow, self.context = flow, context
+        # create_flow_model records the size of the context; an unconditional flow reads none.
+        given = context[..., :0] if getattr(flow, "context", None) == 0 else context
+        law = cast(Any, flow)(given)
+        super().__init__(law.transform, law.base)
+
+    def expand(self, batch_shape: Any, _instance: Any = None) -> FlowDistribution:
+        shape = torch.Size(batch_shape)
+        return FlowDistribution(self.flow, self.context.expand(shape + self.context.shape[-1:]))
+
+    @torch.no_grad()
+    def sample(self, sample_shape: Any = torch.Size()) -> Tensor:
+        shape = torch.Size(sample_shape)
+        n = shape.numel()
+        rows = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
+        parts = []
+        for block in rows.split(max(1, _BLOCK // max(n, 1))):
+            draws = []
+            for start in range(0, n, _BLOCK):
+                with _collect_transform_cycles():
+                    law = FlowDistribution(self.flow, block)
+                    draws.append(law.rsample((min(_BLOCK, n - start),)))
+                    del law
+            parts.append(torch.cat(draws))
+        return torch.cat(parts, dim=1).reshape(shape + self.batch_shape + self.event_shape)
+
+
+_register(
+    FlowDistribution,
+    lambda d: (("context",), [d.context], d.flow),
+    lambda children, flow: FlowDistribution(flow, children[0]),
+)
+
+
+class _FlowMarginal(Distribution):
+    """The one target of a flow, with its exact CDF and quantiles (private)."""
+
+    arg_constraints: dict[str, constraints.Constraint] = {}
+    has_rsample = True
+
+    def __init__(self, joint: FlowDistribution) -> None:
+        self.joint = joint
+        base = joint.base
+        while isinstance(base, Independent):
+            base = base.base_dist
+        self._base = base
+        super().__init__(joint.batch_shape, torch.Size(), validate_args=False)
+
+    @constraints.dependent_property
+    def support(self) -> constraints.Constraint:
+        return constraints.real
+
+    def expand(self, batch_shape: Any, _instance: Any = None) -> _FlowMarginal:
+        return _FlowMarginal(self.joint.expand(batch_shape))
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return cast(Tensor, self.joint.log_prob(value.unsqueeze(-1)))
+
+    def _to_normal(self, y: Tensor) -> Tensor:
+        u = self.joint.transform(y.unsqueeze(-1))  # every layer increases in its target
+        return _normal_scores(self._base, u).squeeze(-1)
+
+    def _from_normal(self, z: Tensor) -> Tensor:
+        u = _from_normal_scores(self._base, z.unsqueeze(-1))
+        return cast(Tensor, self.joint.transform.inv(u)).squeeze(-1)
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return normal_cdf(self._to_normal(value))
+
+    def icdf(self, value: Tensor) -> Tensor:
+        return self._from_normal(normal_icdf(value))
+
+    def rsample(self, sample_shape: Any = torch.Size()) -> Tensor:
+        return cast(Tensor, self.joint.rsample(sample_shape)).squeeze(-1)
+
+    def sample(self, sample_shape: Any = torch.Size()) -> Tensor:
+        return self.joint.sample(sample_shape).squeeze(-1)
+
+
+_register(
+    _FlowMarginal,
+    lambda d: (("joint",), [d.joint], None),
+    lambda children, context: _FlowMarginal(children[0]),
+)
+
+
+@_register_marginal(FlowDistribution)
+def _marginal_flow(d: FlowDistribution, idx: list[int], squeeze: bool) -> Distribution:
+    if d.event_shape != (1,):
+        raise _no_marginals(d)
+    return _FlowMarginal(d) if squeeze else d

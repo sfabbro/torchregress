@@ -52,7 +52,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, constraints
 
-from ..utils.distributions import normal_icdf, normal_log_cdf
+from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
 from ._special import _student_t_log_cdf_vec
 
 __all__ = ["StudentTMixture"]
@@ -75,11 +75,6 @@ _CDF_CHUNK = 1 << 20
 # ---------------------------------------------------------------------------
 # scalar Student-t pieces (float64 work, tensor-valued df, df = inf exact)
 # ---------------------------------------------------------------------------
-
-
-def _work_dtype(device: torch.device) -> torch.dtype:
-    """float64 for the O(B K) Student-t transforms (float32 on MPS, which has no f64)."""
-    return torch.float32 if device.type == "mps" else torch.float64
 
 
 def _lgamma_ratio(x: Tensor, a: Tensor) -> Tensor:
@@ -141,7 +136,7 @@ def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) 
     receives a NaN gradient. ``dim = 0`` gives 0 (no observation).
     """
     out_dtype = torch.promote_types(quad.dtype, half_log_det.dtype)
-    work = _work_dtype(quad.device)
+    work = work_dtype(quad.device)
     q = quad.to(work)
     # The normaliser depends on (df, dim) only: evaluate it on their compact views.
     nu_c = _compact(df).to(work)
@@ -166,7 +161,7 @@ def _t_log_cdf(z: Tensor, df: Tensor) -> Tensor:
     (:func:`torchregress.distributions._special._student_t_log_cdf_vec`)
     in float64. ``z = ±inf`` gives ``0`` / ``-inf``.
     """
-    work = _work_dtype(z.device)
+    work = work_dtype(z.device)
     zw, nu = torch.broadcast_tensors(z.to(work), df.to(work))
     inf_df = torch.isinf(nu)
     pos_inf, neg_inf = zw == math.inf, zw == -math.inf
@@ -276,6 +271,8 @@ class StudentTMixture(Distribution):
     arg_constraints: dict[str, constraints.Constraint] = {}
     support = constraints.real_vector
     has_rsample = False
+    #: ``log_prob`` takes ``mask=`` and integrates out the missing targets.
+    exact_marginals = True
 
     def __init__(
         self,
@@ -859,7 +856,7 @@ class StudentTMixture(Distribution):
             for ``Q`` levels.
         """
         logw, loc, scale, df = self._marginal_params()
-        work = _work_dtype(loc.device)
+        work = work_dtype(loc.device)
         levels = torch.as_tensor(q, dtype=work, device=loc.device)
         scalar = levels.dim() == 0
         levels = levels.reshape(-1)

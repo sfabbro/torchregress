@@ -9,15 +9,23 @@ applies to a prediction.
 from .bootstrap import block_bootstrap_ci, block_bootstrap_indices
 from .calibration import (
     calibration_error,
+    dependence_error,
     hpd_coverage,
     hpd_level,
     marginal_calibration_error,
+    multivariate_ranks,
     pit,
     pit_cvm,
     pit_ks,
-    sbc_pvalues,
+    rank_pvalues,
     sbc_ranks,
     tarp_level,
+)
+from .conditional import (
+    conditional_coverage,
+    conditional_coverage_gap,
+    coverage_by_group,
+    worst_slab_coverage,
 )
 from .distribution import (
     cde_loss,
@@ -26,6 +34,7 @@ from .distribution import (
     energy_score,
     nll,
     pinball,
+    reduced_chi2,
     task_agnostic_correlations,
     variogram_score,
 )
@@ -72,6 +81,7 @@ __all__ = [
     "energy_score",
     "nll",
     "pinball",
+    "reduced_chi2",
     "task_agnostic_correlations",
     "variogram_score",
     # Intervals
@@ -80,15 +90,22 @@ __all__ = [
     "interval_width",
     # Calibration
     "calibration_error",
+    "dependence_error",
     "hpd_coverage",
     "hpd_level",
     "marginal_calibration_error",
+    "multivariate_ranks",
     "pit",
     "pit_cvm",
     "pit_ks",
-    "sbc_pvalues",
+    "rank_pvalues",
     "sbc_ranks",
     "tarp_level",
+    # Conditional coverage
+    "conditional_coverage",
+    "conditional_coverage_gap",
+    "coverage_by_group",
+    "worst_slab_coverage",
     # Uncertainty
     "mahalanobis_distance",
     "risk_coverage_curve",

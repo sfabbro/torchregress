@@ -10,9 +10,7 @@ from torch.distributions import LowRankMultivariateNormal, MultivariateNormal
 
 from torchregress.losses import (
     LinearNuisanceMarginal,
-    MarginalizedMultiSourceGaussianNLLLoss,
     MarginalizedNuisanceGaussianNLLLoss,
-    PackedObservations,
     marginalize_linear_nuisance,
 )
 
@@ -92,28 +90,6 @@ class TestDenseParity:
             cond = basis @ prior_cov @ basis.T @ torch.linalg.solve(cov, target[i] - y_pred[i])
             torch.testing.assert_close(res.nuisance[i], cond, atol=1e-11, rtol=0)
         torch.testing.assert_close(res.residual, target - y_pred - res.nuisance)
-
-    @pytest.mark.parametrize("method", ["direct", "information"])
-    def test_matches_marginalized_multisource_with_diagonal_noise(self, method: str) -> None:
-        y_pred, target, precision, basis = _problem(rows=4, n=25)
-        mask = torch.rand(4, 25, generator=torch.Generator().manual_seed(6)) > 0.3
-        prior_cov = _spd(3, seed=2)
-        res = marginalize_linear_nuisance(
-            y_pred, target, precision, basis, prior_covariance=prior_cov, mask=mask
-        )
-        obs = PackedObservations(
-            values=target,
-            mapped_mean=y_pred,
-            jacobian=basis.expand(4, -1, -1),
-            measurement_covariance=torch.diag_embed(1.0 / precision).to(
-                device=precision.device, dtype=precision.dtype
-            ),
-            mask=mask,
-        )
-        ref = MarginalizedMultiSourceGaussianNLLLoss(reduction="none", method=method)(
-            torch.zeros(4, 3, dtype=F64), torch.linalg.cholesky(prior_cov).expand(4, 3, 3), obs
-        )
-        torch.testing.assert_close(res.nll, ref, atol=1e-12, rtol=0)
 
     @pytest.mark.parametrize("rows", [1, 2, 5])  # rows <= (m + 1) / 2 takes the per-row path
     def test_shared_and_expanded_basis_agree(self, rows: int) -> None:
@@ -221,7 +197,9 @@ class TestMasking:
         target = target.clone()
         target[~mask] = float("nan")
         pred = y_pred.clone().requires_grad_(True)
-        loss = MarginalizedNuisanceGaussianNLLLoss()(pred, target, precision, basis, mask=mask)
+        loss = MarginalizedNuisanceGaussianNLLLoss()(
+            pred, target, precision=precision, basis=basis, mask=mask
+        )
         loss.backward()
         assert torch.isfinite(loss)
         assert pred.grad is not None and torch.isfinite(pred.grad).all()
@@ -264,7 +242,7 @@ class TestMasking:
         torch.testing.assert_close(res.coefficients[1], torch.zeros(3, dtype=F64))
         torch.testing.assert_close(res.coefficient_covariance[1], torch.eye(3, dtype=F64) / 2.0)
         loss = MarginalizedNuisanceGaussianNLLLoss()(
-            y_pred, target, precision, basis, prior_precision=2.0, mask=mask
+            y_pred, target, precision=precision, basis=basis, prior_precision=2.0, mask=mask
         )
         torch.testing.assert_close(loss, res.nll[[0, 2]].mean())
 
@@ -552,10 +530,14 @@ class TestAutocast:
         mask = torch.rand(rows, 200, generator=torch.Generator().manual_seed(2)) > 0.1
         kw = {"prior_precision": torch.tensor([0.0, 1.0, 2.0, 0.5]), "mask": mask}
         ref = marginalize_linear_nuisance(y_pred, target, precision, b, **kw)
-        loss_ref = MarginalizedNuisanceGaussianNLLLoss()(y_pred, target, precision, b, **kw)
+        loss_ref = MarginalizedNuisanceGaussianNLLLoss()(
+            y_pred, target, precision=precision, basis=b, **kw
+        )
         with torch.autocast("cpu", dtype=torch.bfloat16):
             res = marginalize_linear_nuisance(y_pred, target, precision, b, **kw)
-            loss = MarginalizedNuisanceGaussianNLLLoss()(y_pred, target, precision, b, **kw)
+            loss = MarginalizedNuisanceGaussianNLLLoss()(
+                y_pred, target, precision=precision, basis=b, **kw
+            )
         for got, want in zip(res, ref):
             assert got.dtype == torch.float32
             torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
@@ -576,16 +558,16 @@ class TestLossClass:
     def test_reductions_and_row_weights(self) -> None:
         y_pred, target, precision, basis = _problem()
         nll = marginalize_linear_nuisance(y_pred, target, precision, basis, prior_precision=1.0).nll
-        args = (y_pred, target, precision, basis)
+        kw = {"precision": precision, "basis": basis, "prior_precision": 1.0}
         torch.testing.assert_close(
-            MarginalizedNuisanceGaussianNLLLoss(reduction="none")(*args, prior_precision=1.0), nll
+            MarginalizedNuisanceGaussianNLLLoss(reduction="none")(y_pred, target, **kw), nll
         )
         torch.testing.assert_close(
-            MarginalizedNuisanceGaussianNLLLoss(reduction="sum")(*args, prior_precision=1.0),
+            MarginalizedNuisanceGaussianNLLLoss(reduction="sum")(y_pred, target, **kw),
             nll.sum(),
         )
         w = torch.tensor([1.0, 2.0, 0.0, 1.0], dtype=F64)
-        weighted = MarginalizedNuisanceGaussianNLLLoss()(*args, prior_precision=1.0, weights=w)
+        weighted = MarginalizedNuisanceGaussianNLLLoss()(y_pred, target, weights=w, **kw)
         torch.testing.assert_close(weighted, (w * nll).sum() / w.sum())
 
     @pytest.mark.parametrize("per_row", [False, True])
@@ -611,7 +593,7 @@ class TestLossClass:
             ("mean", (w * nll).sum() / w.sum()),
         ):
             loss_fn = MarginalizedNuisanceGaussianNLLLoss(reduction=reduction)
-            got = loss_fn(y_pred, target, precision, b, weights=w, **kw)
+            got = loss_fn(y_pred, target, precision=precision, basis=b, weights=w, **kw)
             torch.testing.assert_close(got, want if reduction != "none" else w * nll)
         assert calls == []
 
@@ -629,7 +611,7 @@ class TestLossClass:
 
         def closure():
             opt.zero_grad()
-            loss = loss_fn(amp * signal.unsqueeze(0), target, precision, basis)
+            loss = loss_fn(amp * signal.unsqueeze(0), target, precision=precision, basis=basis)
             loss.backward()
             return loss
 

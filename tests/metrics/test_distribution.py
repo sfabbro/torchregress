@@ -13,8 +13,11 @@ import sklearn.metrics as skm
 import torch
 from scipy.integrate import quad
 from torch.distributions import (
+    Cauchy,
     Gumbel,
+    HalfCauchy,
     Independent,
+    Laplace,
     LowRankMultivariateNormal,
     MultivariateNormal,
     Normal,
@@ -83,6 +86,30 @@ def test_crps_of_draws_is_the_fair_estimator():
     assert float(M.crps(one, t([0.0, 0.0]))) == 1.5
 
 
+@pytest.mark.parametrize("family", ["laplace", "student_t", "normal_mixture", "independent"])
+def test_crps_closed_forms_match_the_integral(family):
+    rng = np.random.default_rng(5)
+    mu, sd, y = rng.normal(size=8), rng.uniform(0.5, 2, 8), 2 * rng.normal(size=8)
+    pred, cdf = {
+        "laplace": (Laplace(t(mu), t(sd)), lambda z: st.laplace.cdf(z, mu, sd)),
+        "student_t": (StudentT(3.5, t(mu), t(sd)), lambda z: st.t.cdf(z, 3.5, mu, sd)),
+        "normal_mixture": (
+            mixture([normal(mu, sd), normal(mu + 2, sd / 2)], torch.tensor([0.3, 0.7]).log()),
+            lambda z: 0.3 * st.norm.cdf(z, mu, sd) + 0.7 * st.norm.cdf(z, mu + 2, sd / 2),
+        ),
+        "independent": (  # one CRPS per target
+            Independent(Laplace(t(mu), t(sd)), 1),
+            lambda z: st.laplace.cdf(z, mu, sd),
+        ),
+    }[family]
+    want = [
+        quad(lambda z: cdf(z)[i] ** 2, -np.inf, y[i], epsabs=1e-10)[0]
+        + quad(lambda z: (1 - cdf(z)[i]) ** 2, y[i], np.inf, epsabs=1e-10)[0]
+        for i in range(8)
+    ]
+    np.testing.assert_allclose(M.crps(pred, t(y), reduction="none").numpy(), want, atol=1e-7)
+
+
 def _crps_by_quadrature(knots, cdf, y):
     lo, hi = min(knots[0], y), max(knots[-1], y)
     points = np.unique([*knots, y])
@@ -108,24 +135,50 @@ def test_crps_of_a_histogram_is_exact(per_row):
     np.testing.assert_allclose(got, want, atol=1e-9)
 
 
-def test_crps_of_quantiles_is_exact_for_their_piecewise_linear_cdf():
+def test_crps_of_quantiles_is_exact_with_their_exponential_tails():
     rng = np.random.default_rng(4)
     levels = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-    y = rng.normal(size=20)
+    y = 2 * rng.normal(size=20)
     pred = QuantileDistribution(levels, t(rng.normal(size=(20, 1)) + st.norm.ppf(levels)))
-    knots, cdf = pred.knots.numpy(), pred.knot_levels.numpy()
-    want = [_crps_by_quadrature(knots[i], cdf, y[i]) for i in range(20)]
+
+    def gap2(z, i):
+        cdf = pred.cdf(torch.full((20,), z, dtype=torch.float64))[i]
+        return (float(cdf) - (z >= y[i])) ** 2
+
+    want = []
+    for i in range(20):
+        knots = np.unique([-60.0, *pred.values[i].numpy(), y[i], 60.0])
+        pieces = zip(knots[:-1], knots[1:], strict=True)
+        want.append(sum(quad(gap2, a, b, args=(i,), epsabs=1e-10)[0] for a, b in pieces))
     np.testing.assert_allclose(M.crps(pred, t(y), reduction="none").numpy(), want, atol=1e-8)
 
 
-def test_crps_without_a_closed_form_needs_draws():
-    y = torch.randn(50)
-    pred = Gumbel(torch.zeros(50), 1.0)
-    with pytest.raises(NotImplementedError, match="n_samples"):
-        M.crps(pred, y)
-    assert float(M.crps(pred, y, n_samples=64)) > 0
-    with pytest.raises(ValueError, match="energy_score"):
-        M.crps(MultivariateNormal(torch.zeros(5, 2), torch.eye(2)), torch.zeros(5, 2))
+def test_crps_without_a_closed_form_is_estimated_without_bias():
+    torch.manual_seed(0)
+    want = quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, -10, 0.7)[0]
+    want += quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, 0.7, 40)[0]
+    y = t(np.full(20_000, 0.7))
+    pred = Gumbel(torch.zeros_like(y), 1.0)
+    for n_samples in (2, 256):
+        got = M.crps(pred, y, n_samples=n_samples, reduction="none")
+        assert abs(got.mean() - want) < 4 * got.std() / 20_000**0.5
+
+
+def test_crps_is_infinite_without_a_mean():
+    for pred in (
+        Cauchy(torch.zeros(3), 1.0),
+        HalfCauchy(torch.ones(3)),
+        StudentT(1.0, torch.zeros(3)),
+    ):
+        assert M.crps(pred, torch.ones(3)) == math.inf
+
+
+def test_crps_of_a_vector_is_that_of_each_marginal():
+    cov = torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=torch.float64)
+    mu, y = t(np.random.default_rng(0).normal(size=(2, 9, 2)))
+    got = M.crps(MultivariateNormal(mu, cov), y, reduction="none")
+    want = M.crps(Normal(mu, cov.diagonal().sqrt()), y, reduction="none")
+    torch.testing.assert_close(got, want)
 
 
 def test_pinball():

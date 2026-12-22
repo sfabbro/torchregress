@@ -41,6 +41,7 @@ import torch.distributions.transforms as T
 import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Distribution
+from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
@@ -222,8 +223,18 @@ def _public_name(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def _register(cls: type, parts: _Parts, build: _Build) -> None:
+def _register(
+    cls: type,
+    parts: _Parts,
+    build: _Build,
+    dump: Callable[[Any], Any] = lambda context: context,
+    load: Callable[[Any], Any] = _tuplify,
+) -> None:
     """Register ``cls`` as a pytree node.
+
+    ``parts(obj)`` gives the names of its children, the children and a context, from which
+    ``build(children, context)`` makes the object again. ``dump`` turns the context into JSON
+    values, for tables and exported programs, and ``load`` turns them back.
 
     torch's own pytree utilities rebuild trees from placeholder leaves (torch
     2.16's ``vmap`` unflattens ``[0] * n`` to match ``out_dims``). A tree with a
@@ -263,8 +274,8 @@ def _register(cls: type, parts: _Parts, build: _Build) -> None:
         flatten,
         unflatten,
         serialized_type_name=_public_name(cls),
-        to_dumpable_context=lambda c: c,
-        from_dumpable_context=_tuplify,
+        to_dumpable_context=dump,
+        from_dumpable_context=load,
         flatten_with_keys_fn=flatten_with_keys,
     )
 
@@ -534,11 +545,33 @@ def _register_transforms() -> None:
         lambda c, context: c[0].inv,
     )
 
+    knots = ("horizontal", "vertical", "derivatives")
+
+    def spline_build(children: list[Any], cache_size: Any) -> Any:
+        t = object.__new__(MonotonicRQSTransform)  # its constructor takes unconstrained values
+        T.Transform.__init__(t, cache_size=cache_size)
+        for name, value in zip(knots, children, strict=True):
+            setattr(t, name, value)
+        return t
+
+    _register(
+        MonotonicRQSTransform,
+        lambda t: (knots, [getattr(t, name) for name in knots], t._cache_size),
+        spline_build,
+    )
+
 
 def _register_torchregress() -> None:
-    for cls in (GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT):
-        _by_params(cls, cls._param_names)
-    _by_params(ZeroInflatedPoisson, ZeroInflatedPoisson._param_names)
+    for cls in (
+        AsymmetricLaplace,
+        GEV,
+        JohnsonSU,
+        SinhArcsinh,
+        SkewNormal,
+        SkewT,
+        ZeroInflatedPoisson,
+    ):
+        _by_params(cls, tuple(cls.arg_constraints))
 
     def empirical_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
         # [S, *batch, *event] -> [*batch, S, *event], so the batch leads.
@@ -551,10 +584,10 @@ def _register_torchregress() -> None:
 
     def quantile_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
         levels = d.levels.expand(d.batch_shape + d.levels.shape[-1:])
-        return ("levels", "values"), [levels, d.values], d.min_width
+        return ("levels", "values"), [levels, d.values], None
 
-    def quantile_build(children: list[Any], min_width: Any) -> Any:
-        return QuantileDistribution(children[0], children[1], min_width, validate_args=False)
+    def quantile_build(children: list[Any], context: Any) -> Any:
+        return QuantileDistribution(children[0], children[1], validate_args=False)
 
     _register(QuantileDistribution, quantile_parts, quantile_build)
 

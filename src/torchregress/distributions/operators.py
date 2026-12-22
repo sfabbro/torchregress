@@ -1,6 +1,6 @@
-r"""Five operators on predictive distributions.
+r"""Six operators on predictive distributions.
 
-:func:`mixture`, :func:`convolve`, :func:`censor`, :func:`truncate` and
+:func:`mixture`, :func:`convolve`, :func:`propagate`, :func:`censor`, :func:`truncate` and
 :func:`marginal` each take and return a :class:`torch.distributions.Distribution`.
 Where a closed form exists the result is an ordinary torch family; otherwise it
 is a small wrapper (:class:`Mixture`, :class:`Convolved`, :class:`Censored`,
@@ -13,6 +13,10 @@ Training with known label noise and upper limits then reads::
 where ``y = limit`` on rows that only have an upper limit and ``limit = -inf``
 elsewhere. With Gaussian families this is the extreme-deconvolution likelihood
 (Bovy, Hogg & Roweis 2011): the network learns the noise-free distribution.
+
+Known noise on the inputs goes through the network with :func:`propagate`::
+
+    nll(convolve(propagate(model, Normal(x, sigma_x)), Normal(0.0, sigma_y)), y)
 
 References:
 - Bovy, Hogg & Roweis (2011), Ann. Appl. Stat. 5, 1657-1677 (extreme deconvolution).
@@ -34,19 +38,22 @@ from torch.distributions import (
     Categorical,
     Distribution,
     Independent,
-    Laplace,
     LowRankMultivariateNormal,
     MixtureSameFamily,
     MultivariateNormal,
     Normal,
     StudentT,
+    TransformedDistribution,
     constraints,
 )
+from torch.types import _size
 
-from ._special import _icdf_by_bisection, _log1mexp, _student_t_log_cdf_vec
+from ._special import _icdf_by_bisection, _log1mexp, _lower_factor
+from ._support import Density, density, elementwise, log_density, pooled, stacked
+from ._univariate import _cdf, _log_cdf, _log_sf, _quantile
 from .crps import register_crps
 from .empirical import Empirical
-from .pytree import _map_params, _reference_tensor, _register
+from .pytree import _expand_transform, _map_params, _reference_tensor, _register
 from .student_t_mixture import StudentTMixture
 
 __all__ = [
@@ -58,6 +65,7 @@ __all__ = [
     "convolve",
     "marginal",
     "mixture",
+    "propagate",
     "truncate",
 ]
 
@@ -79,8 +87,7 @@ def _event_axis(d: Distribution) -> int:
 # ---------------------------------------------------------------------------
 
 _Mixer = Callable[[list[Distribution], Optional[Tensor]], Distribution]
-# Mixtures of types defined elsewhere (joint predictives, per-target marginals),
-# registered by their modules.
+# Mixtures of types defined elsewhere (joint predictives), registered by their modules.
 _MIXTURES: dict[type, _Mixer] = {}
 
 
@@ -113,11 +120,7 @@ def mixture(
     Returns:
         A :class:`~torch.distributions.MixtureSameFamily` when every component has
         the same family and parameter layout, otherwise a ``Mixture``. A list of
-        :class:`~torchregress.joint.JointPredictive` gives their joint mixture (a
-        stacked ensemble, ``joint.predictive.MixtureJoint``), and a list of
-        :class:`~torchregress.joint.GaussianMarginals` the per-target Gaussian
-        mixtures ``joint.marginals.MixtureMarginals``, with logits ``[K]`` or
-        ``[n, d, K]``.
+        :class:`~torchregress.joint.JointPredictive` gives another one.
 
     Example:
         >>> import torch
@@ -265,9 +268,12 @@ class Mixture(Distribution):
         second = self._stack([c.variance + c.mean.square() for c in self.components])
         return self._weighted(second) - self._weighted(means).square()
 
+    def _density(self, value: Tensor) -> Density:
+        lp, inside = stacked([density(c, value) for c in self.components])
+        return pooled(self.logits + lp, inside, -1)
+
     def log_prob(self, value: Tensor) -> Tensor:
-        lp = torch.stack([c.log_prob(value) for c in self.components], dim=-1)
-        return torch.logsumexp(self.logits + lp, dim=-1)
+        return log_density(self, value)
 
     def cdf(self, value: Tensor) -> Tensor:
         if self.event_shape:
@@ -280,14 +286,28 @@ class Mixture(Distribution):
         q = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
         return _icdf_by_bisection(self, q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
 
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
-        sample_shape = torch.Size(sample_shape)
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        # Every row picks a component for each of its draws, and a component is asked only for
+        # as many draws as the row that takes most from it.
+        shape = self._extended_shape(torch.Size(sample_shape))
+        m, event = torch.Size(sample_shape).numel(), (1,) * len(self.event_shape)
+        traced = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
         with torch.no_grad():
-            idx = Categorical(logits=self.logits, validate_args=False).sample(sample_shape)
-            draws = self._stack([c.sample(sample_shape) for c in self.components])
-            idx = idx.reshape(idx.shape + (1,) * (len(self.event_shape) + 1))
-            idx = idx.expand(idx.shape[: -len(self.event_shape) - 1] + (1,) + self.event_shape)
-            return draws.gather(_event_axis(self), idx).squeeze(_event_axis(self))
+            pick = Categorical(logits=self.logits, validate_args=False).sample((m,))
+            out = None
+            for k, component in enumerate(self.components):
+                taken = pick == k  # [m, *batch]
+                need = m if traced else int(taken.sum(0).max())
+                if not need:
+                    continue
+                draws = component.sample(torch.Size((need,)))
+                place = (taken.cumsum(0) - 1).clamp(0, need - 1)  # among the draws of its row
+                place = place.reshape(place.shape + event).expand((m, *draws.shape[1:]))
+                draws = draws.gather(0, place)
+                taken = taken.reshape(taken.shape + event)
+                out = draws if out is None else torch.where(taken, draws, out)
+            assert out is not None
+            return out.reshape(shape)
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +334,7 @@ def _closed_convolution(d: Distribution, e: Distribution) -> Optional[Distributi
 
 def _diag_normal(d: Distribution) -> Optional[Normal]:
     """The Normal base of ``Independent(Normal, 1)``."""
-    if type(d) is Independent and d.reinterpreted_batch_ndims == 1:
+    if isinstance(d, Independent) and d.reinterpreted_batch_ndims == 1:
         base = d.base_dist
         if type(base) is Normal:
             return base
@@ -328,29 +348,27 @@ def _conv_normal(d: Normal, e: Normal) -> Normal:
 
 
 @_register_convolution(MultivariateNormal, MultivariateNormal)
-def _conv_mvn(d: MultivariateNormal, e: MultivariateNormal) -> MultivariateNormal:
-    cov = cast(Tensor, d.covariance_matrix) + cast(Tensor, e.covariance_matrix)
-    return MultivariateNormal(d.loc + e.loc, covariance_matrix=cov, validate_args=False)
-
-
+@_register_convolution(MultivariateNormal, LowRankMultivariateNormal)
 @_register_convolution(MultivariateNormal, Independent)
-def _conv_mvn_diag(d: MultivariateNormal, e: Independent) -> Optional[Distribution]:
-    base = _diag_normal(e)
-    if base is None:
+def _conv_mvn(d: MultivariateNormal, e: Distribution) -> Optional[Distribution]:
+    if isinstance(e, Independent) and _diag_normal(e) is None:
         return None
-    var = base.scale.square()
-    cov = cast(Tensor, d.covariance_matrix) + torch.diag_embed(var)
-    return MultivariateNormal(d.loc + base.loc, covariance_matrix=cov, validate_args=False)
+    cov = cast(Tensor, d.covariance_matrix) + cast(Tensor, _covariance(e))
+    return MultivariateNormal(d.loc + e.mean, covariance_matrix=cov, validate_args=False)
 
 
+@_register_convolution(LowRankMultivariateNormal, LowRankMultivariateNormal)
 @_register_convolution(LowRankMultivariateNormal, Independent)
-def _conv_lowrank_diag(d: LowRankMultivariateNormal, e: Independent) -> Optional[Distribution]:
-    base = _diag_normal(e)
-    if base is None:
+def _conv_low_rank(d: LowRankMultivariateNormal, e: Distribution) -> Optional[Distribution]:
+    loc, factor = d.loc + e.mean, d.cov_factor
+    if isinstance(e, LowRankMultivariateNormal):
+        factors = [f.expand(loc.shape + f.shape[-1:]) for f in (factor, e.cov_factor)]
+        factor, extra = torch.cat(factors, dim=-1), e.cov_diag
+    elif (base := _diag_normal(e)) is not None:
+        extra = base.scale.square()
+    else:
         return None
-    return LowRankMultivariateNormal(
-        d.loc + base.loc, d.cov_factor, d.cov_diag + base.scale.square(), validate_args=False
-    )
+    return LowRankMultivariateNormal(loc, factor, d.cov_diag + extra, validate_args=False)
 
 
 @_register_convolution(Independent, Independent)
@@ -373,7 +391,7 @@ def _conv_mixture(d: MixtureSameFamily, e: Distribution) -> Optional[Distributio
     return MixtureSameFamily(d.mixture_distribution, comp, validate_args=False)
 
 
-for _noise_type in (Normal, MultivariateNormal, Independent):
+for _noise_type in (Normal, MultivariateNormal, LowRankMultivariateNormal, Independent):
     _CONVOLUTIONS[(MixtureSameFamily, _noise_type)] = _conv_mixture
 
 
@@ -394,7 +412,7 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
             scale = torch.sqrt(d._factor.square() + var)
             return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
         noise_cov = torch.diag_embed(var)
-    elif type(e) is MultivariateNormal:
+    elif isinstance(e, (MultivariateNormal, LowRankMultivariateNormal)):
         loc = d.loc + e.loc.unsqueeze(-2)
         noise_cov = cast(Tensor, e.covariance_matrix).unsqueeze(-3)
     else:
@@ -406,7 +424,7 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
     )
 
 
-for _noise_type in (MultivariateNormal, Independent):
+for _noise_type in (MultivariateNormal, LowRankMultivariateNormal, Independent):
     _CONVOLUTIONS[(StudentTMixture, _noise_type)] = _conv_t_mixture
     _CONVOLUTIONS[(_noise_type, StudentTMixture)] = lambda d, e: _conv_t_mixture(e, d)
 
@@ -439,10 +457,9 @@ def convolve(
     With ``noise`` the known measurement error of each label, training on the
     result fits ``dist`` to the noise-free target.
 
-    Exact (an ordinary torch family) for Normal + Normal, multivariate Normal +
-    multivariate Normal or diagonal Normal, low-rank multivariate Normal +
-    diagonal Normal, a Gaussian mixture + Gaussian noise, and ``Independent`` of
-    these. Otherwise a :class:`Convolved`: with a scalar event and Normal noise its
+    Exact (an ordinary torch family) for two Gaussians, of one target or of several with
+    diagonal, low-rank or full covariances, and for a Gaussian mixture + Gaussian noise.
+    Otherwise a :class:`Convolved`: with a scalar event and Normal noise its
     density and CDF use ``n_points``-point Gauss-Hermite quadrature over the noise,
     accurate while the density of ``dist`` changes little within the noise width;
     for any other pair, ``n_samples`` noise draws estimate them.
@@ -549,11 +566,14 @@ class Convolved(Distribution):
             logw = logw.reshape(logw.shape[:1] + (1,) * extra + logw.shape[1:])
         return value.unsqueeze(0) - e, logw
 
-    def log_prob(self, value: Tensor) -> Tensor:
+    def _density(self, value: Tensor) -> Density:
         shifted, logw = self._shifted(value)
-        lp = self.base.log_prob(shifted)
+        lp, inside = density(self.base, shifted)
         logw = logw.reshape(logw.shape[: lp.dim()]) if logw.dim() > lp.dim() else logw
-        return torch.logsumexp(lp + logw, dim=0)
+        return pooled(lp + logw, inside, 0)
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return log_density(self, value)
 
     def cdf(self, value: Tensor) -> Tensor:
         if self.event_shape:
@@ -566,58 +586,104 @@ class Convolved(Distribution):
         q = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
         return _icdf_by_bisection(self, q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self.base.rsample(sample_shape) + self.noise.rsample(sample_shape)
 
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
             return self.base.sample(sample_shape) + self.noise.sample(sample_shape)
 
 
 # ---------------------------------------------------------------------------
-# censor and truncate
+# propagate
 # ---------------------------------------------------------------------------
 
 
-def _log_cdf_standard(d: Distribution, z: Tensor) -> Tensor:
-    """``log F`` at standardized ``z`` for Normal, Student-t and Laplace."""
-    if type(d) is Normal:
-        return torch.special.log_ndtr(z)
-    if type(d) is StudentT:
-        df, zb = torch.broadcast_tensors(d.df, z)
-        return _student_t_log_cdf_vec(zb, df).to(z.dtype)
-    neg, pos = z.clamp(max=0.0), z.clamp(min=0.0)  # Laplace
-    return torch.where(z < 0, neg - math.log(2.0), torch.log1p(-0.5 * torch.exp(-pos)))
+def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor]:
+    """``fn(x)`` and its Jacobian ``[..., M, D]`` at ``x [..., D]``, one row at a time."""
+    out, pull = cast(tuple[Tensor, Callable[[Tensor], tuple[Tensor]]], torch.func.vjp(fn, x))
+    lead = x.shape[:-1]
+    if out.shape != lead and out.shape[:-1] != lead:
+        raise ValueError(
+            f"fn must map rows {tuple(x.shape)} to {tuple(lead)} or {(*lead, 'M')}, "
+            f"got {tuple(out.shape)}"
+        )
+    if out.shape == lead or out.shape[-1] == 1:
+        return out, pull(torch.ones_like(out))[0].unsqueeze(-2)
+    m = out.shape[-1]
+    seeds = torch.eye(m, dtype=out.dtype, device=out.device).reshape(m, *(1,) * len(lead), m)
+    return out, torch.vmap(pull)(seeds.expand(m, *out.shape))[0].movedim(0, -2)
 
 
-_SYMMETRIC = (Normal, StudentT, Laplace)
+def propagate(fn: Callable[[Tensor], Tensor], dist: Distribution) -> Distribution:
+    r"""Distribution of ``fn(x)`` for an uncertain input ``x ~ dist``, to first order.
+
+    With :math:`\mu` and :math:`\Sigma` the mean and covariance of the input,
+
+    .. math::
+
+        f(x) \sim \mathcal N\bigl(f(\mu),\; J \Sigma J^\top\bigr) ,
+        \qquad J = \left. \frac{\partial f}{\partial x} \right|_{x = \mu} .
+
+    This is the propagation of errors: exact for a linear ``fn`` of a Gaussian input, and
+    accurate while ``fn`` is close to linear over the width of ``dist``. Beyond that, mix the
+    predictions for draws of the input:
+    ``mixture(loss_fn.distribution(net(dist.rsample((64,)))), dim=0)``.
+
+    Training on the result, with the noise of the targets, fits the network to the noise-free
+    relation between ``x`` and ``y`` (an errors-in-variables likelihood)::
+
+        nll(convolve(propagate(net, Normal(x, sigma_x)), Normal(0.0, sigma_y)), y)
+
+    Args:
+        fn: Function of one row at a time, such as a network without batch normalization,
+            from ``[..., D]`` to ``[...]``, ``[..., 1]`` or ``[..., M]``.
+        dist: Distribution of the input: a scalar family such as ``Normal`` with batch shape
+            ``[..., D]`` for independent features, an ``Independent`` of one, or a
+            ``MultivariateNormal`` or ``LowRankMultivariateNormal``.
+
+    Returns:
+        ``Normal`` in the shape of the output for one output, ``MultivariateNormal`` over the
+        ``M`` outputs for several.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import Normal
+        >>> from torchregress.distributions import propagate
+        >>> x = torch.tensor([[1.0], [2.0]])
+        >>> with torch.no_grad():
+        ...     propagate(torch.square, Normal(x, 0.1)).scale.squeeze(-1)  # |2 x| sigma_x
+        tensor([0.2000, 0.4000])
+    """
+    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
+    if not gaussian and dist.event_shape and not isinstance(dist, Independent):
+        raise TypeError(
+            f"propagate cannot read the covariance of a {type(dist).__name__}; pass "
+            "MultivariateNormal(mean, covariance_matrix)"
+        )
+    if not dist.batch_shape + dist.event_shape:
+        raise ValueError("the input needs an axis of features")
+    out, jacobian = _jacobian(fn, dist.mean)
+    if gaussian:
+        root = jacobian @ cast(Tensor, dist.scale_tril)
+    else:
+        root = jacobian * dist.stddev.unsqueeze(-2)
+    floor = torch.finfo(out.dtype).tiny
+    variance = root.square().sum(-1)
+    if variance.shape[-1] == 1:
+        scale = variance.clamp_min(floor).sqrt()
+        return Normal(out, scale.reshape(out.shape), validate_args=False)
+    # Fewer inputs than outputs, or a flat direction of fn, leave no variance in some
+    # combination of the outputs: 1e-6 of the mean variance keeps the covariance invertible.
+    ridge = (1e-6 * variance.detach().mean(-1)).clamp_min(floor).sqrt()
+    ridge = torch.diag_embed(ridge.unsqueeze(-1).expand(variance.shape))
+    factor = _lower_factor(torch.cat([root, ridge], dim=-1))
+    return MultivariateNormal(out, scale_tril=factor, validate_args=False)
 
 
-def _log_cdf(d: Distribution, x: Tensor) -> Tensor:
-    """``log F(x)``, accurate in the lower tail for Normal, Student-t and Laplace."""
-    if type(d) in _SYMMETRIC:
-        return _log_cdf_standard(d, (x - d.loc) / d.scale)
-    c = d.cdf(x)
-    return torch.log(c.clamp_min(torch.finfo(c.dtype).tiny))
-
-
-def _log_sf(d: Distribution, x: Tensor) -> Tensor:
-    """``log(1 - F(x))``, accurate in the upper tail for Normal, Student-t and Laplace."""
-    if type(d) in _SYMMETRIC:
-        return _log_cdf_standard(d, (d.loc - x) / d.scale)
-    c = d.cdf(x)
-    return torch.log((1.0 - c).clamp_min(torch.finfo(c.dtype).tiny))
-
-
-def _cdf(d: Distribution, x: Tensor) -> Tensor:
-    """``d.cdf(x)``, also for torch's ``StudentT``, which has none, and for mixtures of
-    univariate components without one."""
-    if type(d) is StudentT:
-        return _log_cdf(d, x).exp()
-    if isinstance(d, MixtureSameFamily) and not d.event_shape:
-        each = _cdf(d.component_distribution, x.unsqueeze(-1))
-        return (each * cast(Tensor, d.mixture_distribution.probs)).sum(-1)
-    return d.cdf(x)
+# ---------------------------------------------------------------------------
+# censor and truncate
+# ---------------------------------------------------------------------------
 
 
 def _bound(value: _Bound, ref: Tensor) -> Optional[Tensor]:
@@ -661,21 +727,6 @@ class _Bounded(Distribution):
             x = torch.minimum(x, self.high)
         return x
 
-    def _bracket(self, side: int) -> Tensor:
-        """A finite bisection end: the bound, or 10 base standard deviations out."""
-        bound = self.low if side < 0 else self.high
-        with torch.no_grad():
-            # torch.compile cannot branch on the bound's values: it takes the general case
-            if (
-                bound is not None
-                and not torch.compiler.is_compiling()
-                and bool(torch.isfinite(bound).all())
-            ):
-                return bound
-            mean, std = self.base.mean, self.base.stddev
-            far = mean + side * 10.0 * std
-            return far if bound is None else torch.where(torch.isfinite(bound), bound, far)
-
 
 def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distribution:
     """``dist`` with values below ``low`` reported at ``low`` and above ``high`` at ``high``.
@@ -718,16 +769,21 @@ class Censored(_Bounded):
     def has_rsample(self) -> bool:  # type: ignore[override]
         return bool(self.base.has_rsample)
 
-    def log_prob(self, value: Tensor) -> Tensor:
+    def _density(self, value: Tensor) -> Density:
         value = self._value(value)
-        lp = self.base.log_prob(self._clamp(value))
+        lp, inside = density(self.base, self._clamp(value))
         if self.low is not None:
             at = value <= self.low
             lp = torch.where(at, _log_cdf(self.base, torch.where(at, self.low, value)), lp)
+            inside = None if inside is None else inside | at
         if self.high is not None:
             at = value >= self.high
             lp = torch.where(at, _log_sf(self.base, torch.where(at, self.high, value)), lp)
-        return lp
+            inside = None if inside is None else inside | at
+        return lp, inside
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return log_density(self, value)
 
     def cdf(self, value: Tensor) -> Tensor:
         value = self._value(value)
@@ -740,24 +796,13 @@ class Censored(_Bounded):
 
     def icdf(self, value: Tensor) -> Tensor:
         q = self._value(value)
-        try:
-            x = self.base.icdf(q)
-        except NotImplementedError:
-            # The base quantile, clamped: the point masses at the bounds have no
-            # density, so bisecting the censored CDF would give them a wrong gradient.
-            x = _icdf_by_bisection(
-                self.base,
-                q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)),
-                lo=self._bracket(-1),
-                hi=self._bracket(1),
-                cdf=lambda v: _cdf(self.base, v),
-            )
-        return self._clamp(x)
+        q = q.expand(torch.broadcast_shapes(q.shape, self.batch_shape))
+        return self._clamp(_quantile(self.base, q))
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self._clamp(self.base.rsample(sample_shape))
 
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
             return self._clamp(self.base.sample(sample_shape))
 
@@ -784,21 +829,25 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
     return Truncated(dist, low, high)
 
 
-def _log_interval_mass(d: Distribution, low: Optional[Tensor], high: Optional[Tensor]) -> Tensor:
-    """``log(F(high) - F(low))``, from whichever tail keeps the precision.
-
-    Infinite bounds are swapped for finite stand-ins before any log-CDF is
-    evaluated, so no gradient passes through ``log F(-inf)``.
-    """
+def _finite_bounds(
+    low: Optional[Tensor], high: Optional[Tensor]
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """``low`` and ``high`` with finite stand-ins where there is no bound, so that no gradient
+    passes through ``F(-inf)``, and whether each was missing."""
     ref = low if low is not None else high
     assert ref is not None
     lo = torch.full_like(ref, -math.inf) if low is None else low
     hi = torch.full_like(ref, math.inf) if high is None else high
     lo_inf, hi_inf = torch.isinf(lo), torch.isinf(hi)
-    lo_s = torch.where(lo_inf, torch.where(hi_inf, torch.zeros_like(hi), hi - 1.0), lo)
-    hi_s = torch.where(hi_inf, lo_s + 1.0, hi)
-    la, lb = _log_cdf(d, lo_s), _log_cdf(d, hi_s)
-    sa, sb = _log_sf(d, lo_s), _log_sf(d, hi_s)
+    lo = torch.where(lo_inf, torch.where(hi_inf, torch.zeros_like(hi), hi - 1.0), lo)
+    return lo, torch.where(hi_inf, lo + 1.0, hi), lo_inf, hi_inf
+
+
+def _log_interval_mass(d: Distribution, low: Optional[Tensor], high: Optional[Tensor]) -> Tensor:
+    """``log(F(high) - F(low))``, from whichever tail keeps the precision."""
+    lo, hi, lo_inf, hi_inf = _finite_bounds(low, high)
+    la, lb = _log_cdf(d, lo), _log_cdf(d, hi)
+    sa, sb = _log_sf(d, lo), _log_sf(d, hi)
     cap = -torch.finfo(la.dtype).eps
     lower = lb + _log1mexp((la - lb).clamp(max=cap))
     upper = sa + _log1mexp((sb - sa).clamp(max=cap))
@@ -828,27 +877,19 @@ class Truncated(_Bounded):
         """``log(F(high) - F(low))`` of the base."""
         return _log_interval_mass(self.base, self.low, self.high)
 
-    def _inside(self, value: Tensor) -> Tensor:
-        inside = torch.ones_like(value, dtype=torch.bool)
-        if self.low is not None:
-            inside = inside & (value >= self.low)
-        if self.high is not None:
-            inside = inside & (value <= self.high)
-        return inside
+    def _density(self, value: Tensor) -> Density:
+        value = self._value(value)
+        between = self._clamp(value)
+        lp, inside = density(self.base, between)
+        within = (value == between) | value.isnan()
+        return lp - self.log_mass, within if inside is None else within & inside
 
     def log_prob(self, value: Tensor) -> Tensor:
-        value = self._value(value)
-        lp = self.base.log_prob(self._clamp(value)) - self.log_mass
-        return torch.where(self._inside(value), lp, torch.full_like(lp, -math.inf))
+        return log_density(self, value)
 
     def _cdf_low(self) -> Tensor:
-        if self.low is None:
-            ref = self.high
-            assert ref is not None
-            return torch.zeros(self.batch_shape, dtype=ref.dtype, device=ref.device)
-        inf = torch.isinf(self.low)
-        finite = torch.where(inf, self._bracket(-1), self.low)
-        return torch.where(inf, torch.zeros_like(self.low), _cdf(self.base, finite))
+        lo, _, no_low, _ = _finite_bounds(self.low, self.high)
+        return torch.where(no_low, 0.0, _cdf(self.base, lo))
 
     def cdf(self, value: Tensor) -> Tensor:
         value = self._value(value)
@@ -864,15 +905,10 @@ class Truncated(_Bounded):
         return c
 
     def icdf(self, value: Tensor) -> Tensor:
-        q = self._value(value)
-        try:
-            x = self.base.icdf(self._cdf_low() + q * self.log_mass.exp())
-        except NotImplementedError:
-            shape = torch.broadcast_shapes(q.shape, self.batch_shape)
-            x = _icdf_by_bisection(self, q.expand(shape), lo=self._bracket(-1), hi=self._bracket(1))
-        return self._clamp(x)
+        level = self._cdf_low() + self._value(value) * self.log_mass.exp()
+        return self._clamp(_quantile(self.base, level))
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         ref = self.low if self.low is not None else self.high
         assert ref is not None
@@ -1001,7 +1037,8 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     An integer drops the event axis (a univariate result); a sequence keeps it.
     Exact for multivariate Normals (full and low-rank), ``Independent``
     distributions, mixtures of these, :class:`StudentTMixture`, draws
-    (:class:`Empirical`) and the results of :func:`convolve` and :func:`mixture`.
+    (:class:`Empirical`), the results of :func:`convolve` and :func:`mixture`, and any of
+    these after transforms that act on one target at a time.
     A :class:`~torchregress.joint.JointPredictive` takes a sequence and returns
     its own ``marginal(dims)`` (exact where it has ``exact_marginals``).
 
@@ -1027,8 +1064,15 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     if fn is None:
         fn = next((f for base, f in _MARGINAL_BASES.items() if isinstance(dist, base)), None)
     if fn is None:
-        raise NotImplementedError(f"no marginal for {type(dist).__name__}")
+        raise _no_marginals(dist)
     return fn(dist, idx, squeeze)
+
+
+def _no_marginals(dist: Distribution) -> NotImplementedError:
+    return NotImplementedError(
+        f"{type(dist).__name__} has no closed-form marginals; use those of its draws, "
+        "Empirical(dist.sample((n,)), event_dims=1)"
+    )
 
 
 def _sub_cov(cov: Tensor, idx: list[int]) -> Tensor:
@@ -1108,6 +1152,31 @@ def _marginal_empirical(d: Empirical, idx: list[int], squeeze: bool) -> Distribu
     return Empirical(draws, event_dims=1, validate_args=False)
 
 
+@_register_marginal(TransformedDistribution)
+def _marginal_transformed(
+    d: TransformedDistribution, idx: list[int], squeeze: bool
+) -> Distribution:
+    maps = elementwise(d)
+    if maps is None or not d.base_dist.event_shape:
+        raise NotImplementedError(
+            "the marginal of a transformed distribution needs transforms of one target at a time"
+        )
+    axis = len(d.batch_shape)
+    i = torch.as_tensor(idx, device=_ref(d.base_dist).device)
+
+    def pick(p: Any) -> Tensor:
+        if not isinstance(p, Tensor):
+            raise NotImplementedError(f"no marginal through a {type(p).__name__}")
+        return p.select(axis, idx[0]) if squeeze else p.index_select(axis, i)
+
+    shape, transforms = d.batch_shape + d.event_shape, []
+    for t in maps:
+        t, shape = _expand_transform(t, shape)
+        transforms.append(_map_params(pick, t))
+    base = marginal(d.base_dist, idx[0] if squeeze else idx)
+    return TransformedDistribution(base, transforms, validate_args=False)
+
+
 def _t_components(df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:
     """Student-t components, or Normal ones when every ``df`` is infinite."""
     if bool(torch.isinf(torch.as_tensor(df)).all()):
@@ -1140,6 +1209,58 @@ def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: boo
         )
     tril = torch.linalg.cholesky(sub)
     return StudentTMixture(d.log_weights, loc, scale_tril=tril, df=d.df, validate_args=False)
+
+
+def _per_target(dist: Distribution) -> Distribution:
+    """The marginals of a distribution over ``D`` targets, as one univariate distribution with
+    batch shape ``[*batch, D]``. A univariate distribution is returned as it is."""
+    if hasattr(dist, "_per_target"):  # a joint predictive
+        return dist._per_target()
+    while isinstance(dist, Independent):
+        dist = dist.base_dist
+    if not dist.event_shape:
+        return dist
+    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+        return Normal(dist.loc, dist.stddev, validate_args=False)
+    if isinstance(dist, Empirical):
+        return Empirical(dist.samples, validate_args=False)
+    if isinstance(dist, StudentTMixture):
+        parts = _t_components(dist.df.unsqueeze(-2), dist.loc.mT, dist.component_scale.mT)
+        log_w = dist.log_weights.unsqueeze(-2).expand(parts.batch_shape)
+        return MixtureSameFamily(
+            Categorical(logits=log_w, validate_args=False), parts, validate_args=False
+        )
+    marginals = [marginal(dist, j) for j in range(dist.event_shape.numel())]
+    axis = len(dist.batch_shape)
+    return _map_params(lambda *t: torch.stack(t, dim=axis), *marginals)
+
+
+def _covariance(dist: Distribution) -> Optional[Tensor]:
+    """Covariance ``[*batch, D, D]`` of a distribution over ``D`` targets, or ``None`` where it
+    has no closed form."""
+    try:
+        if isinstance(dist, Independent):
+            return torch.diag_embed(dist.variance)
+        if not isinstance(dist, (MixtureSameFamily, Mixture)):
+            return getattr(dist, "covariance_matrix", None)
+        if isinstance(dist, Mixture):
+            covs = [_covariance(c) for c in dist.components]
+            if any(c is None for c in covs):
+                return None
+            cov: Optional[Tensor] = torch.stack(cast(list[Tensor], covs), dim=-3)
+            weights, means = dist.probs, dist._stack([c.mean for c in dist.components])
+        else:
+            parts = dist.component_distribution
+            weights, means = cast(Tensor, dist.mixture_distribution.probs), parts.mean
+            cov = _covariance(parts)
+    except NotImplementedError:
+        return None
+    if cov is None:
+        return None
+    weights = weights.unsqueeze(-1)
+    centred = means - (weights * means).sum(-2, keepdim=True)
+    spread = centred.unsqueeze(-1) * centred.unsqueeze(-2)
+    return (weights.unsqueeze(-1) * (cov + spread)).sum(-3)
 
 
 # ---------------------------------------------------------------------------

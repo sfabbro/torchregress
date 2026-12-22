@@ -2,7 +2,7 @@
 
 Regularised incomplete beta by continued fraction and the Student-t log CDF
 with tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
-quantiles by bisection on a CDF.
+quantiles by bisection on a CDF; the lower factor of a covariance given by a square root.
 """
 
 from __future__ import annotations
@@ -23,21 +23,26 @@ def _log1mexp(x: Tensor) -> Tensor:
     )
 
 
+def _lower_factor(root: Tensor) -> Tensor:
+    """Lower-triangular ``L [..., D, D]`` with ``L L^T = root root^T``, for ``root [..., D, K]``.
+
+    By QR, which never forms ``root root^T`` and so keeps its precision when that is close to
+    singular. The diagonal is positive.
+    """
+    r = torch.linalg.qr(root.mT).R
+    sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
+    return (r * sign.unsqueeze(-1)).mT
+
+
 def _icdf_by_bisection(
-    dist: Distribution,
-    q: Tensor,
-    n_iter: int = 80,
-    lo: Tensor | None = None,
-    hi: Tensor | None = None,
-    cdf: Callable[[Tensor], Tensor] | None = None,
+    dist: Distribution, q: Tensor, cdf: Callable[[Tensor], Tensor] | None = None
 ) -> Tensor:
     """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
 
-    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
-    starts at ``lo`` and ``hi`` when given, else at ``mean +/- 10 stddev`` (0 and 1
-    where those are undefined or infinite, as for heavy tails), and doubles until it
-    holds ``q``. ``cdf`` replaces ``dist.cdf`` when given. With autograd on, the
-    result carries the implicit-function gradient (see :func:`_implicit_gradient`).
+    Used for distributions without ``icdf``. The bracket starts at ``mean +/- 10 stddev``
+    (0 and 1 where those are undefined or infinite, as for heavy tails), doubles until it holds
+    ``q`` and stays inside the support. ``cdf`` replaces ``dist.cdf`` when given. With autograd
+    on, the result carries the implicit-function gradient (see :func:`_implicit_gradient`).
     """
     if len(dist.event_shape) != 0:
         raise NotImplementedError(
@@ -45,28 +50,35 @@ def _icdf_by_bisection(
         )
     cdf = dist.cdf if cdf is None else cdf
     with torch.no_grad():
-        if lo is None or hi is None:
-            try:
-                mean, std = dist.mean, dist.stddev
-            except NotImplementedError:
-                mean, std = q.new_zeros(()), q.new_ones(())
-            mean = torch.where(torch.isfinite(mean), mean, 0.0)
-            std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
-            lo = mean - 10.0 * std if lo is None else lo
-            hi = mean + 10.0 * std if hi is None else hi
-        lo, hi = torch.broadcast_tensors(lo.to(q.dtype), hi.to(q.dtype), q)[:2]
-        # torch.compile cannot stop on a value: it doubles the bracket a fixed 24 times
-        # (2**24 initial widths), which changes nothing once the bracket holds q.
-        compiling = torch.compiler.is_compiling()
-        for _ in range(24 if compiling else 60):
+        try:
+            mean, std = dist.mean, dist.stddev
+        except NotImplementedError:
+            mean, std = q.new_zeros(()), q.new_ones(())
+        mean = torch.where(torch.isfinite(mean), mean, 0.0)
+        std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
+        try:
+            support = dist.support
+        except NotImplementedError:
+            support = None
+        first, last = (
+            torch.as_tensor(getattr(support, name, default)).to(q)
+            for name, default in (("lower_bound", -math.inf), ("upper_bound", math.inf))
+        )
+        lo = torch.maximum((mean - 10.0 * std).to(q.dtype), first)
+        hi = torch.minimum((mean + 10.0 * std).to(q.dtype), last)
+        lo, hi, _ = torch.broadcast_tensors(lo, hi, q)
+        # torch.compile and vmap cannot stop on a value: they double the bracket a fixed 24
+        # times (2**24 initial widths), which changes nothing once the bracket holds q.
+        fixed = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+        for _ in range(24 if fixed else 60):
             below = cdf(lo) > q
             above = cdf(hi) < q
-            if not compiling and not bool(below.any() or above.any()):
+            if not fixed and not bool(below.any() or above.any()):
                 break
             width = hi - lo
-            lo = torch.where(below, lo - width, lo)
-            hi = torch.where(above, hi + width, hi)
-        for _ in range(n_iter):
+            lo = torch.where(below, torch.maximum(lo - width, first), lo)
+            hi = torch.where(above, torch.minimum(hi + width, last), hi)
+        for _ in range(80):
             mid = 0.5 * (lo + hi)
             left = cdf(mid) < q
             lo = torch.where(left, mid, lo)
@@ -142,7 +154,7 @@ def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-1
 # On the Student-t CDF branches (a or b = df/2 with df >= 1 and the argument on
 # the convergent side of the ``betai`` switch) the early-exit Lentz loop never
 # needs more than ~70 iterations to reach 3e-14 for df <= 1e10, and this depth
-# agrees with it to float64 rounding (tests/losses/test_skew_t_cdf_accuracy.py).
+# agrees with it to float64 rounding (tests/distributions/test_special.py).
 _CF_TERMS = 128
 # Elements per chunk of the [N/2, n] convergent stack (bounds the temporary
 # memory of large no-grad evaluations; shape-static, so sync-free).
@@ -246,14 +258,12 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     * tails: ``T(x) = 1/2 I_{df/(df+x^2)}(df/2, 1/2)`` for ``x < 0`` (and
       ``1 -`` that for ``x > 0``), evaluated in log space.
 
-    The previous single-branch form evaluated ``I_{df/(df+x^2)}(df/2, 1/2)``
-    with the argument clamped at ``1 - 1e-15``; ``d/dx [df/(df+x^2)] = 0`` at
-    ``x = 0`` and the clamp has a zero gradient, so ``d log T / dx`` was
-    exactly 0 at ``x = 0`` (the skew-t never learned ``alpha`` from 0).
+    The tail form alone would have a zero gradient at ``x = 0``, where
+    ``d/dx [df/(df+x^2)] = 0``, and a skew-t could not learn its ``alpha`` from 0.
     """
     dtype = x.dtype
     f64 = torch.float64
-    x64 = x.to(f64)
+    x64 = x.to(f64).clamp(-1e150, 1e150)  # finite squares, also at infinity
     df64 = df.to(f64)
     x2 = x64 * x64
     denom = df64 + x2
@@ -288,7 +298,8 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     )
     upper = torch.log1p(-torch.exp(torch.where(x64 > 0.0, half_log, torch.full_like(x64, -1.0))))
     log_tail = torch.where(x64 > 0.0, upper, half_log)
-    return torch.where(central, log_central, log_tail).to(dtype)
+    out = torch.where(central, log_central, log_tail).to(dtype)
+    return torch.where(x.isinf(), (x > 0.0).to(dtype).log(), out)
 
 
 def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
@@ -301,6 +312,7 @@ def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
     NaN-ing any net in a few steps (found via skew-t harness smoke).
     The output is a probability — clamped to [0, 1] on return.
     """
+    a, b, x = torch.broadcast_tensors(a, b, x)
     dtype = x.dtype
     device = x.device
     a64 = a.to(torch.float64)
@@ -318,7 +330,7 @@ def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
     xs = torch.where(sym, 1.0 - x64, x64)
     aa = torch.where(sym, b64, a64)
     bb = torch.where(sym, a64, b64)
-    cf = _betacf(aa, bb, xs)
+    cf = _betacf_fixed(aa, bb, xs) if _cf_fixed_depth(device) else _betacf(aa, bb, xs)
     # Numerical Recipes ``betai``: I_x(a, b) = bt * cf(a, b, x) / a, and under
     # symmetry 1 - bt * cf(b, a, 1 - x) / b. ``aa`` already holds b on the
     # symmetric branch, so both branches divide by ``aa``.

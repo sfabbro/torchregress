@@ -1,0 +1,99 @@
+"""Numerical helpers against SciPy, NumPy and finite differences."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+import torch
+from scipy import special
+
+from torchregress.utils.numerics import (
+    MAD_TO_SIGMA,
+    interp,
+    inverse_softplus,
+    median,
+    normal_cdf,
+    normal_icdf,
+    normal_log_cdf,
+    pinball,
+    safe_cholesky,
+)
+
+F64 = torch.float64
+
+
+@pytest.mark.parametrize(
+    ("ours", "reference", "grid"),
+    [
+        (normal_cdf, special.ndtr, np.linspace(-37.0, 9.0, 47)),
+        (normal_log_cdf, special.log_ndtr, np.linspace(-200.0, 9.0, 47)),
+        (normal_icdf, special.ndtri, np.logspace(-300.0, -1e-12, 47)),
+    ],
+)
+def test_normal_functions_match_scipy(ours, reference, grid: np.ndarray) -> None:
+    x = torch.as_tensor(grid).requires_grad_()
+    out = ours(x)
+    np.testing.assert_allclose(out.detach().numpy(), reference(grid), rtol=1e-12)
+    assert torch.isfinite(torch.autograd.grad(out.sum(), x)[0]).all()
+    assert ours(x.detach().float()).dtype == torch.float32
+
+
+def test_inverse_softplus_round_trip() -> None:
+    x = torch.logspace(-6, 3, 30, dtype=F64)
+    torch.testing.assert_close(torch.nn.functional.softplus(inverse_softplus(x)), x)
+    assert torch.isfinite(inverse_softplus(torch.tensor(500.0)))
+
+
+def test_pinball_is_the_quantile_loss() -> None:
+    y = torch.randn(4001, dtype=F64, generator=torch.Generator().manual_seed(0))
+    for level in (0.1, 0.5, 0.9):
+        candidates = y.sort().values
+        loss = pinball(candidates[:, None], y[None], level).mean(1)
+        assert candidates[loss.argmin()] == torch.quantile(y, level)
+    q = pinball(torch.zeros(3, 2), torch.tensor([[1.0], [-1.0], [0.0]]), torch.tensor([0.1, 0.9]))
+    torch.testing.assert_close(q, torch.tensor([[0.1, 0.9], [0.9, 0.1], [0.0, 0.0]]))
+
+
+def test_interp_matches_numpy() -> None:
+    gen = torch.Generator().manual_seed(0)
+    xp = torch.randn(3, 7, dtype=F64, generator=gen).sort(1).values
+    xp[0, 3] = xp[0, 2]  # a step
+    fp = torch.randn(3, 7, dtype=F64, generator=gen)
+    x = torch.cat([4 * torch.rand(3, 50, dtype=F64, generator=gen) - 2, xp[:, 4:]], 1)
+    want = np.stack([np.interp(*(v.numpy() for v in row)) for row in zip(x, xp, fp, strict=True)])
+    np.testing.assert_allclose(interp(x, xp, fp).numpy(), want, rtol=1e-12)
+    shared = interp(x, xp[1], fp[1])  # one curve for x of any shape
+    np.testing.assert_allclose(shared.numpy(), np.interp(x, xp[1], fp[1]), rtol=1e-12)
+    x = torch.tensor([-1.0, 0.5, 1.5, 4.0], requires_grad=True)
+    interp(x, torch.tensor([0.0, 1.0, 3.0]), torch.tensor([0.0, 2.0, 1.0])).sum().backward()
+    torch.testing.assert_close(x.grad, torch.tensor([0.0, 2.0, -0.5, 0.0]))
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 6])
+def test_median_matches_numpy(n: int) -> None:
+    x = torch.randn(3, n, dtype=F64, generator=torch.Generator().manual_seed(n))
+    np.testing.assert_array_equal(median(x, dim=1).numpy(), np.median(x.numpy(), axis=1))
+    assert median(x, dim=1, keepdim=True).shape == (3, 1)
+    assert float(median(x)) == np.median(x.numpy())
+    keep = torch.rand(3, n, generator=torch.Generator().manual_seed(1)) < 0.6
+    masked = median(torch.where(keep, x, 1e9), dim=1, mask=keep)
+    for row, seen, got in zip(x, keep, masked, strict=True):
+        want = np.median(row[seen].numpy()) if seen.any() else math.nan
+        np.testing.assert_equal(float(got), want)
+    assert math.isnan(float(median(torch.empty(0))))
+
+
+def test_mad_constant() -> None:
+    assert math.isclose(MAD_TO_SIGMA, 1.0 / special.ndtri(0.75), rel_tol=1e-15)
+
+
+def test_safe_cholesky_touches_only_the_rows_that_fail() -> None:
+    good = torch.tensor([[2.0, 0.5], [0.5, 1.0]], dtype=F64)
+    singular = torch.ones(2, 2, dtype=F64)
+    out = safe_cholesky(torch.stack([good, singular]))
+    torch.testing.assert_close(out[0], torch.linalg.cholesky(good), rtol=0, atol=0)
+    torch.testing.assert_close(out[1] @ out[1].T, singular, rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="not positive definite"):
+        safe_cholesky(torch.tensor([[1.0, 2.0], [2.0, 1.0]], dtype=F64))

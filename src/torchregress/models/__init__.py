@@ -1,25 +1,28 @@
-"""Regression networks and density heads.
+"""Networks for the losses that need more than a linear output layer.
 
-Plain ``nn.Module`` building blocks that plug into any training loop: the
-FT-Transformer backbone, conditional normalizing-flow and flow-matching heads, the
-Gaussian-copula spline head and the marginal contrastive density. torchregress
-ships no training loop; the strong-default tabular MLP and its ``fit_tabular``
-loop moved to torchregress-harness (``trtabular``) in 0.6.
+- :func:`create_flow_model` builds a normalizing flow for
+  :class:`~torchregress.losses.NormalizingFlowLoss`; :func:`recommended_tail_bound` gives the
+  bound of a spline flow.
+- :class:`FlowMatchingMLP` is a velocity field for
+  :class:`~torchregress.losses.FlowMatchingLoss`.
+- :class:`RatioClassifier` scores pairs for :class:`~torchregress.losses.NeuralRatioLoss`.
+- :class:`CORALHead` is a rank-consistent output layer for
+  :class:`~torchregress.losses.CumulativeLinkLoss`.
+- :class:`FTTransformer` is a backbone for tabular data, with its :class:`FeatureTokenizer`.
 """
 
-from .copula_spline import GaussianCopulaSplineHead
-from .flow_matching import FlowMatchingMLP, cfm_loss, sample_cfm
+from .flow_matching import FlowMatchingMLP
+from .flows import create_flow_model, recommended_tail_bound
 from .ft_transformer import FeatureTokenizer, FTTransformer
-from .mcd import MarginalContrastiveDensity
-from .normalizing_flow_map import NormalizingFlowMap
+from .ordinal import CORALHead
+from .ratio import RatioClassifier
 
 __all__ = [
+    "CORALHead",
     "FTTransformer",
     "FeatureTokenizer",
     "FlowMatchingMLP",
-    "GaussianCopulaSplineHead",
-    "MarginalContrastiveDensity",
-    "NormalizingFlowMap",
-    "cfm_loss",
-    "sample_cfm",
+    "RatioClassifier",
+    "create_flow_model",
+    "recommended_tail_bound",
 ]

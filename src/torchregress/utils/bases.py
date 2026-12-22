@@ -4,8 +4,9 @@ A population functional :math:`\theta = \mathbb E[h(Y)]` with a vector feature m
 :math:`h` covers histogram masses (bin indicators), CDF values (threshold
 indicators), linear-spline coefficients (hat functions), means (:math:`h(y) = y`) and
 any kernel-weighted integral :math:`\int K(y)\,n(y)\,dy`.  These bases supply
-:math:`h`; :func:`torchregress.inference.grid_expectation` turns a gridded predictive
-distribution into :math:`\mathbb E_q[h(Y) \mid x]` for prediction-powered inference.
+:math:`h`; for a predictive distribution with masses ``mass [N, G]`` on a grid,
+``mass @ basis.evaluate(grid)`` is :math:`\mathbb E_q[h(Y) \mid x]`, what
+:class:`~torchregress.inference.DistributionPPI` takes as predictions.
 
 Labels outside the support get a zero feature row rather than being moved into an
 edge bin, so a partition-of-unity check (``partition_of_unity=True``) fails closed

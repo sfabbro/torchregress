@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Any, Optional, cast
 
 import torch
 from torch import Tensor
@@ -13,9 +13,24 @@ from torch.distributions import (
     LowRankMultivariateNormal,
     MixtureSameFamily,
     MultivariateNormal,
+    Transform,
+    TransformedDistribution,
 )
 
-from .student_t_mixture import StudentTMixture
+from ..utils.numerics import safe_cholesky
+from ..utils.validation import _values_checked, match_shape
+from ._special import _lower_factor
+from ._support import (
+    Density,
+    density,
+    elementwise,
+    into_support,
+    pooled,
+    stacked,
+    support_point,
+    within,
+)
+from .operators import Mixture
 
 __all__ = ["match_target", "observed_log_prob"]
 
@@ -26,36 +41,33 @@ def match_target(dist: Distribution, target: Tensor) -> Tensor:
     """Return ``target`` shaped as ``dist.batch_shape + dist.event_shape``.
 
     A trailing singleton axis is added or dropped when that is the only
-    difference (``[B]`` targets for ``[B, 1]`` predictions and vice versa), and
-    a single parameter set (batch of one) scores targets of any batch shape;
-    any other mismatch raises ``ValueError``.
+    difference (see :func:`~torchregress.utils.validation.match_shape`), and a single
+    parameter set (batch of one) scores targets of any batch shape.
     """
-    expected = dist.batch_shape + dist.event_shape
-    if target.shape == expected:
-        return target
-    if target.shape == expected + (1,):
-        return target.squeeze(-1)
-    if len(expected) and expected[-1] == 1 and target.shape == expected[:-1]:
-        return target.unsqueeze(-1)
-    if dist.batch_shape.numel() == 1 and target.shape[target.dim() - len(dist.event_shape) :] == (
-        dist.event_shape
-    ):
-        return target  # one parameter set scored on many targets (log_prob broadcasts)
-    raise ValueError(
-        f"target shape {tuple(target.shape)} does not match the prediction: "
-        f"batch_shape {tuple(dist.batch_shape)} + event_shape {tuple(dist.event_shape)}"
-    )
+    try:
+        return match_shape(target, dist.batch_shape + dist.event_shape)
+    except ValueError:
+        event = target.shape[target.dim() - len(dist.event_shape) :]
+        if dist.batch_shape.numel() == 1 and event == dist.event_shape:
+            return target  # one parameter set scored on many targets (log_prob broadcasts)
+        raise
 
 
-def lower_factor(root: Tensor) -> Tensor:
-    """Lower-triangular ``L`` with ``L L^T = root root^T`` and a positive diagonal (via QR)."""
-    r = torch.linalg.qr(root.transpose(-1, -2), mode="r").R
-    sign = torch.sign(torch.diagonal(r, dim1=-2, dim2=-1))
-    sign = torch.where(sign == 0, torch.ones_like(sign), sign)
-    return (r * sign.unsqueeze(-1)).transpose(-1, -2)
+def fill_masked(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
+    """``target`` with its masked entries replaced by a point of the support.
+
+    Masked entries may hold NaN placeholders. Zeroing their score is not enough: the
+    gradient of a NaN score is NaN even when it is multiplied by 0.
+    """
+    fill = torch.as_tensor(support_point(dist), dtype=target.dtype, device=target.device)
+    if fill.dim():
+        fill = fill.reshape(fill.shape + (1,) * (target.dim() - fill.dim()))
+    return torch.where(mask, target, fill)
 
 
-def _decoupled_gaussian(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
+def _decoupled_gaussian(
+    dist: MultivariateNormal | LowRankMultivariateNormal, target: Tensor, mask: Tensor
+) -> Tensor:
     """Exact marginal of the observed dimensions of a Gaussian.
 
     Masked dimensions get unit variance, no covariance with the rest and a zero
@@ -63,25 +75,34 @@ def _decoupled_gaussian(dist: Distribution, target: Tensor, mask: Tensor) -> Ten
     quadratic form; the ``-1/2 log 2 pi`` of each masked dimension is removed.
     """
     m = mask.to(target.dtype)
-    loc = torch.where(mask, dist.loc, target)
+    target = torch.where(mask, target, dist.loc)
+    masked: Distribution
     if isinstance(dist, LowRankMultivariateNormal):
-        factor = dist.cov_factor * m.unsqueeze(-1)
-        diag = dist.cov_diag * m + (1.0 - m)
-        lp = LowRankMultivariateNormal(loc, factor, diag, validate_args=False).log_prob(target)
+        factor, diag = dist.cov_factor * m.unsqueeze(-1), dist.cov_diag * m + (1.0 - m)
+        masked = LowRankMultivariateNormal(dist.loc, factor, diag, validate_args=False)
     else:
         # Sigma' = [M L | I - M] [M L | I - M]^T; its lower factor comes from a QR of the
         # transposed root (no Cholesky of a near-singular submatrix).
-        root = torch.cat(
-            [
-                dist.scale_tril * m.unsqueeze(-1),
-                torch.diag_embed(1.0 - m),
-            ],
-            dim=-1,
-        )
-        lp = MultivariateNormal(loc, scale_tril=lower_factor(root), validate_args=False).log_prob(
-            target
-        )
-    return lp + (1.0 - m).sum(-1) * _HALF_LOG_2PI
+        root = dist.scale_tril * m.unsqueeze(-1)
+        root = torch.cat([root, torch.diag_embed(1.0 - m).expand_as(root)], dim=-1)
+        masked = MultivariateNormal(dist.loc, scale_tril=_lower_factor(root), validate_args=False)
+    return masked.log_prob(target) + (1.0 - m).sum(-1) * _HALF_LOG_2PI
+
+
+def masked_quadratic(resid: Tensor, covariance: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+    r"""``r_O^T Sigma_OO^{-1} r_O`` over the observed entries ``O`` of each row, and ``|O|``.
+
+    ``resid`` is ``[*S, *batch, D]`` (candidates of a row share its covariance and mask),
+    ``covariance`` ``[*batch, D, D]`` and ``mask`` ``[*batch, D]`` (``True`` = observed); both
+    results have the shape of ``resid`` without its last axis.
+    """
+    seen = mask.to(covariance.dtype)
+    # A masked target gets unit variance, no covariance with the rest and no residual.
+    decoupled = covariance * seen.unsqueeze(-1) * seen.unsqueeze(-2) + torch.diag_embed(1.0 - seen)
+    flat = torch.where(mask, resid, 0.0).reshape(-1, *covariance.shape[:-1]).movedim(0, -1)
+    z = torch.linalg.solve_triangular(safe_cholesky(decoupled), flat, upper=False)
+    quad = z.square().sum(-2).movedim(-1, 0).reshape(resid.shape[:-1])
+    return quad, seen.sum(-1).expand_as(quad)
 
 
 def observed_log_prob(
@@ -101,17 +122,22 @@ def observed_log_prob(
         scalar event the mask is returned unchanged and masked entries are left
         for the reduction to zero-fill. For a vector event, a partially observed
         row is scored by its exact marginal (independent dimensions, Gaussians,
-        mixtures of those and :class:`StudentTMixture`) and the returned mask
-        marks rows with at least one observed entry. Other vector-event types
-        raise ``ValueError`` on a partially observed row.
+        mixtures of those, :class:`StudentTMixture`, joint predictives with
+        ``exact_marginals``, and any of these after transforms of one target at a
+        time) and the returned mask marks rows with at least one observed entry.
+        Other vector-event types raise ``ValueError`` on a partially observed row, and so
+        does a target outside the support.
     """
     target = match_target(dist, target)
     if mask is None:
-        return dist.log_prob(target), None
+        return _checked(dist, density(dist, target)), None
     mask = mask.to(dtype=torch.bool, device=target.device)
     n_event = len(dist.event_shape)
+    if n_event == 0:
+        mask = match_shape(mask, target.shape) if mask.dim() >= target.dim() else mask
     if n_event == 0 or mask.dim() == len(dist.batch_shape):
-        return dist.log_prob(target), mask
+        entries = mask.reshape(mask.shape + (1,) * (target.dim() - mask.dim()))
+        return _checked(dist, density(dist, fill_masked(dist, target, entries))), mask
     if mask.shape != target.shape:
         raise ValueError(
             f"mask shape {tuple(mask.shape)} must match target {tuple(target.shape)} "
@@ -120,34 +146,80 @@ def observed_log_prob(
     if n_event != 1:
         raise ValueError("partial masks are supported for vector events only")
     row = mask.any(-1)
-    if bool(mask.all()):
-        return dist.log_prob(target), row
-    # Keep masked entries finite: they may hold NaN placeholders.
-    safe = torch.where(mask, target, torch.zeros_like(target))
-    return _observed(dist, safe, mask), row
+    target = fill_masked(dist, target, mask)
+    if bool((row == mask.all(-1)).all()):  # only whole rows are missing
+        return _checked(dist, density(dist, target)), row
+    return _checked(dist, _observed(dist, target, mask)), row
 
 
-def _observed(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
-    if isinstance(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
-        base = dist.base_dist
-        safe = torch.where(mask, target, base.mean.expand_as(target).detach())
-        lp = base.log_prob(safe)
-        return torch.where(mask, lp, torch.zeros_like(lp)).sum(-1)
+def _checked(dist: Distribution, found: Density) -> Tensor:
+    """The log density, if every target lies in the support."""
+    lp, inside = found
+    if inside is None:
+        return lp
+    if _values_checked() and not bool(inside.all()):
+        while isinstance(dist, Independent):
+            dist = dist.base_dist
+        raise ValueError(
+            f"{int((~inside).sum())} of {inside.numel()} rows have a target outside the support "
+            f"of {type(dist).__name__}, where its density is zero"
+        )
+    return within(lp, inside)
+
+
+def exact_marginals(dist: Distribution) -> bool:
+    """Whether :func:`observed_log_prob` can integrate out some targets of a row."""
+    if getattr(dist, "exact_marginals", False):  # it takes mask= itself
+        return True
+    if isinstance(dist, Independent):
+        return dist.reinterpreted_batch_ndims == 1
     if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        return _decoupled_gaussian(dist, target, mask)
-    if isinstance(dist, StudentTMixture):
-        return dist.log_prob(target, mask=mask)
+        return True
     if isinstance(dist, MixtureSameFamily):
-        comp = dist.component_distribution
-        lp = _observed(
-            comp,
-            target.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape),
-            mask.unsqueeze(-2).expand(comp.batch_shape + comp.event_shape),
+        return exact_marginals(dist.component_distribution)
+    if isinstance(dist, Mixture):
+        return all(exact_marginals(c) for c in dist.components)
+    if isinstance(dist, TransformedDistribution):
+        return elementwise(dist) is not None and exact_marginals(dist.base_dist)
+    return False
+
+
+def _observed(dist: Any, target: Tensor, mask: Tensor) -> Density:
+    """:func:`~._support.density` of the observed entries of ``target [*S, *batch, D]``, whose
+    masked entries hold any point of the support. ``mask`` is ``[*batch, D]``."""
+    if not exact_marginals(dist):
+        raise ValueError(
+            f"{type(dist).__name__} has no exact marginal for partially observed rows; "
+            "mask whole rows or use a type with one (Independent, MultivariateNormal, "
+            "LowRankMultivariateNormal, StudentTMixture, mixtures of those)"
+        )
+    if getattr(dist, "exact_marginals", False):
+        if hasattr(dist, "_density"):
+            return dist._density(target, mask)
+        return dist.log_prob(target, mask=mask), None
+    if isinstance(dist, Independent):
+        lp, inside = density(dist.base_dist, target)
+        inside = None if inside is None else (inside | ~mask).all(-1)
+        return torch.where(mask, lp, 0.0).sum(-1), inside
+    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+        return _decoupled_gaussian(dist, target, mask), None
+    if isinstance(dist, MixtureSameFamily):
+        lp, inside = _observed(
+            dist.component_distribution, target.unsqueeze(-2), mask.unsqueeze(-2)
         )
         log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
-        return torch.logsumexp(log_w + lp, dim=-1)
-    raise ValueError(
-        f"{type(dist).__name__} has no exact marginal for partially observed rows; "
-        "mask whole rows or use a type with one (Independent, MultivariateNormal, "
-        "LowRankMultivariateNormal, MixtureSameFamily of those, StudentTMixture)"
-    )
+        return pooled(log_w + lp, inside, -1)
+    if isinstance(dist, Mixture):
+        lp, inside = stacked([_observed(c, target, mask) for c in dist.components])
+        return pooled(dist.logits + lp, inside, -1)
+    log_jacobian, ok = torch.zeros_like(target), torch.ones_like(mask)
+    for t in reversed(cast(list[Transform], elementwise(dist))):
+        target, side = into_support(t.codomain, target)
+        ok = ok if side is None else ok & (side == 0)
+        before = t.inv(target)
+        log_jacobian = log_jacobian + t.log_abs_det_jacobian(before, target)
+        target = before
+    lp, inside = _observed(dist.base_dist, target, mask)
+    ok = (ok | ~mask).all(-1)
+    lp = lp - torch.where(mask, log_jacobian, 0.0).sum(-1)
+    return lp, ok if inside is None else ok & inside

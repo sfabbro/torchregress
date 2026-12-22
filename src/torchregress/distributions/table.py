@@ -37,9 +37,8 @@ import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 
-from ._special import _icdf_by_bisection
+from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
-from .operators import _cdf
 from .pytree import _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
@@ -273,14 +272,6 @@ def _cdf_or_raise(dist: Distribution, x: Tensor, kind: str) -> Tensor:
         ) from None
 
 
-def _quantile(dist: Distribution, q: Tensor) -> Tensor:
-    q = q.expand(dist.batch_shape)
-    try:
-        return dist.icdf(q)
-    except NotImplementedError:
-        return _icdf_by_bisection(dist, q, cdf=lambda v: _cdf_or_raise(dist, v, "quantiles"))
-
-
 def _quantiles(
     dist: Distribution, levels: Any, chunk_size: Optional[int], info: dict[str, Any]
 ) -> dict[str, Tensor]:
@@ -299,7 +290,7 @@ def _quantiles(
         raise ValueError("levels must differ in their first six significant digits")
     q = lv.to(device=ref.device, dtype=ref.dtype)
     parts = [
-        torch.stack([_quantile(c, q[i]) for i in range(len(names))], dim=-1)
+        torch.stack([_quantile(c, v.expand(c.batch_shape)) for v in q], dim=-1)
         for c in _chunks(dist, chunk_size)
     ]
     values = torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]

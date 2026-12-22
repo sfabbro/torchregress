@@ -1,32 +1,33 @@
 """Flexible-shape predictive families missing from :mod:`torch.distributions`.
 
-Each class is a :class:`torch.distributions.Distribution` with constrained
-parameters, so a network head can build it directly and pass it to the
-family loss, :class:`~torchregress.losses.DistributionNLLLoss` or a metric.
-The packed-tensor losses in :mod:`torchregress.losses.families` build the same
-objects through ``loss.distribution(y_pred)``.
+Each class is a :class:`torch.distributions.Distribution` with constrained parameters. A
+network head builds one through :class:`~torchregress.losses.DistributionNLLLoss`, which
+trains it, and every metric and post-hoc method takes it.
 
 References:
 - Azzalini (1985), Scand. J. Statist. 12, 171-178 (skew-normal).
 - Azzalini & Capitanio (2003), JRSS-B 65, 367-389 (skew-t).
+- Owen (1956), Ann. Math. Statist. 27, 1075-1090 (CDF of the skew-normal).
 - Johnson (1949), Biometrika 36, 149-176 (Johnson SU).
 - Jones & Pewsey (2009), Biometrika 96, 761-780 (sinh-arcsinh).
 - Coles (2001), An Introduction to Statistical Modeling of Extreme Values (GEV).
 - Kotz, Kozubowski & Podgorski (2001), The Laplace Distribution and
-  Generalizations (asymmetric Laplace, ``kappa`` parameterization).
+  Generalizations (asymmetric Laplace; ``kappa`` here is the inverse of theirs).
 - Lambert (1992), Technometrics 34, 1-14 (zero-inflated Poisson).
 """
 
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Optional, Union
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.distributions.utils import broadcast_all
+from torch.types import _size
 
 from ._special import _student_t_log_cdf_vec
 
@@ -44,50 +45,96 @@ _SQRT2 = math.sqrt(2.0)
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 _EULER_GAMMA = 0.5772156649015329
 _GUMBEL_XI_THRESHOLD = 1e-6
+_X, _W = np.polynomial.legendre.leggauss(64)
+_RULE = (0.5 * (_X + 1.0), 0.5 * _W)  # Gauss-Legendre on [0, 1]
 
-
-def _ndtri(p: Tensor) -> Tensor:
-    return torch.special.ndtri(p)
+_Param = Union[Tensor, float]
 
 
 class _Family(Distribution):
     """Shared plumbing: broadcast parameters, batch shape, ``expand``."""
 
-    _param_names: tuple[str, ...] = ()
     has_rsample = True
 
-    def __init__(self, *params: Tensor | float, validate_args: Optional[bool] = None) -> None:
+    def __init__(self, *params: _Param, validate_args: Optional[bool] = None) -> None:
         values = broadcast_all(*params)
-        for name, value in zip(self._param_names, values, strict=True):
+        for name, value in zip(self.arg_constraints, values, strict=True):
             setattr(self, name, value)
         super().__init__(batch_shape=values[0].shape, validate_args=validate_args)
 
-    def expand(
-        self, batch_shape: torch.Size, _instance: Optional[Distribution] = None
-    ) -> "_Family":
+    def expand(self, batch_shape: _size, _instance: Optional[Distribution] = None) -> "_Family":
         new = self._get_checked_instance(type(self), _instance)
         batch_shape = torch.Size(batch_shape)
-        for name in self._param_names:
+        for name in self.arg_constraints:
             setattr(new, name, getattr(self, name).expand(batch_shape))
         Distribution.__init__(new, batch_shape, validate_args=False)
         new._validate_args = self._validate_args
         return new
 
     def _uniform(self, sample_shape: torch.Size) -> Tensor:
-        ref = getattr(self, self._param_names[0])
+        ref = getattr(self, next(iter(self.arg_constraints)))
         shape = self._extended_shape(sample_shape)
         tiny = torch.finfo(ref.dtype).tiny
         return torch.rand(shape, dtype=ref.dtype, device=ref.device).clamp(tiny, 1.0 - 1e-7)
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self.icdf(self._uniform(torch.Size(sample_shape)))
 
 
-class SkewNormal(_Family):
+class _Skewed(_Family):
+    r"""A Normal or Student-t made skew by ``alpha``: one coordinate of a round law in the
+    plane, given that the point lies in a half-plane.
+
+    In polar coordinates, with :math:`S` the survival function of the radius,
+
+    .. math::
+
+        F(z) = \frac1\pi \int_{\arctan\alpha}^{\pi/2} S\!\left(\frac{|z|}{\cos\theta}\right)
+        d\theta \quad (z \le 0), \qquad F(z; \alpha) = 1 - F(-z; -\alpha),
+
+    so neither tail is a difference of two large numbers. Close to ``z = 0``, where the
+    integrand has a step at :math:`\pi/2`, the part from 0 to :math:`\arctan\alpha` is taken
+    from the symmetric CDF instead (Owen's T function for a Normal).
+    """
+
+    loc: Tensor
+    scale: Tensor
+    alpha: Tensor
+
+    def _log_survival(self, r2: Tensor) -> Tensor:
+        """``log S`` at the squared radius ``r2 [..., 1]``."""
+        raise NotImplementedError
+
+    def _symmetric_cdf(self, z: Tensor) -> Tensor:
+        """The CDF for ``alpha = 0``."""
+        raise NotImplementedError
+
+    def _below(self, z: Tensor, alpha: Tensor) -> Tensor:
+        near, edge = z > -1.0, torch.atan(alpha)
+        start = torch.where(near, 0.0, edge)
+        width = torch.where(near, edge, math.pi / 2.0) - start
+        nodes, weights = (torch.as_tensor(v, dtype=z.dtype, device=z.device) for v in _RULE)
+        theta = start.unsqueeze(-1) + width.unsqueeze(-1) * nodes
+        survival = self._log_survival(z.square().unsqueeze(-1) / theta.cos().square()).exp()
+        mass = width / math.pi * (survival * weights).sum(-1)
+        return torch.where(near, self._symmetric_cdf(z) - mass, mass)
+
+    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
+        z, alpha = torch.broadcast_tensors((value - self.loc) / self.scale, self.alpha)
+        z, alpha = (-z, -alpha) if upper else (z, alpha)
+        flip = z > 0
+        p = self._below(-z.abs(), torch.where(flip, -alpha, alpha))
+        p = p.clamp(torch.finfo(p.dtype).tiny, 1.0 - torch.finfo(p.dtype).eps / 2)
+        return torch.where(flip, torch.log1p(-p), p.log())
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return self._log_tail(value, upper=False).exp()
+
+
+class SkewNormal(_Skewed):
     r"""Azzalini skew-normal: :math:`f(y) = \tfrac{2}{\omega}\phi(z)\Phi(\alpha z)`.
 
-    ``z = (y - loc) / scale``; ``alpha = 0`` is the normal distribution. No closed
-    CDF (it needs Owen's T), so CRPS and PIT use samples.
+    ``z = (y - loc) / scale``; ``alpha = 0`` is the normal distribution.
 
     Example:
         >>> import torch
@@ -103,9 +150,10 @@ class SkewNormal(_Family):
         "alpha": constraints.real,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "alpha")
 
-    def __init__(self, loc, scale, alpha, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self, loc: _Param, scale: _Param, alpha: _Param, validate_args: Optional[bool] = None
+    ) -> None:
         super().__init__(loc, scale, alpha, validate_args=validate_args)
 
     @property
@@ -132,7 +180,13 @@ class SkewNormal(_Family):
             + torch.special.log_ndtr(self.alpha * z)
         )
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def _log_survival(self, r2: Tensor) -> Tensor:
+        return -0.5 * r2
+
+    def _symmetric_cdf(self, z: Tensor) -> Tensor:
+        return torch.special.ndtr(z)
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         u0 = torch.randn(shape, dtype=self.loc.dtype, device=self.loc.device)
         u1 = torch.randn(shape, dtype=self.loc.dtype, device=self.loc.device)
@@ -141,7 +195,7 @@ class SkewNormal(_Family):
         return self.loc + self.scale * z
 
 
-class SkewT(_Family):
+class SkewT(_Skewed):
     r"""Azzalini-Capitanio skew-t with ``df`` degrees of freedom.
 
     .. math::
@@ -162,6 +216,8 @@ class SkewT(_Family):
         True
     """
 
+    df: Tensor
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
@@ -169,20 +225,35 @@ class SkewT(_Family):
         "df": constraints.positive,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "alpha", "df")
 
-    def __init__(self, loc, scale, alpha, df, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self,
+        loc: _Param,
+        scale: _Param,
+        alpha: _Param,
+        df: _Param,
+        validate_args: Optional[bool] = None,
+    ) -> None:
         super().__init__(loc, scale, alpha, df, validate_args=validate_args)
 
     @property
-    def mean(self) -> Tensor:
-        nu = self.df
+    def _standard_mean(self) -> Tensor:
+        half = 0.5 * self.df.clamp_min(1.0 + 1e-6)
         delta = self.alpha / torch.sqrt(1.0 + self.alpha.square())
-        b = torch.sqrt(nu / math.pi) * torch.exp(
-            torch.lgamma((nu - 1.0) / 2.0) - torch.lgamma(nu / 2.0)
+        return delta * torch.exp(
+            0.5 * (2.0 * half / math.pi).log() + torch.lgamma(half - 0.5) - torch.lgamma(half)
         )
-        m = self.loc + self.scale * delta * b
-        return torch.where(nu > 1.0, m, torch.full_like(m, float("nan")))
+
+    @property
+    def mean(self) -> Tensor:
+        """NaN for ``df <= 1``, where it does not exist."""
+        return torch.where(self.df > 1.0, self.loc + self.scale * self._standard_mean, math.nan)
+
+    @property
+    def variance(self) -> Tensor:
+        """NaN for ``df <= 2``, where it is not finite."""
+        square = self.df / (self.df - 2.0).clamp_min(1e-6) - self._standard_mean.square()
+        return torch.where(self.df > 2.0, self.scale.square() * square, math.nan)
 
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:
@@ -199,7 +270,14 @@ class SkewT(_Family):
         w = self.alpha * z * torch.sqrt((nu + 1.0) / (nu + z * z))
         return math.log(2.0) + log_t_pdf + _student_t_log_cdf_vec(w, nu + 1.0)
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def _log_survival(self, r2: Tensor) -> Tensor:
+        df = self.df.unsqueeze(-1)
+        return -0.5 * df * torch.log1p(r2 / df)
+
+    def _symmetric_cdf(self, z: Tensor) -> Tensor:
+        return _student_t_log_cdf_vec(z, self.df.expand(z.shape)).exp()
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         sn = SkewNormal(torch.zeros_like(self.loc), torch.ones_like(self.scale), self.alpha)
         z = sn.rsample(torch.Size(sample_shape))
@@ -208,7 +286,28 @@ class SkewT(_Family):
         return self.loc + self.scale * z / torch.sqrt(w)
 
 
-class JohnsonSU(_Family):
+class _NormalMap(_Family):
+    """An increasing map of a standard normal, given by the map and its inverse."""
+
+    def _to_normal(self, value: Tensor) -> Tensor:
+        raise NotImplementedError
+
+    def _from_normal(self, z: Tensor) -> Tensor:
+        raise NotImplementedError
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return torch.special.ndtr(self._to_normal(value))
+
+    def icdf(self, value: Tensor) -> Tensor:
+        return self._from_normal(torch.special.ndtri(value))
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        ref = getattr(self, next(iter(self.arg_constraints)))
+        shape = self._extended_shape(torch.Size(sample_shape))
+        return self._from_normal(torch.randn(shape, dtype=ref.dtype, device=ref.device))
+
+
+class JohnsonSU(_NormalMap):
     r"""Johnson SU: :math:`\gamma + \delta\,\mathrm{asinh}((y-\xi)/\lambda) \sim N(0, 1)`.
 
     Examples:
@@ -224,6 +323,11 @@ class JohnsonSU(_Family):
         0.25
     """
 
+    loc: Tensor
+    scale: Tensor
+    gamma: Tensor
+    delta: Tensor
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
@@ -231,9 +335,15 @@ class JohnsonSU(_Family):
         "delta": constraints.positive,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "gamma", "delta")
 
-    def __init__(self, loc, scale, gamma, delta, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self,
+        loc: _Param,
+        scale: _Param,
+        gamma: _Param,
+        delta: _Param,
+        validate_args: Optional[bool] = None,
+    ) -> None:
         super().__init__(loc, scale, gamma, delta, validate_args=validate_args)
 
     @property
@@ -256,7 +366,7 @@ class JohnsonSU(_Family):
         if self._validate_args:
             self._validate_sample(value)
         u = (value - self.loc) / self.scale
-        z = self.gamma + self.delta * torch.asinh(u)
+        z = self._to_normal(value)
         return -(
             _HALF_LOG_2PI
             - torch.log(self.delta)
@@ -265,15 +375,14 @@ class JohnsonSU(_Family):
             + 0.5 * z * z
         )
 
-    def cdf(self, value: Tensor) -> Tensor:
-        u = (value - self.loc) / self.scale
-        return torch.special.ndtr(self.gamma + self.delta * torch.asinh(u))
+    def _to_normal(self, value: Tensor) -> Tensor:
+        return self.gamma + self.delta * torch.asinh((value - self.loc) / self.scale)
 
-    def icdf(self, value: Tensor) -> Tensor:
-        return self.loc + self.scale * torch.sinh((_ndtri(value) - self.gamma) / self.delta)
+    def _from_normal(self, z: Tensor) -> Tensor:
+        return self.loc + self.scale * torch.sinh((z - self.gamma) / self.delta)
 
 
-class SinhArcsinh(_Family):
+class SinhArcsinh(_NormalMap):
     r"""Jones-Pewsey sinh-arcsinh distribution.
 
     :math:`y = \mu + \sigma\sinh(\delta\,\mathrm{asinh}(Z) + \epsilon)`.
@@ -297,6 +406,11 @@ class SinhArcsinh(_Family):
         True
     """
 
+    loc: Tensor
+    scale: Tensor
+    skewness: Tensor
+    tailweight: Tensor
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
@@ -304,20 +418,21 @@ class SinhArcsinh(_Family):
         "tailweight": constraints.positive,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "skewness", "tailweight")
 
-    def __init__(self, loc, scale, skewness, tailweight, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self,
+        loc: _Param,
+        scale: _Param,
+        skewness: _Param,
+        tailweight: _Param,
+        validate_args: Optional[bool] = None,
+    ) -> None:
         super().__init__(loc, scale, skewness, tailweight, validate_args=validate_args)
-
-    def _standard(self, value: Tensor) -> tuple[Tensor, Tensor]:
-        z = (value - self.loc) / self.scale
-        s = torch.sinh((torch.asinh(z) - self.skewness) / self.tailweight)
-        return z, s
 
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:
             self._validate_sample(value)
-        z, s = self._standard(value)
+        z, s = (value - self.loc) / self.scale, self._to_normal(value)
         return -(
             _HALF_LOG_2PI
             + torch.log(self.scale)
@@ -327,12 +442,12 @@ class SinhArcsinh(_Family):
             + 0.5 * s * s
         )
 
-    def cdf(self, value: Tensor) -> Tensor:
-        return torch.special.ndtr(self._standard(value)[1])
+    def _to_normal(self, value: Tensor) -> Tensor:
+        z = (value - self.loc) / self.scale
+        return torch.sinh((torch.asinh(z) - self.skewness) / self.tailweight)
 
-    def icdf(self, value: Tensor) -> Tensor:
-        z = torch.sinh(self.tailweight * torch.asinh(_ndtri(value)) + self.skewness)
-        return self.loc + self.scale * z
+    def _from_normal(self, z: Tensor) -> Tensor:
+        return self.loc + self.scale * torch.sinh(self.tailweight * torch.asinh(z) + self.skewness)
 
 
 class GEV(_Family):
@@ -349,15 +464,20 @@ class GEV(_Family):
         0.9
     """
 
+    loc: Tensor
+    scale: Tensor
+    shape: Tensor
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
         "shape": constraints.real,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "shape")
 
-    def __init__(self, loc, scale, shape, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self, loc: _Param, scale: _Param, shape: _Param, validate_args: Optional[bool] = None
+    ) -> None:
         super().__init__(loc, scale, shape, validate_args=validate_args)
 
     @property
@@ -424,7 +544,8 @@ class AsymmetricLaplace(_Family):
         f(y) = \frac{\sqrt2\kappa}{\sigma(1+\kappa^2)}\exp\!\Big(
             -\frac{\sqrt2}{\sigma\kappa}(y-\mu)^+ - \frac{\sqrt2\kappa}{\sigma}(\mu-y)^+\Big)
 
-    ``loc`` is its quantile at level ``1 / (1 + kappa**2)``.
+    ``loc`` is its quantile at level ``1 / (1 + kappa**2)``, and ``kappa > 1`` skews it to the
+    right: ``kappa`` is the inverse of the one in ``scipy.stats.laplace_asymmetric``.
 
     Examples:
         >>> import torch
@@ -434,15 +555,20 @@ class AsymmetricLaplace(_Family):
         0.2
     """
 
+    loc: Tensor
+    scale: Tensor
+    kappa: Tensor
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
         "kappa": constraints.positive,
     }
     support = constraints.real
-    _param_names = ("loc", "scale", "kappa")
 
-    def __init__(self, loc, scale, kappa, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self, loc: _Param, scale: _Param, kappa: _Param, validate_args: Optional[bool] = None
+    ) -> None:
         super().__init__(loc, scale, kappa, validate_args=validate_args)
 
     @property
@@ -497,12 +623,16 @@ class ZeroInflatedPoisson(_Family):
         0.525
     """
 
+    rate: Tensor
+    gate_logits: Tensor
+
     arg_constraints = {"rate": constraints.nonnegative, "gate_logits": constraints.real}
     support = constraints.nonnegative_integer
     has_rsample = False
-    _param_names = ("rate", "gate_logits")
 
-    def __init__(self, rate, gate_logits, validate_args=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self, rate: _Param, gate_logits: _Param, validate_args: Optional[bool] = None
+    ) -> None:
         super().__init__(rate, gate_logits, validate_args=validate_args)
 
     @property
@@ -530,12 +660,17 @@ class ZeroInflatedPoisson(_Family):
         nonzero = log_1m_pi - rate + value * log_rate_safe - torch.lgamma(value_safe + 1.0)
         return torch.where(value == 0, zero, nonzero)
 
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def cdf(self, value: Tensor) -> Tensor:
+        k = value.floor()
+        below = torch.special.gammaincc(k.clamp_min(0.0) + 1.0, self.rate)
+        return torch.where(k < 0, 0.0, self.gate + (1.0 - self.gate) * below)
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
         with torch.no_grad():
             counts = torch.poisson(self.rate.expand(shape))
             keep = torch.rand(shape, dtype=self.rate.dtype, device=self.rate.device) >= self.gate
             return counts * keep
 
-    def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         raise NotImplementedError("ZeroInflatedPoisson is discrete and has no rsample")

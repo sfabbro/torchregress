@@ -1,81 +1,128 @@
 r"""Distributions recalibrated through their CDF (private).
 
-:class:`Recalibrated` is what :class:`~torchregress.calibration.PITCalibrator` and
-:class:`~torchregress.calibration.BinnedPITCalibrator` return: the distribution with
-CDF :math:`R(F(y))`, where :math:`F` is the CDF of the input and :math:`R` a monotone
-piecewise-linear map of :math:`[0, 1]` fitted on held-out PIT values (Kuleshov et al.
-2018).
+:class:`Recalibrated` is a univariate distribution whose CDF :math:`F` went through a map
+:math:`G` fitted on held-out targets, and :class:`RecalibratedJoint` a joint distribution
+whose marginals did, with its dependence between targets (its copula) unchanged. They are what
+the PIT calibrators of :mod:`torchregress.calibration` return. The maps act on normal scores,
+:math:`\tilde G = \Phi^{-1} \circ G \circ \Phi`, so nothing is lost where :math:`F` rounds
+to 1.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
-from functools import lru_cache
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
-import numpy as np
 import torch
 from torch import Tensor
 from torch.distributions import Distribution
+from torch.types import _size
 
-from ._special import _icdf_by_bisection
-from .operators import _cdf
-from .pytree import _reference_tensor, _register
+from ..utils.numerics import normal_cdf, normal_icdf, work_dtype
+from ._support import Density, density, log_density, within
+from ._univariate import _from_normal_scores, _normal_scores
+from .masking import _observed, exact_marginals
+from .operators import _register_marginal, marginal
+from .pytree import _map_params, _reference_tensor, _register
 
-__all__ = ["Recalibrated", "pit_map"]
-
-# A knot table: strictly increasing ``u`` and ``r``, from (0, 0) to (1, 1).
-Knots = tuple[tuple[float, ...], tuple[float, ...]]
-
-_MAX_KNOTS = 512
-_QUADRATURE_NODES = 256
+_NODES = 256  # quadrature nodes of the moments, over normal scores
+_SPAN = 8.0  # normal scores within which they lie
 
 
-def pit_map(pit: Tensor) -> Knots:
-    """Knots of the recalibration map fitted on PIT values ``pit`` (any shape, in (0, 1)).
+class _Spline:
+    r"""A strictly increasing :math:`C^1` map of the real line through knots :math:`(x_k, y_k)`.
 
-    ``R`` is the empirical CDF of the PIT values, at levels ``(i + 1/2) / n`` on the sorted
-    values and linear between them, with ``R(0) = 0`` and ``R(1) = 1``. Tied values share
-    one knot at their mean level. Above ``_MAX_KNOTS`` distinct values the map keeps that
-    many, evenly spaced in rank, which changes ``R`` by far less than its sampling noise.
+    Monotone rational-quadratic between the knots (Gregory and Delbourgo 1982), with the
+    harmonic mean of the neighbouring secants as slope at each inner knot, so it is monotone
+    for any increasing knots and exact where they lie on a line. Beyond the outer knots it is
+    linear, with the secant over ``tail_span`` intervals as slope, which steadies the tails of
+    noisy knots. Value, inverse (a quadratic root) and slope are in closed form.
     """
-    u = pit.detach().reshape(-1).double().sort().values
-    n = u.numel()
-    if n == 0:
-        raise ValueError("need at least one PIT value")
-    levels = (torch.arange(n, dtype=torch.float64, device=u.device) + 0.5) / n
-    knots, inverse, counts = torch.unique_consecutive(u, return_inverse=True, return_counts=True)
-    level = torch.zeros_like(knots).index_add_(0, inverse, levels) / counts
-    if knots.numel() > _MAX_KNOTS:
-        keep = torch.linspace(0, knots.numel() - 1, _MAX_KNOTS, device=u.device).round().long()
-        knots, level = knots[keep], level[keep]
-    inside = (knots > 0) & (knots < 1)
-    u_knots = (0.0, *knots[inside].tolist(), 1.0)
-    r_knots = (0.0, *level[inside].tolist(), 1.0)
-    return u_knots, r_knots
+
+    def __init__(self, x: Any, y: Any, tail_span: int = 1) -> None:
+        x, y = (torch.as_tensor(t, dtype=torch.float64).detach().cpu() for t in (x, y))
+        if x.dim() != 1 or x.shape != y.shape or x.shape[0] < 2:
+            raise ValueError("knots must be two 1-D tensors of the same length >= 2")
+        if not bool((x.diff() > 0).all() and (y.diff() > 0).all()):
+            raise ValueError("knots must be strictly increasing in both coordinates")
+        s = y.diff() / x.diff()
+        m = min(max(tail_span, 1), x.shape[0] - 1)
+        left = (y[m] - y[0]) / (x[m] - x[0])
+        right = (y[-1] - y[-1 - m]) / (x[-1] - x[-1 - m])
+        inner = 2.0 * s[:-1] * s[1:] / (s[:-1] + s[1:])
+        self.x, self.y = x, y
+        self.slope = torch.cat([left.reshape(1), inner, right.reshape(1)])
+        self.args = (tuple(x.tolist()), tuple(y.tolist()), tail_span)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Spline) and self.args == other.args
+
+    def __hash__(self) -> int:
+        return hash(self.args)
+
+    def __call__(self, v: Tensor, inverse: bool = False) -> tuple[Tensor, Tensor]:
+        """``y(v)``, or ``x(v)`` with ``inverse``, and ``log dy/dx`` at that point."""
+        x, y, slope = (t.to(v.device, v.dtype) for t in (self.x, self.y, self.slope))
+        knots = y if inverse else x
+        at = v.clamp(knots[0], knots[-1])
+        k = torch.searchsorted(knots, at.contiguous(), right=True).sub(1).clamp(0, len(x) - 2)
+        width, height, d0, d1 = (t[k] for t in (x.diff(), y.diff(), slope[:-1], slope[1:]))
+        s = height / width
+        bend = d0 + d1 - 2.0 * s
+        if inverse:
+            up = at - y[k]
+            a, b, c = height * (s - d0) + up * bend, height * d0 - up * bend, -s * up
+            t = (2.0 * c / (-b - (b.square() - 4.0 * a * c).clamp_min(0.0).sqrt())).clamp(0.0, 1.0)
+        else:
+            t = (at - x[k]) / width
+        u = t * (1.0 - t)
+        den = s + bend * u
+        log_slope = 2.0 * (s / den).log()
+        log_slope = log_slope + (d1 * t * t + 2.0 * s * u + d0 * (1.0 - t).square()).log()
+        out = x[k] + t * width if inverse else y[k] + height * (s * t * t + d0 * u) / den
+        for beyond, end in ((v < knots[0], 0), (v > knots[-1], -1)):
+            step = (v - knots[end]) / slope[end] if inverse else (v - knots[end]) * slope[end]
+            out = torch.where(beyond, (x if inverse else y)[end] + step, out)
+            log_slope = torch.where(beyond, slope[end].log(), log_slope)
+        return out, log_slope
 
 
-@lru_cache(maxsize=None)
-def _gauss_legendre(n: int) -> tuple[np.ndarray, np.ndarray]:
-    nodes, weights = np.polynomial.legendre.leggauss(n)
-    return 0.5 * (nodes + 1.0), 0.5 * weights
+def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) -> _Spline:
+    r"""The map :math:`\tilde G` fitted on the normal scores ``w`` of ``m`` held-out targets.
+
+    A :class:`_Spline` through :math:`(w_{(k)}, \Phi^{-1}(k / (m + 1)))` at ``n_knots`` ranks
+    :math:`k`, evenly spaced from 1 to ``m`` and symmetric about the middle one. Tied scores
+    share one knot at their mean rank, and a single distinct score gives a shift.
+    """
+    w = scores.detach().reshape(-1).double().cpu().sort().values
+    m = w.numel()
+    if m == 0:
+        raise ValueError("need at least one held-out target")
+    value, count = torch.unique_consecutive(w, return_counts=True)
+    rank = (count.cumsum(0) - 0.5 * (count - 1)).double()
+    if n_knots is None:
+        n_knots = 2 * min(50, max(5, round(0.25 * math.sqrt(m))))
+    if n_knots != "all" and n_knots < value.numel():
+        near = torch.linspace(1, m, n_knots, dtype=torch.float64).floor()
+        half = near[: n_knots // 2]
+        low = torch.searchsorted(rank, near[: (n_knots + 1) // 2])
+        high = value.numel() - 1 - torch.searchsorted((m + 1 - rank).flip(0), half)
+        keep = torch.cat([low, high]).unique()
+        value, rank = value[keep], rank[keep]
+    level = normal_icdf(rank / (m + 1))
+    if value.numel() == 1:
+        value, level = (torch.cat([t, t + 1.0]) for t in (value, level))
+    return _Spline(value, level, tail_span=round(math.sqrt(value.numel())))
 
 
 class Recalibrated(Distribution):
-    r"""The distribution with CDF :math:`R(F(y))`.
+    r"""The univariate distribution with CDF :math:`\Phi(\tilde G(\Phi^{-1}(F(y))))`.
 
-    :math:`F` is the CDF of ``base`` (scalar event) and :math:`R` a monotone map of
-    :math:`[0, 1]`, linear between knots ``(u_j, r_j)`` that run from ``(0, 0)`` to
-    ``(1, 1)``. ``maps`` holds one knot table per cell and ``cell`` (an integer per row of
-    the batch) picks the table of each row: one table for every row after
-    :class:`~torchregress.calibration.PITCalibrator`, one per covariate cell after
-    :class:`~torchregress.calibration.BinnedPITCalibrator`.
-
-    ``cdf`` is :math:`R(F(y))`, ``log_prob`` is :math:`\log R'(F(y)) + \log f(y)` and
-    ``icdf`` is :math:`F^{-1}(R^{-1}(q))` (by bisection when ``base`` has no ``icdf``);
-    ``sample`` draws through ``icdf``. ``mean`` and ``variance`` are Gauss-Legendre
-    quadratures of the quantile function (256 nodes), so they miss the far tails of
-    heavy-tailed bases.
+    :math:`F` is the CDF of ``base``. ``maps`` holds the fitted :math:`\tilde G`, and ``cell``
+    (an integer per element of the batch) says which one an element uses: a single map for all
+    of them, one per target or one per covariate cell. ``mean`` and ``variance`` are quadratures
+    over normal scores between -8 and 8.
     """
 
     arg_constraints: dict = {}
@@ -84,102 +131,97 @@ class Recalibrated(Distribution):
     def __init__(
         self,
         base: Distribution,
-        maps: Sequence[Knots],
+        maps: Sequence[_Spline],
         cell: Optional[Tensor] = None,
         validate_args: Optional[bool] = None,
     ) -> None:
         if base.event_shape:
             raise ValueError("Recalibrated needs a scalar-event base distribution")
-        self.base = base
-        self.maps = tuple((tuple(u), tuple(r)) for u, r in maps)
-        if not self.maps:
-            raise ValueError("maps needs at least one knot table")
+        self.base, self.maps = base, tuple(maps)
         ref = _reference_tensor(base)
         if cell is None:
-            cell = torch.zeros((), dtype=torch.long, device=ref.device).expand(base.batch_shape)
-        self.cell = cell.to(torch.long)
+            cell = torch.zeros((), dtype=torch.long, device=ref.device)
+        self.cell = cell.expand(base.batch_shape)
         super().__init__(base.batch_shape, validate_args=False)
-        self._tables: dict[torch.device, tuple[Tensor, Tensor, Tensor]] = {}
+        self._dtype, self._device = ref.dtype, ref.device
 
     @property
     def support(self) -> Any:  # type: ignore[override]
         return self.base.support
 
-    def expand(self, batch_shape: torch.Size, _instance: Any = None) -> Recalibrated:
+    def expand(self, batch_shape: _size, _instance: Any = None) -> Recalibrated:
         batch_shape = torch.Size(batch_shape)
         return Recalibrated(self.base.expand(batch_shape), self.maps, self.cell.expand(batch_shape))
 
-    def _table(self, device: torch.device) -> tuple[Tensor, Tensor, Tensor]:
-        """Every cell's ``u`` and ``r`` knots in one increasing sequence (cell ``c`` is
-        shifted by ``2c``), and where each cell starts in it."""
-        if device not in self._tables:
-            u = [np.asarray(m[0]) + 2.0 * c for c, m in enumerate(self.maps)]
-            r = [np.asarray(m[1]) + 2.0 * c for c, m in enumerate(self.maps)]
-            starts = np.cumsum([0] + [len(m[0]) for m in self.maps])
-            self._tables[device] = (
-                torch.as_tensor(np.concatenate(u), dtype=torch.float64, device=device),
-                torch.as_tensor(np.concatenate(r), dtype=torch.float64, device=device),
-                torch.as_tensor(starts, dtype=torch.long, device=device),
-            )
-        return self._tables[device]
+    def _work(self, value: Any) -> Tensor:
+        return torch.as_tensor(value, dtype=work_dtype(self._device), device=self._device)
 
-    def _interp(self, value: Tensor, forward: bool, exact: bool = False) -> tuple[Tensor, Tensor]:
-        """``R(value)`` (``forward``) or ``R^{-1}(value)``, and the slope ``dR/du`` there
-        (float64 with ``exact``, else in the dtype of ``value``)."""
-        u_flat, r_flat, starts = self._table(value.device)
-        xs, ys = (u_flat, r_flat) if forward else (r_flat, u_flat)
-        cell = self.cell.to(value.device).expand(
-            torch.broadcast_shapes(value.shape, self.cell.shape)
-        )
-        value = value.expand(cell.shape)
-        offset = 2.0 * cell.to(torch.float64)
-        q = value.to(torch.float64).clamp(0.0, 1.0) + offset
-        j = torch.searchsorted(xs, q.reshape(-1).contiguous()).reshape(q.shape)
-        j = torch.minimum(torch.maximum(j, starts[cell] + 1), starts[cell + 1] - 1)
-        x0, x1, y0, y1 = xs[j - 1], xs[j], ys[j - 1], ys[j]
-        t = ((q - x0) / (x1 - x0)).clamp(0.0, 1.0)
-        out = y0 + t * (y1 - y0) - offset
-        slope = (r_flat[j] - r_flat[j - 1]) / (u_flat[j] - u_flat[j - 1])
-        if exact:
-            return out, slope
-        return out.to(value.dtype), slope.to(value.dtype)
+    def _map(self, w: Tensor, inverse: bool = False) -> tuple[Tensor, Tensor]:
+        r""":math:`\tilde G`, or its inverse, of ``w [*S, *batch]``, and the log slope there."""
+        if len(self.maps) == 1:
+            return self.maps[0](w, inverse)
+        w = w.expand(torch.broadcast_shapes(w.shape, self.cell.shape))
+        out, log_slope = torch.zeros_like(w), torch.zeros_like(w)
+        for c, spline in enumerate(self.maps):
+            mine = self.cell == c
+            out[..., mine], log_slope[..., mine] = spline(w[..., mine], inverse)
+        return out, log_slope
+
+    def _to_normal(self, y: Tensor) -> Tensor:
+        """The normal scores of ``y``."""
+        return self._map(_normal_scores(self.base, self._work(y)))[0]
+
+    def _from_normal(self, z: Tensor) -> Tensor:
+        """The values with normal scores ``z``."""
+        w = self._map(self._work(z), inverse=True)[0]
+        return _from_normal_scores(self.base, w).to(self._dtype)
+
+    def _scored(self, y: Tensor) -> tuple[Tensor, Density]:
+        """The normal scores that ``y`` has here, its log density and whether it lies in the
+        support."""
+        lp, inside = density(self.base, y)
+        w = _normal_scores(self.base, y)
+        w = w if inside is None else torch.where(inside, w, 0.0)
+        new, log_slope = self._map(w)
+        return new, (lp + log_slope + 0.5 * (w.square() - new.square()), inside)
+
+    def pull(self, y: Tensor) -> tuple[Tensor, Density]:
+        """The value ``v`` that has under ``base`` the level that ``y`` has here, ``log dv/dy``,
+        and whether ``y`` lies in the support."""
+        new, (lp, inside) = self._scored(self._work(y))
+        v = _from_normal_scores(self.base, new)
+        return v, (lp - density(self.base, v)[0], inside)
+
+    def push(self, v: Tensor) -> Tensor:
+        """The value here at the level that ``v`` has under ``base``: the inverse of ``pull``."""
+        return self._from_normal(_normal_scores(self.base, self._work(v)))
 
     def cdf(self, value: Tensor) -> Tensor:
-        return self._interp(_cdf(self.base, value), forward=True)[0]
-
-    def log_prob(self, value: Tensor) -> Tensor:
-        _, slope = self._interp(_cdf(self.base, value), forward=True)
-        return torch.log(slope) + self.base.log_prob(value)
+        return normal_cdf(self._to_normal(value)).to(self._dtype)
 
     def icdf(self, value: Tensor) -> Tensor:
-        ref = _reference_tensor(self.base)
-        value = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-        # The base quantile is taken at the float64 level: a level within float32
-        # rounding of 0 or 1 (an extreme calibration PIT) would give an infinite quantile.
-        level = self._interp(value, forward=False, exact=True)[0]
-        try:
-            out = self.base.icdf(level)
-        except NotImplementedError:
-            level = level.to(ref.dtype)
-            return _icdf_by_bisection(self.base, level, cdf=lambda x: _cdf(self.base, x))
-        return out.to(ref.dtype)
+        return self._from_normal(normal_icdf(self._work(value)))
 
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+    def _density(self, value: Tensor) -> Density:
+        _, (lp, inside) = self._scored(self._work(value))
+        return lp.to(self._dtype), inside
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return log_density(self, value)
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = torch.Size(sample_shape) + self.batch_shape
-        ref = _reference_tensor(self.base)
         with torch.no_grad():
-            return self.icdf(torch.rand(shape, dtype=ref.dtype, device=ref.device))
+            return self._from_normal(torch.randn(shape, device=self._device))
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        ref = _reference_tensor(self.base)
-        nodes, weights = _gauss_legendre(_QUADRATURE_NODES)
-        q = torch.as_tensor(nodes, dtype=ref.dtype, device=ref.device)
-        w = torch.as_tensor(weights, dtype=ref.dtype, device=ref.device)
-        q = q.reshape((-1,) + (1,) * len(self.batch_shape)).expand((-1,) + self.batch_shape)
-        x = self.icdf(q)
-        w = w.reshape((-1,) + (1,) * len(self.batch_shape))
-        mean = (w * x).sum(0)
-        return mean, (w * (x - mean).square()).sum(0)
+        z = self._work(torch.linspace(-_SPAN, _SPAN, _NODES))
+        z = z.reshape((-1,) + (1,) * len(self.batch_shape))
+        weight = torch.exp(-0.5 * z.square())
+        weight = weight / weight.sum()
+        x = self._from_normal(z.expand((-1,) + self.batch_shape)).to(z.dtype)
+        mean = (weight * x).sum(0)
+        return mean.to(self._dtype), (weight * (x - mean).square()).sum(0).to(self._dtype)
 
     @property
     def mean(self) -> Tensor:
@@ -190,14 +232,94 @@ class Recalibrated(Distribution):
         return self._moments()[1]
 
 
-def _register_recalibrated() -> None:
-    def parts(d: Recalibrated) -> tuple[Sequence[str], list[Any], Any]:
-        return ("base", "cell"), [d.base, d.cell.expand(d.batch_shape)], d.maps
+class RecalibratedJoint(Distribution):
+    r"""A joint distribution with ``marginals`` for those of ``base``, and the copula of ``base``.
 
-    def build(children: list[Any], maps: Any) -> Any:
-        return Recalibrated(children[0], maps, children[1])
+    With :math:`F_j` the marginal CDFs of ``base`` and :math:`F'_j` the new ones, it is the law
+    of :math:`Y_j = F_j'^{-1}(F_j(V_j))` for :math:`V \sim` ``base``, so
 
-    _register(Recalibrated, parts, build)
+    .. math::
+        \log p(y) = \log p_{\mathrm{base}}(v) + \sum_j \log \frac{dv_j}{dy_j}, \qquad
+        v_j = F_j^{-1}(F'_j(y_j)),
+
+    and missing targets are integrated out exactly wherever ``base`` can do it.
+    """
+
+    arg_constraints: dict = {}
+    has_rsample = False
+
+    def __init__(
+        self, base: Distribution, marginals: Recalibrated, validate_args: Optional[bool] = None
+    ) -> None:
+        self.base, self.marginals = base, marginals
+        super().__init__(base.batch_shape, base.event_shape, validate_args=False)
+
+    @property
+    def support(self) -> Any:  # type: ignore[override]
+        return self.base.support
+
+    @property
+    def has_density(self) -> bool:
+        return bool(getattr(self.base, "has_density", True))
+
+    @property
+    def exact_marginals(self) -> bool:
+        return self.has_density and exact_marginals(self.base)
+
+    def _per_target(self) -> Distribution:
+        return self.marginals
+
+    def expand(self, batch_shape: _size, _instance: Any = None) -> RecalibratedJoint:
+        batch_shape = torch.Size(batch_shape)
+        marginals = self.marginals.expand(batch_shape + self.event_shape)
+        return RecalibratedJoint(self.base.expand(batch_shape), marginals)
+
+    def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
+        dtype = self.marginals._dtype
+        v, (change, inside) = self.marginals.pull(value)
+        v, change = v.to(dtype), change.to(dtype)
+        if mask is None:
+            lp, seen = density(self.base, v)[0], torch.ones_like(v, dtype=torch.bool)
+        else:
+            lp, seen = _observed(self.base, v, mask)[0], mask
+        inside = None if inside is None else (inside | ~seen).all(-1)
+        return lp + torch.where(seen, change, 0.0).sum(-1), inside
+
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        return within(*self._density(value, mask))
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        with torch.no_grad():
+            return self.marginals.push(self.base.sample(torch.Size(sample_shape)))
+
+    @property
+    def mean(self) -> Tensor:
+        return self.marginals.mean
+
+    @property
+    def variance(self) -> Tensor:
+        return self.marginals.variance
 
 
-_register_recalibrated()
+@_register_marginal(RecalibratedJoint)
+def _marginal_recalibrated(d: RecalibratedJoint, idx: list[int], squeeze: bool) -> Distribution:
+    axis = len(d.batch_shape)
+    if squeeze:
+        return _map_params(lambda t: t.select(axis, idx[0]), d.marginals)
+    at = torch.as_tensor(idx, device=d.marginals.cell.device)
+    marginals = _map_params(lambda t: t.index_select(axis, at.to(t.device)), d.marginals)
+    return RecalibratedJoint(marginal(d.base, idx), marginals)
+
+
+_register(
+    Recalibrated,
+    lambda d: (("base", "cell"), [d.base, d.cell], d.maps),
+    lambda c, maps: Recalibrated(c[0], maps, c[1]),
+    dump=lambda maps: [spline.args for spline in maps],
+    load=lambda args: tuple(_Spline(*a) for a in args),
+)
+_register(
+    RecalibratedJoint,
+    lambda d: (("base", "marginals"), [d.base, d.marginals], None),
+    lambda c, _: RecalibratedJoint(*c),
+)

@@ -13,9 +13,9 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
-from torchregress.utils.tensor_ops import _MAD_TO_SIGMA, _median
+from torchregress.utils.numerics import MAD_TO_SIGMA, median
 
-from ._common import as_float, effective_weights, point_pair, reduce_scores
+from ._common import as_float, entry_weights, point_pair, reduce_scores
 
 __all__ = [
     "attenuation_factor",
@@ -115,7 +115,7 @@ def r2(y_pred: Any, y_true: Any, *, mask: Any = None, weights: Any = None) -> Te
     """
     pred, true = point_pair(y_pred, y_true, mask)
     pred, true, w = (
-        t.reshape(t.shape[0], -1) for t in (pred, true, effective_weights(true, mask, weights))
+        t.reshape(t.shape[0], -1) for t in (pred, true, entry_weights(true, mask, weights))
     )
     mean = (w * true).sum(0) / w.sum(0).clamp_min(torch.finfo(w.dtype).tiny)
     residual = (w * (true - pred).square()).sum(0)
@@ -141,8 +141,8 @@ def nmad(y_pred: Any, y_true: Any, *, relative: bool = False, mask: Any = None) 
     """
     e = _residual(y_pred, y_true, relative, mask).reshape(-1)
     if mask is not None:
-        e = e[effective_weights(as_float(y_true), mask).reshape(-1) > 0]
-    return _MAD_TO_SIGMA * _median((e - _median(e)).abs())
+        e = e[entry_weights(as_float(y_true), mask).reshape(-1) > 0]
+    return MAD_TO_SIGMA * median((e - median(e)).abs())
 
 
 def outlier_fraction(
@@ -185,7 +185,7 @@ def attenuation_factor(
         tensor(0.5000)
     """
     pred, true = point_pair(y_pred, y_true, mask)
-    w = effective_weights(true, mask, weights).reshape(-1)
+    w = entry_weights(true, mask, weights).reshape(-1)
     pred, true = pred.reshape(-1), true.reshape(-1)
     tiny = torch.finfo(w.dtype).tiny
     norm = w.sum().clamp_min(tiny)

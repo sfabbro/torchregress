@@ -22,7 +22,7 @@ def report(
     y_true: Any,
     *,
     alpha: Optional[float] = None,
-    n_samples: Optional[int] = None,
+    n_samples: int = 256,
     weights: Any = None,
 ) -> dict[str, float]:
     r"""Scores of one prediction as floats, under the names of the functions behind them.
@@ -30,21 +30,21 @@ def report(
     - A tensor of point predictions gives ``rmse``, ``mae``, ``r2``, ``bias`` and ``nmad``.
     - A ``(lower, upper)`` tuple gives ``coverage``, ``interval_width`` and
       ``interval_score``.
-    - A distribution gives the point scores of its mean, ``nll``, and for one target
-      ``crps``, ``calibration_error``, ``pit_ks`` and the interval scores of its central
-      ``1 - alpha`` interval. A vector of targets is scored jointly instead:
-      ``energy_score`` and ``hpd_ks``, the :func:`~torchregress.metrics.pit_ks` of its
-      highest-density levels.
+    - A distribution gives the point scores of its mean, ``nll``, ``crps``,
+      ``calibration_error`` and the interval scores of its central ``1 - alpha``
+      interval. One target adds ``pit_ks``. Several are also scored together:
+      ``energy_score`` and ``hpd_ks``, the :func:`~torchregress.metrics.pit_ks` of their
+      highest-density levels; the scores of one target are then averages over the targets.
 
-    A score that the distribution cannot give is left out: draws have no ``nll``, and
-    some families need ``n_samples`` draws for the CRPS, energy score or density levels.
+    A score that the distribution cannot give is left out: draws have no ``nll``.
 
     Args:
         pred: Point predictions, an interval or a distribution.
         y_true: Targets.
         alpha: Miscoverage rate of the interval. Default: the calibrated level of a
             conformal output, else ``0.1``.
-        n_samples: Number of draws for the scores without an exact form.
+        n_samples: Number of draws for the CRPS, energy score and density levels of a
+            distribution without an exact form.
         weights: Row weights, for every score except ``nmad`` and the ``*_ks`` distances.
 
     Example:
@@ -68,12 +68,12 @@ def report(
         except NotImplementedError:
             point = None
         scores["nll"] = lambda: nll(pred, y_true, **row)
+        scores["crps"] = lambda: crps(pred, y_true, n_samples=n_samples, **row)
+        scores["calibration_error"] = lambda: calibration_error(pred, y_true, **row)
         if pred.event_shape:
             scores["energy_score"] = lambda: energy_score(pred, y_true, n_samples=n_samples, **row)
             scores["hpd_ks"] = lambda: pit_ks(hpd_level(pred, y_true, n_samples=n_samples))
         else:
-            scores["crps"] = lambda: crps(pred, y_true, n_samples=n_samples, **row)
-            scores["calibration_error"] = lambda: calibration_error(pred, y_true, **row)
             scores["pit_ks"] = lambda: pit_ks(pit(pred, y_true))
     if point is not None and bool(torch.isfinite(torch.as_tensor(point)).all()):
         scores["rmse"] = lambda: rmse(point, y_true, **row)
@@ -81,7 +81,7 @@ def report(
         scores["r2"] = lambda: r2(point, y_true, **row)
         scores["bias"] = lambda: bias(point, y_true, **row)
         scores["nmad"] = lambda: nmad(point, y_true)
-    if point is None or (isinstance(pred, Distribution) and not pred.event_shape):
+    if point is None or isinstance(pred, Distribution):
         scores["coverage"] = lambda: coverage(pred, y_true, alpha=alpha, **row)
         scores["interval_width"] = lambda: interval_width(pred, alpha=alpha, **row)
         scores["interval_score"] = lambda: interval_score(pred, y_true, alpha=alpha, **row)

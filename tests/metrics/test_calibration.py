@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import scipy.stats as st
 import torch
-from torch.distributions import Gumbel, Independent, MultivariateNormal, Normal, StudentT
+from torch.distributions import Independent, MultivariateNormal, Normal, StudentT
 
 import torchregress.metrics as M
 from torchregress.distributions import (
@@ -42,20 +42,22 @@ def test_pit_is_the_cdf_for_every_family():
         (st.norm.cdf(y, mu, sd) + st.norm.cdf(y, mu + 1, sd)) / 2,
         rtol=1e-10,
     )
-    with pytest.raises(ValueError, match="univariate"):
-        M.pit(MultivariateNormal(torch.zeros(3, 2), torch.eye(2)), torch.zeros(3, 2))
+    cov = torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=F64)  # one value per target
+    np.testing.assert_allclose(
+        M.pit(MultivariateNormal(t(np.c_[mu, mu]), cov), t(np.c_[y, y])),
+        st.norm.cdf(np.c_[y, y], np.c_[mu, mu], [1.0, 2.0]),
+        atol=1e-14,
+    )
 
 
 def test_pit_of_quantiles_is_uniform_when_calibrated():
-    """The tails beyond the outer quantiles are randomised instead of piling up."""
+    """The targets beyond the outer quantiles do not pile up at 0 and 1."""
     levels = torch.arange(0.05, 0.951, 0.05, dtype=F64)
     y = torch.randn(20_000, generator=torch.Generator().manual_seed(1), dtype=F64)
     pred = QuantileDistribution(levels, Normal(0.0, 1.0).icdf(levels).expand(20_000, -1))
     u = M.pit(pred, y)
     assert float(M.pit_ks(u)) < 1.63 / math.sqrt(20_000)  # 1% critical value
     assert 0 < float(u.min()) and float(u.max()) < 1
-    assert torch.equal(u, M.pit(pred, y))  # same draws by default
-    assert not torch.equal(u, M.pit(pred, y, generator=torch.Generator().manual_seed(7)))
 
 
 def test_hpd_level_of_gaussians():
@@ -73,6 +75,18 @@ def test_hpd_level_of_gaussians():
     )
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_hpd_level_counts_half_of_the_bin_of_the_target(dtype):
+    gen, rows = torch.Generator().manual_seed(0), torch.arange(500)
+    edges = (torch.rand(500, 13, generator=gen, dtype=dtype) + 0.1).cumsum(1)
+    pred = Histogram(edges, torch.rand(500, 12, generator=gen, dtype=dtype))
+    k = torch.randint(12, (500,), generator=gen)
+    y = (edges[rows, k] + edges[rows, k + 1]) / 2
+    higher = pred.density > pred.density[rows, k][:, None]
+    want = (pred.probs * higher).sum(1) + pred.probs[rows, k] / 2
+    torch.testing.assert_close(M.hpd_level(pred, y), want)
+
+
 def test_hpd_level_of_a_histogram_and_from_draws():
     pred = Histogram(t([0.0, 1.0, 3.0, 4.0]), t([[0.5, 0.3, 0.2]] * 3))
     # densities 0.5, 0.15, 0.2: ties inside the target's own bin count half
@@ -85,8 +99,6 @@ def test_hpd_level_of_a_histogram_and_from_draws():
     exact = M.hpd_level(normal(mu, sd), t(y))
     drawn = M.hpd_level(as_t, t(y)[:, None], n_samples=20_000)
     torch.testing.assert_close(drawn, exact, atol=0.02, rtol=0)
-    with pytest.raises(NotImplementedError, match="n_samples"):
-        M.hpd_level(Gumbel(t(mu), t(sd)), t(y))
     with pytest.raises(NotImplementedError, match="tarp_level"):
         M.hpd_level(Empirical(torch.randn(10, 60)), t(y), n_samples=5)
 
@@ -118,7 +130,7 @@ def test_tarp_and_sbc_flag_wrong_posteriors_only(wrong):
     pred, truth = _posterior(**wrong)
     reference = torch.randn(4000, 2, generator=torch.Generator().manual_seed(5))
     gap = float(M.pit_ks(M.tarp_level(pred, truth, reference)))
-    p = M.sbc_pvalues(M.sbc_ranks(pred, truth), 100)
+    p = M.rank_pvalues(M.sbc_ranks(pred, truth), 100)
     assert p.shape == (2,)
     if wrong:
         assert gap > 0.05 and float(p.max()) < 1e-6
@@ -184,11 +196,10 @@ def test_hpd_coverage():
 # ── simulation-based calibration ──────────────────────────────────────────────
 
 
-def test_sbc_ranks_count_ties_half():
+def test_sbc_ranks_count_the_draws_below():
     rng = np.random.default_rng(1234)
     draws, truth = rng.normal(size=(41, 9, 2)), rng.normal(size=(9, 2))
-    draws[:5, 0, 0] = truth[0, 0]
-    want = (draws < truth).sum(0) + 0.5 * (draws == truth).sum(0)
+    want = (draws < truth).sum(0)
     np.testing.assert_array_equal(M.sbc_ranks(Empirical(t(draws), event_dims=1), t(truth)), want)
     np.testing.assert_array_equal(
         M.sbc_ranks(Empirical(t(draws[..., 0])), t(truth[:, 0])), want[:, 0]
@@ -198,23 +209,37 @@ def test_sbc_ranks_count_ties_half():
     assert drawn.shape == (9,) and bool((drawn - 500).abs().max() < 100)
 
 
+def test_sbc_ranks_break_ties_at_random():
+    """Ranks of tied values are uniform, so a discrete target can be tested as well."""
+    ties = Empirical(torch.zeros(9, 5000))
+    ranks = M.sbc_ranks(ties, torch.zeros(5000))
+    assert ranks.min() == 0 and ranks.max() == 9
+    assert float(M.rank_pvalues(ranks, 9)) > 0.01
+    assert torch.equal(ranks, M.sbc_ranks(ties, torch.zeros(5000)))  # one seed by default
+    assert not torch.equal(ranks, M.sbc_ranks(ties, torch.zeros(5000), seed=1))
+    counts = torch.distributions.Poisson(torch.full((5000,), 1.5))
+    y = torch.poisson(counts.rate, generator=torch.Generator().manual_seed(0))
+    torch.manual_seed(1)
+    assert float(M.rank_pvalues(M.sbc_ranks(counts, y, n_samples=99), 99)) > 0.01
+
+
 @pytest.mark.parametrize("n_bins", [10, 7])
-def test_sbc_pvalues_match_scipy(n_bins):
+def test_rank_pvalues_match_scipy(n_bins):
     ranks = np.random.default_rng(99).integers(0, 10, size=(400, 2))
     edges = np.arange(n_bins + 1) * 10 // n_bins
-    got = M.sbc_pvalues(ranks, 9, n_bins=n_bins)
+    got = M.rank_pvalues(ranks, 9, n_bins=n_bins)
     for j in range(2):
         counts, _ = np.histogram(ranks[:, j], bins=np.r_[edges[:-1], 10.5])
         want = st.chisquare(counts, 400 * np.diff(edges) / 10).pvalue
         assert float(got[j]) == pytest.approx(want, rel=1e-6)
-    assert M.sbc_pvalues(ranks[:, 0], 9).shape == ()
+    assert M.rank_pvalues(ranks[:, 0], 9).shape == ()
 
 
-def test_sbc_pvalues_reject_what_they_cannot_test():
+def test_rank_pvalues_reject_what_they_cannot_test():
     ranks = np.random.default_rng(0).integers(0, 10, size=60)
     with pytest.raises(ValueError, match="expected ranks"):
-        M.sbc_pvalues(ranks[:20], 9, n_bins=10)
+        M.rank_pvalues(ranks[:20], 9, n_bins=10)
     with pytest.raises(ValueError, match="n_bins"):
-        M.sbc_pvalues(ranks, 9, n_bins=11)
+        M.rank_pvalues(ranks, 9, n_bins=11)
     with pytest.raises(ValueError, match="n_samples"):
-        M.sbc_pvalues(ranks, 5)
+        M.rank_pvalues(ranks, 5)

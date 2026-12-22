@@ -23,8 +23,7 @@ from torchregress.distributions import (
     mixture,
     truncate,
 )
-from torchregress.distributions import intervals as intervals_module
-from torchregress.joint import GaussianJoint
+from torchregress.distributions.pytree import _SET
 from torchregress.losses import MixtureDensityLoss
 
 F64 = torch.float64
@@ -100,14 +99,15 @@ def test_vector_events_give_marginal_intervals() -> None:
     torch.testing.assert_close(hi, ref_hi)
 
     draws = _r(400, 4, 2, seed=3)  # Empirical draws of two targets: sample quantiles
-    lo, hi = interval(Empirical(draws, event_dims=1), alpha=0.2)
-    torch.testing.assert_close(lo, torch.quantile(draws, 0.1, dim=0))
-    torch.testing.assert_close(hi, torch.quantile(draws, 0.9, dim=0))
+    for d in (Empirical(draws, event_dims=1), Empirical(draws[:, None], event_dims=2)):
+        lo, hi = interval(d, alpha=0.2)
+        torch.testing.assert_close(lo.reshape(4, 2), torch.quantile(draws, 0.1, dim=0))
+        torch.testing.assert_close(hi.reshape(4, 2), torch.quantile(draws, 0.9, dim=0))
 
 
 def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
-    loss = MixtureDensityLoss(n_components=3, n_features=2, df=4.0)
-    out = _r(4, loss.expected_output_size)
+    loss = MixtureDensityLoss(3, 2, df=4.0)
+    out = _r(4, loss.n_outputs)
 
     def objective(o: torch.Tensor) -> torch.Tensor:
         lo, hi = interval(loss.distribution(o), alpha=0.1)
@@ -116,7 +116,7 @@ def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
     mix = loss.distribution(out)
     lo, hi = interval(mix, alpha=0.1)
     exact = mix.marginal_quantile([0.05, 0.95])
-    assert torch.equal(lo, exact[..., 0]) and torch.equal(hi, exact[..., 1])
+    torch.testing.assert_close(torch.stack([lo, hi], -1), exact, rtol=1e-9, atol=1e-9)
 
     leaf = out.clone().requires_grad_()
     objective(leaf).backward()
@@ -132,8 +132,8 @@ def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
 
 
 def test_gaussian_mixture_head_marginals_use_normal_components() -> None:
-    loss = MixtureDensityLoss(n_components=2, n_features=2)  # df = inf
-    mix = loss.distribution(_r(4, loss.expected_output_size))
+    loss = MixtureDensityLoss(2, 2)  # df = inf
+    mix = loss.distribution(_r(4, loss.n_outputs))
     part = marginal(mix, 1)
     assert isinstance(part, D.MixtureSameFamily)
     assert isinstance(part.component_distribution, D.Normal)
@@ -161,17 +161,15 @@ def test_student_t_component_mixture_by_bisection_matches_scipy() -> None:
     assert abs(cdf(hi.item()) - 0.95) < 1e-9
 
 
-def test_joint_predictives_larger_events_and_bad_alpha_raise() -> None:
-    joint = GaussianJoint.from_covariance(
-        torch.zeros(2, 3), torch.eye(3, dtype=torch.get_default_dtype()).expand(2, 3, 3)
-    )
-    with pytest.raises(TypeError, match="joint region"):
-        interval(joint)
-    with pytest.raises(TypeError, match="univariate"):
-        interval(Empirical(_r(50, 2, 3, 4), event_dims=2))
-    for alpha in (0.0, 1.0, -0.1, 1.5):
-        with pytest.raises(ValueError, match="alpha"):
-            interval(D.Normal(0.0, 1.0), alpha)
+@pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 1.5])
+def test_alpha_outside_the_unit_interval_raises(alpha: float) -> None:
+    with pytest.raises(ValueError, match="alpha"):
+        interval(D.Normal(0.0, 1.0), alpha)
+
+
+def test_a_distribution_without_a_cdf_raises() -> None:
+    with pytest.raises(NotImplementedError, match="VonMises has no cdf"):
+        interval(D.VonMises(torch.zeros(2), torch.ones(2)))
 
 
 def test_bisected_bounds_carry_the_implicit_gradient() -> None:
@@ -236,7 +234,7 @@ class _Band:
 
 def test_a_carried_set_takes_precedence() -> None:
     dist = D.Normal(torch.zeros(2), torch.ones(2))
-    setattr(dist, intervals_module._SET_ATTR, _Band())
+    setattr(dist, _SET, _Band())
     lo, hi = interval(dist, alpha=0.25)
     torch.testing.assert_close(hi, torch.full((2,), 0.25))
     torch.testing.assert_close(lo, torch.full((2,), -0.25))

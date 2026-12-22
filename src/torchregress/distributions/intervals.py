@@ -23,20 +23,13 @@ from typing import Any, Optional, Protocol
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent
+from torch.distributions import Distribution
 
-from ._special import _icdf_by_bisection, _implicit_gradient
-from .operators import _cdf, marginal
+from ._univariate import _quantile
+from .operators import _per_target
 from .pytree import _LEVEL, _SET, _reference_tensor
 
 __all__ = ["contains", "interval"]
-
-# Attribute that a conformal predictor sets on its outputs: the miscoverage rate it
-# calibrated them for, which ``interval`` then uses by default.
-_LEVEL_ATTR = _LEVEL
-
-# Attribute that a level-set conformal predictor sets on its outputs: the calibrated set.
-_SET_ATTR = _SET
 
 
 class _CarriedSet(Protocol):
@@ -55,7 +48,7 @@ class _CarriedSet(Protocol):
 
 def _carried_set(dist: Any, alpha: Optional[float]) -> Optional[tuple[_CarriedSet, float]]:
     """The set ``dist`` carries at level ``alpha`` (its only level when ``None``)."""
-    carried = getattr(dist, _SET_ATTR, None)
+    carried = getattr(dist, _SET, None)
     if carried is None:
         return None
     if alpha is None:
@@ -75,7 +68,7 @@ def _level(dist: Any, alpha: Optional[float]) -> float:
     """``alpha``, else the calibrated level of a conformal output, else ``0.1``."""
     if alpha is not None:
         return float(alpha)
-    return float(getattr(dist, _LEVEL_ATTR, 0.1))
+    return float(getattr(dist, _LEVEL, 0.1))
 
 
 def _check_alpha(alpha: float) -> None:
@@ -83,38 +76,24 @@ def _check_alpha(alpha: float) -> None:
         raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
 
 
-def _quantile(dist: Distribution, level: float) -> Tensor:
-    """``dist.icdf`` at ``level`` for every row, by bisection on the CDF when there is
-    no ``icdf``."""
-    ref = _reference_tensor(dist)
-    q = torch.full(dist.batch_shape, level, dtype=ref.dtype, device=ref.device)
-    try:
-        return dist.icdf(q)
-    except NotImplementedError:
-        return _icdf_by_bisection(dist, q, cdf=lambda x: _cdf(dist, x))
-
-
 def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor, Tensor]:
     r"""Central ``1 - alpha`` prediction interval of a predictive distribution.
 
-    ``alpha`` is the miscoverage rate, as everywhere in torchregress: ``0.1`` gives
-    the 90% interval :math:`[F^{-1}(\alpha/2), F^{-1}(1 - \alpha/2)]`. Quantiles come
-    from ``icdf``, or by bisection on the CDF for families without one
-    (``MixtureSameFamily``, ``StudentT``). Bisected bounds carry the gradient of the
-    implicit function theorem,
+    ``alpha`` is the miscoverage rate, as everywhere in torchregress: ``0.1`` gives the 90%
+    interval :math:`[F^{-1}(\alpha/2), F^{-1}(1 - \alpha/2)]`. Families without an ``icdf``
+    are solved from their CDF, and the bounds then carry the gradient of the implicit
+    function theorem,
     :math:`\partial x / \partial \theta = -(\partial F / \partial \theta) / f(x)`, so an
-    interval score can train a mixture head. For a distribution over several targets
-    (``Independent``, a multivariate Normal, a mixture density head's
-    :class:`StudentTMixture`, draws) the interval is taken per target from its
-    marginal: marginal intervals, not a joint region (see :mod:`torchregress.joint`
-    for joint regions). For the output of a conformal
-    predictor, ``alpha`` defaults to the level it was calibrated for, and the interval
-    at that level is the conformal set, with the finite-sample coverage guarantee of
-    that predictor; at other levels it is an interval of the calibrated distribution,
-    without a guarantee. For the output of a level-set predictor (:class:`CTI
-    <torchregress.conformal.CTI>`, :class:`R2CConformal
-    <torchregress.conformal.R2CConformal>`, the multivariate and joint regions) it is
-    the smallest interval, or box, that holds the calibrated set; :func:`contains`
+    interval score can train a mixture head. The bounds for counts are counts, and hold at
+    least ``1 - alpha``.
+
+    For several targets (``Independent``, a multivariate Normal, draws) each gets the
+    interval of its marginal; see :mod:`torchregress.joint` for joint regions.
+
+    For the output of a conformal predictor ``alpha`` defaults to the level it was
+    calibrated for, and the interval at that level is the conformal set, with its coverage
+    guarantee. Where that set is not an interval (:class:`~torchregress.conformal.CTI`,
+    joint regions) it is the smallest interval, or box, that holds it; :func:`contains`
     tests membership in the set itself.
 
     Args:
@@ -141,51 +120,11 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
         return found.interval(level)
     alpha = _level(dist, alpha)
     _check_alpha(alpha)
-    base = dist
-    while isinstance(base, Independent):
-        base = base.base_dist
-    if base.event_shape:
-        return _marginal_intervals(dist, alpha)
-    return _quantile(base, alpha / 2.0), _quantile(base, 1.0 - alpha / 2.0)
-
-
-def _marginal_intervals(dist: Distribution, alpha: float) -> tuple[Tensor, Tensor]:
-    """The interval of each target's marginal, stacked on the last axis."""
-    parts: list[Distribution] = []
-    if len(dist.event_shape) == 1:
-        try:
-            parts = [marginal(dist, j) for j in range(dist.event_shape[0])]
-        except (NotImplementedError, TypeError, ValueError):
-            parts = []
-    if not parts or any(p.event_shape for p in parts):
-        raise TypeError(
-            "interval takes a scalar event, or one axis of targets with univariate "
-            f"marginals; {type(dist).__name__} with event shape {tuple(dist.event_shape)} "
-            "has none. Use a joint region from torchregress.joint, or the marginal "
-            "intervals of draws: interval(Empirical(dist.sample((n,)), event_dims=1))"
-        )
-    solve = getattr(dist, "marginal_quantile", None)  # every target at once (StudentTMixture)
-    if solve is None:
-        bounds = [interval(part, alpha) for part in parts]
-    else:
-        with torch.no_grad():
-            solved = solve([alpha / 2.0, 1.0 - alpha / 2.0])  # [*batch, targets, 2]
-        bounds = [
-            tuple(
-                _with_gradient(part, solved[..., j, k], level)
-                for k, level in enumerate((alpha / 2.0, 1.0 - alpha / 2.0))
-            )
-            for j, part in enumerate(parts)
-        ]
-    return torch.stack([b[0] for b in bounds], -1), torch.stack([b[1] for b in bounds], -1)
-
-
-def _with_gradient(part: Distribution, x: Tensor, level: float) -> Tensor:
-    """A quantile solved without autograd, with the implicit-function gradient."""
-    if not torch.is_grad_enabled():
-        return x
-    q = torch.full_like(x, level)
-    return _implicit_gradient(part, x, q, lambda v: _cdf(part, v))
+    base = _per_target(dist)
+    ref = _reference_tensor(base)
+    level = torch.full(base.batch_shape, alpha / 2.0, dtype=ref.dtype, device=ref.device)
+    low = torch.zeros_like(level, dtype=torch.bool)
+    return _quantile(base, level, low), _quantile(base, level, ~low)
 
 
 def _candidates(y: Any, shape: torch.Size, like: Tensor) -> Tensor:

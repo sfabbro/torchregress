@@ -1,0 +1,259 @@
+"""``Empirical``, ``QuantileDistribution`` and ``Histogram``: predictions stored as numbers."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+import torch
+from scipy.stats import norm, rv_histogram
+from torch import Tensor
+from torch.distributions import Normal
+
+from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+
+F64 = torch.float64
+LEVELS = torch.arange(1, 32, dtype=F64) / 32
+
+
+def _quantiles(seed: int = 0) -> QuantileDistribution:
+    """Three rows of eleven irregular quantiles."""
+    gen = torch.Generator().manual_seed(seed)
+    levels = torch.rand(12, generator=gen, dtype=F64).add(0.2).cumsum(0)
+    steps = torch.rand(3, 11, generator=gen, dtype=F64) ** 2 + 0.05
+    return QuantileDistribution(levels[:-1] / levels[-1], steps.cumsum(-1) - 2)
+
+
+def _integral(density: Tensor, y: Tensor) -> Tensor:
+    return torch.trapezoid(density, y, dim=0)
+
+
+# ----------------------------------------------------------------------- draws
+
+
+def test_draws_have_the_empirical_cdf_and_linear_quantiles() -> None:
+    draws = torch.randn(101, 4, dtype=F64)
+    dist = Empirical(draws)
+    at = torch.randn(7, 4, dtype=F64)
+    expected = (draws.unsqueeze(1) <= at).double().mean(0)
+    torch.testing.assert_close(dist.cdf(at), expected)
+    for level in (0.0, 0.025, 0.37, 1.0):
+        q = torch.tensor(level, dtype=F64)
+        torch.testing.assert_close(dist.icdf(q), draws.quantile(q, 0))
+    torch.testing.assert_close(dist.mean, draws.mean(0))
+    torch.testing.assert_close(dist.variance, draws.var(0))
+    joint = Empirical(draws, event_dims=1)
+    assert joint.batch_shape == () and joint.event_shape == (4,)
+    torch.testing.assert_close(joint.covariance_matrix, torch.cov(draws.T))
+    for call in (joint.cdf, joint.icdf):
+        with pytest.raises(NotImplementedError, match="event_dims=0"):
+            call(at)
+    with pytest.raises(NotImplementedError, match="no density"):
+        dist.log_prob(at)
+
+
+def test_the_axis_of_the_draws_can_be_anywhere() -> None:
+    draws = torch.randn(5, 20, 3)  # rows, draws, targets
+    dist = Empirical(draws, sample_dim=1, event_dims=1)
+    assert dist.batch_shape == (5,) and dist.event_shape == (3,) and dist.n_samples == 20
+    assert torch.equal(dist.sample((20,)), draws.movedim(1, 0))
+    for bad in (3, -1):
+        with pytest.raises(ValueError, match="does not fit samples"):
+            Empirical(draws, event_dims=bad)
+    with pytest.raises(ValueError, match="at least one axis"):
+        Empirical(torch.tensor(1.0))
+
+
+# ------------------------------------------------------------------- quantiles
+
+
+def test_the_cdf_goes_through_the_quantiles_and_is_linear_between_them() -> None:
+    dist = _quantiles()
+    knots = dist.values.T  # [Q, 3]
+    levels = dist.levels.unsqueeze(-1).expand(-1, 3)
+    torch.testing.assert_close(dist.cdf(knots), levels)
+    torch.testing.assert_close(dist.icdf(levels), knots)
+    middle = (knots[1:] + knots[:-1]) / 2
+    torch.testing.assert_close(dist.cdf(middle), (levels[1:] + levels[:-1]) / 2)
+    slope = levels.diff(dim=0) / knots.diff(dim=0)
+    torch.testing.assert_close(dist.log_prob(middle), slope.log())
+
+
+def test_beyond_the_quantiles_the_tails_are_exponential() -> None:
+    dist = QuantileDistribution(
+        torch.tensor([0.1, 0.2, 0.8, 0.9], dtype=F64),
+        torch.tensor([[-2.0, -1.0, 1.0, 3.0]], dtype=F64),
+    )
+    # The mass doubles between the two outer quantiles: one unit on the left, two on the right.
+    left, right = 1.0 / math.log(2.0), 2.0 / math.log(2.0)
+    at = torch.tensor([[-5.0], [6.0]], dtype=F64)
+    expected = torch.tensor([0.1 * math.exp(-3 / left), 1 - 0.1 * math.exp(-3 / right)])
+    torch.testing.assert_close(dist.cdf(at)[:, 0], expected.to(F64))
+    density = torch.tensor([0.1 / left * math.exp(-3 / left), 0.1 / right * math.exp(-3 / right)])
+    torch.testing.assert_close(dist.log_prob(at)[:, 0], density.log().to(F64))
+
+
+def test_density_cdf_quantiles_and_moments_belong_together() -> None:
+    dist = _quantiles()
+    y = torch.linspace(-30, 30, 200_001, dtype=F64).unsqueeze(-1)
+    density = dist.log_prob(y).exp()
+    torch.testing.assert_close(_integral(density, y), torch.ones(3, dtype=F64), atol=5e-4, rtol=0)
+    mean = _integral(density * y, y)
+    torch.testing.assert_close(dist.mean, mean, atol=1e-3, rtol=0)
+    spread = _integral(density * (y - mean) ** 2, y)
+    torch.testing.assert_close(dist.variance, spread, atol=2e-3, rtol=0)
+    u = torch.linspace(1e-9, 1 - 1e-9, 999, dtype=F64).unsqueeze(-1).expand(-1, 3)
+    torch.testing.assert_close(dist.cdf(dist.icdf(u)), u)
+    torch.manual_seed(0)
+    draws = dist.sample((100_000,))
+    torch.testing.assert_close(draws.mean(0), dist.mean, atol=0.02, rtol=0)
+    assert float((dist.cdf(draws).mean(0) - 0.5).abs().max()) < 0.005
+
+
+def test_crossed_and_tied_quantiles_become_valid() -> None:
+    levels = torch.tensor([0.1, 0.5, 0.9], dtype=F64)
+    ordered = QuantileDistribution(levels, torch.tensor([[-1.0, 0.0, 1.0]], dtype=F64))
+    crossed = QuantileDistribution(levels, torch.tensor([[0.0, 1.0, -1.0]], dtype=F64))
+    y = torch.linspace(-3, 3, 13, dtype=F64).unsqueeze(-1)
+    torch.testing.assert_close(ordered.cdf(y), crossed.cdf(y))
+    # A point mass: the density is high and finite, and the quantiles increase.
+    for dtype in (torch.float32, F64):
+        atom = QuantileDistribution(levels, torch.full((1, 3), 1000.0, dtype=dtype))
+        u = torch.linspace(0.01, 0.99, 99, dtype=dtype).unsqueeze(-1)
+        y = atom.icdf(u)
+        assert bool((y.diff(dim=0) > 0).all()) or dtype == torch.float32
+        assert bool(torch.isfinite(atom.log_prob(y)).all())
+        torch.testing.assert_close(y, torch.full_like(y, 1000.0), rtol=1e-4, atol=0)
+
+
+def test_outer_quantiles_that_coincide_do_not_end_the_density() -> None:
+    values = Normal(0.0, 1.0).icdf(LEVELS)
+    exact = QuantileDistribution(LEVELS, values)
+    values = values.clone()
+    values[1], values[-2] = values[0] + 1e-3, values[-1] - 1e-3
+    collapsed = QuantileDistribution(LEVELS, values)
+    # Half the scale tau / phi(z) of the normal tail with the same interquartile range.
+    z = norm.ppf(1 / 32)
+    floor = 0.5 * (1 / 32) / norm.pdf(z)
+    for sign in (-1.0, 1.0):
+        y = torch.tensor(sign * (2.0 - z), dtype=F64)  # two units beyond the last quantile
+        expected = math.log(1 / 32 / floor) - 2.0 / floor
+        assert float(collapsed.log_prob(y)) == pytest.approx(expected, rel=1e-3)
+        # The tail through two exact quantiles is wider than the floor, which leaves it alone.
+        scale = float(exact.values[1] - exact.values[0]) / math.log(2.0)
+        assert float(exact.log_prob(y)) == pytest.approx(math.log(1 / 32 / scale) - 2.0 / scale)
+        assert scale > floor
+
+
+def test_draws_become_a_density_with_a_few_dozen_levels() -> None:
+    torch.manual_seed(0)
+    draws, y = torch.randn(200, 4000, dtype=F64), torch.randn(4000, dtype=F64)
+    levels = torch.arange(1, 28, dtype=F64) / 28
+    dist = QuantileDistribution(levels, draws.quantile(levels, 0).movedim(0, -1))
+    loss = (Normal(0.0, 1.0).log_prob(y) - dist.log_prob(y)).mean()
+    assert 0.02 < float(loss) < 0.12  # with one level per draw: 1 - gamma = 0.42
+    every = torch.arange(1, 201, dtype=F64) / 201
+    dense = QuantileDistribution(every, draws.sort(0).values.movedim(0, -1))
+    loss = (Normal(0.0, 1.0).log_prob(y) - dense.log_prob(y)).mean()
+    assert float(loss) == pytest.approx(1 - 0.5772, abs=0.06)
+
+
+def test_quantiles_are_checked() -> None:
+    with pytest.raises(ValueError, match="strictly increasing inside"):
+        QuantileDistribution([0.0, 0.5], torch.zeros(2))
+    with pytest.raises(ValueError, match="strictly increasing inside"):
+        QuantileDistribution([0.5, 0.4], torch.zeros(2))
+    with pytest.raises(ValueError, match="at least two entries"):
+        QuantileDistribution([0.5], torch.zeros(1))
+    with pytest.raises(ValueError, match=r"one quantile per level \(2\)"):
+        QuantileDistribution([0.4, 0.5], torch.zeros(5, 3))
+
+
+# ------------------------------------------------------------------ histograms
+
+
+def test_a_histogram_is_that_of_scipy() -> None:
+    edges = torch.tensor([-1.0, 0.0, 1.0, 3.0, 4.0], dtype=F64)
+    counts = torch.tensor([[2.0, 0.0, 5.0, 3.0], [1.0, 1.0, 1.0, 1.0]], dtype=F64)
+    dist = Histogram(edges, counts)
+    y = torch.linspace(-2, 5, 71, dtype=F64) + 1e-3
+    u = torch.linspace(0.01, 0.99, 37, dtype=F64)
+    for i in range(2):
+        ref = rv_histogram((counts[i].numpy(), edges.numpy()), density=False)
+        row = Histogram(edges, counts[i])
+        for ours, theirs in (
+            (row.cdf(y), ref.cdf(y)),
+            (row.log_prob(y).exp(), ref.pdf(y)),
+            (row.icdf(u), ref.ppf(u)),
+            (dist.mean[i], ref.mean()),
+            (dist.variance[i], ref.var()),
+        ):
+            torch.testing.assert_close(ours, torch.as_tensor(theirs, dtype=F64))
+    # Both ends belong to the support, and nothing beyond them.
+    ends = dist.log_prob(torch.tensor([[-1.0], [4.0], [-1.01], [4.01]], dtype=F64))
+    assert bool(torch.isfinite(ends[:2]).all()) and bool((ends[2:] == -math.inf).all())
+    torch.manual_seed(0)
+    draws = dist.sample((50_000,))[:, 0]
+    assert bool(((draws <= 0.0) | (draws >= 1.0)).all())  # the empty bin stays empty
+    torch.testing.assert_close(draws.mean(), dist.mean[0], atol=0.03, rtol=0)
+
+
+def test_tails_replace_the_outer_bins_of_a_histogram() -> None:
+    edges = torch.tensor([-9.0, -1.0, 0.0, 1.0, 9.0], dtype=F64)
+    h = Histogram(edges, torch.tensor([[0.1, 0.4, 0.3, 0.2]], dtype=F64))
+    dist = QuantileDistribution(h.cdf_knots[..., 1:-1], h.edges[..., 1:-1])
+    inside = torch.linspace(-1, 1, 11, dtype=F64).unsqueeze(-1)
+    torch.testing.assert_close(dist.cdf(inside), h.cdf(inside))
+    assert bool(torch.isfinite(dist.log_prob(torch.tensor([[-50.0], [50.0]], dtype=F64))).all())
+
+
+def test_histograms_are_checked() -> None:
+    edges = torch.tensor([0.0, 1.0, 2.0])
+    for bad_edges, probs, message in (
+        (edges.flip(0), torch.ones(2), "edges must be strictly increasing"),
+        (edges, torch.tensor([1.0, -1.0]), "non-negative"),
+        (edges, torch.zeros(3, 2), "every row of probs needs positive mass"),
+        (edges, torch.ones(3), "one more entry than probs"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            Histogram(bad_edges, probs)
+
+
+# ------------------------------------------------------------ rows and gradients
+
+
+@pytest.mark.parametrize("kind", ["quantiles", "histogram"])
+def test_rows_with_their_own_knots_and_shared_ones(kind: str) -> None:
+    if kind == "quantiles":
+        dist = _quantiles()
+        rows = QuantileDistribution(dist.levels.expand(3, -1).clone(), dist.values)
+    else:
+        edges = torch.tensor([0.0, 1.0, 1.5, 4.0], dtype=F64)
+        dist = Histogram(edges, torch.rand(3, 3, dtype=F64) + 0.1)
+        rows = Histogram(edges.expand(3, -1).clone(), dist.probs)
+    y = 3 * torch.rand(6, 3, dtype=F64)
+    for name in ("cdf", "log_prob"):
+        torch.testing.assert_close(getattr(rows, name)(y), getattr(dist, name)(y))
+    grown = dist.expand((2, 3))
+    torch.testing.assert_close(grown.cdf(y[:2]), dist.cdf(y[:2]))
+    torch.testing.assert_close(dist.cdf(torch.tensor(1.2, dtype=F64)), dist.cdf(y * 0 + 1.2)[0])
+
+
+def test_gradients_of_the_scores_reach_the_quantiles_and_the_masses() -> None:
+    values = torch.randn(4, 9, dtype=F64).sort(-1).values.requires_grad_()
+    levels = torch.arange(1, 10, dtype=F64) / 10
+    y = torch.tensor([-4.0, 0.1, 0.2, 5.0], dtype=F64)
+
+    def score(v: Tensor) -> Tensor:
+        dist = QuantileDistribution(levels, v, validate_args=False)
+        return torch.cat([dist.cdf(y), dist.log_prob(y), dist.mean, dist.variance])
+
+    assert torch.autograd.gradcheck(score, values)
+    probs = (torch.rand(4, 5, dtype=F64) + 0.1).requires_grad_()
+    edges = torch.linspace(-5, 5, 6, dtype=F64)
+
+    def histogram(p: Tensor) -> Tensor:
+        dist = Histogram(edges, p, validate_args=False)
+        return torch.cat([dist.cdf(y), dist.log_prob(y), dist.mean, dist.variance])
+
+    assert torch.autograd.gradcheck(histogram, probs)

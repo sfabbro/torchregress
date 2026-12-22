@@ -1,15 +1,9 @@
-"""
-Input validation utilities for regression tasks.
+"""Checks of arguments shared by the whole library (private)."""
 
-This module provides functions to validate input parameters
-and ensure they meet the required constraints for regression models.
+from collections.abc import Sequence
+from typing import Any, Union
 
-These utilities are used throughout the library to provide consistent
-error checking and helpful error messages.
-"""
-
-from typing import Optional, Union
-
+import numpy as np
 import torch
 
 
@@ -20,272 +14,76 @@ def _values_checked() -> bool:
     return not torch.compiler.is_compiling()
 
 
-def validate_reduction(reduction: str, valid_reductions: Optional[list] = None) -> str:
+def to_tensor(data: Any) -> torch.Tensor:
+    """``data`` as a tensor: a tensor (returned as it is) or anything NumPy reads.
+
+    NumPy arrays, nested lists and numbers go through :func:`torch.as_tensor`.  Any
+    other object that converts to an array (a pandas or polars frame or series, an
+    xarray array) is converted by NumPy first; torch alone rejects a frame and reads
+    a series element by element.  A read-only array is copied, so the tensor never
+    aliases memory torch may not write to, and a column-major one (what a polars
+    frame gives) is copied to row-major, so the same numbers give the same fit to the
+    last bit whatever container they came in.
     """
-    Validate reduction method.
+    if isinstance(data, torch.Tensor):
+        return data
+    if not isinstance(data, (np.ndarray, list, tuple, int, float, bool)) and hasattr(
+        data, "__array__"
+    ):
+        data = np.asarray(data)
+    if isinstance(data, np.ndarray) and not (data.flags.writeable and data.flags.c_contiguous):
+        data = np.array(data, order="C")  # a writable, row-major copy
+    return torch.as_tensor(data)
 
-    Args:
-        reduction: Reduction method to validate
-        valid_reductions: List of valid reductions (defaults to
-            ['none', 'mean', 'sum'])
 
-    Returns:
-        Reduction method if valid
+def match_shape(target: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
+    """``target`` in ``shape``, adding or dropping one trailing singleton axis.
 
-    Raises:
-        ValueError: If reduction is not valid
-
-    Examples:
-        >>> validate_reduction('mean')
-        'mean'
-        >>> validate_reduction('median', ['mean', 'median', 'sum'])
-        'median'
-        >>> validate_reduction('unknown')
-        Traceback (most recent call last):
-            ...
-        ValueError: reduction must be one of ['none', 'mean', 'sum'], got unknown
+    ``[N]`` and ``[N, 1]`` match; any other difference raises, because broadcasting
+    ``[N, 1]`` against ``[N]`` would pair every prediction with every target.
     """
-    if valid_reductions is None:
-        # A9: 'min'/'max' removed — no caller used them and REDUCERS never
-        # implemented them (they raised KeyError at reduction time).
-        valid_reductions = ["none", "mean", "sum"]
+    shape = tuple(shape)
+    if target.shape == shape:
+        return target
+    if target.shape == shape + (1,):
+        return target.squeeze(-1)
+    if target.shape + (1,) == shape:
+        return target.unsqueeze(-1)
+    raise ValueError(f"target has shape {tuple(target.shape)} but the prediction needs {shape}")
 
-    if reduction not in valid_reductions:
-        raise ValueError(f"reduction must be one of {valid_reductions}, got {reduction}")
 
+def alpha_levels(alpha: Union[float, Sequence[float]]) -> tuple[tuple[float, ...], bool]:
+    """Miscoverage levels as a tuple, and whether ``alpha`` was a single number."""
+    scalar = isinstance(alpha, (int, float))
+    levels = (float(alpha),) if scalar else tuple(float(a) for a in alpha)  # type: ignore
+    if not levels or any(not 0.0 < a < 1.0 for a in levels):
+        raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
+    if len(set(levels)) != len(levels):
+        raise ValueError(f"the levels of alpha must be distinct, got {alpha}")
+    return levels, scalar
+
+
+def validate_reduction(reduction: str) -> str:
+    """``reduction``, refused if it is not ``"none"``, ``"mean"`` or ``"sum"``."""
+    if reduction not in ("none", "mean", "sum"):
+        raise ValueError(f"reduction must be 'none', 'mean' or 'sum', got {reduction!r}")
     return reduction
 
 
 def validate_positive(
-    value: Union[float, torch.Tensor], param_name: str, allow_zero: bool = False
+    value: Union[float, torch.Tensor], name: str, allow_zero: bool = False
 ) -> Union[float, torch.Tensor]:
-    """
-    Validate that a value or tensor is positive (or non-negative).
-
-    Args:
-        value: Value or tensor to validate
-        param_name: Name of parameter (for error messages)
-        allow_zero: Whether zero is considered valid
-
-    Returns:
-        Input value if valid
-
-    Raises:
-        ValueError: If value is negative (or zero when not allowed)
-
-    Examples:
-        >>> validate_positive(5.0, "alpha")
-        5.0
-        >>> validate_positive(0.0, "alpha", allow_zero=True)
-        0.0
-        >>> validate_positive(-1.0, "alpha")
-        Traceback (most recent call last):
-            ...
-        ValueError: alpha must be positive, got -1.0
-        >>> validate_positive(torch.tensor([1.0, 2.0]), "weights")
-        tensor([1., 2.])
-    """
+    """``value``, refused with its ``name`` if any of it is NaN, negative, or zero unless
+    ``allow_zero``."""
     if isinstance(value, torch.Tensor):
         if not _values_checked():
             return value
-        if torch.isnan(value).any():
-            raise ValueError(f"{param_name} must not contain NaN")
-        if allow_zero:
-            if torch.any(value < 0):
-                raise ValueError(
-                    f"{param_name} must be non-negative, got tensor with minimum value "
-                    f"{value.min().item()}"
-                )
-        else:
-            if torch.any(value <= 0):
-                raise ValueError(
-                    f"{param_name} must be positive, got tensor with minimum value "
-                    f"{value.min().item()}"
-                )
+        ok = bool(((value >= 0) if allow_zero else (value > 0)).all())
+        found = "a tensor with NaN" if value.isnan().any() else f"a minimum of {value.min()}"
     else:
-        if value != value:
-            raise ValueError(f"{param_name} must not be NaN")
-        if allow_zero:
-            if value < 0:
-                raise ValueError(f"{param_name} must be non-negative, got {value}")
-        else:
-            if value <= 0:
-                raise ValueError(f"{param_name} must be positive, got {value}")
-    return value
-
-
-def validate_range(
-    value: Union[float, torch.Tensor], min_value: float, max_value: float, param_name: str
-) -> Union[float, torch.Tensor]:
-    """
-    Validate that a value or tensor is within specified range.
-
-    Args:
-        value: Value or tensor to validate
-        min_value: Minimum allowed value (inclusive)
-        max_value: Maximum allowed value (inclusive)
-        param_name: Name of parameter (for error messages)
-
-    Returns:
-        Input value if valid
-
-    Raises:
-        ValueError: If value is outside valid range
-
-    Examples:
-        >>> validate_range(0.5, 0.0, 1.0, "probability")
-        0.5
-        >>> validate_range(torch.tensor([0.1, 0.9]), 0.0, 1.0, "probabilities")
-        tensor([0.1000, 0.9000])
-        >>> validate_range(1.5, 0.0, 1.0, "probability")
-        Traceback (most recent call last):
-            ...
-        ValueError: probability must be between 0.0 and 1.0, got 1.5
-    """
-    if isinstance(value, torch.Tensor):
-        if not _values_checked():
-            return value
-        if torch.isnan(value).any():
-            raise ValueError(f"{param_name} must not contain NaN")
-        if torch.any(value < min_value) or torch.any(value > max_value):
-            raise ValueError(
-                f"{param_name} must be between {min_value} and {max_value}, "
-                f"got tensor with values outside range [{value.min().item()}, {value.max().item()}]"
-            )
-    else:
-        if not (min_value <= value <= max_value):
-            raise ValueError(
-                f"{param_name} must be between {min_value} and {max_value}, got {value}"
-            )
-    return value
-
-
-def validate_quantile(q: Union[float, torch.Tensor]) -> torch.Tensor:
-    """
-    Validate quantile level(s) and convert to tensor.
-    """
-    q = torch.as_tensor(q)
-    if not _values_checked():
-        return q
-    if torch.isnan(q).any():
-        raise ValueError("Quantile(s) must not be NaN")
-    q_min = q.min().item()
-    q_max = q.max().item()
-    if q_min < 0.0 or q_max > 1.0:
-        raise ValueError(f"Quantile(s) must be in range [0, 1], got {q_min} to {q_max}")
-    return q
-
-
-def validate_weights(
-    weights: Optional[torch.Tensor],
-    batch_size: int,
-    allow_none: bool = True,
-    *,
-    flatten: bool = False,
-) -> Optional[torch.Tensor]:
-    """
-    Validates sample weights for loss functions.
-
-    Args:
-        weights: Sample weights tensor or None
-        batch_size: Expected batch size
-        allow_none: Whether None is accepted as a valid value
-        flatten: When True, reshape ``(batch_size, 1)`` weights to 1D for metrics
-
-    Returns:
-        Validated weights or None
-
-    Raises:
-        ValueError: If weights have invalid shape or values
-
-    Examples:
-        >>> pred = torch.randn(5, 3)  # Batch size of 5
-        >>> weights = torch.ones(5)
-        >>> validate_weights(weights, pred.shape[0])
-        tensor([1., 1., 1., 1., 1.])
-        >>> validate_weights(None, pred.shape[0])
-        >>> bad_weights = torch.tensor([-1.0, 1.0, 1.0, 1.0, 1.0])
-        >>> validate_weights(bad_weights, pred.shape[0])
-        Traceback (most recent call last):
-            ...
-        ValueError: weights must be non-negative, got tensor with minimum value -1.0
-    """
-    if weights is None:
-        if allow_none:
-            return None
-        else:
-            raise ValueError("weights cannot be None")
-
-    # Check shape
-    if weights.ndim > 2:
-        raise ValueError(f"weights must have 1 or 2 dimensions, got {weights.ndim}")
-
-    if weights.shape[0] != batch_size:
+        ok, found = (value >= 0) if allow_zero else (value > 0), str(value)
+    if not ok:
         raise ValueError(
-            f"weights must have same batch size as inputs, got {weights.shape[0]}, "
-            f"expected {batch_size}"
+            f"{name} must be {'non-negative' if allow_zero else 'positive'}, got {found}"
         )
-
-    # Check values
-    validate_positive(weights, "weights", allow_zero=True)
-
-    if flatten:
-        if weights.ndim > 1 and weights.shape[1] != 1:
-            raise ValueError(
-                f"Sample weights should be 1D or have shape (batch_size, 1). Got {weights.shape}"
-            )
-        return weights.reshape(-1)
-
-    return weights
-
-
-def check_tensor(
-    tensor: torch.Tensor,
-    name: str = "tensor",
-    max_elements: Optional[int] = int(2e8),  # ~800MB limit for float32
-) -> torch.Tensor:
-    """
-    Validates a tensor for common issues - checks for NaNs, infs, max elements (DoS protection),
-    and ensures it's a proper torch tensor.
-
-    Args:
-        tensor: The tensor to validate
-        name: Name of the tensor for error messages
-        max_elements: Maximum number of elements allowed (default 2e8). Set to None to disable.
-
-    Returns:
-        The validated tensor
-
-    Raises:
-        ValueError: If tensor contains NaN or inf values, or exceeds max_elements limit
-        TypeError: If input is not a torch.Tensor
-
-    Examples:
-        >>> x = torch.tensor([1.0, 2.0, 3.0])
-        >>> check_tensor(x)
-        tensor([1., 2., 3.])
-        >>> y = torch.tensor([1.0, float('nan'), 3.0])
-        >>> check_tensor(y)
-        Traceback (most recent call last):
-            ...
-        ValueError: tensor contains NaN values
-    """
-    if not isinstance(tensor, torch.Tensor):
-        raise TypeError(f"{name} must be a torch.Tensor, got {type(tensor)}")
-
-    # Defense against Denial of Service via Resource Exhaustion (OOM)
-    if max_elements is not None and tensor.numel() > max_elements:
-        raise ValueError(
-            f"{name} contains {tensor.numel()} elements, "
-            f"which exceeds the maximum allowed limit of {max_elements}."
-        )
-
-    if not _values_checked():
-        return tensor
-    if torch.isnan(tensor).any():
-        raise ValueError(f"{name} contains NaN values")
-
-    if torch.isinf(tensor).any():
-        raise ValueError(f"{name} contains infinite values")
-
-    return tensor
+    return value
