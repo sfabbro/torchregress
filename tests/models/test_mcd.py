@@ -10,7 +10,7 @@ from torch import nn
 
 from torchregress.joint import ConditionalModelJoint
 from torchregress.losses import build_ratio_classifier
-from torchregress.metrics.distribution import _rank_level
+from torchregress.metrics.calibration import _rank_level
 from torchregress.models import MarginalContrastiveDensity
 
 # y | x ~ N(A x, S), x ~ N(0, I): the marginal is y ~ N(0, A A^T + S).

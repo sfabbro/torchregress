@@ -42,7 +42,7 @@ from torch.types import _size
 
 from ..distributions.operators import _register_marginal, _register_mixture
 from ..losses.known_covariance import KnownCovarianceGaussianNLL, _total_covariance
-from ..metrics.distribution import _rank_level
+from ..metrics.calibration import _rank_level
 from ..utils.validation import _values_checked
 from ._common import (
     MOMENT_DRAWS,

@@ -171,7 +171,7 @@ def test_leave_one_source_out_calls_fit_and_score_once_per_source():
 def test_synthetic_example_recovers_ground_truth():
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
     try:
-        import latent_label_selection as ex
+        import latent_labels as ex
     finally:
         sys.path.pop(0)
     torch.set_default_dtype(torch.float32)
@@ -186,7 +186,7 @@ def test_synthetic_example_recovers_ground_truth():
 def test_distributional_example_runs_end_to_end():
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
     try:
-        import latent_label_distributional as ex
+        import latent_label_pdfs as ex
     finally:
         sys.path.pop(0)
     torch.set_default_dtype(torch.float32)

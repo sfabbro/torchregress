@@ -30,15 +30,13 @@ report = representation_geometry_report(features, z, k=10)
 #  'ols_RMSE': ..., 'knn_NMAD': ...}
 ```
 
-The readout metrics report the normalized median absolute deviation
-$1.482602218505602\,\mathrm{median}|r|$
-([`median_absolute_deviation`][torchregress.metrics.median_absolute_deviation]).
+The readouts report $1.4826 \operatorname{med} |r - \operatorname{med}(r)|$ of the residuals $r$
+([`nmad`][torchregress.metrics.nmad]).
 
 !!! warning "Descriptor, not a benchmark"
     The readout split here is a quick deterministic diagnostic.  A manuscript
     comparison should use a task-specific validation protocol, paired seeds, and
-    test-sample uncertainty intervals; use `paired_bootstrap_ci` where a paired
-    bootstrap is appropriate.
+    intervals for the choice of test rows (`block_bootstrap_ci` on the difference).
 
 ## References
 

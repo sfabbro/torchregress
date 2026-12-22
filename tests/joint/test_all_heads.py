@@ -80,7 +80,7 @@ from torchregress.models import (
     NormalizingFlowMap,
     sample_cfm,
 )
-from torchregress.viz import plot_corner_plot, plot_joint_diagnostics
+from torchregress.viz import plot_corner, plot_joint_diagnostics
 
 D = 2  # targets
 C = 3  # context features
@@ -650,14 +650,7 @@ def test_conformal_region_covers_and_plots(name: str) -> None:
     assert abs(coverage - (1 - ALPHA)) < COVERAGE_TOL, coverage
 
     small = _route(case, name, case.inputs(3, 3))
-    fig = plot_corner_plot(
-        small,
-        row=0,
-        region=conformal.region(small),
-        n_samples=200,
-        region_samples=100,
-        return_figure=True,
-    )
+    fig, _ = plot_corner(small, region=conformal.region(small), n_samples=200)
     assert isinstance(fig, Figure)
     plt.close(fig)
 
@@ -812,9 +805,7 @@ def test_sls_region_in_plots_and_diagnostics() -> None:
     x, y = _xy(30, 15)
     region = as_joint(conformal, x)
     assert isinstance(region, SLSRegion)
-    fig = plot_corner_plot(
-        torch.randn(500, D), row=0, region=region, region_samples=200, return_figure=True
-    )
+    fig, _ = plot_corner(torch.randn(500, D), region=region)
     assert isinstance(fig, Figure)
     plt.close(fig)
     eye = torch.eye(D, dtype=torch.float32)

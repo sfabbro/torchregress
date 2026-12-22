@@ -1,7 +1,6 @@
 import torch
 
 from torchregress.losses import LowRankGaussianLoss, MixtureDensityLoss, MultivariateGaussianLoss
-from torchregress.metrics import ensemble_variance_decomposition
 
 
 def test_multivariate_gaussian_loss_handles_non_pd_covariance_with_mask_and_weights() -> None:
@@ -97,7 +96,7 @@ def test_mdn_losses_diagonal_and_full_remain_finite_under_extreme_parameters() -
     assert torch.isfinite(full_loss)
 
 
-def test_mdn_mask_and_weights_and_ensemble_decomposition_shape_stress() -> None:
+def test_mdn_mask_and_weights_shape_stress() -> None:
     torch.manual_seed(0)
     batch = 7
     mdn = MixtureDensityLoss(
@@ -121,11 +120,3 @@ def test_mdn_mask_and_weights_and_ensemble_decomposition_shape_stress() -> None:
     loss = mdn(y_pred, target, mask=mask, weights=weights)
     assert loss.shape == (batch,)
     assert torch.all(torch.isfinite(loss))
-
-    means = torch.randn(5, batch, 3)
-    variances = torch.rand(5, batch, 3) + 1e-6
-    epistemic, aleatoric = ensemble_variance_decomposition(means, variances, dim=0)
-    assert epistemic.shape == (batch, 3)
-    assert aleatoric.shape == (batch, 3)
-    assert torch.all(epistemic >= 0)
-    assert torch.all(aleatoric >= 0)

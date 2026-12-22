@@ -506,6 +506,3 @@ def test_interval_metrics_score_the_calibrated_sets():
         M.interval_score(out, y[1000:]), M.interval_score((lower, upper), y[1000:], alpha=0.2)
     )
     torch.testing.assert_close(M.interval_width(out), (upper - lower).mean())
-    metric = M.Coverage()
-    metric.update(out, y[1000:])
-    assert float(metric.compute()) == pytest.approx(float(inside.mean()))

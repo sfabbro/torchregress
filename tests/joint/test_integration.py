@@ -25,7 +25,7 @@ from torchregress.joint import (
 from torchregress.joint._common import masked_gaussian_quadratic, train
 from torchregress.joint.estimator import _stacking_weights
 from torchregress.losses import create_flow_loss, known_covariance_gaussian_nll
-from torchregress.metrics.distribution import _rank_level
+from torchregress.metrics.calibration import _rank_level
 
 F64 = torch.float64
 

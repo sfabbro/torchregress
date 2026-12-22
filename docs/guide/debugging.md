@@ -26,12 +26,8 @@ Losses involving logarithms (like [`GaussianNLLLoss`][torchregress.losses.Gaussi
 When using weighted losses with masks, ensure the mask is correctly broadcasted and applied. A common bug is masking the loss but not normalizing by the *valid* number of samples, leading to tiny loss values.
 **Fix:** Use [`WeightedLossWrapper`][torchregress.losses.WeightedLossWrapper] or built-in weighted losses which handle reduction correctly.
 
-### 3. Metric State Accumulation
-`torchmetrics` accumulate state. If you reuse a metric object across validation batches without resetting, it will consume excessive memory or produce incorrect "rolling" averages.
-**Fix:** Call `.reset()` at the start/end of each epoch.
-
 ## Requesting Help
 If you encounter a bug not listed here, please open an issue with:
 1. A minimal reproduction script.
-2. The output of `torchregress-health`.
-3. Versions of `torch` and `torchregress`.
+2. The versions of `torch` and `torchregress` (`torchregress.__version__`), and the output of
+   `python -m torch.utils.collect_env` for a device or installation problem.

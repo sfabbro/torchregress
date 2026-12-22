@@ -35,7 +35,7 @@ from torchregress.joint import (
 from torchregress.joint.estimator import _is_gaussian
 from torchregress.joint.predictive import MixtureJoint
 from torchregress.losses import MixtureDensityLoss, create_flow_loss
-from torchregress.metrics.distribution import _rank_level
+from torchregress.metrics.calibration import _rank_level
 
 F64 = torch.float64
 SMALL = dict(max_epochs=4, patience=2, hidden=(16, 16), batch_size=64, device="cpu")

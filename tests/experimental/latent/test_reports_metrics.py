@@ -25,7 +25,7 @@ from torchregress.experimental.latent import (
     report_from_samples,
     stacked_moments,
 )
-from torchregress.metrics import crps, kolmogorov_smirnov_uniform_statistic
+from torchregress.metrics import crps, pit_ks
 
 
 def _lp(x, mu, v):
@@ -186,7 +186,7 @@ def test_label_scores_are_calibrated_for_the_true_predictive():
     sc = label_scores(head, lab, mean=mu, std=sd, noise_std=sig)
     assert torch.isnan(sc["pit"][:10]).all()
     ok = slice(10, None)
-    assert kolmogorov_smirnov_uniform_statistic(sc["pit"][ok]) < 0.015
+    assert pit_ks(sc["pit"][ok]) < 0.015
     v = sd[ok] ** 2 + sig[ok] ** 2
     exact = 0.5 * (lab[ok] - mu[ok] - 0.1) ** 2 / v + 0.5 * torch.log(2 * math.pi * v)
     torch.testing.assert_close(sc["log_score"][ok], exact, rtol=1e-6, atol=1e-6)

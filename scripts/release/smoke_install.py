@@ -6,21 +6,38 @@ Run in a fresh environment after ``pip install torchregress`` (no extras)::
     python scripts/release/smoke_install.py
 
 Checks that every public submodule imports with the core dependencies only
-(``viz`` must instead fail with an ImportError naming its extra), and runs the
-packaged ``torchregress-health`` check.
+(``viz`` must instead fail with an ImportError naming its extra), and trains,
+calibrates and scores a small model.
 """
 
 from __future__ import annotations
 
 import importlib
-import os
-import shutil
-import subprocess
 import sys
-from pathlib import Path
 
 # Submodules whose import needs an optional extra, and the extra's name.
 NEEDS_EXTRA = {"viz": "viz"}
+
+
+def workflow() -> None:
+    """Train a Gaussian head, calibrate it and score it."""
+    import torch
+
+    import torchregress as tr
+
+    torch.manual_seed(0)
+    x = torch.randn(300, 3)
+    y = x[:, 0] + 0.1 * torch.randn(300)
+    model = torch.nn.Linear(3, 2)
+    loss = tr.GaussianNLLLoss()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.05)
+    for _ in range(50):
+        optimizer.zero_grad()
+        loss(model(x[:100]), y[:100]).backward()
+        optimizer.step()
+    predict = tr.SplitConformal(alpha=0.1).fit(loss.distribution(model(x[100:200])), y[100:200])
+    scores = tr.metrics.report(predict(loss.distribution(model(x[200:]))), y[200:])
+    print(f"  workflow: ok ({', '.join(f'{k} {v:.2f}' for k, v in scores.items())})")
 
 
 def main() -> int:
@@ -39,22 +56,10 @@ def main() -> int:
             failures.append(f"{name}: {type(exc).__name__}: {exc}")
         else:
             print(f"  {name}: ok")
-    # The CI venv runs this file by path and does not put the venv's bin on
-    # PATH, so which() alone misses the console script installed next to
-    # sys.executable.
-    bindir = str(Path(sys.executable).parent)
-    health = shutil.which(
-        "torchregress-health",
-        path=os.pathsep.join([bindir, os.environ.get("PATH", "")]),
-    )
-    if health is None:
-        failures.append("torchregress-health entry point not installed")
-    else:
-        result = subprocess.run([health], capture_output=True, text=True)
-        if result.returncode != 0 or "[SUCCESS]" not in result.stdout:
-            failures.append(f"torchregress-health failed:\n{result.stdout}\n{result.stderr}")
-        else:
-            print("  torchregress-health: ok")
+    try:
+        workflow()
+    except Exception as exc:  # report it with the import failures
+        failures.append(f"workflow: {type(exc).__name__}: {exc}")
     for failure in failures:
         print(f"FAIL {failure}", file=sys.stderr)
     return 1 if failures else 0

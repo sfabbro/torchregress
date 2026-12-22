@@ -1,0 +1,198 @@
+"""Point metrics against scikit-learn, SciPy and NumPy."""
+
+import math
+
+import numpy as np
+import pytest
+import scipy.stats as st
+import sklearn.metrics as skm
+import torch
+from torch.distributions import Normal
+
+import torchregress.metrics as M
+
+from ._reference import t
+
+
+def _data(shape=(101,), seed=17):
+    rng = np.random.default_rng(seed)
+    y = rng.normal(size=shape) * 2 + 1
+    return y + rng.standard_t(3, size=shape), y
+
+
+def _rmse(y, p, sample_weight=None):
+    # RMSE pools the targets; scikit-learn's averages the RMSE of each target.
+    return math.sqrt(skm.mean_squared_error(y, p, sample_weight=sample_weight))
+
+
+def _bias(y, p, sample_weight=None):
+    return np.average(p - y, axis=0, weights=sample_weight).mean()
+
+
+@pytest.mark.parametrize("shape", [(101,), (60, 3)])
+@pytest.mark.parametrize(
+    "metric, reference",
+    [
+        (M.mse, skm.mean_squared_error),
+        (M.mae, skm.mean_absolute_error),
+        (M.rmse, _rmse),
+        (M.r2, skm.r2_score),
+        (M.bias, _bias),
+    ],
+)
+def test_matches_sklearn_with_row_weights_and_masks(metric, reference, shape):
+    p, y = _data(shape)
+    w = np.random.default_rng(1).uniform(0.1, 2.0, shape[0])
+    keep = np.random.default_rng(2).random(shape[0]) > 0.3
+    assert float(metric(t(p), t(y))) == pytest.approx(reference(y, p), rel=1e-12)
+    got = metric(t(p), t(y), weights=t(w))
+    assert float(got) == pytest.approx(reference(y, p, sample_weight=w), rel=1e-12)
+    p[~keep] = np.nan  # a masked row may hold anything
+    got = metric(t(p), t(y), weights=t(w), mask=torch.as_tensor(keep))
+    want = reference(y[keep], p[keep], sample_weight=w[keep])
+    assert float(got) == pytest.approx(want, rel=1e-12)
+
+
+def test_row_shapes_match_only_up_to_one_trailing_axis():
+    """[N, 1] predictions against [N] targets score row by row, not every pair."""
+    p, y = (t(v) for v in _data())
+    for metric in (M.mse, M.rmse, M.mae, M.r2, M.bias, M.nmad, M.attenuation_factor):
+        want = metric(p, y)
+        assert torch.equal(metric(p[:, None], y), want), metric.__name__
+        assert torch.equal(metric(p, y[:, None]), want), metric.__name__
+        with pytest.raises(ValueError, match="shape"):
+            metric(p[:1], y)
+        with pytest.raises(ValueError, match="shape"):
+            metric(p[None], y[:, None])
+
+
+def test_reductions():
+    p, y = _data((20, 2))
+    w = np.linspace(0.0, 1.0, 20)
+    each = M.mse(t(p), t(y), weights=t(w), reduction="none")
+    assert each.numpy() == pytest.approx((p - y) ** 2 * w[:, None])
+    assert float(M.mse(t(p), t(y), weights=t(w), reduction="sum")) == pytest.approx(
+        float(each.sum())
+    )
+    assert float(M.mae(t(p), t(y), mask=torch.zeros(20, dtype=torch.bool))) == 0.0
+    with pytest.raises(ValueError, match="reduction"):
+        M.mse(t(p), t(y), reduction="median")
+
+
+@pytest.mark.parametrize("metric", [M.mse, M.mae, M.rmse, M.r2, M.nmad, M.attenuation_factor])
+def test_rejects_distributions_and_non_finite_values(metric):
+    p, y = (t(v) for v in _data())
+    with pytest.raises(TypeError, match="pred.mean"):
+        metric(Normal(p, 1.0), y)
+    with pytest.raises(ValueError, match="NaN"):
+        metric(p, torch.where(y > 1, float("nan"), y))
+    if metric is not M.nmad:
+        with pytest.raises(ValueError, match="non-negative"):
+            metric(p, y, weights=-torch.ones_like(y))
+
+
+def test_keeps_the_precision_and_gradient_of_the_inputs():
+    p, y = (t(v) for v in _data())
+    assert M.mse(p, y).dtype == torch.float64
+    assert M.mse(p.float(), y.float()).dtype == torch.float32
+    assert M.mse(p.float(), y).dtype == torch.float64
+    assert float(M.mae([1, 2], [1, 4])) == 1.0  # plain numbers
+    p.requires_grad_()
+    M.rmse(p, y).backward()
+    assert torch.isfinite(p.grad).all()
+
+
+def test_r2_of_a_constant_target():
+    y = torch.ones(4)
+    assert float(M.r2(y, y)) == 1.0
+    assert float(M.r2(y + torch.arange(4.0), y)) == 0.0
+
+
+@pytest.mark.parametrize("n", [100, 101])
+def test_nmad_is_the_scaled_median_absolute_deviation(n):
+    p, y = _data((n,))
+    y = np.abs(y)  # keeps 1 + y away from 0
+    scale = st.norm.ppf(0.75)
+    want = st.median_abs_deviation(p - y) / scale
+    assert float(M.nmad(t(p), t(y))) == pytest.approx(want, rel=1e-12)
+    e = (p - y) / (1 + y)
+    want = st.median_abs_deviation(e) / scale
+    assert float(M.nmad(t(p), t(y), relative=True)) == pytest.approx(want, rel=1e-12)
+    keep = np.arange(n) % 3 > 0
+    want = st.median_abs_deviation(e[keep]) / scale
+    got = M.nmad(t(p), t(y), relative=True, mask=torch.as_tensor(keep))
+    assert float(got) == pytest.approx(want, rel=1e-12)
+
+
+def test_outlier_fraction_absolute_and_relative():
+    p, y = _data()
+    y = np.abs(y)
+    assert float(M.outlier_fraction(t(p), t(y), threshold=1.0)) == pytest.approx(
+        np.mean(np.abs(p - y) > 1.0)
+    )
+    got = M.outlier_fraction(t(p), t(y), threshold=0.15, relative=True)
+    assert float(got) == pytest.approx(np.mean(np.abs(p - y) / (1 + y) > 0.15))
+
+
+def test_attenuation_factor_is_the_least_squares_slope():
+    p, y = _data()
+    want = st.linregress(y, 0.7 * p).slope
+    assert float(M.attenuation_factor(t(0.7 * p), t(y))) == pytest.approx(want, rel=1e-12)
+    w = np.random.default_rng(0).uniform(size=y.size)
+    want = np.polyfit(y, p, 1, w=np.sqrt(w))[0]
+    assert float(M.attenuation_factor(t(p), t(y), weights=t(w))) == pytest.approx(want, rel=1e-10)
+
+
+@pytest.mark.parametrize("tail", ["upper", "lower", "both"])
+def test_tail_mask_selects_the_tail(tail):
+    p, y = _data((203,))
+    gap = np.abs(y - np.median(y))
+    want = {
+        "upper": y >= np.quantile(y, 0.9),
+        "lower": y <= np.quantile(y, 0.1),
+        "both": gap >= np.quantile(gap, 0.9),
+    }[tail]
+    mask = M.tail_mask(t(y), tail=tail)
+    assert np.array_equal(mask.numpy(), want)
+    got = M.mae(t(p), t(y), mask=mask)
+    assert float(got) == pytest.approx(np.abs(p - y)[want].mean(), rel=1e-12)
+
+
+def test_tail_mask_takes_each_target_in_its_own_tail():
+    y = torch.stack([torch.arange(10.0), 100 * torch.arange(10.0)], 1)
+    assert M.tail_mask(y, quantile=0.8).sum(0).tolist() == [2, 2]
+    with pytest.raises(ValueError, match="quantile"):
+        M.tail_mask(y, quantile=1.0)
+    with pytest.raises(ValueError, match="tail"):
+        M.tail_mask(y, tail="middle")
+
+
+def test_concordance_index_uncensored_and_censored():
+    rng = np.random.default_rng(19)
+    y = rng.permutation(80).astype(float)
+    p = y + rng.normal(size=80) * 20
+    tau = st.kendalltau(p, y).statistic
+    assert float(M.concordance_index(t(p), t(y))) == pytest.approx((tau + 1) / 2, rel=1e-12)
+    code = rng.choice([0, 1, -1], size=80, p=[0.6, 0.3, 0.1])
+    right = total = 0.0
+    for i in np.flatnonzero(code == 0):
+        for j in range(80):
+            if (code[j] == 0 and y[i] < y[j]) or (code[j] == 1 and y[i] <= y[j]):
+                total += 1
+                right += 1.0 if p[i] < p[j] else 0.5 * (p[i] == p[j])
+    got = M.concordance_index(t(p), t(y), censoring=torch.as_tensor(code))
+    assert float(got) == pytest.approx(right / total, rel=1e-12)
+    nothing = M.concordance_index(t([1.0, 5.0]), t([10.0, 3.0]), censoring=[0, -1])
+    assert torch.isnan(nothing)  # no comparable pair
+
+
+def test_quadratic_weighted_kappa():
+    rng = np.random.default_rng(20)
+    y = rng.integers(0, 5, 300)
+    p = np.clip(y + rng.integers(-2, 3, 300), 0, 4)
+    want = skm.cohen_kappa_score(y, p, weights="quadratic")
+    assert float(M.quadratic_weighted_kappa(p, y)) == pytest.approx(want, rel=1e-6)
+    assert float(M.quadratic_weighted_kappa(p, y, num_classes=9)) == pytest.approx(want, rel=1e-6)
+    assert float(M.quadratic_weighted_kappa([1, 1], [1, 1])) == 1.0
+    with pytest.raises(ValueError, match="labels"):
+        M.quadratic_weighted_kappa(p, y, num_classes=3)

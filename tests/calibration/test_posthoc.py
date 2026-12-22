@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pytest
 import torch
+from sklearn.isotonic import IsotonicRegression
 from torch.distributions import Independent, Laplace, Normal, Poisson, StudentT
 
 from torchregress.calibration.posthoc import (
@@ -656,3 +657,65 @@ class TestBinnedPITCalibrator:
             BinnedPITCalibrator(n_bins=(2, 2)).fit(model, y, c)
         with pytest.raises(TypeError, match="scalar-event"):
             cal(Independent(Normal(torch.zeros(150, 2), 1.0), 1), c[:150])
+
+
+# ── closed-form temperature and isotonic references ──────────────────
+
+
+def _vts_data(t_true: float, n: int = 4000, seed: int = 0):
+    g = torch.Generator().manual_seed(seed)
+    mean = torch.randn(n, generator=g)
+    var = torch.rand(n, generator=g) * 0.5 + 0.1
+    y = mean + torch.randn(n, generator=g) * torch.sqrt(var * t_true)
+    return mean, var, y
+
+
+@pytest.mark.parametrize("t_true", [0.01, 1.0, 15.0, 50.0])
+def test_vts_reaches_the_closed_form_unclamped(t_true):
+    mean, var, y = _vts_data(t_true)
+    mle = float(((y.double() - mean.double()) ** 2 / var.double()).mean())
+    s = VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y)
+    assert s.temperature == pytest.approx(mle, rel=1e-6)
+    mt, vt, yt = _vts_data(t_true, seed=1)
+    cover = ((yt - mt).abs() <= 1.6448536 * s(Normal(mt, vt.sqrt())).stddev).float().mean()
+    assert float(cover) == pytest.approx(0.90, abs=0.02)
+
+
+def test_vts_optional_bounds():
+    mean, var, y = _vts_data(50.0)
+    pred = Normal(mean, var.sqrt())
+    s = VarianceTemperatureScaler().fit(pred, y, temperature_bounds=(0.05, 20.0))
+    assert s.temperature == pytest.approx(20.0)
+    s = VarianceTemperatureScaler().fit(
+        pred, y, fit_floor=True, temperature_bounds=(0.05, 20.0), max_iter=50
+    )
+    assert s.temperature <= 20.0 + 1e-9
+    with pytest.raises(ValueError, match="temperature_bounds"):
+        VarianceTemperatureScaler().fit(pred, y, temperature_bounds=(2.0, 1.0))
+
+
+def test_vts_floor_path_starts_from_the_closed_form():
+    mean, var, y = _vts_data(15.0)
+    s = VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y, fit_floor=True, max_iter=500)
+    assert s.temperature > 1.0
+
+
+def test_isotonic_ties_and_training_points():
+    got = IsotonicMeanCalibrator().fit(torch.tensor([0.0, 0.0, 1.0]), torch.tensor([0.0, 2.0, 1.0]))
+    np.testing.assert_allclose(got(torch.tensor([0.0, 1.0])).numpy(), [1.0, 1.0])
+    x = torch.tensor([0.0, 1.0, 2.0], dtype=torch.float64)
+    cal = IsotonicMeanCalibrator().fit(x, torch.tensor([1.0, 0.0, 2.0], dtype=torch.float64))
+    np.testing.assert_allclose(cal(x).numpy(), [0.5, 0.5, 2.0], atol=1e-12)
+
+
+@pytest.mark.parametrize("ties", [False, True])
+def test_isotonic_matches_sklearn(ties):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=300)
+    if ties:
+        x = np.round(x, 1)
+    y = x + rng.normal(size=300)
+    xt = rng.normal(size=1000) * 1.5
+    got = IsotonicMeanCalibrator().fit(torch.tensor(x), torch.tensor(y))(torch.tensor(xt))
+    ref = IsotonicRegression(out_of_bounds="clip").fit(x, y).predict(xt)
+    np.testing.assert_allclose(got.numpy(), ref, atol=1e-10)

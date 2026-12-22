@@ -10,7 +10,7 @@ from torch import Tensor, nn
 
 from torchregress.ensemble import DensityEnsemble
 from torchregress.joint import ConditionalModelJoint
-from torchregress.metrics.distribution import _rank_level
+from torchregress.metrics.calibration import _rank_level
 
 
 def _hpd_coverage(lp_target, lp_draws, credibility):

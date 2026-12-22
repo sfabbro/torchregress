@@ -42,7 +42,6 @@ keywords = [
 dependencies = [
     "torch>=2.13",
     "numpy>=2.5",
-    "torchmetrics>=1.9",
     "scipy>=1.18.1",
     "zuko>=1.6",
 ]
@@ -53,9 +52,6 @@ dependencies = [
 "Documentation" = "https://astroai.github.io/torchregress/"
 "Source" = "https://github.com/astroai/torchregress"
 "Changelog" = "https://github.com/astroai/torchregress/blob/main/CHANGELOG.md"
-
-[project.scripts]
-torchregress-health = "torchregress.health:check_health"
 
 [project.optional-dependencies]
 test = [
@@ -70,6 +66,7 @@ test = [
     "properscoring>=0.1",
     "statsmodels>=0.15",
     "hypothesis>=6.170.11",
+    "torchmetrics>=1.9",
 ]
 docs = [
     "zensical>=0.0.73",

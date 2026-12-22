@@ -1,149 +1,92 @@
-# Evaluation Metrics
+# Metrics
 
-torchregress provides a comprehensive set of metrics for evaluating regression
-models, with special focus on uncertainty quantification. This page is the
-**catalogue**: every metric category with links to full guides. For method
-selection guidance ("which metric for my task?"), see the [selection
-guide](#metric-selection-guide) at the bottom.
-
-## How to read a metric
-
-A regression model does not emit one object, so no single number can score it. The four forecast objects this library evaluates are:
-
-| Forecast | Notation | Scored by |
-|:---------|:---------|:----------|
-| Point prediction | $\hat{y}(x)$ | [Point metrics](point.md) |
-| Prediction interval | $[L(x), U(x)]$ | [Interval metrics](interval.md) |
-| Predictive distribution | $F(y \mid x)$ (parametric or sampled) | [Distribution metrics](distribution.md) |
-| Ensemble of members | $\{y^{(m)}(x)\}_{m=1}^{M}$ | [Ensemble metrics](ensemble.md) |
-
-The guiding principle is the **proper scoring rule**. A score $S(F, y)$ is *proper* if the true distribution is optimal in expectation,
-
-$$
-\mathbb{E}_{Y \sim G}\big[S(G, Y)\big] \;\le\; \mathbb{E}_{Y \sim G}\big[S(F, Y)\big] \quad \text{for every forecast } F,
-$$
-
-and *strictly proper* if equality holds only when $F = G$. Squared error is a consistent scoring function for the conditional mean, absolute error for the median, and pinball for a quantile; CRPS and the energy score are proper for the whole distribution. Summaries that do not score the full distribution — a point-only MAE or $R^2$, or coverage without width — are still useful diagnostics, but they can be gamed and should not be the only reported number.
-
-Calibration and sharpness are the two halves of forecast quality: calibration says *the stated probabilities are honest* ($P(Y \le F^{-1}(\tau \mid X)) = \tau$ for all $\tau$), while sharpness says *the forecasts are informative* (narrow intervals, concentrated densities). Proper scores reward both; a calibrated but useless forecast and a sharp but lying forecast both score badly. This is why the library pairs every distributional metric with a calibration diagnostic.
-
-## torchregress vs torchmetrics — why both exist
-
-Torchregress no longer re-exports `MeanSquaredError`, `MeanAbsoluteError`, or
-`R2Score` from torchmetrics.  **Import them directly from `torchmetrics`:**
+Every metric is a function that takes the prediction first and the target second, and returns a
+tensor.
 
 ```python
-from torchmetrics import MeanSquaredError, MeanAbsoluteError, R2Score
+import torch
+from torch.distributions import Normal
+
+from torchregress.metrics import coverage, crps, report, rmse
+
+torch.manual_seed(0)
+x = torch.randn(1000)
+y = x + torch.randn(1000)
+pred = Normal(x, 1.2)  # a predictive distribution, a little too wide
+
+print(rmse(pred.mean, y), crps(pred, y), coverage(pred, y, alpha=0.1))
+print(report(pred, y))  # every score that applies, as floats
 ```
 
-| torchregress | torchmetrics nearest | Why torchregress exists |
-|:-------------|:---------------------|:------------------------|
-| `mean_squared_error`, `rmse`, `mean_absolute_error` | `MeanSquaredError`, `MeanAbsoluteError` | **Per-sample** `reduction`, `sample_weight` support, `tail_rmse` / `tail_mae` tail-focus variants |
-| `r2_score` | `R2Score` | Functional form (NumPy or tensor input) |
-| `huber_loss` | `HuberLoss` | Functional form with `sample_weight` support |
+| Prediction | Pass | Metrics |
+|:--|:--|:--|
+| Point | a tensor | [`mse`][torchregress.metrics.mse], [`rmse`][torchregress.metrics.rmse], [`mae`][torchregress.metrics.mae], [`r2`][torchregress.metrics.r2], [`bias`][torchregress.metrics.bias], [`nmad`][torchregress.metrics.nmad], [`outlier_fraction`][torchregress.metrics.outlier_fraction] ([more](point.md)) |
+| Interval | `(lower, upper)` or a distribution | [`coverage`][torchregress.metrics.coverage], [`interval_width`][torchregress.metrics.interval_width], [`interval_score`][torchregress.metrics.interval_score] ([more](interval.md)) |
+| Distribution | a `torch.distributions.Distribution` | [`nll`][torchregress.metrics.nll], [`crps`][torchregress.metrics.crps], [`pinball`][torchregress.metrics.pinball]; several targets: [`energy_score`][torchregress.metrics.energy_score], [`variogram_score`][torchregress.metrics.variogram_score] ([more](distribution.md)) |
+| Is it calibrated? | a distribution | [`pit`][torchregress.metrics.pit], [`calibration_error`][torchregress.metrics.calibration_error], [`hpd_coverage`][torchregress.metrics.hpd_coverage], [`tarp_level`][torchregress.metrics.tarp_level], [`sbc_ranks`][torchregress.metrics.sbc_ranks] ([more](calibration.md)) |
+| Is the uncertainty useful? | members, or a score per row | [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition], [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve], [`mahalanobis_distance`][torchregress.metrics.mahalanobis_distance] ([more](uncertainty.md)) |
+| Frozen features | a feature matrix | [`representation_geometry_report`][torchregress.metrics.representation_geometry_report] ([more](representation.md)) |
 
-**The remaining metrics — well over 100 exported names — have no torchmetrics equivalent.**  They cover
-calibration, CRPS/EnergyScore, prediction intervals, ensemble uncertainties,
-OOD detection, censored/ordinal regression, selective prediction, and more.
+Draws, quantiles and binned densities are distributions too: wrap them in
+[`Empirical`][torchregress.distributions.Empirical],
+[`QuantileDistribution`][torchregress.distributions.QuantileDistribution] or
+[`Histogram`][torchregress.distributions.Histogram].
 
-!!! tip "Rule of thumb"
-    - Use **torchmetrics classes** (`torchmetrics.MeanSquaredError`, `torchmetrics.MeanAbsoluteError`, `torchmetrics.R2Score`)
-  when you want stateful metric accumulation across epochs.
-    - Use **torchregress functional metrics** (`mean_squared_error`, `rmse`, `mean_absolute_error`, `r2_score`)
-      when you need per-sample outputs, tail-focus, or `sample_weight` support.
-    - Use **torchregress metric classes** ([`ExpectedCalibrationError`][torchregress.calibration.ExpectedCalibrationError], [`MarginalCalibrationError`][torchregress.calibration.MarginalCalibrationError], …)
-      for domain-specific evaluation that torchmetrics does not cover.
+## Conventions
 
----
+- `mask` (`True` = scored) and `weights` work as in the losses. With scores $s_i$, the mean is
+  $\sum_i w_i m_i s_i / \sum_i w_i m_i$. Both align on the leading axes, so `[N]` weights apply to
+  `[N, D]` targets.
+- `reduction="none"` gives one score per row; `"sum"` and `"mean"` reduce them.
+- `alpha` is the miscoverage rate: `alpha=0.1` is a 90% interval.
+- Shapes `[N]` and `[N, 1]` match. Nothing else broadcasts, so a `[N, 1]` prediction is never
+  scored against every one of `N` targets.
+- A score is exact when the distribution allows it. Otherwise it needs `n_samples=` draws, and says
+  so instead of sampling silently.
 
-## Metric Categories
+To average a metric over batches, feed the per-row scores to a running mean, such as
+`torchmetrics.MeanMetric`: see [coming from torchmetrics](../getting-started/coming-from-torchmetrics.md).
 
-### Point Prediction Metrics
+## Which score to report
 
-Basic accuracy measures for point predictions — use these as secondary
-summaries alongside proper scoring rules.
+A score $S(F, y)$ is *proper* when the true distribution $G$ has the best expected score,
+$\mathbb E_{Y \sim G}\,S(G, Y) \le \mathbb E_{Y \sim G}\,S(F, Y)$ for every forecast $F$, and
+*strictly proper* when nothing else reaches it (Gneiting & Raftery 2007). Compare models with a
+proper score: NLL or CRPS for distributions, the interval score for intervals, squared error for
+means. Use the others to say *why* one is better.
 
-[Learn more about point metrics →](point.md)
+- One target: CRPS, in the units of the target and robust to a few bad rows, or NLL, which punishes
+  confident mistakes hard. Add [`calibration_error`][torchregress.metrics.calibration_error] and the
+  coverage of an interval.
+- Several targets: the energy score with the variogram score, which sees wrong correlations better.
+- Coverage means little without width: an infinite interval covers everything.
+- Point scores say nothing about the uncertainty.
 
-### Ordinal Metrics
+## Error bars
 
-Accuracy and agreement for ordered categorical targets.
+Rows that share a sky patch, a field or a subject are not independent, and resampling single rows
+then understates the error. [`block_bootstrap_ci`][torchregress.metrics.block_bootstrap_ci] draws the
+$B$ block labels with replacement, keeps every row of each drawn block, and reports the percentile
+interval $[Q_{\alpha/2}(T^*), Q_{1-\alpha/2}(T^*)]$ and the standard error of any statistic $T$. The
+default is a 68% interval. Return a difference to compare two models on the same draws.
 
-[Learn more about ordinal metrics →](ordinal.md)
+```python
+from torchregress.metrics import block_bootstrap_ci
 
-### Censored Metrics
+fields = torch.arange(1000) // 25  # 40 fields of 25 objects
+a = crps(pred, y, reduction="none")
+b = crps(Normal(x, 1.0), y, reduction="none")
+out = block_bootstrap_ci(lambda rows: (a - b)[rows].mean(), fields, n_boot=500, seed=0)
+print(out["value"], out["lower"], out["upper"])  # the second model is better
+```
 
-Metrics for censored and interval-censored targets (survival analysis, sensor limits).
+For independent rows, pass one block per row. The interval covers the choice of test rows, not
+retraining, and it needs tens of blocks.
 
-[Learn more about censored metrics →](censored.md)
+## References
 
-### Distribution Metrics
-
-Proper scoring rules for evaluating full predictive distributions — CRPS, NLL, energy score, PIT.
-
-[Learn more about distribution metrics →](distribution.md)
-
-### Interval Metrics
-
-Coverage and width metrics for prediction intervals — PICP, MPIW, interval score.
-
-[Learn more about interval metrics →](interval.md)
-
-### Calibration Metrics
-
-ECE, MCE, calibration score, and bias — validate that your uncertainty estimates are honest.
-For simulation-based-inference posteriors, the same page also covers SBC rank uniformity and
-TARP coverage diagnostics (`simulation_based_calibration_ranks`, `sbc_uniformity_pvalue`,
-`tarp_coverage`).
-
-[Learn more about calibration metrics →](calibration.md)
-
-### Out-of-Distribution Detection Metrics
-
-Scores for flagging shifted or anomalous inputs — Mahalanobis, typicality, entropy, KDE.
-
-[Learn more about OOD metrics →](ood.md)
-
-### Ensemble Metrics
-
-Member-level statistics and uncertainty decomposition for ensemble models.
-
-[Learn more about ensemble metrics →](ensemble.md)
-
-### Multivariate Metrics
-
-Vector-output RMSE and MAE for multi-target regression, plus task-agnostic correlations.
-
-[Learn more about multivariate metrics →](multivariate.md)
-
-### Decision Metrics
-
-Selective prediction: risk-coverage curves (AURC) and rejection policies.
-
-[Learn more about decision metrics →](decision.md)
-
-### Representation Geometry
-
-Frozen-feature diagnostics — neighbourhood target gap, target ordering, and readout quality — for comparing encoders independently of the head.
-
-[Learn more about representation metrics →](representation.md)
-
-## Metric Selection Guide
-
-| If you need to evaluate... | Consider using... |
-|---------------------------|-------------------|
-| Point prediction accuracy | `rmse`, `mae`, `r2_score` |
-| Prediction intervals | `coverage`, `interval_width`, `interval_score` |
-| Full predictive distributions | `nll`, `crps`, `energy_score`, `pit`, `hpd_coverage` |
-| Model calibration | `expected_calibration_error`, `marginal_calibration_error`, `calibration_score` |
-| OOD scoring | `mahalanobis_distance`, `typicality_score`, `entropy_score`, `kernel_density_score` |
-| Selective prediction | `RiskCoverageCurve`, `RejectionPolicy`, [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve] |
-
-For detailed guidance on metric selection and interpretation, see the [practical usage guide](../getting-started/choose.md) and [uncertainty decomposition](../guide/uncertainty-decomposition.md).
-
-
-The [distribution metrics](distribution.md#binned-cdf-and-pit-helpers) also
-score binned densities exactly through `Histogram`, and provide `pit_cvm`,
-`paired_bootstrap_ci`, and the block bootstrap for dependent rows
-(`block_bootstrap_indices`, `block_bootstrap_ci`). These no longer require a
-photo-z-specific module.
+| # | Reference |
+|:-:|:----------|
+| 1 | Gneiting, T. & Raftery, A. E. (2007). [Strictly Proper Scoring Rules, Prediction, and Estimation](https://doi.org/10.1198/016214506000001437). *JASA* 102, 359–378. |
+| 2 | Davison, A. C. & Hinkley, D. V. (1997). *Bootstrap Methods and their Application*. Cambridge University Press (cluster resampling, §3.8). |
+| 3 | Künsch, H. R. (1989). The jackknife and the bootstrap for general stationary observations. *Annals of Statistics* 17, 1217–1241. |

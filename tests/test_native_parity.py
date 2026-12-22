@@ -1,10 +1,5 @@
-from typing import cast
-
 import torch
 import torch.nn as nn
-from torchmetrics import MeanAbsoluteError as TMMeanAbsoluteError
-from torchmetrics import MeanSquaredError as TMMeanSquaredError
-from torchmetrics import R2Score as TMR2Score
 
 from torchregress.losses import (
     WeightedCrossEntropyLoss,
@@ -14,14 +9,7 @@ from torchregress.losses import (
     WeightedMSELoss,
     WeightedNLLLoss,
 )
-from torchregress.metrics import (
-    mean_absolute_error,
-    mean_squared_error,
-    nll,
-    r2_score,
-    regression_metrics_report,
-    rmse,
-)
+from torchregress.metrics import nll
 
 
 def test_weighted_point_loss_wrappers_match_native_without_mask_or_weights() -> None:
@@ -160,47 +148,3 @@ def test_weighted_point_loss_wrappers_match_native_for_sum_and_none_reductions()
             atol=1e-6,
             rtol=1e-6,
         )
-
-
-def test_point_metric_functions_match_torchmetrics_baselines() -> None:
-    torch.manual_seed(0)
-    y_pred = torch.randn(32, 3)
-    y_true = torch.randn(32, 3)
-
-    tr_mse = float(cast(float, mean_squared_error(y_pred, y_true)))
-    tm_mse = float(TMMeanSquaredError()(y_pred, y_true).item())
-    assert abs(tr_mse - tm_mse) < 1e-6
-
-    tr_mae = float(cast(float, mean_absolute_error(y_pred, y_true)))
-    tm_mae = float(TMMeanAbsoluteError()(y_pred, y_true).item())
-    assert abs(tr_mae - tm_mae) < 1e-6
-
-    tr_r2 = float(cast(float, r2_score(y_pred, y_true)))
-    tm_r2 = float(TMR2Score()(y_pred, y_true).item())
-    assert abs(tr_r2 - tm_r2) < 1e-6
-
-    tr_rmse = float(cast(float, rmse(y_pred, y_true)))
-    tm_rmse = float(TMMeanSquaredError(squared=False)(y_pred, y_true).item())
-    assert abs(tr_rmse - tm_rmse) < 1e-6
-
-
-def test_regression_metrics_report_core_keys_match_torchmetrics_baselines() -> None:
-    torch.manual_seed(0)
-    y_pred = torch.randn(48, 2)
-    y_true = torch.randn(48, 2)
-
-    report = regression_metrics_report(y_pred, y_true)
-    tr_mse = float(cast(float, report["mse"]))
-    tr_rmse = float(cast(float, report["rmse"]))
-    tr_mae = float(cast(float, report["mae"]))
-    tr_r2 = float(cast(float, report["r2"]))
-
-    tm_mse = float(TMMeanSquaredError()(y_pred, y_true).item())
-    tm_rmse = float(TMMeanSquaredError(squared=False)(y_pred, y_true).item())
-    tm_mae = float(TMMeanAbsoluteError()(y_pred, y_true).item())
-    tm_r2 = float(TMR2Score()(y_pred, y_true).item())
-
-    assert abs(tr_mse - tm_mse) < 1e-6
-    assert abs(tr_rmse - tm_rmse) < 1e-6
-    assert abs(tr_mae - tm_mae) < 1e-6
-    assert abs(tr_r2 - tm_r2) < 1e-6

@@ -17,7 +17,7 @@ from torchregress.losses.tarflow import (  # noqa: E402
     TransformerAutoregressiveTransform,
     TransformerFlow,
 )
-from torchregress.metrics.distribution import _rank_level  # noqa: E402
+from torchregress.metrics.calibration import _rank_level  # noqa: E402
 
 UNIVARIATES = ("spline", "affine")
 

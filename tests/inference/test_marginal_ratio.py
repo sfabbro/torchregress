@@ -35,15 +35,12 @@ import torch
 from matplotlib.figure import Figure
 from torch import Tensor
 
+from torchregress.distributions import Empirical
 from torchregress.inference import MarginalRatioEstimator, RatioPosterior
 from torchregress.joint import DensityScore, JointConformal, as_joint, hpd_calibration
 from torchregress.losses import NeuralRatioLoss, in_batch_negative_index
-from torchregress.metrics import (
-    sbc_uniformity_pvalue,
-    simulation_based_calibration_ranks,
-    tarp_coverage,
-)
-from torchregress.viz import plot_corner_plot
+from torchregress.metrics import pit_ks, sbc_pvalues, sbc_ranks, tarp_level
+from torchregress.viz import plot_corner
 
 D = 4
 SIGMA = 0.5
@@ -455,24 +452,23 @@ def test_sbc_and_expected_coverage_are_uniform_for_p4() -> None:
     with torch.no_grad():
         post = est.posterior(x, _prior_bank(16_384, 32), prior_log_prob=_prior_log_prob, min_ess=0)
     torch.manual_seed(2)
-    draws = post.sample((s,)).movedim(0, 1)  # [n, S, d], the layout of the SBC metrics
-    ranks = simulation_based_calibration_ranks(draws, truth)
-    sbc = sbc_uniformity_pvalue(ranks, n_bins=10, n_posterior_samples=s)
+    draws = Empirical(post.sample((s,)), event_dims=1)
+    sbc = sbc_pvalues(sbc_ranks(draws, truth), s, n_bins=10)
     reference = torch.randn(n, 2, generator=torch.Generator().manual_seed(33))
-    tarp = tarp_coverage(draws, truth, reference)
+    tarp = float(pit_ks(tarp_level(draws, truth, reference)))
     levels = post.hpd_level(truth, n_samples=512)
     hpd = hpd_calibration(levels)
     print(
-        f"SBC n={n} S={s} 10 bins: p-values {sbc['p_values']}; TARP error "
-        f"{tarp['tarp_error']:.3f}; HPD KS {float(hpd.ks_statistic):.3f} "
+        f"SBC n={n} S={s} 10 bins: p-values {sbc.tolist()}; TARP KS {tarp:.3f}; "
+        f"HPD KS {float(hpd.ks_statistic):.3f} "
         f"p={float(hpd.p_value):.3f}"
     )
     # Chi-square test of uniform ranks per parameter, Bonferroni over the two.
-    assert sbc["bonferroni_min_p_value"] > 0.01
+    assert float(sbc.min()) > 0.01 / 2
     # Expected coverage of HPD regions at every level: KS test against uniform.
     assert float(hpd.p_value) > 0.01
-    # TARP has no calibrated null; with n = 500 its noise floor is ~ 1.36 / sqrt(n) = 0.06.
-    assert tarp["tarp_error"] < 0.1
+    # The 1% critical value of the KS distance at n = 500 is 1.63 / sqrt(n) = 0.073.
+    assert tarp < 1.63 / math.sqrt(n)
 
 
 def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
@@ -494,14 +490,7 @@ def test_conformal_region_on_a_ratio_posterior_covers_and_plots() -> None:
 
     with torch.no_grad():
         small = est.posterior(x_test[:3], bank, prior_log_prob=_prior_log_prob, min_ess=0)
-    fig = plot_corner_plot(
-        small,
-        row=0,
-        region=conformal.region(small),
-        n_samples=200,
-        region_samples=100,
-        return_figure=True,
-    )
+    fig, _ = plot_corner(small, region=conformal.region(small), n_samples=200)
     assert isinstance(fig, Figure)
     plt.close(fig)
 

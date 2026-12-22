@@ -2,7 +2,7 @@
 
 Three problems with known conditional marginals:
 
-* the problem of ``examples/joint_regression_comparison.py`` (three targets, a
+* the problem of ``examples/joint_regression.py`` (three targets, a
   two-component Gaussian mixture given ``x``), which favours mixture marginals;
 * a skewed and heavy-tailed one (a log-normal target and a Student-t target with
   3 degrees of freedom, both with an ``x``-dependent scale) on few rows, where the
@@ -34,12 +34,12 @@ from torchregress.joint import (
 from torchregress.joint.marginals import MixtureMarginals
 from torchregress.losses import MixtureDensityLoss
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "joint_regression_comparison.py"
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "joint_regression.py"
 ENGINE_BUDGET = dict(max_epochs=200, patience=20)
 
 
 def _example() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("_joint_regression_comparison", EXAMPLE)
+    spec = importlib.util.spec_from_file_location("_joint_regression", EXAMPLE)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

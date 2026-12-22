@@ -1,10 +1,7 @@
-import numpy as np
-import pytest
 import torch
 import torch.nn as nn
 
 from torchregress.algorithms.tictac import TaylorInducedCovarianceHead
-from torchregress.metrics.tac import TaskAgnosticCorrelations, task_agnostic_correlations
 
 
 class SimpleMeanModel(nn.Module):
@@ -71,52 +68,3 @@ def test_tictac_head_input_dependent() -> None:
 
     for p in head.k1_net.parameters():
         assert p.grad is not None
-
-
-def test_tac_metric_correctness() -> None:
-    batch_size = 4
-    target_dim = 3
-
-    y_pred = torch.randn(batch_size, target_dim)
-    y_true = torch.randn(batch_size, target_dim)
-    # Pin dtype/device to ``y_pred`` so the fixture doesn't implicitly rely
-    # on the metric module handling dtype/device of input fixtures internally.
-    covariance = (
-        torch.eye(target_dim, device=y_pred.device, dtype=y_pred.dtype)
-        .unsqueeze(0)
-        .repeat(batch_size, 1, 1)
-    )
-
-    val = task_agnostic_correlations(y_pred, y_true, covariance)
-    assert isinstance(val, torch.Tensor)
-    assert val.ndim == 0
-    assert torch.isfinite(val).item()
-
-    # Check TaskAgnosticCorrelations class
-    metric = TaskAgnosticCorrelations()
-    metric.update(y_pred, y_true, covariance)
-    val_class = metric.compute()
-    torch.testing.assert_close(val, val_class)
-
-
-def test_tac_functional_accepts_mixed_numpy_dtypes() -> None:
-    """The NumPy convenience interface aligns covariance and target dtypes."""
-    y_pred = np.zeros((2, 2), dtype=np.float32)
-    y_true = np.ones((2, 2), dtype=np.float32)
-    covariance = np.tile(np.eye(2, dtype=np.float64), (2, 1, 1))
-
-    value = task_agnostic_correlations(y_pred, y_true, covariance)
-
-    assert value.dtype == torch.float32
-    assert torch.isfinite(value)
-
-
-def test_tac_metric_shape_mismatch_raises() -> None:
-    y_pred = torch.zeros(2, 2)
-    y_true = torch.zeros(2, 2)
-    # Incorrect covariance shape: should be [2, 2, 2]
-    covariance = torch.zeros(2, 3, 3)
-
-    metric = TaskAgnosticCorrelations()
-    with pytest.raises(ValueError, match="covariance shape"):
-        metric.update(y_pred, y_true, covariance)

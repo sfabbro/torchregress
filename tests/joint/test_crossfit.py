@@ -20,7 +20,7 @@ from torchregress.joint import (
     JointRegressor,
 )
 from torchregress.joint.predictive import MixtureJoint
-from torchregress.viz import plot_corner_plot, plot_joint_diagnostics
+from torchregress.viz import plot_corner, plot_joint_diagnostics
 
 TINY = dict(max_epochs=15, patience=5, hidden=(16,), device="cpu")
 
@@ -426,11 +426,8 @@ def test_plots_accept_the_cross_conformal_region() -> None:
     x_test, y_test = _three_features(30, seed=16)
     pred = model.predict(x_test)
     region = model.region(x_test, alpha=[0.5, 0.1])
-    fig = plot_corner_plot(pred, row=0, region=region, n_samples=400, return_figure=True)
-    assert fig is not None
-    fig, axes = plot_joint_diagnostics(
-        pred, y_test, x=x_test, region=region, n_samples=64, return_axes=True
-    )
+    plot_corner(pred, region=region, n_samples=400)
+    _, axes = plot_joint_diagnostics(pred, y_test, x=x_test, region=region, n_samples=64)
     assert "coverage" in axes and "volume" in axes
 
 

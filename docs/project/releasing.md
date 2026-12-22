@@ -82,7 +82,7 @@ on every push to `main`. The README, `pyproject.toml` and the PyPI page link the
    python -m venv /tmp/tr && . /tmp/tr/bin/activate
    pip install --index-url https://test.pypi.org/simple/ \
        --extra-index-url https://pypi.org/simple/ torchregress==0.3.0b1
-   torchregress-health
+   python scripts/release/smoke_install.py
    ```
 
 6. Run the local CUDA tests on the candidate (`pixi run -e cuda test-cuda` on a GPU machine).

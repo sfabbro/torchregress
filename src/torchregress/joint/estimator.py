@@ -680,7 +680,7 @@ class MixtureNetworkEngine(_NetworkEngine):
     components, which identical components would keep for ever.
 
     Defaults.  ``n_components = 5``: on the problem of
-    ``examples/joint_regression_comparison.py`` 3, 5 and 8 components were within
+    ``examples/joint_regression.py`` 3, 5 and 8 components were within
     0.05 nats of each other in held-out marginal log density, and five follow skewed
     or heavy-tailed marginals better than three.  ``min_std = 1e-2`` (in units of the
     standardised target): a component narrower than one hundredth of the target's

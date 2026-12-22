@@ -69,24 +69,13 @@ pixi run ci          # all of the above
 | torch | 2.13 |
 | numpy | 2.5 |
 | scipy | 1.18 |
-| torchmetrics | 1.9 |
 
 ## Check the installation
 
-The package installs a health check that prints the torchregress, PyTorch
-and Python versions and the device, imports the main modules, and runs one
-training step and one metric on random data (on the GPU when one is
-available):
-
-```bash
-torchregress-health
-```
-
-Or check the version from Python:
-
 ```python
+import torch
 import torchregress
-print(torchregress.__version__)
+print(torchregress.__version__, torch.__version__, torch.cuda.is_available())
 ```
 
 A minimal training loop:

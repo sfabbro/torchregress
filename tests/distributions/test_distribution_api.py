@@ -315,24 +315,6 @@ def test_weights_and_masks_follow_the_loss_convention() -> None:
         M.crps(dist, y, weights=-w)
 
 
-@pytest.mark.parametrize(
-    ("cls", "fn"),
-    [
-        (M.NLLScore, M.nll),
-        (M.ContinuousRankedProbabilityScore, M.crps),
-        (M.DawidSebastianiScore, M.dawid_sebastiani),
-    ],
-)
-def test_stateful_metric_accumulates_like_one_batch(cls: type, fn: object) -> None:
-    loc, scale, y = _randn(2 * B), _rand(2 * B, seed=1) + 0.5, _randn(2 * B, seed=2)
-    w = _rand(2 * B, seed=3)
-    metric = cls()
-    metric.update(Normal(loc[:B], scale[:B]), y[:B], weights=w[:B])
-    metric.update(Normal(loc[B:], scale[B:]), y[B:], weights=w[B:])
-    expected = fn(Normal(loc, scale), y, weights=w)  # type: ignore[operator]
-    torch.testing.assert_close(metric.compute(), expected.to(metric.compute()))
-
-
 def test_interval_metrics_take_tuples_or_distributions() -> None:
     dist, y = Normal(_randn(B), _rand(B, seed=1) + 0.5), _randn(B, seed=2)
     bounds = (dist.icdf(torch.tensor(0.05)), dist.icdf(torch.tensor(0.95)))

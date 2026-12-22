@@ -1,0 +1,117 @@
+"""Variance decomposition, selective prediction, feature distance and the report."""
+
+import numpy as np
+import pytest
+import sklearn.metrics as skm
+import torch
+from scipy.spatial.distance import mahalanobis
+from torch.distributions import Gumbel, Independent, MultivariateNormal, Normal, StudentT
+
+import torchregress.metrics as M
+from torchregress.distributions import Empirical, interval, mixture
+
+from ._reference import normal, t
+
+
+@pytest.mark.parametrize("weights", [None, "shared", "per_row"])
+@pytest.mark.parametrize("event", [False, True])
+def test_uncertainty_decomposition_adds_up_to_the_mixture_variance(weights, event):
+    g = torch.Generator().manual_seed(0)
+    mean = torch.randn(5, 20, 3, generator=g, dtype=torch.float64)
+    sd = torch.rand(5, 20, 3, generator=g, dtype=torch.float64) + 0.1
+    members = Independent(Normal(mean, sd), 1) if event else Normal(mean[..., 0], sd[..., 0])
+    logits = {None: None, "shared": torch.randn(5), "per_row": torch.randn(20, 5)}[weights]
+    parts = M.uncertainty_decomposition(members, logits, dim=0)
+    pooled = mixture(members, logits, dim=0)
+    torch.testing.assert_close(parts["total"], pooled.variance)
+    torch.testing.assert_close(parts["mean"], pooled.mean)
+    torch.testing.assert_close(parts["aleatoric"] + parts["epistemic"], parts["total"])
+    if weights is None:
+        torch.testing.assert_close(parts["epistemic"], members.mean.var(0, correction=0))
+        torch.testing.assert_close(parts["aleatoric"], members.variance.mean(0))
+
+
+def test_uncertainty_decomposition_of_a_list_and_other_axes():
+    mean, sd = torch.randn(20, 5), torch.rand(20, 5) + 0.1
+    by_axis = M.uncertainty_decomposition(Normal(mean, sd), dim=-1)
+    by_list = M.uncertainty_decomposition([Normal(mean[:, k], sd[:, k]) for k in range(5)])
+    for name, value in by_axis.items():
+        torch.testing.assert_close(value, by_list[name])
+    with pytest.raises(ValueError, match="dim="):
+        M.uncertainty_decomposition(Normal(mean, sd))
+
+
+def test_risk_coverage_curve_is_the_running_mean_of_sorted_risks():
+    rng = np.random.default_rng(0)
+    risk, score = rng.random(80), rng.random(80)
+    curve = M.risk_coverage_curve(risk, score, n_points=80)
+    kept = np.arange(1, 81)
+    np.testing.assert_allclose(curve["coverage"], kept / 80)
+    np.testing.assert_allclose(curve["risk"], np.cumsum(risk[np.argsort(score)]) / kept)
+    assert float(curve["aurc"]) == pytest.approx(np.trapezoid(curve["risk"], curve["coverage"]))
+    best = M.risk_coverage_curve(risk, risk)
+    assert best["aurc"] < curve["aurc"] < M.risk_coverage_curve(risk, -risk)["aurc"]
+    with pytest.raises(ValueError, match="one value per row"):
+        M.risk_coverage_curve(rng.random((80, 2)), score)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-8])
+def test_mahalanobis_distance(scale):
+    rng = np.random.default_rng(22)
+    a = rng.normal(size=(3, 3))
+    cov = (a @ a.T + 0.3 * np.eye(3)) * scale
+    mean = rng.normal(size=3) * np.sqrt(scale)
+    x = mean + rng.normal(size=(50, 3)) * np.sqrt(scale)
+    want = [mahalanobis(row, mean, np.linalg.inv(cov)) for row in x]
+    np.testing.assert_allclose(M.mahalanobis_distance(t(x), t(mean), t(cov)), want, rtol=1e-5)
+
+
+def test_mahalanobis_distance_of_a_singular_covariance_is_finite():
+    cov = torch.tensor([[1.0, 1.0], [1.0, 1.0]])
+    far = M.mahalanobis_distance([[1.0, -1.0], [1.0, 1.0]], torch.zeros(2), cov)
+    assert bool(torch.isfinite(far).all()) and far[0] > 100 * far[1]
+
+
+# ── report ────────────────────────────────────────────────────────────────────
+
+POINT = {"rmse", "mae", "r2", "bias", "nmad"}
+INTERVAL = {"coverage", "interval_width", "interval_score"}
+
+
+def test_report_of_each_kind_of_prediction():
+    rng = np.random.default_rng(14)
+    mu, sd = rng.normal(size=200), rng.uniform(0.5, 2, 200)
+    y = t(mu + sd * rng.normal(size=200))
+    pred = normal(mu, sd)
+    assert set(M.report(pred.mean, y)) == POINT
+    assert set(M.report(interval(pred, 0.1), y)) == INTERVAL
+    full = M.report(pred, y, alpha=0.2)
+    assert set(full) == POINT | INTERVAL | {"nll", "crps", "calibration_error", "pit_ks"}
+    assert full["rmse"] == pytest.approx(skm.root_mean_squared_error(y, mu))
+    for name in ("nll", "crps", "calibration_error"):
+        assert full[name] == float(getattr(M, name)(pred, y))
+    for name in ("coverage", "interval_score"):
+        assert full[name] == float(getattr(M, name)(pred, y, alpha=0.2))
+    assert full["pit_ks"] == float(M.pit_ks(M.pit(pred, y)))
+    w = torch.rand(200)
+    assert M.report(pred, y, weights=w)["crps"] == float(M.crps(pred, y, weights=w))
+
+
+def test_report_scores_vectors_jointly_and_skips_what_does_not_apply():
+    y = torch.randn(50, 2)
+    joint = MultivariateNormal(torch.zeros(50, 2), torch.eye(2))
+    assert set(M.report(joint, y, n_samples=64)) == POINT | {"nll", "energy_score", "hpd_ks"}
+    assert set(M.report(joint, y)) == POINT | {"nll", "hpd_ks"}  # no draws, no energy score
+    draws = Empirical(torch.randn(64, 50, 2), event_dims=1)
+    assert set(M.report(draws, y)) == POINT | {"energy_score"}  # no density
+    y = torch.randn(50)
+    assert "nll" not in M.report(Empirical(torch.randn(64, 50)), y)
+    assert "crps" not in M.report(Gumbel(torch.zeros(50), 1.0), y)
+    assert "crps" in M.report(Gumbel(torch.zeros(50), 1.0), y, n_samples=32)
+    heavy = M.report(StudentT(1.0, torch.zeros(50), 1.0), y)  # no mean: no point scores
+    assert "rmse" not in heavy and "nll" in heavy
+
+
+def test_report_does_not_hide_real_errors():
+    with pytest.raises(ValueError, match="shape"):
+        M.report(torch.zeros(3), torch.zeros(4))
