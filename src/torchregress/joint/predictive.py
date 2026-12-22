@@ -47,7 +47,7 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 from ..distributions import marginal
 from ..distributions._affine import _apply, _Map
 from ..distributions._recalibrated import RecalibratedJoint
-from ..distributions._support import Density, density, within
+from ..distributions._support import Density, density, pooled, stacked, within
 from ..distributions._univariate import _from_normal_scores, _normal_scores, is_discrete
 from ..distributions.empirical import Empirical
 from ..distributions.masking import (
@@ -750,12 +750,16 @@ class MixtureJoint(Mixture, JointPredictive):
         self.has_density = all(c.has_density for c in components)
         self.exact_marginals = self.has_density and all(c.exact_marginals for c in components)
 
-    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+    def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
         y = self._check(value)
-        if mask is not None:
-            mask = self._check_mask(y, mask)
-        parts = torch.stack([c.log_prob(y, mask) for c in self._joints], dim=-1)
-        return torch.logsumexp(self.logits + parts, dim=-1)
+        if mask is None:
+            return super()._density(y)
+        mask = self._check_mask(y, mask)
+        lp, inside = stacked([_observed(c, y, mask) for c in self.components])
+        return pooled(self.logits + lp, inside, -1)
+
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        return within(*self._density(value, mask))
 
     @property
     def _joints(self) -> list[JointPredictive]:

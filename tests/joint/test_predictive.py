@@ -167,6 +167,9 @@ FAMILIES = {
     "mixture": Family(
         lambda: mixture([_mvn(0), _mvn(7)], logits=torch.tensor([0.3, 0.7], dtype=F64).log())
     ),
+    "mixture_of_joints": Family(
+        lambda: mixture([as_joint(_mvn()), as_joint(_mixture_density(8.0))])
+    ),
     "sklar": Family(_sklar, latent=True, closed=False),
     "copula_spline": Family(_copula_spline, latent=True, closed=False),
     "flow": Family(_flow, latent=True, marginals=False, closed=False),
