@@ -72,7 +72,7 @@ with a lower limit:
 
 ```python
 from torch.distributions import Exponential, LogNormal
-from torchregress.metrics import concordance_index
+from torchregress.metrics import concordance_index, pit, pit_ks
 
 time = LogNormal(truth, 0.4).sample()
 end = Exponential(torch.full_like(x, 0.3)).sample()   # when each row leaves the study
@@ -88,7 +88,11 @@ def survival(out):
 net = train(make_net(2), lambda out: nll(censor(survival(out), high=limit), observed))
 pred = survival(net(x))
 print(rmse(pred.loc, truth), concordance_index(pred.mean, observed, censoring=waiting.int()))
+print(pit_ks(pit(censor(pred, high=limit), observed)))   # distance of the levels from uniform
 ```
+
+A row that still waits has a random level above that of its limit, so the levels of a right model are
+uniform and the usual [calibration plots](plots.md) apply.
 
 ## Counts
 

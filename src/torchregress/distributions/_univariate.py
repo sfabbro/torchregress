@@ -23,6 +23,9 @@ from torch.distributions import (
     Beta,
     Binomial,
     Distribution,
+    Exponential,
+    Gamma,
+    Gumbel,
     Laplace,
     MixtureSameFamily,
     NegativeBinomial,
@@ -36,7 +39,9 @@ from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
     _icdf_by_bisection,
     _implicit_gradient,
+    _log1mexp,
     _reg_inc_beta,
+    _reg_inc_gamma,
     _student_t_log_cdf_vec,
 )
 from ._support import _constraint, into_support
@@ -67,8 +72,8 @@ def _normal_maps(
         return d._to_normal, cast(Any, d)._from_normal
     if not isinstance(d, TransformedDistribution) or d.event_shape or d.base_dist.event_shape:
         return None
-    if not all(t.bijective for t in d.transforms):
-        return None
+    if type(d) is Gumbel or not all(t.bijective for t in d.transforms):
+        return None  # a Gumbel's uniform base rounds to 1 in the upper tail
     base, transforms = d.base_dist, d.transforms
     sign = math.prod(t.sign for t in transforms)
 
@@ -99,22 +104,31 @@ def _inside(d: Distribution, x: Tensor) -> tuple[Tensor, Optional[Tensor]]:
     return into_support(_constraint(d), x.floor() if is_discrete(d) else x)
 
 
-def _own_cdf(d: Any, x: Tensor) -> Tensor:
-    """``d.cdf(x)`` inside the support, and the CDFs that torch leaves out."""
-    if type(d) is Beta:
-        return _reg_inc_beta(d.concentration1, d.concentration0, x)
+def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tensor:
+    """``F(x)`` inside the support, or ``1 - F(x)`` if ``upper``, or the logarithm. Exact in both
+    tails for exponentials, gammas, betas and counts, some of which have no CDF in torch."""
+    if isinstance(d, Exponential) and log:
+        return -d.rate * x if upper else _log1mexp(-d.rate * x)
+    if isinstance(d, Gamma):  # a Chi2 too
+        return _reg_inc_gamma(d.concentration, d.rate * x, upper, log, shape_gradient=True)
     if type(d) is Poisson:
-        return torch.special.gammaincc(x + 1.0, d.rate)
+        return _reg_inc_gamma(x + 1.0, d.rate, not upper, log)
+    if type(d) is Beta:
+        return _reg_inc_beta(d.concentration1, d.concentration0, x, upper, log)
     if type(d) is NegativeBinomial:
-        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs)
+        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs, upper, log)
     if type(d) is Binomial:
-        more = d.total_count - x  # none left at the last value, where the CDF is 1
-        below = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs)
-        return torch.where(more > 0, below, 1.0)
+        more = d.total_count - x  # none left at the last value, where F is 1
+        tail = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs, upper, log)
+        last = 0.0 if upper else 1.0
+        return torch.where(more > 0, tail, (-math.inf if upper else 0.0) if log else last)
     try:
-        return d.cdf(x)
+        c = d.cdf(x)
     except NotImplementedError as err:
         raise NotImplementedError(f"{type(d).__name__} has no cdf") from err
+    if upper:  # a multiple of eps / 2: 0 only says that it is smaller
+        c = (1.0 - c).clamp_min(torch.finfo(c.dtype).eps / 2)
+    return c.clamp_min(torch.finfo(c.dtype).tiny).log() if log else c
 
 
 def _log_tail(d: Distribution, x: Tensor, upper: bool) -> Tensor:
@@ -133,11 +147,11 @@ def _log_tail(d: Distribution, x: Tensor, upper: bool) -> Tensor:
         each = _log_tail(d.component_distribution, x.unsqueeze(-1), upper)
         log_w = torch.log_softmax(cast(Tensor, d.mixture_distribution.logits), dim=-1)
         return torch.logsumexp(log_w + each, dim=-1)
+    if type(d) is Gumbel:
+        log_cdf = -((d.loc - x) / d.scale).exp().clamp_min(torch.finfo(x.dtype).tiny)
+        return _log1mexp(log_cdf) if upper else log_cdf
     x, side = _inside(d, x)
-    c = _cdf(d, x)
-    info = torch.finfo(c.dtype)
-    # 1 - c is a multiple of eps / 2: 0 only says that it is smaller.
-    log_tail = ((1.0 - c).clamp_min(info.eps / 2) if upper else c.clamp_min(info.tiny)).log()
+    log_tail = _own_tail(d, x, upper, log=True)
     if side is None:
         return log_tail
     return torch.where(side == 0, log_tail, torch.where((side > 0) == upper, -math.inf, 0.0))
@@ -162,8 +176,21 @@ def _cdf(d: Distribution, x: Tensor) -> Tensor:
     if type(d) is StudentT or _normal_maps(d) is not None:
         return _log_cdf(d, x).exp()
     x, side = _inside(d, x)
-    c = _own_cdf(d, x)
+    c = _own_tail(d, x)
     return c if side is None else torch.where(side == 0, c, (side > 0).to(c.dtype))
+
+
+def _cdf_ends(d: Distribution, x: Tensor) -> tuple[Tensor, Tensor]:
+    """``P(Y < x)`` and ``P(Y <= x)``: one tensor for a ``d`` without point masses."""
+    if hasattr(d, "_cdf_ends"):
+        return d._cdf_ends(x)
+    if isinstance(d, MixtureSameFamily) and not d.event_shape:
+        w = cast(Tensor, d.mixture_distribution.probs)
+        ends = _cdf_ends(d.component_distribution, x.unsqueeze(-1))
+        upto = (ends[1] * w).sum(-1)
+        return upto if ends[0] is ends[1] else (ends[0] * w).sum(-1), upto
+    upto = _cdf(d, x)
+    return _cdf(d, x - 1.0) if is_discrete(d) else upto, upto
 
 
 def _quantile(d: Distribution, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:

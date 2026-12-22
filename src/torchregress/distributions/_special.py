@@ -19,10 +19,10 @@ from ..utils.numerics import work_dtype
 
 def _log1mexp(x: Tensor) -> Tensor:
     """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
-    log(1 - exp(-|a|))")."""
-    return torch.where(
-        x > -0.6931471805599453, torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x))
-    )
+    log(1 - exp(-|a|))"). Each formula sees its own values only, so the gradient is finite."""
+    near = x > -math.log(2.0)
+    small, large = torch.where(near, x, -1.0), torch.where(near, -1.0, x)
+    return torch.where(near, torch.log(-torch.expm1(small)), torch.log1p(-torch.exp(large)))
 
 
 def _lower_factor(root: Tensor) -> Tensor:
@@ -390,15 +390,17 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     return torch.where(x.isinf(), (x > 0.0).to(dtype).log(), out)
 
 
-def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
+def _reg_inc_beta(
+    a: Tensor, b: Tensor, x: Tensor, upper: bool = False, log: bool = False
+) -> Tensor:
     """Regularized incomplete beta I_x(a, b), elementwise, with the standard
     symmetry branch ``I_x(a, b) = 1 - I_{1-x}(b, a)`` for large x (the
-    continued fraction only converges well away from x = 1).
+    continued fraction only converges well away from x = 1). ``1 - I_x(a, b)``
+    if ``upper``, without a rounding error in either tail; ``log`` for its logarithm.
 
     Computed internally in float64: at fp32 the ``log1p(-x)``/``lgamma``
     backward passes overflow to inf for boundary inputs (x→1, large a/b),
     NaN-ing any net in a few steps (found via skew-t harness smoke).
-    The output is a probability — clamped to [0, 1] on return.
     """
     a, b, x = torch.broadcast_tensors(a, b, x)
     dtype = x.dtype
@@ -422,5 +424,30 @@ def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
     # Numerical Recipes ``betai``: I_x(a, b) = bt * cf(a, b, x) / a, and under
     # symmetry 1 - bt * cf(b, a, 1 - x) / b. ``aa`` already holds b on the
     # symmetric branch, so both branches divide by ``aa``.
-    out = torch.where(sym, 1.0 - bt * cf / aa, bt * cf / aa)
-    return out.clamp(0.0, 1.0).to(device=device, dtype=dtype)
+    near = bt * cf / aa
+    return _tail(torch.where(sym == upper, near, 1.0 - near), log, dtype)
+
+
+def _reg_inc_gamma(
+    a: Tensor, x: Tensor, upper: bool = False, log: bool = False, *, shape_gradient: bool = False
+) -> Tensor:
+    r"""Regularized incomplete gamma ``P(a, x)``, or ``1 - P(a, x)`` if ``upper``, or its logarithm.
+
+    torch has no derivative in ``a``. With ``shape_gradient`` it is the one of a gamma draw at a
+    fixed level, :math:`\partial_a P = -p(x)\, \partial_a x`, to first order.
+    """
+    dtype = torch.result_type(a, x)
+    a, x = a.to(torch.float64), x.to(torch.float64)
+    p = (torch.special.gammaincc if upper else torch.special.gammainc)(a.detach(), x)
+    if shape_gradient:
+        with torch.no_grad():
+            at, y = torch.broadcast_tensors(a, x.clamp_min(torch.finfo(torch.float64).tiny))
+            slope = torch._standard_gamma_grad(at, y)
+            slope = slope * ((at - 1.0) * y.log() - y - torch.lgamma(at)).exp()
+        p = p + (slope if upper else -slope) * (a - a.detach())
+    return _tail(p, log, dtype)
+
+
+def _tail(p: Tensor, log: bool, dtype: torch.dtype) -> Tensor:
+    p = p.clamp(0.0, 1.0)
+    return (p.clamp_min(torch.finfo(p.dtype).tiny).log() if log else p).to(dtype)

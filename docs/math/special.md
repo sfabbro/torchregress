@@ -41,6 +41,11 @@ nll(censor(model(x), low=limit), y)
 
 A model of \(\log y\) gives the accelerated failure time model for waiting times.
 
+For counts a bound belongs to what lies beyond it: `high=10` with \(y = 10\) means "10 or more" and
+has the mass \(\Prob(Y \ge 10 \given x)\). The [PIT](checks.md#eq-pit) of a row at a bound is drawn
+uniformly from the levels beyond it, and is uniform over all rows if the model is right (the
+D-calibration of [Haider et al. 2020](https://arxiv.org/abs/1811.11347)).
+
 ## Truncated targets
 
 A sample is truncated when rows outside \([l, u]\) never enter the data, as in

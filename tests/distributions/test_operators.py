@@ -545,6 +545,93 @@ def test_censor_masses_against_monte_carlo() -> None:
     )
 
 
+FAR = {  # a limit far above the bulk of each law
+    "exponential": (D.Exponential(2.0), stats.expon(scale=0.5), 40.0),
+    "weibull": (D.Weibull(2.0, 1.5), stats.weibull_min(1.5, scale=2.0), 40.0),
+    "gamma": (D.Gamma(3.0, 1.0), stats.gamma(3.0), 70.0),
+    "chi2": (D.Chi2(torch.tensor(3.0)), stats.chi2(3.0), 90.0),
+    "gumbel": (D.Gumbel(1.0, 2.0), stats.gumbel_r(1.0, 2.0), 90.0),
+    "pareto": (D.Pareto(1.0, 2.0), stats.pareto(2.0), 1e6),
+    "beta": (D.Beta(2.0, 9.0), stats.beta(2.0, 9.0), 0.99),
+    "poisson": (D.Poisson(3.0), stats.poisson(3.0), 40.0),
+    "negative binomial": (
+        D.NegativeBinomial(torch.tensor(3.0), probs=torch.tensor(0.3)),
+        stats.nbinom(3.0, 0.7),
+        60.0,
+    ),
+    "binomial": (D.Binomial(30, torch.tensor(0.1)), stats.binom(30, 0.1), 25.0),
+}
+
+
+@pytest.mark.parametrize("name", FAR)
+def test_a_limit_far_in_the_tail_keeps_its_mass_and_gradient(name) -> None:
+    """In single precision, where ``1 - F`` is zero: at least ``limit`` has a finite log mass."""
+    law, ref, limit = FAR[name]
+    counts = name in ("poisson", "negative binomial", "binomial")
+    expected = ref.logsf(limit - 1.0 if counts else limit)
+    assert expected < -17.0  # below the rounding of 1 - F
+    parameters, spec = pytree.tree_flatten(law)
+    leaves = [leaf.detach().clone().requires_grad_(leaf.is_floating_point()) for leaf in parameters]
+    value = censor(pytree.tree_unflatten(leaves, spec), high=limit).log_prob(torch.tensor(limit))
+    assert value.item() == pytest.approx(expected, rel=2e-5)
+    grads = torch.autograd.grad(value, [v for v in leaves if v.requires_grad], allow_unused=True)
+    grads = [g for g in grads if g is not None]
+    assert (
+        grads and all(g.isfinite().all() for g in grads) and any(g.abs().max() > 0 for g in grads)
+    )
+
+
+def test_gamma_waiting_times_learn_their_shape() -> None:
+    """torch has no derivative of the incomplete gamma function in its first argument."""
+    shape = torch.tensor([0.4, 1.5, 30.0], dtype=F64, requires_grad=True)
+    y = torch.tensor([0.1, 4.0, 45.0], dtype=F64)
+    for bounds in ({"high": y}, {"low": y}):
+
+        def log_mass(a: torch.Tensor, bounds=bounds) -> torch.Tensor:
+            return censor(D.Gamma(a, 1.0), **bounds).log_prob(y)
+
+        got = torch.autograd.grad(log_mass(shape).sum(), shape)[0]
+        step = 1e-5
+        expected = (log_mass(shape + step) - log_mass(shape - step)) / (2 * step)
+        torch.testing.assert_close(got, expected, rtol=1e-3, atol=0)
+
+
+COUNTS = {
+    "poisson": (D.Poisson(torch.tensor(3.0, dtype=F64)), stats.poisson(3.0)),
+    "negative binomial": (
+        D.NegativeBinomial(torch.tensor(3.0, dtype=F64), logits=torch.tensor(-0.8, dtype=F64)),
+        stats.nbinom(3.0, 1.0 / (1.0 + math.exp(-0.8))),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", COUNTS)
+@pytest.mark.parametrize(("low", "high"), [(1.0, None), (None, 4.0), (2.0, 5.0)])
+def test_bounded_counts_match_scipy(name, low, high) -> None:
+    """A bound belongs to the counts beyond it: 4 stands for "4 or more"."""
+    law, ref = COUNTS[name]
+    k = np.arange(low or 0.0, (high or 16.0) + 1.0)
+    p, y = ref.pmf(k), torch.as_tensor(k)
+    mass = ref.cdf(high or math.inf) - ref.cdf((low or 0.0) - 1.0)
+    cut = truncate(law, low, high)
+    np.testing.assert_allclose(cut.log_prob(y).exp(), p / mass, atol=1e-12)
+    np.testing.assert_allclose(cut.cdf(y), p.cumsum() / mass, atol=1e-12)
+    np.testing.assert_array_equal(cut.icdf(torch.as_tensor(p.cumsum() - 0.5 * p) / mass), k)
+    assert cut.cdf(y[0] - 0.5) == 0 and cut.cdf(torch.tensor(1e3)) == 1
+    assert cut.support.is_discrete and not cut.has_rsample
+    seen = p.copy()
+    seen[0] = ref.cdf(low) if low else p[0]
+    seen[-1] = ref.sf(high - 1.0) if high else p[-1]
+    np.testing.assert_allclose(censor(law, low, high).log_prob(y).exp(), seen, atol=1e-12)
+
+
+def test_draws_of_a_count_that_is_not_zero() -> None:
+    torch.manual_seed(0)
+    draws = truncate(D.Poisson(torch.full((100_000,), 1.2)), low=1.0).sample()
+    assert draws.min() == 1.0
+    assert float(draws.mean()) == pytest.approx(1.2 / (1.0 - math.exp(-1.2)), abs=0.01)
+
+
 def test_censored_normal_crps_matches_scoringrules() -> None:
     loc, scale = _r(6), _pos(6)
     low = torch.tensor([-0.5, -math.inf, -1.0, 0.2, -2.0, -0.1], dtype=F64)

@@ -59,6 +59,7 @@ from ._support import (
 )
 from ._univariate import (
     _cdf,
+    _cdf_ends,
     _log_cdf,
     _log_sf,
     _log_tail,
@@ -350,6 +351,11 @@ class Mixture(Distribution):
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
+
+    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
+        """``P(Y < y)`` and ``P(Y <= y)``."""
+        below, upto = zip(*(_cdf_ends(c, value) for c in self.components), strict=True)
+        return self._weighted(self._stack(below)), self._weighted(self._stack(upto))
 
     def cdf(self, value: Tensor) -> Tensor:
         if self.event_shape:
@@ -772,6 +778,12 @@ class _Bounded(Distribution):
             x = torch.minimum(x, self.high)
         return x
 
+    def _before(self, bound: Optional[Tensor]) -> Optional[Tensor]:
+        """Where the CDF of the base is ``P(Y < bound)``: at the count before it, for counts."""
+        if bound is None or not is_discrete(self.base):
+            return bound
+        return bound.ceil() - 1.0
+
 
 def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distribution:
     """``cls(dist, low, high)``, target by target for an ``Independent`` distribution and for
@@ -790,16 +802,16 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
 
     .. math::
         p(y) = \begin{cases}
-            F(\text{low}) & y = \text{low} \\
+            P(Y \le \text{low}) & y = \text{low} \\
             f(y) & \text{low} < y < \text{high} \\
-            1 - F(\text{high}) & y = \text{high}
+            P(Y \ge \text{high}) & y = \text{high}
         \end{cases}
 
-    The bounds carry point masses ``F(low)`` and ``1 - F(high)``: an upper limit
-    (only ``y <= limit`` is known) is a row with ``low=limit`` and ``y = limit``,
-    a saturated value one with ``high=level`` and ``y = level``. Bounds are per
-    row (they broadcast against the batch shape, and ``[N]`` and ``[N, 1]`` are the
-    same for one target); ``-inf``/``inf`` means none.
+    The bounds carry point masses: an upper limit (only ``y <= limit`` is known) is
+    a row with ``low=limit`` and ``y = limit``, a saturated value one with
+    ``high=level`` and ``y = level``, also for counts. Bounds are per row (they
+    broadcast against the batch shape, and ``[N]`` and ``[N, 1]`` are the same for
+    one target); ``-inf``/``inf`` means none.
     ``log_prob`` is the censored log-likelihood: the log density between the
     bounds and the log mass at them. ``Independent`` distributions are censored
     component by component.
@@ -840,7 +852,8 @@ class Censored(_Bounded):
             inside = None if inside is None else inside | at
         if self.high is not None:
             at = value >= self.high
-            lp = torch.where(at, _log_sf(self.base, torch.where(at, self.high, value)), lp)
+            beyond = _log_sf(self.base, torch.where(at, self._before(self.high), value))
+            lp = torch.where(at, beyond, lp)
             inside = None if inside is None else inside | at
         return lp, inside
 
@@ -855,6 +868,18 @@ class Censored(_Bounded):
         if self.high is not None:
             c = torch.where(value >= self.high, torch.ones_like(c), c)
         return c
+
+    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
+        """``P(Y < y)`` and ``P(Y <= y)``."""
+        value = self._value(value)
+        below, upto = _cdf_ends(self.base, self._clamp(value))
+        if self.low is not None:
+            below = torch.where(value <= self.low, 0.0, below)
+            upto = torch.where(value < self.low, 0.0, upto)
+        if self.high is not None:
+            below = torch.where(value > self.high, 1.0, below)
+            upto = torch.where(value >= self.high, 1.0, upto)
+        return below, upto
 
     def icdf(self, value: Tensor) -> Tensor:
         q = self._value(value)
@@ -938,12 +963,17 @@ class Truncated(_Bounded):
 
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
-        return True
+        return not is_discrete(self.base)
+
+    @property
+    def support(self) -> constraints.Constraint:  # type: ignore[override]
+        """That of a base that counts, else the real line."""
+        return cast(Any, self.base.support if is_discrete(self.base) else constraints.real)
 
     @property
     def log_mass(self) -> Tensor:
-        """``log(F(high) - F(low))`` of the base."""
-        return _log_interval_mass(self.base, self.low, self.high)
+        """``log P(low <= Y <= high)`` under the base."""
+        return _log_interval_mass(self.base, self._before(self.low), self.high)
 
     def _density(self, value: Tensor) -> Density:
         value = self._value(value)
@@ -957,12 +987,13 @@ class Truncated(_Bounded):
 
     def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
         """``log F(x)``, or ``log(1 - F(x))`` if ``upper``, from masses of the base."""
-        x = self._value(x)
+        x, start = self._value(x), self._before(self.low)
+        x = x.floor() if is_discrete(self.base) else x
         inside = self._clamp(x)
-        ends = (inside, self.high) if upper else (self.low, inside)
+        ends = (inside, self.high) if upper else (start, inside)
         out = (_log_interval_mass(self.base, *ends) - self.log_mass).clamp_max(0.0)
-        if self.low is not None:
-            out = torch.where(x <= self.low, 0.0 if upper else -math.inf, out)
+        if start is not None:
+            out = torch.where(x <= start, 0.0 if upper else -math.inf, out)
         if self.high is not None:
             out = torch.where(x >= self.high, -math.inf if upper else 0.0, out)
         return out
@@ -973,7 +1004,8 @@ class Truncated(_Bounded):
     def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
         """The value with mass ``q`` below it, or above it where ``upper``. Solved in the tail of
         the base on whose side the interval lies, where levels do not round to 1."""
-        below_lo, below_hi, above_lo, above_hi = _tails(self.base, self.low, self.high)
+        ends = self._before(self.low), self.high
+        below_lo, below_hi, above_lo, above_hi = _tails(self.base, *ends)
         right = above_lo < below_hi
         share = torch.where(right == upper, q, 1.0 - q).log() + self.log_mass
         level = torch.logaddexp(torch.where(right, above_hi, below_lo), share)

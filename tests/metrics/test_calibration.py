@@ -14,7 +14,9 @@ from torchregress.distributions import (
     Histogram,
     QuantileDistribution,
     StudentTMixture,
+    censor,
     mixture,
+    truncate,
 )
 
 from ._reference import normal, t
@@ -48,6 +50,34 @@ def test_pit_is_the_cdf_for_every_family():
         st.norm.cdf(np.c_[y, y], np.c_[mu, mu], [1.0, 2.0]),
         atol=1e-14,
     )
+
+
+def _with_atoms(n):
+    """Laws with point masses, for which the CDF at a draw is not uniform."""
+    rng = np.random.default_rng(3)
+    mu, rate, limit = t(rng.normal(size=n)), t(6 * rng.random(n)), t(rng.normal(size=n))
+    some = torch.where(t(rng.random(n)) < 0.5, limit, math.inf)
+    gauss, counts = Normal(mu, 1.0), torch.distributions.Poisson(rate)
+    pairs = Normal(mu.reshape(-1, 2), 1.0)
+    return {
+        "right-censored": censor(gauss, high=some),
+        "both sides": censor(gauss, low=-0.5, high=0.7),
+        "counts": counts,
+        "4 or more": censor(counts, high=4.0),
+        "not zero": truncate(counts, low=1.0),
+        "mixture": mixture([gauss, censor(StudentT(4.0, mu, 1.0), low=0.2)]),
+        "stacked mixture": mixture([censor(gauss, low=0.2), censor(Normal(mu, 2.0), low=0.2)]),
+        "two targets": Independent(censor(pairs, high=0.4), 1),
+    }
+
+
+@pytest.mark.parametrize("name", list(_with_atoms(2)))
+def test_pit_is_uniform_with_point_masses(name):
+    """Censored rows spread over the levels beyond their limit (D-calibration)."""
+    dist = _with_atoms(20_000)[name]
+    torch.manual_seed(0)
+    u = M.pit(dist, dist.sample()).flatten()
+    assert float(M.pit_ks(u)) < 1.63 / math.sqrt(20_000)  # 1% critical value
 
 
 def test_pit_of_quantiles_is_uniform_when_calibrated():

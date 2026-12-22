@@ -39,7 +39,7 @@ from torch.distributions import (
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions._support import log_density
-from torchregress.distributions._univariate import _cdf, is_discrete
+from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
@@ -81,8 +81,9 @@ def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
     the highest :math:`\tau_K + U (1 - \tau_K)` with :math:`U \sim \mathrm{Uniform}(0, 1)`
     drawn from ``seed``, which is exactly uniform if the quantiles are right.
 
-    So is the PIT of a discrete distribution: uniform between :math:`F(y - 1)` and
-    :math:`F(y)` (Czado, Gneiting & Held 2009).
+    So is the PIT at a point mass, uniform between :math:`P(Y < y)` and :math:`P(Y \le y)`: for
+    counts (Czado, Gneiting & Held 2009) and at the limits of a censored distribution, where a
+    test of uniformity is the D-calibration of survival analysis (Haider et al. 2020).
 
     Example:
         >>> import torch
@@ -93,17 +94,24 @@ def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
     """
     dist = _per_target(as_dist(pred, "pit"))
     y = as_target(dist, y_true)
-    value = _cdf(dist, y).clamp(0.0, 1.0)
-    if is_discrete(dist):
-        u = _uniform(value.shape, torch.Generator().manual_seed(seed)).to(value)
-        return torch.lerp(_cdf(dist, y - 1.0), value, u)
+    below, value = _cdf_ends(dist, y)
+    if below is not value:
+        u = _uniform(value.shape, _generator(seed)).to(value)
+        return torch.lerp(below, value, u).clamp(0.0, 1.0)
+    value = value.clamp(0.0, 1.0)
     if isinstance(dist, QuantileDistribution):
-        u = _uniform(value.shape, torch.Generator().manual_seed(seed)).to(value)
+        u = _uniform(value.shape, _generator(seed)).to(value)
         lo, hi = dist.values[..., 0], dist.values[..., -1]
         tau_lo, tau_hi = dist.levels[..., 0], dist.levels[..., -1]
         value = torch.where(y < lo, u * tau_lo, value)
         value = torch.where(y > hi, tau_hi + u * (1.0 - tau_hi), value)
     return value
+
+
+def _generator(seed: int) -> torch.Generator:
+    """A stream of random numbers of its own. Targets simulated after ``torch.manual_seed(seed)``
+    come from the same numbers as those of a generator with that seed."""
+    return torch.Generator().manual_seed(seed ^ 0x5DEECE66)
 
 
 def _uniform(shape: torch.Size, generator: torch.Generator) -> Tensor:
@@ -462,7 +470,7 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: in
     y = as_target(dist, y_true)
     draws = draws_of(dist, n_samples)
     _refuse_nan(y, draws, "targets and draws")
-    return _rank(y, draws, torch.Generator().manual_seed(seed))
+    return _rank(y, draws, _generator(seed))
 
 
 def _mean_distance(pool: Tensor) -> Tensor:
@@ -543,7 +551,7 @@ def multivariate_ranks(
         "average_rank": rank.mean(-1),
         "band_depth": (rank * (len(pool) - 1 - rank)).mean(-1),
     }
-    generator = torch.Generator().manual_seed(seed)
+    generator = _generator(seed)
     return {k: _rank(v[0], v[1:], generator).reshape(batch) for k, v in preranks.items()}
 
 
