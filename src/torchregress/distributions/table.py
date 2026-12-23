@@ -37,6 +37,7 @@ import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 
+from ..utils.numerics import to_f64
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .pytree import _map_params, _reference_tensor
@@ -211,7 +212,13 @@ def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
             "kind='quantiles', 'samples' or 'histogram'"
         )
     pairs, spec = _pytree.tree_flatten_with_path(dist)
-    info["tree"] = json.loads(_pytree.treespec_dumps(spec))
+    try:
+        info["tree"] = json.loads(_pytree.treespec_dumps(spec))
+    except TypeError as error:  # the law holds more than tensors and numbers, such as a network
+        raise TypeError(
+            f"kind='params' cannot store this {type(dist).__name__}: {error}; use kind='samples', "
+            "'quantiles' or 'histogram'"
+        ) from None
     return {_pytree.keystr(path).lstrip("."): leaf for path, leaf in pairs}
 
 
@@ -279,7 +286,7 @@ def _quantiles(
     if levels is None:
         raise ValueError("kind='quantiles' needs levels=")
     ref = _reference_tensor(dist)
-    lv = torch.as_tensor(levels, dtype=torch.float64).reshape(-1)
+    lv = to_f64(levels).reshape(-1)
     if len(lv) < 2:
         raise ValueError("kind='quantiles' needs at least two levels")
     if not bool(((lv > 0) & (lv < 1)).all()) or not bool((lv.diff() > 0).all()):
@@ -331,7 +338,7 @@ def _histogram(
         raise ValueError("edges must hold at least two strictly increasing values per row")
     shared = e.dim() == 1
     if shared:
-        info["edges"] = e.double().tolist()
+        info["edges"] = e.tolist()
         at = e.reshape((-1,) + (1,) * len(dist.batch_shape))  # [K + 1, 1, ...]
     else:
         try:

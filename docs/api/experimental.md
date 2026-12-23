@@ -354,7 +354,7 @@ Research-track methods: useful, tested, but their API and defaults may change.
 | [`CommonScaleSplineHead`][torchregress.experimental.multisource.CommonScaleSplineHead] | Unconstrained common correction: only fit with independent anchors. |
 | [`ConditionBiasHead`][torchregress.experimental.multisource.ConditionBiasHead] | Quality-conditioned source biases exactly zero at source reference q. |
 | [`RelativeSurveySplineHead`][torchregress.experimental.multisource.RelativeSurveySplineHead] | Additive per-source corrections with exact per-target zero-sum gauge. |
-| [`bspline_basis_with_derivative`][torchregress.experimental.multisource.bspline_basis_with_derivative] | Compute spline values and derivatives in at least float32, outside AMP. |
+| [`bspline_basis_with_derivative`][torchregress.experimental.multisource.bspline_basis_with_derivative] | B-spline values, analytic derivatives, and a flag for the inputs outside of the domain. |
 
 ::: torchregress.experimental.multisource.CommonScaleSplineHead
     options:

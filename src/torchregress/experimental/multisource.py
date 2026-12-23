@@ -8,6 +8,8 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
+from ..utils.numerics import full_precision
+
 __all__ = [
     "CommonScaleSplineHead",
     "ConditionBiasHead",
@@ -32,6 +34,7 @@ def _basis_inside(x: Tensor, knots: Tensor, degree: int, right_end: Tensor) -> T
     return basis
 
 
+@full_precision
 def bspline_basis_with_derivative(
     x: Tensor,
     knots: Tensor,
@@ -39,7 +42,12 @@ def bspline_basis_with_derivative(
     *,
     boundary: Literal["linear", "constant", "error"] = "linear",
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Compute spline values and derivatives in at least float32, outside AMP.
+    """B-spline values, analytic derivatives, and a flag for the inputs outside of the domain.
+
+    ``knots`` is the full nondecreasing clamped knot vector, with exactly ``degree + 1``
+    repeated boundary knots. Outside of the supported interval the basis continues linearly,
+    stays at its boundary value, or raises an error; the flag is set for every policy. The
+    computation runs in at least float32, also under autocast.
 
     Examples:
         >>> import torch
@@ -55,25 +63,6 @@ def bspline_basis_with_derivative(
     """
     if not x.is_floating_point():
         raise ValueError("Spline inputs must be floating point")
-    with torch.autocast(device_type=x.device.type, enabled=False):
-        work_x = x.float() if x.dtype in (torch.float16, torch.bfloat16) else x
-        return _bspline_basis_no_autocast(work_x, knots, degree, boundary=boundary)
-
-
-def _bspline_basis_no_autocast(
-    x: Tensor,
-    knots: Tensor,
-    degree: int,
-    *,
-    boundary: Literal["linear", "constant", "error"],
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Return B-spline values, analytic derivatives, and an out-of-domain flag.
-
-    ``knots`` is the full nondecreasing clamped knot vector, with exactly
-    ``degree + 1`` repeated boundary knots. Outside the supported interval the
-    basis can continue linearly, stay at the boundary value, or reject
-    extrapolation. Out-of-domain values are flagged for every policy.
-    """
     if boundary not in {"linear", "constant", "error"}:
         raise ValueError("Unknown spline boundary policy")
     if isinstance(degree, bool) or not isinstance(degree, int) or degree < 1:
@@ -177,11 +166,10 @@ class _SplineBase(nn.Module):
             ood.append(flag)
         return values, derivatives, torch.stack(ood, dim=-1)
 
+    @full_precision
     def support_diagnostics(self, theta: Tensor) -> Tensor:
         """Per-input numerical extrapolation flags, not physical-support proof."""
-        with torch.autocast(device_type=theta.device.type, enabled=False):
-            work = theta.float() if theta.dtype in (torch.float16, torch.bfloat16) else theta
-            return self._bases(work)[2]
+        return self._bases(theta)[2]
 
     def regularization(self) -> Tensor:
         """Squared coefficients plus adjacent second differences (unscaled)."""
@@ -238,12 +226,8 @@ class RelativeSurveySplineHead(_SplineBase):
             [nn.Parameter(torch.zeros(w.shape[0], self.dims, len(k) - degree - 1)) for k in knots]
         )
 
+    @full_precision
     def forward(self, theta: Tensor) -> tuple[Tensor, Tensor]:
-        with torch.autocast(device_type=theta.device.type, enabled=False):
-            work = theta.float() if theta.dtype in (torch.float16, torch.bfloat16) else theta
-            return self._forward_no_autocast(work)
-
-    def _forward_no_autocast(self, theta: Tensor) -> tuple[Tensor, Tensor]:
         basis, deriv, _ = self._bases(theta)
         raw = torch.stack(
             [
@@ -301,12 +285,8 @@ class CommonScaleSplineHead(_SplineBase):
             [nn.Parameter(torch.zeros(self.dims, len(k) - degree - 1)) for k in knots]
         )
 
+    @full_precision
     def forward(self, theta: Tensor) -> tuple[Tensor, Tensor]:
-        with torch.autocast(device_type=theta.device.type, enabled=False):
-            work = theta.float() if theta.dtype in (torch.float16, torch.bfloat16) else theta
-            return self._forward_no_autocast(work)
-
-    def _forward_no_autocast(self, theta: Tensor) -> tuple[Tensor, Tensor]:
         basis, deriv, _ = self._bases(theta)
         values = torch.stack(
             [
@@ -368,12 +348,9 @@ class ConditionBiasHead(_SplineBase):
             ]
         )
 
+    @full_precision
     def forward(self, theta: Tensor, conditions: Tensor) -> tuple[Tensor, Tensor]:
-        with torch.autocast(device_type=theta.device.type, enabled=False):
-            work = theta.float() if theta.dtype in (torch.float16, torch.bfloat16) else theta
-            return self._forward_no_autocast(work, conditions.to(work.dtype))
-
-    def _forward_no_autocast(self, theta: Tensor, conditions: Tensor) -> tuple[Tensor, Tensor]:
+        conditions = conditions.to(theta.dtype)
         if (
             conditions.shape != (theta.shape[0], *self.reference_conditions.shape)
             or not torch.isfinite(conditions).all()

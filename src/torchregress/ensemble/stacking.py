@@ -21,11 +21,11 @@ from torch.distributions import Distribution, Independent, Normal
 from torchregress.distributions._support import log_density
 from torchregress.distributions.operators import _alike, _per_row
 from torchregress.distributions.pytree import _map_params, _reference_tensor
+from torchregress.utils.numerics import to_f64
 from torchregress.utils.quadratic import simplex_program
 
 __all__ = ["stacking_weights"]
 
-_F64 = torch.float64
 # Elements of one [rows, K, K, S] block in the pairwise CRPS terms of draws.
 _BLOCK = 1 << 22
 
@@ -124,7 +124,7 @@ def stacking_weights(
             weights = _log_score_weights(members, y, max_iter=max_iter, tol=tol)
         else:
             weights = _crps_weights(members, y, n_samples=n_samples)
-    return weights.to(dtype=ref.dtype)
+    return weights.to(ref)
 
 
 def _members(
@@ -168,7 +168,7 @@ def _em_mixture_weights(log_density: Tensor, *, max_iter: int = 1000, tol: float
 def _log_score_weights(
     members: list[Distribution], y: Tensor, *, max_iter: int, tol: float
 ) -> Tensor:
-    lp = torch.stack([log_density(m, y).reshape(-1) for m in members]).to(_F64)
+    lp = to_f64(torch.stack([log_density(m, y).reshape(-1) for m in members]))
     if torch.isnan(lp).any():
         raise ValueError("member log densities are NaN on some rows")
     if bool((lp == -math.inf).all(dim=0).any()):
@@ -224,15 +224,15 @@ def _crps_terms_draws(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
 
 
 def _crps_weights(members: list[Distribution], y: Tensor, *, n_samples: int) -> Tensor:
-    target = y.reshape(-1).to(_F64)
+    target = to_f64(y.reshape(-1))
     bases = [m.base_dist if isinstance(m, Independent) else m for m in members]
     if all(type(d) is Normal for d in bases):
-        loc = torch.stack([d.loc.reshape(-1) for d in bases]).to(_F64)
-        scale = torch.stack([d.scale.reshape(-1) for d in bases]).to(_F64)
+        loc = to_f64(torch.stack([d.loc.reshape(-1) for d in bases]))
+        scale = to_f64(torch.stack([d.scale.reshape(-1) for d in bases]))
         a, b = _crps_terms_normal(loc, scale, target)
     else:
         draws = [m.sample((n_samples,)).reshape(n_samples, -1) for m in members]
-        a, b = _crps_terms_draws(torch.stack(draws, 1).permute(2, 1, 0).to(_F64), target)
+        a, b = _crps_terms_draws(to_f64(torch.stack(draws, 1).permute(2, 1, 0)), target)
     if not (torch.isfinite(a).all() and torch.isfinite(b).all()):
         raise ValueError("the CRPS terms are not finite: do the members have a finite mean?")
     k = a.shape[0]
@@ -243,7 +243,7 @@ def _crps_weights(members: list[Distribution], y: Tensor, *, n_samples: int) -> 
     # duplicated members split their weight evenly, and the other weights move by
     # about 1e-6, far below their sampling error.
     ridge = 1e-6 * (float(b.abs().max()) or 1.0)
-    hessian = -b + ridge * torch.eye(k, dtype=_F64, device=b.device)
+    hessian = -b + ridge * torch.eye(k, dtype=b.dtype, device=b.device)
     w = simplex_program(hessian, a, torch.full_like(a, 1.0 / k), tol=1e-9)
     w = w.clamp_min(0.0)
     return w / w.sum()

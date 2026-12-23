@@ -19,7 +19,7 @@ from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _reference_tensor
-from ..utils.numerics import work_dtype
+from ..utils.numerics import to_f64, work_dtype
 from ..utils.validation import _values_checked, as_dist
 
 __all__ = ["BinnedPITCalibrator", "PITCalibrator"]
@@ -152,7 +152,8 @@ class PITCalibrator:
 
     The elements of a distribution with scalar events share one map, whatever its batch shape.
     Stored PIT values are the targets of ``Uniform(0., 1.)``, and that law comes back with
-    :math:`G` as its CDF.
+    :math:`G` as its CDF. Store them in double precision: a ``float32`` CDF rounds the tails to 0
+    and 1.
     A prediction whose marginals have no density in closed form (a normalizing flow, draws) is
     recalibrated through ``n_samples`` draws per row, or its own, and the result holds the
     moved draws.
@@ -313,7 +314,7 @@ class BinnedPITCalibrator:
 
     @staticmethod
     def _columns(covariates: Tensor) -> Tensor:
-        c = covariates.detach().double()
+        c = to_f64(covariates.detach())
         if c.ndim == 1:
             c = c[:, None]
         if c.ndim != 2:
@@ -354,7 +355,7 @@ class BinnedPITCalibrator:
         who = "BinnedPITCalibrator.fit"
         n = self._n_rows(pred, who)
         y = target_like(y, pred.batch_shape, _reference_tensor(pred).device, who)
-        c = self._columns(covariates).to(y.device)
+        c = self._columns(covariates)
         if c.shape[0] != n:
             raise ValueError(f"{n} predictions but {c.shape[0]} covariate rows")
         bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
@@ -382,7 +383,7 @@ class BinnedPITCalibrator:
                 f"cell {k} holds {int(counts[k])} calibration rows (< min_count={self.min_count}); "
                 "use fewer bins"
             )
-        cell = cell.reshape(pred.batch_shape)
+        cell = cell.reshape(pred.batch_shape).to(y.device)
         self.maps_ = _fit_maps(pred, y, cell, len(counts), self.n_knots, self.n_samples, who)
         self._rows = row_keys(pred, y, rows)
         return self

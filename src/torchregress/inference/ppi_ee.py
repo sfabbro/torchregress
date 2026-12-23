@@ -17,6 +17,7 @@ from scipy.stats import chi2
 from torch import Tensor
 
 from ..conformal._thresholds import rank
+from ..utils.numerics import to_f64
 from ..utils.quadratic import box_program
 
 Batch = Union[Tensor, Mapping[str, Tensor]]
@@ -53,23 +54,26 @@ def _take(batch: Batch, index: slice | Tensor) -> Batch:
     return {k: v[index] for k, v in batch.items()}
 
 
-def _double(batch: Batch) -> Batch:
-    """The rows in the dtype of ``theta``: a matrix product of two dtypes is an error."""
-    if isinstance(batch, Tensor):
-        return batch.to(_DTYPE) if batch.is_floating_point() else batch
-    return {k: v.to(_DTYPE) if v.is_floating_point() else v for k, v in batch.items()}
+def _double(batch: Batch, device: torch.device) -> Batch:
+    """The rows in the dtype of ``theta`` (a matrix product of two dtypes is an error) and on
+    the device of the sums."""
+
+    def move(rows: Tensor) -> Tensor:
+        return (to_f64(rows) if rows.is_floating_point() else rows).to(device)
+
+    return move(batch) if isinstance(batch, Tensor) else {k: move(v) for k, v in batch.items()}
 
 
 def _device(batch: Batch) -> torch.device:
-    if isinstance(batch, Tensor):
-        return batch.device
-    return next(iter(batch.values())).device
+    """Where the float64 sums live: on the device of the rows, or on the CPU for MPS."""
+    rows = batch if isinstance(batch, Tensor) else next(iter(batch.values()))
+    return torch.device("cpu") if rows.device.type == "mps" else rows.device
 
 
 def _weights(w: Tensor | None, n: int, name: str, device: torch.device) -> Tensor:
     if w is None:
         return torch.ones(n, dtype=_DTYPE, device=device)
-    w = torch.as_tensor(w, dtype=_DTYPE, device=device).reshape(-1)
+    w = to_f64(w).to(device).reshape(-1)
     if w.numel() != n:
         raise ValueError(f"{name} must have {n} entries, got {w.numel()}")
     if not bool(torch.isfinite(w).all()) or bool((w < 0).any()):
@@ -87,7 +91,7 @@ class PPIEstimate:
     """Point estimate of a prediction-powered estimating equation.
 
     Attributes:
-        theta: Solution ``[P]`` (float64).
+        theta: Solution ``[P]``, in float64: on the CPU if the rows are on an Apple GPU.
         cov: Godambe sandwich covariance ``(H^T W H)^{-1} H^T W Sigma W H (H^T W H)^{-1}``
             of the free coordinates, embedded in ``[P, P]`` (zeros on fixed ones).
             A diagnostic: the authoritative region is :meth:`EstimatingEquationPPI.region`.
@@ -253,7 +257,7 @@ class EstimatingEquationPPI:
         score: ``score(theta, batch) -> [rows, Q]``.  Row ``i`` of the output depends
             only on row ``i`` of ``batch``; differentiable in ``theta``.  The same
             callable is applied to true and to predicted batches.  It is called in float64,
-            whatever the dtype of the rows.
+            whatever the dtype of the rows, and on the CPU if they are on an Apple GPU.
         labeled: Gold rows with their true labels (a Tensor or a mapping of
             row-aligned Tensors).
         labeled_pred: The same gold rows with the label replaced by its out-of-fold
@@ -325,7 +329,7 @@ class EstimatingEquationPPI:
             if lam not in ("auto", "auto_diag"):
                 raise ValueError("lam must be 'auto', 'auto_diag', a float or a [Q] tensor")
         elif isinstance(lam, Tensor):
-            lam = lam.detach().to(device=_device(labeled), dtype=_DTYPE).reshape(-1)
+            lam = to_f64(lam.detach()).to(_device(labeled)).reshape(-1)
             if lam.numel() == 0 or not bool(torch.isfinite(lam).all()):
                 raise ValueError("lam must be finite")
         elif not math.isfinite(float(lam)):
@@ -369,7 +373,7 @@ class EstimatingEquationPPI:
     # -- block totals -------------------------------------------------------
 
     def _call(self, theta: Tensor, batch: Batch, rows: int) -> Tensor:
-        out = self.score_fn(theta, _double(batch))
+        out = self.score_fn(theta, _double(batch, self.device))
         if out.dim() == 1:
             out = out.unsqueeze(-1)
         if out.dim() != 2 or out.shape[0] != rows:
@@ -410,7 +414,7 @@ class EstimatingEquationPPI:
 
     def block_totals(self, theta: Tensor, *, jacobian: bool = False) -> _BlockTotals:
         """Per-block sums at ``theta`` (and the summed Jacobians if requested)."""
-        theta = torch.as_tensor(theta, dtype=_DTYPE, device=self.device).reshape(-1)
+        theta = to_f64(theta).to(self.device).reshape(-1)
         psi, jp = self._accumulate(theta, self.labeled, self.n, self.b, self.gold_block, jacobian)
         mg, jg = self._accumulate(
             theta, self.labeled_pred, self.n, self.b, self.gold_block, jacobian
@@ -580,7 +584,7 @@ class EstimatingEquationPPI:
         With ``lam="auto"`` the equation is first solved at ``lam=1``, the PPI++
         ``lam`` is computed there, and the equation is solved again.
         """
-        theta = torch.as_tensor(theta0, dtype=_DTYPE, device=self.device).reshape(-1).clone()
+        theta = to_f64(theta0).to(self.device).reshape(-1).clone()
         free = self._free_mask(theta.numel(), fixed)
         single = method == "one_step"
         if method not in ("solve", "one_step"):
@@ -700,7 +704,7 @@ class EstimatingEquationPPI:
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-        theta = torch.as_tensor(theta, dtype=_DTYPE, device=self.device).reshape(-1).clone()
+        theta = to_f64(theta).to(self.device).reshape(-1).clone()
         p = theta.numel()
         nuis = tuple(int(i) for i in (nuisance or ()))
         fixed = torch.ones(p, dtype=torch.bool, device=self.device)
@@ -752,7 +756,7 @@ class EstimatingEquationPPI:
         every point, and ``lam`` is held at ``estimate.lam``.
         """
         interest_t = tuple(int(i) for i in interest)
-        grid = torch.as_tensor(grid, dtype=_DTYPE, device=self.device)
+        grid = to_f64(grid).to(self.device)
         if grid.dim() == 1:
             grid = grid.unsqueeze(-1)
         if grid.shape[1] != len(interest_t):
@@ -845,11 +849,7 @@ def block_folds(
     uniq, inverse = torch.unique(blocks, return_inverse=True)
     if uniq.numel() < n_folds:
         raise ValueError(f"{uniq.numel()} blocks cannot fill {n_folds} folds")
-    w = (
-        torch.ones(blocks.numel(), dtype=_DTYPE)
-        if weights is None
-        else torch.as_tensor(weights, dtype=_DTYPE).reshape(-1)
-    )
+    w = torch.ones(blocks.numel(), dtype=_DTYPE) if weights is None else to_f64(weights).reshape(-1)
     size = torch.zeros(uniq.numel(), dtype=_DTYPE).index_add_(0, inverse.cpu(), w.cpu())
     gen = torch.Generator().manual_seed(int(seed))
     perm = torch.randperm(uniq.numel(), generator=gen)

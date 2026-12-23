@@ -89,7 +89,7 @@ class GaussianNLLLoss(DistributionLoss):
                     f"{tuple(y_pred.shape)}"
                 )
             y_pred = y_pred.chunk(2, dim=-1)
-        mean, log_var = y_pred
+        mean, log_var = map(self._outputs, y_pred)
         # The bounds keep exp from overflowing, and the variance from vanishing.
         log_var = log_var.clamp(math.log(self.min_variance), 30.0)
         return Normal(mean, (0.5 * log_var).exp(), validate_args=False)

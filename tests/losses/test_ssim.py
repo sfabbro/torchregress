@@ -419,6 +419,9 @@ class TestGradients:
         s32 = structural_similarity_1d(x.float(), y.float(), reduction="none")
         assert s32.dtype == torch.float32
         torch.testing.assert_close(s32.double(), s64, atol=1e-5, rtol=0)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            amp = structural_similarity_1d(x.float(), y.float(), reduction="none")
+        assert torch.equal(amp, s32)
 
 
 class TestLossClass:

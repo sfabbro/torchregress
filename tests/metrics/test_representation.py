@@ -60,20 +60,15 @@ def test_chunked_distances_match_single_block(monkeypatch: pytest.MonkeyPatch) -
     from torchregress.metrics import representation
 
     f, y = _blobs(n=401, seed=2)
-    full = (
-        neighbour_target_gap(f, y, k=7),
-        target_ordering(f, y),
-        target_ordering(f, y, max_pairs=3000, seed=5),
-        frozen_readout_metrics(f, y, k=9, seed=1),
-    )
+
+    def values() -> list[float]:
+        orders = target_ordering(f, y), target_ordering(f, y, max_pairs=3000, seed=5)
+        readout = frozen_readout_metrics(f, y, k=9, seed=1)
+        return [float(v) for v in (neighbour_target_gap(f, y, k=7), *orders, *readout.values())]
+
+    full = values()
     monkeypatch.setattr(representation, "_DISTANCE_CHUNK_CELLS", 997)
-    chunked = (
-        neighbour_target_gap(f, y, k=7),
-        target_ordering(f, y),
-        target_ordering(f, y, max_pairs=3000, seed=5),
-        frozen_readout_metrics(f, y, k=9, seed=1),
-    )
-    assert chunked == full
+    assert values() == pytest.approx(full, rel=1e-12)
 
 
 def test_frozen_readout_nmad_is_textbook() -> None:
@@ -99,6 +94,5 @@ def test_representation_metrics_accept_tensors_with_grad() -> None:
     f, y = _blobs(n=120, seed=8)
     ft = torch.as_tensor(f).requires_grad_(True)
     yt = torch.as_tensor(y)
-    assert representation_geometry_report(ft, yt, k=5, seed=0) == representation_geometry_report(
-        f, y, k=5, seed=0
-    )
+    want = representation_geometry_report(f, y, k=5, seed=0)
+    assert representation_geometry_report(ft, yt, k=5, seed=0) == pytest.approx(want, rel=1e-12)

@@ -19,13 +19,15 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from .numerics import to_f64
+
 
 def _sorted_1d(values: Tensor, name: str, min_len: int) -> Tensor:
     v = torch.as_tensor(values)
     if v.dim() != 1 or v.numel() < min_len:
         raise ValueError(f"{name} must be a 1-D tensor with at least {min_len} entries")
     if not v.is_floating_point():
-        v = v.to(torch.float64)
+        v = to_f64(v)
     if not bool(torch.isfinite(v).all()):
         raise ValueError(f"{name} must be finite")
     if not bool((v[1:] > v[:-1]).all()):

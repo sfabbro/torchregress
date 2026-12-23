@@ -14,6 +14,7 @@ from torch.distributions import Distribution
 
 from ..distributions.operators import _covariance
 from ..losses.student_t import effective_precision, student_t_nll
+from ..utils.numerics import full_precision
 from .irls import RobustWeightName, WeightFunction, _parameters, _robust_rho, robust_weights
 from .normal_equations import solve_normal_equations
 
@@ -412,6 +413,7 @@ class _Family:
         return torch.where(use, rho, torch.zeros_like(rho)).sum(-1)
 
 
+@full_precision
 def batched_iteratively_reweighted_fit(
     problem: BatchedIRLSProblem,
     initial_theta: Tensor,

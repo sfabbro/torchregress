@@ -113,12 +113,12 @@ def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tens
     if type(d) is Poisson:
         return _reg_inc_gamma(x + 1.0, d.rate, not upper, log)
     if type(d) is Beta:
-        return _reg_inc_beta(d.concentration1, d.concentration0, x, upper, log)
+        return _reg_inc_beta(d.concentration1, d.concentration0, x, 1.0 - x, upper, log)
     if type(d) is NegativeBinomial:
-        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs, upper, log)
+        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs, d.probs, upper, log)
     if type(d) is Binomial:
         more = d.total_count - x  # none left at the last value, where F is 1
-        tail = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs, upper, log)
+        tail = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs, d.probs, upper, log)
         last = 0.0 if upper else 1.0
         return torch.where(more > 0, tail, (-math.inf if upper else 0.0) if log else last)
     try:

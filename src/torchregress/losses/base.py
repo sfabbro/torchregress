@@ -10,6 +10,7 @@ Every loss is a module called as ``loss(y_pred, target, mask=None, weights=None)
 - ``weights`` and ``mask`` align on the leading axes, so ``[N]`` applies to ``[N, D]``.
 - ``reduction="mean"`` returns :math:`\sum_i w_i \ell_i / \sum_i w_i`, ``"sum"`` returns
   :math:`\sum_i w_i \ell_i` and ``"none"`` the :math:`w_i \ell_i`.
+- Under ``torch.autocast`` the loss is still computed in single precision.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, constraints, transform_to
 
 from ..distributions.masking import observed_log_prob
+from ..utils.numerics import full_precision, not_half
 from ..utils.reduction import effective_weights, reduce_values
 from ..utils.validation import (
     match_shape,
@@ -80,6 +82,8 @@ class BaseLoss(nn.Module):
         """Loss of each entry, in the shape of ``target``."""
         raise NotImplementedError(f"{type(self).__name__} must define elementwise or forward")
 
+    __call__ = full_precision(nn.Module.__call__)
+
     def _outputs(self, y_pred: Tensor) -> Tensor:
         """``y_pred`` with its width checked, and in float32 where autocast gave less."""
         if self.n_outputs is not None and y_pred.shape[-1:] != (self.n_outputs,):
@@ -87,7 +91,7 @@ class BaseLoss(nn.Module):
                 f"{type(self).__name__} needs {self.n_outputs} outputs on the last axis of "
                 f"y_pred, got shape {tuple(y_pred.shape)}"
             )
-        return y_pred.float() if y_pred.dtype in (torch.float16, torch.bfloat16) else y_pred
+        return not_half(y_pred)
 
     def _observed_target(self, y_pred: Tensor, target: Tensor, mask: Optional[Tensor]) -> Tensor:
         """``target`` in the shape and dtype of the prediction, 1 where it is masked."""

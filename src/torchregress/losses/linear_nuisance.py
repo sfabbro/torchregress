@@ -38,6 +38,7 @@ from typing import NamedTuple, Optional
 import torch
 from torch import Tensor
 
+from ..utils.numerics import full_precision
 from ..utils.reduction import align
 from ..utils.validation import _values_checked
 from .base import BaseLoss
@@ -87,6 +88,7 @@ def _sym_index(m: int, device: torch.device) -> tuple[Tensor, Tensor, Tensor]:
     return iu[0], iu[1], packed.reshape(-1)
 
 
+@full_precision
 def marginalize_linear_nuisance(
     y_pred: Tensor,
     target: Tensor,
@@ -171,9 +173,7 @@ def marginalize_linear_nuisance(
             samples. Non-finite ``y_pred``/``target`` on unmasked samples
             propagate to ``NaN`` instead.
 
-    The computation runs in at least float32 with autocast disabled: an outer
-    AMP context does not demote the Gram products and solves, and float16 /
-    bfloat16 inputs return float32 results.
+    The computation runs in at least float32, also under autocast.
 
     Examples:
         >>> import torch
@@ -188,18 +188,16 @@ def marginalize_linear_nuisance(
         >>> out.coefficients
         tensor([ 0.9922, -0.9711])
     """
-    # An outer AMP context must not demote the Gram products and Cholesky solves.
-    with torch.autocast(device_type=y_pred.device.type, enabled=False):
-        _, result = _marginalize(
-            y_pred,
-            target,
-            precision,
-            basis,
-            prior_precision=prior_precision,
-            prior_covariance=prior_covariance,
-            mask=mask,
-            need_extras=True,
-        )
+    _, result = _marginalize(
+        y_pred,
+        target,
+        precision,
+        basis,
+        prior_precision=prior_precision,
+        prior_covariance=prior_covariance,
+        mask=mask,
+        need_extras=True,
+    )
     assert result is not None
     return result
 
@@ -215,7 +213,7 @@ def _marginalize(
     mask: Optional[Tensor],
     need_extras: bool,
 ) -> tuple[Tensor, Optional[LinearNuisanceMarginal]]:
-    """Body of :func:`marginalize_linear_nuisance`; call with autocast disabled.
+    """Body of :func:`marginalize_linear_nuisance`; call outside of autocast.
 
     Returns the per-row NLL ``[...]`` and, if ``need_extras``, the full
     :class:`LinearNuisanceMarginal` (posterior covariance, fitted nuisance and
@@ -498,19 +496,18 @@ class MarginalizedNuisanceGaussianNLLLoss(BaseLoss):
         if mask is not None and mask.dim() < y_pred.dim():
             mask = align(mask, y_pred, "mask")
         # Only the NLL: no posterior covariance, fitted nuisance or residual.
-        with torch.autocast(device_type=y_pred.device.type, enabled=False):
-            nll, _ = _marginalize(
-                y_pred,
-                target,
-                precision,
-                basis,
-                prior_precision=prior_precision,
-                prior_covariance=prior_covariance,
-                mask=mask,
-                need_extras=False,
-            )
-            row_mask = None
-            if mask is not None:
-                full = (*nll.shape, basis.shape[-2])
-                row_mask = torch.broadcast_to(mask.to(nll.device), full).any(-1)
-            return self._reduce(nll, row_mask, weights)
+        nll, _ = _marginalize(
+            y_pred,
+            target,
+            precision,
+            basis,
+            prior_precision=prior_precision,
+            prior_covariance=prior_covariance,
+            mask=mask,
+            need_extras=False,
+        )
+        row_mask = None
+        if mask is not None:
+            full = (*nll.shape, basis.shape[-2])
+            row_mask = torch.broadcast_to(mask.to(nll.device), full).any(-1)
+        return self._reduce(nll, row_mask, weights)

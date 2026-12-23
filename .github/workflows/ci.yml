@@ -23,16 +23,17 @@ jobs:
         run: pre-commit run --all-files --show-diff-on-failure --color always
 
 
-  # Python-version matrix: pixi pins one env, so these legs install via pip and
-  # run pytest directly. The `lint-test` job below remains the primary ubuntu job.
-  # No GPU leg (assumption A3): no self-hosted GPU runner is guaranteed.
+  # The other Python versions (`lint-test` below has 3.13, from the pixi lock):
+  # these legs install via uv and run pytest directly. Python 3.12 takes the oldest
+  # versions that pyproject.toml declares, the others the newest ones.
+  # No GPU: `pixi run -e cuda test-cuda` is a step of the release (docs/project/releasing.md).
   test-matrix:
     needs: pre-commit
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.12", "3.14", "3.15"]
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -42,7 +43,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package with test extras
-        run: pip install -e ".[test,viz]"
+        env:
+          RESOLUTION: ${{ matrix.python-version == '3.12' && 'lowest-direct' || 'highest' }}
+        run: |
+          pip install uv
+          uv pip install --system --resolution "$RESOLUTION" -e ".[test,viz]"
       - name: Run tests
         run: pytest -q
 

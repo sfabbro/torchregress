@@ -27,7 +27,8 @@ one.
 - **Operators**: `mixture`, `convolve` (add known noise), `propagate` (send a distribution through a function), `censor`,
   `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws elsewhere. Predictions
   and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
-  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target.
+  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target. A
+  distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and
@@ -326,6 +327,7 @@ These have no replacement.
 
 The names stay, but the numbers differ from 0.5.0.
 
+- Under `torch.autocast` the losses are computed in single precision, not in the half precision of the network.
 - `MultiExpectileLoss` is half and `TweedieLoss` twice what it was, to match the usual definitions. `BetaNLLLoss` averages
   over the targets instead of adding them.
 - `BinnedDensityLoss` and `DiscreteWasserstein1Loss` put a target that lies on an edge in the upper bin.
@@ -353,6 +355,9 @@ Repeat the run if you used one of these in 0.5.0.
   times smaller, slopes of 1 and 1 came out as 1.31 and 1.11.
 - `FunctionalEIVLoss` and `OrthogonalDistanceRegressionLoss` hardly corrected the attenuation: 1.64 for a slope of 2 at
   equal noise. `OrthogonalDistanceRegressionLoss` now gives 1.98.
+- On a GPU, the CDF of the Student-t and the density of the skew-t were `NaN` in the tails from 1e7 degrees of freedom,
+  which a network can reach on Gaussian data. One formula now serves every device, and the `Beta`, `Binomial` and
+  `NegativeBinomial` CDFs too: it is right to 1e-9 for counts up to 1e12.
 - `RankSimLoss` had almost no effect at its default strength, because its gradient shrank with the loss.
 - `BalancedMSEBMC` counted the density of the targets twice with its default prior.
 - `SWAG` sampled from twice the covariance of the paper. The members of `BatchEnsembleLinear` started almost equal and
@@ -371,6 +376,8 @@ Repeat the run if you used one of these in 0.5.0.
   checkpoint did not hold its step counter.
 - `RecursiveBayesianHead` forgot once per call, so its answer depended on the batch size, and `auto_noise=True` ignored the
   data.
+- On an Apple GPU, which has no double precision, the PPI functions, the stacking weights, `recommended_tail_bound` and
+  the metrics of representations raised an error. They now take their sums on the CPU.
 
 ### Licence
 

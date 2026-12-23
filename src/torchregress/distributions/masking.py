@@ -59,7 +59,7 @@ def fill_masked(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
     Masked entries may hold NaN placeholders. Zeroing their score is not enough: the
     gradient of a NaN score is NaN even when it is multiplied by 0.
     """
-    fill = torch.as_tensor(support_point(dist), dtype=target.dtype, device=target.device)
+    fill = support_point(dist, target)
     if fill.dim():
         fill = fill.reshape(fill.shape + (1,) * (target.dim() - fill.dim()))
     return torch.where(mask, target, fill)

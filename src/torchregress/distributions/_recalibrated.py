@@ -19,7 +19,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 from torch.types import _size
 
-from ..utils.numerics import normal_cdf, normal_icdf, work_dtype
+from ..utils.numerics import normal_cdf, normal_icdf, to_f64, work_dtype
 from ._support import Density, density, log_density, within
 from ._univariate import _from_normal_scores, _normal_scores
 from .masking import _observed, exact_marginals
@@ -41,7 +41,7 @@ class _Spline:
     """
 
     def __init__(self, x: Any, y: Any, tail_span: int = 1) -> None:
-        x, y = (torch.as_tensor(t, dtype=torch.float64).detach().cpu() for t in (x, y))
+        x, y = (to_f64(t).detach().cpu() for t in (x, y))
         if x.dim() != 1 or x.shape != y.shape or x.shape[0] < 2:
             raise ValueError("knots must be two 1-D tensors of the same length >= 2")
         if not bool((x.diff() > 0).all() and (y.diff() > 0).all()):
@@ -95,7 +95,7 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     :math:`k`, evenly spaced from 1 to ``m`` and symmetric about the middle one. Tied scores
     share one knot at their mean rank, and a single distinct score gives a shift.
     """
-    w = scores.detach().reshape(-1).double().cpu().sort().values
+    w = to_f64(scores.detach().reshape(-1)).cpu().sort().values
     m = w.numel()
     if m == 0:
         raise ValueError("need at least one held-out target")

@@ -15,7 +15,9 @@ import torch
 from torch import Tensor
 from torch.distributions import (
     AffineTransform,
+    Binomial,
     Categorical,
+    Distribution,
     Gamma,
     Laplace,
     MixtureSameFamily,
@@ -48,6 +50,7 @@ from torchregress.distributions import (
     tree_map,
     truncate,
 )
+from torchregress.ensemble import stacking_weights
 from torchregress.joint import JointConformal, ScaleRecalibrator
 from torchregress.losses import BaseLoss
 from torchregress.models import FlowMatchingMLP, RatioClassifier, create_flow_model
@@ -236,27 +239,31 @@ def _plane(t: Tensor) -> MultivariateNormal:
     return MultivariateNormal(torch.stack([t, 0.5 * t], -1), cov)
 
 
+def _two_bumps(t: Tensor) -> MixtureSameFamily:
+    equal = Categorical(torch.ones_like(t)[:, None].expand(-1, 2))
+    return MixtureSameFamily(equal, Normal(torch.stack([t, t + 1.0], -1), 1.0))
+
+
 _crps = partial(metrics.crps, reduction="none")
 
 # Name -> f(loc, y), one Gaussian-like prediction per row.
 OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "mixture": lambda t, y: mixture([Normal(t, 1.0), Laplace(-t, 0.5)]).log_prob(y),
     "mixture[dim]": lambda t, y: mixture(Normal(torch.stack([t, -t], -1), 1.0), dim=-1).cdf(y),
+    "mixture[numbers]": lambda t, y: mixture([Normal(t, 1.0), Normal(0.0, 9.0)]).log_prob(y),
     "convolve[closed form]": lambda t, y: convolve(Normal(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
+    "convolve[mixture]": lambda t, y: convolve(_two_bumps(t), Normal(0.0, 0.5)).log_prob(y),
     "convolve[quadrature]": lambda t, y: convolve(Laplace(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
     "propagate[function]": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
     "propagate[units]": lambda t, y: propagate(UNITS, Laplace(t, 0.1)).log_prob(y),
     "censor": lambda t, y: censor(Normal(t, 1.0), -0.5, 1.0).log_prob(y.clamp(-0.5, 1.0)),
+    "censor[counts]": lambda t, y: censor(Binomial(40, t.sigmoid()), 20.0).log_prob(
+        (20.0 + 5.0 * y).round().clamp(min=20.0)
+    ),
     "truncate": lambda t, y: truncate(Normal(t, 1.0), -2.0, 3.0).log_prob(y),
     "marginal": lambda t, y: marginal(_plane(t), 0).log_prob(y),
     "interval[closed form]": lambda t, y: interval(Normal(t, 1.0), 0.2),
-    "interval[bisection]": lambda t, y: interval(
-        MixtureSameFamily(
-            Categorical(torch.ones_like(t)[:, None].expand(-1, 2)),
-            Normal(torch.stack([t, t + 1.0], -1), 1.0),
-        ),
-        0.2,
-    ),
+    "interval[bisection]": lambda t, y: interval(_two_bumps(t), 0.2),
     "contains": lambda t, y: contains(Normal(t, 1.0), y, 0.2),
     "crps": lambda t, y: _crps(Normal(t, 1.0), y),
     "crps[StudentT]": lambda t, y: _crps(StudentT(5.0, t, 1.0), y),
@@ -296,6 +303,13 @@ def _pair(y: Tensor) -> Tensor:
     return torch.stack([y, 0.3 * y + 0.1], -1)
 
 
+def _splines(t: Tensor) -> Distribution:
+    """A law whose transforms hold tensors."""
+    loss = losses.GaussianCopulaSplineLoss(D, bins=4)
+    steps = torch.linspace(-1.0, 1.0, loss.n_outputs, dtype=t.dtype, device=t.device)
+    return loss.distribution(t[:, None] * steps)
+
+
 # Name -> f(loc, y); what depends on random draws is left out, as those differ by device.
 METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     **{
@@ -309,6 +323,7 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     ).to(t),
     "nll": lambda t, y: metrics.nll(Normal(t, 1.0), y),
     "nll[vector]": lambda t, y: metrics.nll(_plane(t), _pair(y)),
+    "nll[masked rows]": lambda t, y: metrics.nll(_splines(t), _pair(y), mask=y > 0.0),
     "crps[draws]": lambda t, y: metrics.crps(_draws(t), y),
     "crps[quantiles]": lambda t, y: metrics.crps(_quantiles(t), y),
     "crps[histogram]": lambda t, y: metrics.crps(_histogram(t), y),
@@ -343,8 +358,13 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
         Normal(torch.stack([t, y]), 1.0), dim=0
     ),
     "risk_coverage_curve": lambda t, y: metrics.risk_coverage_curve(y.abs(), t.exp(), n_points=5),
+    "neighbour_target_gap": lambda t, y: metrics.neighbour_target_gap(_pair(t), y, k=2).to(t),
     "mahalanobis_distance": lambda t, y: metrics.mahalanobis_distance(
         _pair(t), _pair(y), _plane(t).covariance_matrix[0]
+    ),
+    "stacking_weights": lambda t, y: stacking_weights([Normal(t, 1.0), Laplace(-t, 0.5)], y),
+    "stacking_weights[crps]": lambda t, y: stacking_weights(
+        [Normal(t, 1.0), Normal(-t, 0.5)], y, score="crps"
     ),
     "report": lambda t, y: metrics.report(_quantiles(t), y),
 }

@@ -33,11 +33,13 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from .numerics import to_f64
+
 __all__ = ["BSplineDensityBasis"]
 
 
 def _as_1d_tensor(values: Tensor | Sequence[float] | np.ndarray, *, name: str) -> Tensor:
-    t = torch.as_tensor(values, dtype=torch.float64).reshape(-1)
+    t = to_f64(values).reshape(-1)
     if t.numel() < 2:
         raise ValueError(f"{name} must contain at least two points")
     if not torch.isfinite(t).all():
@@ -280,7 +282,7 @@ class BSplineDensityBasis:
         """
         if x.dim() != 1:
             raise ValueError("cumulative_moment expects a 1D tensor of evaluation points")
-        xc = x.detach().to(torch.float64).clamp(self.lo, self.hi)
+        xc = to_f64(x.detach()).clamp(self.lo, self.hi)
         uniq, inverse = torch.unique(xc, return_inverse=True)
         # Breakpoints may live on CPU while ``x`` is on CUDA (e.g. after
         # ``module.to(device)`` without moving construction-time buffers).
@@ -312,7 +314,7 @@ class BSplineDensityBasis:
         Uses ``E|U-x| = m1 - 2 F1(x) + x (2 F0(x) - 1)`` with the cumulative
         moments ``F0``, ``F1`` and the basis means ``m1``.
         """
-        x64 = x.detach().to(torch.float64)
+        x64 = to_f64(x.detach())
         F0 = self.cumulative_moment(x64, 0)
         F1 = self.cumulative_moment(x64, 1)
         m1 = self.basis_means().to(F0)
