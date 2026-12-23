@@ -1,9 +1,9 @@
 """Affine maps of a distribution's outcome, which the post-hoc calibrators return.
 
 ``scale_about(d, c, k)`` is the law of ``c + k (Y - c)`` and ``shift(d, delta)`` that of
-``Y + delta``; ``propagate(AffineTransform(loc, k), d)`` is that of ``loc + k Y``. Every case is checked through draws of ``d`` mapped forward: the CDF and
-the density of the result there against those of ``d``, and the moments where ``d``
-has them.
+``Y + delta``; ``propagate(AffineTransform(loc, k), d)`` is that of ``loc + k Y``. Every case is
+checked through draws of ``d`` mapped forward: the CDF and the density of the result there against
+those of ``d``, and the moments where ``d`` has them.
 """
 
 from __future__ import annotations

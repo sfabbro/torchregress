@@ -17,8 +17,8 @@ Actions builds the package, installs the wheel on Linux and macOS with Python 3.
 3. **Candidate**, for a large release:
 
     ```bash
-    ./scripts/release/prepare_release.sh --version X.Y.Zrc1
-    git push origin main && git push origin vX.Y.Zrc1
+    ./scripts/release/prepare_release.sh X.Y.Zrc1
+    git push origin main vX.Y.Zrc1
     ```
 
     Then install it in a new environment, with its dependencies from PyPI:
@@ -32,16 +32,16 @@ Actions builds the package, installs the wheel on Linux and macOS with Python 3.
 4. **Release:**
 
     ```bash
-    ./scripts/release/prepare_release.sh --version X.Y.Z   # or: patch, minor, major
-    git push origin main && git push origin vX.Y.Z
+    ./scripts/release/prepare_release.sh X.Y.Z
+    git push origin main vX.Y.Z
     ```
 
 5. Look at **Actions → Release**, then at [PyPI](https://pypi.org/project/torchregress/). The push to `main` also
    publishes the documentation of the new version.
 
-`prepare_release.sh` sets the version in `pyproject.toml`, runs `./scripts/ci_local.sh`, builds and checks the
-archives, commits and tags. With `--dry-run` it only prints these steps. The tag must match the version of its
-commit: the workflow stops otherwise.
+`prepare_release.sh` sets the version in `pyproject.toml`, runs what the CI runs, builds and checks the archives,
+commits and tags. Push `main` and the tag together, so that the documentation of the push takes the new version. The
+workflow stops when the tag does not match the version of its commit.
 
 ## Set up once
 
@@ -55,4 +55,4 @@ commit: the workflow stops otherwise.
 
 - **Trusted publishing is refused:** the owner, repository, workflow or environment on PyPI differs from the table.
 - **The tag does not match the version:** make the commit and the tag together, with `prepare_release.sh`.
-- **The archives are refused:** `./scripts/release/build_package.sh` runs the same checks on your machine.
+- **The archives are refused:** `pixi run build` runs the same checks on your machine.

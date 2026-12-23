@@ -17,25 +17,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.3
+      - uses: actions/setup-python@v5
         with:
-          pixi-version: v0.83.0
-          environments: release
-
-      - name: Verify tag matches pyproject.toml
-        run: pixi run --environment release python scripts/release/verify_version.py --tag "${{ github.ref_name }}"
-
-      - name: Build package
-        run: pixi run --environment release build
-
-      - name: Validate artifacts
-        run: ./scripts/release/build_package.sh --check-only
-
+          python-version: "3.13"
+      - name: Build sdist and wheel
+        run: pipx run build
+      - name: Check contents, and the version against the tag
+        run: python scripts/release/check_dist.py "$GITHUB_REF_NAME"
       - name: Check metadata and README rendering
         run: pipx run twine check --strict dist/*
-
-      - name: Upload distribution artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/

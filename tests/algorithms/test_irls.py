@@ -196,8 +196,7 @@ def test_errors_say_what_to_do() -> None:
     with pytest.raises(ValueError, match="start closer .* weight='huber'"):
         iteratively_reweighted_fit(residuals, refit, start + 1e6, weight="tukey", scale=1.0)
     with pytest.raises(ValueError, match="observed row are not finite"):
-        iteratively_reweighted_fit(lambda b: residuals(b).index_fill(0, torch.tensor([3]), math.nan),
-                                   refit, start)  # fmt: skip
+        iteratively_reweighted_fit(lambda b: residuals(b).log(), refit, start)
     with pytest.raises(ValueError, match="precision must be"):
         iteratively_reweighted_fit(residuals, refit, start, precision=torch.ones(3))
     with pytest.raises(ValueError, match="mask must be a boolean"):

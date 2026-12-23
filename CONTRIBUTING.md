@@ -2,7 +2,7 @@
 
 ## Set up
 
-torchregress uses [pixi](https://pixi.sh). Python 3.13 is the default; 3.12 and 3.14 are tested too.
+torchregress uses [pixi](https://pixi.sh). Python 3.13 is the default; 3.12, 3.14 and 3.15 are tested too.
 
 ```bash
 pixi install
@@ -11,7 +11,7 @@ pixi run lint         # ruff
 pixi run typecheck    # ty
 pixi run test         # one file: pixi run pytest tests/losses/test_robust.py
 pixi run docs         # strict build of the site
-./scripts/ci_local.sh # what the CI runs: all of the above and the timings
+pixi run ci           # what the CI runs: all of the above and the timings
 ```
 
 `pre-commit install` runs the formatter and the file checks at each commit.
@@ -71,9 +71,11 @@ The published site has two channels: [stable](https://astroai.github.io/torchreg
 
 ## GPU tests
 
-The CI has no GPU. Before a release, run `pixi run -e cuda test-cuda` on a machine with one: it compares every loss,
-metric and step between the CPU and the GPU, runs the whole suite on the GPU, and writes a report to commit in
-`reports/cuda/`. `TORCHREGRESS_PARITY_DEVICE=cpu pytest -m cuda` runs the same comparisons without a GPU.
+`tests/test_device_parity.py` compares every loss, metric and step between the CPU and a GPU. Without one, as in the
+CI, `tests/accelerator.py` emulates it: a tensor that the library left on the CPU fails there too. On a Mac,
+`TORCHREGRESS_TEST_DEVICE=mps pixi run pytest tests/test_device_parity.py` takes the Apple GPU. Before a release,
+`pixi run -e cuda test-cuda` runs the whole suite on a machine with a GPU and writes a report to commit in
+`reports/cuda/`.
 
 ## Release
 
