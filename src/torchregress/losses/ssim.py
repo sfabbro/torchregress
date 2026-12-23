@@ -37,6 +37,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from ..utils.numerics import full_precision
 from ..utils.reduction import align
 from ..utils.validation import validate_reduction
 from .base import BaseLoss
@@ -254,6 +255,7 @@ def _ssim_rows(
     return _SSIMRows(score, has_window, ssim_map, window_valid), lead
 
 
+@full_precision
 def structural_similarity_1d(
     y_pred: Tensor,
     target: Tensor,

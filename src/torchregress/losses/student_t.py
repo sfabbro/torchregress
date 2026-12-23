@@ -19,6 +19,8 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from ..utils.numerics import full_precision
+
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
 #: Gauss--Hermite nodes of :func:`student_t_efficiency` for ``nu >= 3``. The
@@ -81,6 +83,7 @@ def _student_t_rho(z2: Tensor, nu: float) -> Tensor:
     return 0.5 * (nu + 1.0) * torch.log1p(z2 / nu)
 
 
+@full_precision
 def student_t_nll(
     residual: Tensor,
     precision: Tensor,

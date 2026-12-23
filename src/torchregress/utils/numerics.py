@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable
-from typing import Any, Optional, Union
+from typing import Any, Optional, TypeVar, Union, cast
 
 import torch
+import torch.utils._pytree as _pytree
 from torch import Tensor
+
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 #: ``MAD_TO_SIGMA * MAD`` estimates the standard deviation of a normal sample: 1 / Phi^-1(3/4).
 MAD_TO_SIGMA = 1.482602218505602
@@ -16,8 +20,37 @@ _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 
 
 # ---------------------------------------------------------------------------
-# Double precision
+# Precision
 # ---------------------------------------------------------------------------
+
+
+_HALF = (torch.float16, torch.bfloat16)
+
+
+def not_half(t: Any) -> Any:
+    """``t``, in float32 if it is a tensor of half precision."""
+    return t.float() if isinstance(t, Tensor) and t.dtype in _HALF else t
+
+
+def full_precision(fn: _F) -> _F:
+    """``fn`` with its arguments of half precision in float32, and outside of autocast.
+
+    In half precision a matrix product loses digits, and the square of 1e-4 is 0.
+    """
+
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        leaves, tree = _pytree.tree_flatten((args, kwargs))
+        tensors = [t for t in leaves if isinstance(t, Tensor)]
+        if any(t.dtype in _HALF for t in tensors):
+            args, kwargs = _pytree.tree_unflatten([not_half(t) for t in leaves], tree)
+        kind = tensors[0].device.type if tensors else "meta"
+        if kind == "meta" or not torch.is_autocast_enabled(kind):
+            return fn(*args, **kwargs)
+        with torch.autocast(kind, enabled=False):
+            return fn(*args, **kwargs)
+
+    return cast(_F, run)
 
 
 def work_dtype(device: torch.device) -> torch.dtype:

@@ -8,9 +8,11 @@ import numpy as np
 import pytest
 import torch
 from scipy import special
+from torch.distributions import Normal
 
 from torchregress.utils.numerics import (
     MAD_TO_SIGMA,
+    full_precision,
     interp,
     inverse_softplus,
     lbfgs,
@@ -24,6 +26,21 @@ from torchregress.utils.numerics import (
 )
 
 F64 = torch.float64
+
+
+@pytest.mark.parametrize("half", [torch.float16, torch.bfloat16])
+def test_full_precision(half: torch.dtype) -> None:
+    @full_precision
+    def gram(law: Normal, *, x: torch.Tensor) -> torch.Tensor:
+        return (x.mT @ x) / law.variance  # 1e-8, which is 0 in float16
+
+    x, loc, scale = torch.randn(5, 3, dtype=half), torch.zeros(3, dtype=half), torch.tensor(1e-4)
+    law = Normal(loc, scale.to(half).expand(3))
+    want = (x.float().mT @ x.float()) / law.scale.float().square()
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        assert torch.equal(gram(law, x=x), want)
+        assert (x.mT @ x).dtype == torch.bfloat16  # autocast is on again
+    assert gram(Normal(loc.to("meta"), 1.0), x=x.to("meta")).is_meta
 
 
 @pytest.mark.parametrize(

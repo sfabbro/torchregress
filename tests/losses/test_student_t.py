@@ -42,6 +42,12 @@ def test_student_t_nll_gaussian_limit_matches_scipy_norm() -> None:
     torch.testing.assert_close(close, out, rtol=1e-5, atol=1e-5)
 
 
+def test_student_t_nll_of_half_precision_is_in_float32() -> None:
+    residual, precision = torch.tensor([300.0]), torch.ones(1)  # 300^2 overflows in float16
+    out = student_t_nll(residual.half(), precision.half(), 5.0)
+    assert torch.equal(out, student_t_nll(residual, precision, 5.0))
+
+
 def test_student_t_nll_masked_entries_are_ignored_even_if_non_finite() -> None:
     residual, precision, mask = _student_t_case()
     dirty_r = torch.where(mask, residual, torch.nan)

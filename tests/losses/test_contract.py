@@ -103,14 +103,14 @@ def test_dtypes(name: str) -> None:
 @every
 def test_autocast_leaves_the_loss_in_single_precision(name: str) -> None:
     case, y_pred, y, extra = _inputs(name)
-    y_pred = y_pred.bfloat16()  # as a network gives it
+    half = y_pred.bfloat16()  # what a network returns there
     values = []
-    for on in (False, True):
+    for y_pred in (half, half.float()):
         torch.manual_seed(7)
         loss = case.make()
-        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=on):
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=y_pred is half):
             values.append(loss(y_pred, y, **extra))
-    assert values[1].dtype == torch.float32 and torch.equal(*values)
+    assert values[0].dtype == torch.float32 and torch.equal(*values)
 
 
 @every

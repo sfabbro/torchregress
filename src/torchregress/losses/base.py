@@ -25,7 +25,7 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, constraints, transform_to
 
 from ..distributions.masking import observed_log_prob
-from ..distributions.pytree import _reference_tensor
+from ..utils.numerics import full_precision, not_half
 from ..utils.reduction import effective_weights, reduce_values
 from ..utils.validation import (
     match_shape,
@@ -82,11 +82,7 @@ class BaseLoss(nn.Module):
         """Loss of each entry, in the shape of ``target``."""
         raise NotImplementedError(f"{type(self).__name__} must define elementwise or forward")
 
-    def __call__(self, y_pred: Any, *args: Any, **kwargs: Any) -> Any:
-        # In half precision, a matrix product loses digits and an indexed assignment can fail.
-        where = y_pred if isinstance(y_pred, Tensor) else _reference_tensor(y_pred)
-        with torch.autocast(where.device.type, enabled=False):
-            return super().__call__(y_pred, *args, **kwargs)
+    __call__ = full_precision(nn.Module.__call__)
 
     def _outputs(self, y_pred: Tensor) -> Tensor:
         """``y_pred`` with its width checked, and in float32 where autocast gave less."""
@@ -95,7 +91,7 @@ class BaseLoss(nn.Module):
                 f"{type(self).__name__} needs {self.n_outputs} outputs on the last axis of "
                 f"y_pred, got shape {tuple(y_pred.shape)}"
             )
-        return y_pred.float() if y_pred.dtype in (torch.float16, torch.bfloat16) else y_pred
+        return not_half(y_pred)
 
     def _observed_target(self, y_pred: Tensor, target: Tensor, mask: Optional[Tensor]) -> Tensor:
         """``target`` in the shape and dtype of the prediction, 1 where it is masked."""

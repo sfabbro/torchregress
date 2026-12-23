@@ -517,10 +517,12 @@ def test_config_and_input_validation() -> None:
 
 
 def test_float32_runs() -> None:
-    design, target, precision, _ = _data(seed=16)
-    result = _fit(design.float(), target.float(), precision.float())
+    data = [t.float() for t in _data(seed=16)[:3]]
+    result = _fit(*data)
     assert result.theta.dtype == torch.float32
     assert result.converged.all()
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        assert torch.equal(_fit(*data).theta, result.theta)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
