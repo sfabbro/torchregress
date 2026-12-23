@@ -64,7 +64,7 @@ _LOG_2PI = math.log(2.0 * math.pi)
 #: Elements per chunk of the ``[rows, P, Q, K]`` (or ``[rows, P, K]``) Student-t
 #: CDF evaluations of :meth:`StudentTMixture.marginal_cdf` and
 #: :meth:`StudentTMixture.marginal_quantile`. Bounds the float64 temporaries of the
-#: incomplete-beta continued fraction (about ten per element).
+#: incomplete beta function (about ten per element).
 _CDF_CHUNK = 1 << 20
 
 

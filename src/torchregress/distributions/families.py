@@ -240,7 +240,7 @@ class SkewT(_Skewed):
     def _standard_mean(self) -> Tensor:
         x = 0.5 * (self.df.clamp_min(1.0 + 1e-6) - 1.0)
         delta = self.alpha / torch.sqrt(1.0 + self.alpha.square())
-        ratio = _lgamma_ratio(x, torch.full_like(x, 0.5))  # of Gamma(df / 2) to Gamma(x)
+        ratio = _lgamma_ratio(x, 0.5)  # of Gamma(df / 2) to Gamma(x)
         return delta * ((2.0 * x + 1.0) / (math.pi * x)).sqrt() * torch.exp(-ratio)
 
     @property

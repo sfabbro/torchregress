@@ -1,29 +1,20 @@
-"""The Student-t CDF with one number of degrees of freedom per element.
-
-A continued fraction gives the incomplete beta function. On the CPU it stops once it has
-converged; elsewhere it runs to a fixed depth, since a test of convergence would wait for the
-device. Both are checked here, on whatever device runs the tests.
-"""
+"""The incomplete beta function, and the Student-t CDF with one number of degrees of freedom per
+element, on whatever device runs the tests."""
 
 from __future__ import annotations
 
 import math
 
+import mpmath as mp
 import numpy as np
 import pytest
 import torch
-from scipy import stats
+from scipy import special, stats
 
 from torchregress.distributions import SkewT, _special
 
 F64 = torch.float64
 DF = [1.0 + 1e-6, 1.1, 2.0, 3.0, 10.0, 100.0, 1e3]
-
-
-@pytest.fixture(params=["fixed depth", "early exit"])
-def path(request, monkeypatch) -> str:
-    monkeypatch.setattr(_special, "_cf_fixed_depth", lambda device: request.param == "fixed depth")
-    return request.param
 
 
 def _grid(df: float) -> np.ndarray:
@@ -35,8 +26,47 @@ def _grid(df: float) -> np.ndarray:
     return x[stats.t.logcdf(x, df) > -700.0]  # where scipy's own value is exact
 
 
+@pytest.mark.parametrize("a", [1e-3, 0.5, 30.0, 1e4, 1e8])
+@pytest.mark.parametrize("b", [1e-3, 0.5, 30.0, 1e4, 1e8])
+def test_incomplete_beta_matches_scipy(a, b, device) -> None:
+    mean, std = a / (a + b), math.sqrt(a / (a + b) * b / (a + b) / (a + b + 1.0))
+    x = mean + std * np.linspace(-9.0, 9.0, 61)
+    x = np.concatenate([[0.0, 1e-9, 0.5, 1.0 - 1e-9, 1.0], x[(x > 0.0) & (x < 1.0)]])
+    args = [torch.as_tensor(v, dtype=F64, device=device) for v in (a, b, x, 1.0 - x)]
+    for upper, exact in ((False, special.betainc), (True, special.betaincc)):
+        want = torch.from_numpy(exact(a, b, x))
+        got = _special._reg_inc_beta(*args, upper=upper).cpu()
+        # scipy's own error is up to 1.4e-9 here (a = 30, b = 1e8), against 40 digits
+        torch.testing.assert_close(got, want, rtol=5e-9, atol=1e-290)
+        log = _special._reg_inc_beta(*args, upper=upper, log=True).cpu()
+        seen = want > 1e-290
+        torch.testing.assert_close(log[seen], want[seen].log(), rtol=5e-9, atol=5e-9)
+
+
+def test_incomplete_beta_gradients(device) -> None:
+    a = torch.tensor([0.3, 2.0, 40.0, 40.0, 7.0], dtype=F64, device=device, requires_grad=True)
+    b = torch.tensor([0.5, 0.7, 3.0, 90.0, 60.0], dtype=F64, device=device, requires_grad=True)
+    x = torch.tensor([0.2, 0.98, 0.9, 0.3, 0.2], dtype=F64, device=device, requires_grad=True)
+
+    def f(a, b, x):
+        return _special._reg_inc_beta(a, b, x, 1.0 - x)
+
+    assert torch.autograd.gradcheck(f, (a, b, x))
+    assert torch.autograd.gradgradcheck(f, (a, b, x))
+
+
+def test_incomplete_beta_has_finite_gradients_in_float32(device) -> None:
+    a = torch.tensor([0.35, 2.0, 50.0, 1e6, 3.0, 3.0], device=device, requires_grad=True)
+    b = torch.tensor([0.5, 0.5, 1.0, 1e6, 2.0, 0.5], device=device, requires_grad=True)
+    x = torch.tensor([1 - 1e-7, 0.999999, 1e-7, 0.5, 0.0, 1.0], device=device, requires_grad=True)
+    out = _special._reg_inc_beta(a, b, x, 1.0 - x)
+    assert ((out >= 0) & (out <= 1)).all()
+    out.sum().backward()
+    assert all(t.grad.isfinite().all() for t in (a, b, x))
+
+
 @pytest.mark.parametrize("df", DF)
-def test_log_cdf_and_its_gradients_match_scipy(df, path, device) -> None:
+def test_log_cdf_and_its_gradients_match_scipy(df, device) -> None:
     grid = _grid(df)
     x = torch.from_numpy(grid).to(device).requires_grad_()
     nu = torch.full_like(x, df).requires_grad_()
@@ -56,7 +86,7 @@ def test_log_cdf_and_its_gradients_match_scipy(df, path, device) -> None:
     )
 
 
-def test_log_cdf_at_infinity(path, device) -> None:
+def test_log_cdf_at_infinity(device) -> None:
     x = torch.tensor([-math.inf, math.inf], dtype=F64, device=device, requires_grad=True)
     for df in (0.05, 1.0, 4.0, 1e6):
         log_cdf = _special._student_t_log_cdf_vec(x, torch.full_like(x, df))
@@ -65,17 +95,25 @@ def test_log_cdf_at_infinity(path, device) -> None:
         assert grad.tolist() == [0.0, 0.0]
 
 
-def test_both_paths_agree_for_many_degrees_of_freedom(monkeypatch, device) -> None:
-    x = torch.linspace(-40, 40, 801, dtype=F64, device=device)
-    for df, tolerance in ((1e4, 1e-10), (1e6, 1e-9)):
-        got = []
-        for fixed in (True, False):
-            monkeypatch.setattr(_special, "_cf_fixed_depth", lambda device, f=fixed: f)
-            got.append(_special._student_t_log_cdf_vec(x, torch.full_like(x, df)))
-        torch.testing.assert_close(got[0], got[1], rtol=tolerance, atol=1e-300)
+@mp.workdps(40)
+def _t_log_cdf(x: float, df: float) -> float:
+    tail = mp.betainc(df / 2, 0.5, 0, df / (df + mp.mpf(x) ** 2), regularized=True) / 2
+    return float(mp.log(tail if x < 0 else 1 - tail))
 
 
-def test_skew_t_density(path) -> None:
+@pytest.mark.parametrize("df", [1e5, 1e8, 1e12])
+def test_log_cdf_with_many_degrees_of_freedom(df, device) -> None:
+    x = [-8.0, -1.75, -0.3, 1.75, 4.0]  # the series switch at 1.73
+    z = torch.tensor(x, dtype=F64, device=device, requires_grad=True)
+    nu = torch.full_like(z, df).requires_grad_()
+    got = _special._student_t_log_cdf_vec(z, nu)
+    want = torch.tensor([_t_log_cdf(v, df) for v in x], dtype=F64)
+    torch.testing.assert_close(got.detach().cpu(), want, rtol=1e-12, atol=0.0)
+    got.sum().backward()
+    assert z.grad.isfinite().all() and nu.grad.isfinite().all()
+
+
+def test_skew_t_density() -> None:
     for alpha in (-4.0, 0.0, 6.0):
         for df in (0.05, 4.0, 1e3):
             y = np.linspace(-20.0, 20.0, 81)
@@ -93,24 +131,3 @@ def test_no_value_is_read_back_from_the_device() -> None:
     raw = torch.ones(8, 4, device="meta", requires_grad=True)
     SkewT(*raw.unbind(-1), validate_args=False).log_prob(raw[:, 0]).sum().backward()
     assert raw.grad.shape == raw.shape
-
-
-def test_chunks_of_the_fixed_depth_agree(monkeypatch) -> None:
-    gen = torch.Generator().manual_seed(2)
-    a = 0.5 + 50.0 * torch.rand(3, 7, generator=gen, dtype=F64)
-    b = torch.full((1, 7), 0.5, dtype=F64)
-    x = torch.rand(3, 1, generator=gen, dtype=F64) * (a + 1.0) / (a + b + 2.0)
-    whole = _special._betacf_fixed(a, b, x)
-    monkeypatch.setattr(_special, "_CF_CHUNK", 4)
-    torch.testing.assert_close(_special._betacf_fixed(a, b, x), whole, rtol=0.0, atol=0.0)
-    torch.testing.assert_close(whole, _special._betacf(a, b, x), rtol=1e-12, atol=0.0)
-
-
-def test_incomplete_beta_has_finite_gradients_in_float32() -> None:
-    a = torch.tensor([0.35, 2.0, 50.0], requires_grad=True)
-    b = torch.tensor([0.5, 0.5, 1.0], requires_grad=True)
-    x = torch.tensor([1.0 - 1e-7, 0.999999, 1e-7], requires_grad=True)
-    out = _special._reg_inc_beta(a, b, x)
-    assert ((out >= 0) & (out <= 1)).all()
-    out.sum().backward()
-    assert all(t.grad.isfinite().all() for t in (a, b, x))

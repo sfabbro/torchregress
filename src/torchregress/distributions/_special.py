@@ -1,7 +1,7 @@
 """Special functions shared by the distributions and losses (private).
 
-Regularised incomplete beta by continued fraction and the Student-t log density and log CDF
-with tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
+The incomplete beta function by quadrature, and the Student-t log density and log CDF with
+tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
 quantiles by bisection on a CDF; the lower factor of a covariance given by a square root.
 """
 
@@ -117,44 +117,27 @@ def _implicit_gradient(
     return x + (step - step.detach())
 
 
-#: Above ``x = nu/2`` of this size :func:`_lgamma_ratio` uses the difference of two
-#: Stirling series instead of ``lgamma(x + a) - lgamma(x)`` (which cancels to an
-#: absolute error of ``eps * x log x``). The series truncation error at 50 is below
-#: ``1e-15`` for any ``a >= 0``.
-_LGAMMA_SERIES_X = 50.0
-
 _LOG_2PI = math.log(2.0 * math.pi)
 
 
-def _lgamma_ratio(x: Tensor, a: Tensor) -> Tensor:
+def _stirling_error(x: Tensor) -> Tensor:
+    r"""``log Γ(x) − (x − 1/2) log x + x − log(2π)/2`` for ``x > 0``: about ``1 / (12 x)``."""
+    large = x > 15.0
+    s, inv = torch.where(large, 1.0, x), 1.0 / torch.where(large, x, 15.0)
+    z = inv * inv
+    series = inv * (1 / 12 - z * (1 / 360 - z * (1 / 1260 - z * (1 / 1680 - z / 1188))))
+    direct = torch.lgamma(s) - (s - 0.5) * s.log() + s - 0.5 * _LOG_2PI
+    return torch.where(large, series, direct)
+
+
+def _lgamma_ratio(x: Tensor, a: Tensor | float) -> Tensor:
     r"""``log Γ(x + a) − log Γ(x) − a log x`` for finite ``x > 0``, ``a ≥ 0``.
 
-    Tends to 0 as ``x → ∞`` (it is the ``nu``-dependent part of the Student-t
-    normaliser). Below ``_LGAMMA_SERIES_X`` it is the ``lgamma`` difference; above,
-    the difference of the Stirling series of both terms,
-
-    .. math::
-
-        (x + a - \tfrac12)\log(1 + a/x) - a + \sum_m \frac{B_{2m}}{2m(2m-1)}
-        \left[(x+a)^{1-2m} - x^{1-2m}\right],
-
-    which has no cancellation worse than ``eps * a``.
+    It tends to 0 as ``x → ∞``. The difference of the two ``lgamma`` has an error of
+    ``eps * x log x``; here nothing larger than ``a`` cancels.
     """
-    small = x < _LGAMMA_SERIES_X
-    xs = torch.where(small, x, torch.full_like(x, _LGAMMA_SERIES_X))
-    direct = torch.lgamma(xs + a) - torch.lgamma(xs) - a * torch.log(xs)
-    xl = torch.where(small, torch.full_like(x, _LGAMMA_SERIES_X), x)
-    inv = 1.0 / xl
-    inva = 1.0 / (xl + a)
-    inv2, inva2 = inv * inv, inva * inva
-    series = (
-        (xl + a - 0.5) * torch.log1p(a * inv)
-        - a
-        + (inva - inv) / 12.0
-        - (inva * inva2 - inv * inv2) / 360.0
-        + (inva * inva2 * inva2 - inv * inv2 * inv2) / 1260.0
-    )
-    return torch.where(small, direct, series)
+    errors = _stirling_error(x + a) - _stirling_error(x)
+    return (x + a - 0.5) * torch.log1p(a / x) - a + errors
 
 
 def _compact(t: Tensor) -> Tensor:
@@ -203,229 +186,121 @@ def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) 
     return core.to(out_dtype) - half_log_det.to(out_dtype)
 
 
-def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-14) -> Tensor:
-    """Continued-fraction evaluation of the incomplete beta function
-    (modified Lentz's method), vectorized over ``x``."""
-    tiny = torch.finfo(x.dtype).tiny ** 0.5
-    qab = a + b
-    qap = a + 1.0
-    qam = a - 1.0
-    c = torch.ones_like(x)
-    d = 1.0 - qab * x / qap
-    d = torch.where(d.abs() < tiny, torch.full_like(d, tiny), d)
-    d = 1.0 / d
-    h = d
-    for m in range(1, itmax + 1):
-        m2 = 2 * m
-        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
-        d = 1.0 + aa * d
-        d = torch.where(d.abs() < tiny, torch.full_like(d, tiny), d)
-        c = 1.0 + aa / c
-        c = torch.where(c.abs() < tiny, torch.full_like(c, tiny), c)
-        d = 1.0 / d
-        h = h * d * c
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
-        d = 1.0 + aa * d
-        d = torch.where(d.abs() < tiny, torch.full_like(d, tiny), d)
-        c = 1.0 + aa / c
-        c = torch.where(c.abs() < tiny, torch.full_like(c, tiny), c)
-        d = 1.0 / d
-        delta = d * c
-        h = h * delta
-        if bool((delta - 1.0).abs().max() < eps):
-            break
-    return h
+def _beta_series(a: Tensor, b: Tensor, x: Tensor, y: Tensor) -> Tensor:
+    r"""``I_x(a, b)`` over ``x^a y^b / (a B(a, b))``, where ``y = 1 - x`` and
+    ``x <= (a + 1) / (a + b + 2)``.
 
+    One step of the recurrence in ``a`` (DLMF 8.17.20), then an integral over the distance
+    :math:`v` to ``x`` in log odds:
 
-# Depth of the fixed continued fraction below: partial numerators d_0 .. d_{N-1}
-# (N / 2 - 1 = 63 Lentz iterations of ``_betacf``; N must be a power of two).
-# On the Student-t CDF branches (a or b = df/2 with df >= 1 and the argument on
-# the convergent side of the ``betai`` switch) the early-exit Lentz loop never
-# needs more than ~70 iterations to reach 3e-14 for df <= 1e10, and this depth
-# agrees with it to float64 rounding (tests/distributions/test_special.py).
-_CF_TERMS = 128
-# Elements per chunk of the [N/2, n] convergent stack (bounds the temporary
-# memory of large no-grad evaluations; shape-static, so sync-free).
-_CF_CHUNK = 16384
+    .. math::
 
+        1 + (a + b)\, x \int_0^\infty e^{-(a + 1) v}
+        \left(1 - x + x e^{-v}\right)^{-(a + b + 1)} \mathrm d v .
 
-def _bit_reversed_arange(n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
-    """``0 .. n-1`` (``n`` a power of two) in bit-reversed order, built on
-    ``device`` (no host-to-device copy, so it is CUDA-graph capturable)."""
-    bits = n.bit_length() - 1
-    idx = torch.arange(n, device=device, dtype=dtype)
-    if bits < 2:
-        return idx
-    return idx.reshape([2] * bits).permute(*reversed(range(bits))).reshape(-1)
-
-
-def _betacf_fixed(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
-    """Fixed-depth, host-sync-free ``_betacf`` (same continued fraction).
-
-    ``_betacf`` evaluates ``1 / (1 + d_1 / (1 + d_2 / (1 + ...)))`` with
-    modified Lentz and a data-dependent ``bool(...)`` convergence test every
-    iteration (a device-to-host sync and ~25 kernel launches per term). Here
-    the first ``_CF_TERMS`` partial numerators are built in one vectorised pass
-    and the convergents ``A_N``, ``B_N`` (``A_n = A_{n-1} + d_n A_{n-2}``, same
-    for ``B_n``) come from the ordered product of the recurrence matrices
-    ``M_n = [[1, 1], [d_n, 0]]``, ``[[A_N, .], [B_N, .]] = M_0 M_1 ... M_{N-1}``,
-    reduced as a balanced binary tree in ``log2(N)`` elementwise levels. The
-    columns are laid out in bit-reversed order so every level multiplies the
-    left half by the right half (contiguous slices). With ``|d_n| <= 1`` on the
-    convergent side of the switch the entries stay within ``2^N`` of 1, so no
-    rescaling is needed in float64. The result is ``B_N / A_N``. No Python
-    control flow depends on tensor values: forward and backward are CUDA-graph
-    capturable.
+    The integrand decreases, and its logarithm is concave. Cut where it is ``exp(-36)`` and
+    spaced as by Takahasi and Mori (1974, https://doi.org/10.2977/prims/1195192451), 64 nodes
+    leave a relative error of 1e-13; rounding adds about 1e-15 ``sqrt(a + b)`` when both are
+    large. No value decides what is computed next, so an accelerator never waits, and ``vmap``
+    and ``torch.compile`` can trace it.
     """
-    shape = torch.broadcast_shapes(a.shape, b.shape, x.shape)
-    a_f = a.expand(shape).reshape(1, -1)
-    b_f = b.expand(shape).reshape(1, -1)
-    x_f = x.expand(shape).reshape(1, -1)
-    # Row k holds the pair (M_{2k}, M_{2k+1}); rows sit at bit-reversed positions
-    # (term axis first, so every tree level slices contiguous blocks).
-    k = _bit_reversed_arange(_CF_TERMS // 2, x.device, x.dtype).unsqueeze(-1)
-    first = k == 0.0
-    # 2k - 1, except 0 for k = 0 (d_0 is replaced below; keeps (a - 1) = 0 at
-    # df = 2 out of a denominator, so no 0/0 reaches the backward pass).
-    k_shift = torch.where(first, torch.zeros_like(k), 2.0 * k - 1.0)
-    out = []
-    for a_c, b_c, x_c in zip(
-        a_f.split(_CF_CHUNK, dim=1),
-        b_f.split(_CF_CHUNK, dim=1),
-        x_f.split(_CF_CHUNK, dim=1),
-        strict=True,
-    ):
-        a2k = a_c + 2.0 * k
-        # d_{2k} = k (b - k) x / ((a + 2k - 1)(a + 2k)); d_0 = 1 encodes the
-        # initial [[A_0, A_{-1}], [B_0, B_{-1}]] = [[1, 1], [1, 0]].
-        d_e = k * (b_c - k) * x_c / ((a_c + k_shift) * a2k)
-        d_e = torch.where(first, torch.ones_like(d_e), d_e)
-        # d_{2k+1} = -(a + k)(a + b + k) x / ((a + 2k)(a + 2k + 1)).
-        d_o = -(a_c + k) * (a_c + b_c + k) * x_c / (a2k * (a2k + 1.0))
-        # First level in closed form:
-        # [[1, 1], [d_e, 0]] @ [[1, 1], [d_o, 0]] = [[1 + d_o, 1], [d_e, d_e]].
-        p00, p01, p10, p11 = 1.0 + d_o, torch.ones_like(d_o), d_e, d_e
-        while p00.shape[0] > 1:
-            h = p00.shape[0] // 2
-            l00, l01, l10, l11 = p00[:h], p01[:h], p10[:h], p11[:h]
-            r00, r01, r10, r11 = p00[h:], p01[h:], p10[h:], p11[h:]
-            p00 = l00 * r00 + l01 * r10
-            p01 = l00 * r01 + l01 * r11
-            p10 = l10 * r00 + l11 * r10
-            p11 = l10 * r01 + l11 * r11
-        out.append(p10[0] / p00[0])
-    return torch.cat(out).reshape(shape)
+    n = a + b + 1.0
+    # With w = v or -v, one integrand in two forms: the one with the smaller exponent c.
+    swap = a + 1.0 > b
+    c, p, q = torch.where(swap, b, a + 1.0), torch.where(swap, y, x), torch.where(swap, x, y)
 
+    def log_integrand(w: Tensor) -> Tensor:
+        return c * w - n * torch.log1p(p * torch.expm1(w))
 
-def _cf_fixed_depth(device: torch.device) -> bool:
-    """Use ``_betacf_fixed`` off the CPU, under ``vmap`` and while compiling.
-
-    On the CPU ``bool(tensor)`` is a plain memory read, and the early-exit
-    Lentz loop stops after ~10 terms for typical dof, so it stays faster there
-    than the fixed 64-pair tree. On accelerators every convergence test is a
-    device-to-host sync (and blocks CUDA-graph capture), so the fixed depth wins.
-    ``vmap`` and ``torch.compile(fullgraph=True)`` cannot branch on tensor values.
-    """
-    if device.type != "cpu" or torch.compiler.is_compiling():
-        return True
-    return torch._C._are_functorch_transforms_active()
+    with torch.no_grad():
+        end = torch.where(swap, 1.0, -1.0) * (36.0 - n * y.log()) / (a + 1.0)  # beyond the cut
+        for _ in range(4):  # Newton's method for log(-log_integrand) as a function of log(w)
+            value = log_integrand(end)
+            slope = c - n * p / (p + q * (-end).exp())
+            end = end * (-36.0 / value) ** (value / (end * slope))
+        s = torch.linspace(-3.4, 0.57, 64, device=x.device, dtype=x.dtype)
+        nodes = (s - (-s).exp()).exp().reshape((-1,) + (1,) * x.dim())  # between 0 and 1
+        weights = (s[1] - s[0]) * (1.0 + (-s).exp()).reshape(nodes.shape) * nodes
+    size = 8 if x.numel() < 1 << 20 else 1  # nodes at a time: fewer calls, or less memory
+    parts = zip(nodes.split(size), weights.split(size), strict=True)
+    total = sum((h * log_integrand(v * end).exp()).sum(0) for v, h in parts)
+    return 1.0 + (a + b) * x * end.abs() * total
 
 
 def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     """Log CDF of Student-t with elementwise dof ``df`` (tensor-valued).
 
-    Two continued-fraction branches of the regularised incomplete beta, each
-    used where it converges (Numerical Recipes ``betai`` switch), computed in
-    float64 and returned in the dtype of ``x``:
+    Two branches of the regularised incomplete beta, each on its convergent side, computed in
+    float64 and returned in the dtype of ``x``. With ``h = df / 2`` and ``u = x^2 / (df + x^2)``:
 
-    * centre, ``u = x^2 / (df + x^2) < 1.5 / (df/2 + 2.5)``:
-      ``T(x) = 1/2 + 1/2 sign(x) I_u(1/2, df/2)``. The prefactor
+    * centre: ``T(x) = 1/2 + 1/2 sign(x) I_u(1/2, h)``. The prefactor
       ``sign(x) u^{1/2} = x / sqrt(df + x^2)`` is written without ``|x|`` or
       ``log u``, so the value and its gradient are smooth through ``x = 0``
       (``dT/dx = t_df(0)`` there).
-    * tails: ``T(x) = 1/2 I_{df/(df+x^2)}(df/2, 1/2)`` for ``x < 0`` (and
+    * tails: ``T(x) = 1/2 I_{1-u}(h, 1/2)`` for ``x < 0`` (and
       ``1 -`` that for ``x > 0``), evaluated in log space.
 
     The tail form alone would have a zero gradient at ``x = 0``, where
     ``d/dx [df/(df+x^2)] = 0``, and a skew-t could not learn its ``alpha`` from 0.
     """
-    dtype = x.dtype
-    f64 = torch.float64
-    x64 = x.to(f64).clamp(-1e150, 1e150)  # finite squares, also at infinity
-    df64 = df.to(f64)
-    x2 = x64 * x64
-    denom = df64 + x2
-    u = x2 / denom  # 1 - xb, exact for small |x|
-    xb = df64 / denom
-    half_df = 0.5 * df64
-    central = u < 1.5 / (half_df + 2.5)
-    # One continued-fraction call for both branches: I_u(1/2, df/2) in the
-    # centre, I_xb(df/2, 1/2) in the tails. Unused-branch inputs are replaced
-    # by safe values so no inf/NaN reaches the backward pass through where().
-    # Off the CPU at fixed depth (no host sync): see ``_cf_fixed_depth``.
-    aa = torch.where(central, torch.full_like(df64, 0.5), half_df)
-    bb = torch.where(central, half_df, torch.full_like(df64, 0.5))
-    xx = torch.where(central, u, xb)
-    cf = _betacf_fixed(aa, bb, xx) if _cf_fixed_depth(x.device) else _betacf(aa, bb, xx)
-    ln_norm = torch.lgamma(aa + bb) - torch.lgamma(aa) - torch.lgamma(bb) - torch.log(aa)
+    dtype, work = x.dtype, work_dtype(x.device)
+    big = 0.01 * torch.finfo(work).max ** 0.5  # finite squares, also at infinity
+    z, nu = x.to(work).clamp(-big, big), df.to(work)
+    h, z2 = 0.5 * nu, z * z
+    total = nu + z2
+    u, one_minus_u = z2 / total, nu / total
+    central = u < 1.5 / (h + 2.5)
+    a, b = torch.where(central, 0.5, h), torch.where(central, h, 0.5)
+    lower, upper = torch.where(central, u, one_minus_u), torch.where(central, one_minus_u, u)
+    series = _beta_series(a, b, lower, upper)
+    # log((1 - u)^h / (a B(1/2, h))), where B(1/2, h) = Gamma(h) sqrt(pi) / Gamma(h + 1/2)
+    log_beta = 0.5 * (math.log(math.pi) - h.log()) - _lgamma_ratio(h, 0.5)
+    log_factor = -h * torch.log1p(z2 / nu) - a.log() - log_beta
 
-    # centre: s = sign(x) I_u(1/2, df/2) = x / sqrt(df + x^2) * xb^{df/2} * norm * cf
-    x_c = torch.where(central, x64, torch.zeros_like(x64))
-    denom_c = torch.where(central, denom, torch.ones_like(denom))
-    xb_c = torch.where(central, xb, torch.ones_like(xb))
-    s = x_c / torch.sqrt(denom_c) * torch.exp(ln_norm + bb * torch.log(xb_c)) * cf
-    log_central = math.log(0.5) + torch.log1p(s)
-
-    # tails: log(1/2 I_xb(df/2, 1/2)) = log 1/2 + norm + df/2 log xb + 1/2 log u + log cf
-    tiny = torch.finfo(f64).tiny
-    xb_t = torch.where(central, torch.full_like(xb, 0.5), xb).clamp_min(tiny)
-    u_t = torch.where(central, torch.full_like(u, 0.5), u)
-    cf_t = torch.where(central, torch.ones_like(cf), cf).clamp_min(tiny)
-    half_log = (
-        math.log(0.5) + ln_norm + aa * torch.log(xb_t) + bb * torch.log(u_t) + torch.log(cf_t)
-    )
-    upper = torch.log1p(-torch.exp(torch.where(x64 > 0.0, half_log, torch.full_like(x64, -1.0))))
-    log_tail = torch.where(x64 > 0.0, upper, half_log)
+    # Values of the other branch are replaced, so that no inf or NaN reaches the backward pass.
+    factor = torch.where(central, log_factor, 0.0).exp()
+    log_central = torch.log1p(z / total.sqrt() * factor * series) - math.log(2.0)
+    log_u = torch.where(central, 1.0, u).log()
+    half_log = log_factor + 0.5 * log_u + series.log() - math.log(2.0)
+    above = torch.log1p(-torch.where(z > 0.0, half_log, -1.0).exp())
+    log_tail = torch.where(z > 0.0, above, half_log)
     out = torch.where(central, log_central, log_tail).to(dtype)
     return torch.where(x.isinf(), (x > 0.0).to(dtype).log(), out)
 
 
 def _reg_inc_beta(
-    a: Tensor, b: Tensor, x: Tensor, upper: bool = False, log: bool = False
+    a: Tensor, b: Tensor, x: Tensor, y: Tensor, upper: bool = False, log: bool = False
 ) -> Tensor:
-    """Regularized incomplete beta I_x(a, b), elementwise, with the standard
-    symmetry branch ``I_x(a, b) = 1 - I_{1-x}(b, a)`` for large x (the
-    continued fraction only converges well away from x = 1). ``1 - I_x(a, b)``
-    if ``upper``, without a rounding error in either tail; ``log`` for its logarithm.
+    """Regularized incomplete beta ``I_x(a, b)``, elementwise, with ``y = 1 - x``; by
+    ``I_x(a, b) = 1 - I_y(b, a)`` for large ``x``. ``1 - I_x(a, b)`` if ``upper``, without a
+    rounding error in either tail; ``log`` for its logarithm.
 
-    Computed internally in float64: at fp32 the ``log1p(-x)``/``lgamma``
-    backward passes overflow to inf for boundary inputs (x→1, large a/b),
-    NaN-ing any net in a few steps (found via skew-t harness smoke).
+    Computed in float64: in single precision the gradients overflow for ``x`` close to 1.
     """
-    a, b, x = torch.broadcast_tensors(a, b, x)
-    dtype = x.dtype
-    device = x.device
-    a64 = a.to(torch.float64)
-    b64 = b.to(torch.float64)
-    x64 = x.to(torch.float64).clamp(torch.finfo(torch.float64).tiny, 1.0 - 1e-15)
-    ln_bt = (
-        torch.lgamma(a64 + b64)
-        - torch.lgamma(a64)
-        - torch.lgamma(b64)
-        + a64 * torch.log(x64)
-        + b64 * torch.log1p(-x64)
+    a, b, x, y = torch.broadcast_tensors(a, b, x, y)
+    dtype, work = x.dtype, work_dtype(x.device)
+    a, b, x, y = (t.to(work) for t in (a, b, x, y))
+    far = x > (a + 1.0) / (a + b + 2.0)
+    a, b = torch.where(far, b, a), torch.where(far, a, b)
+    x, y = torch.where(far, y, x), torch.where(far, x, y)
+    empty, x = x <= 0.0, x.clamp_min(torch.finfo(work).tiny)
+    # log(x^a y^b / (a B(a, b))) from the distance of x to a / (a + b): with Stirling's formula
+    # for B, nothing large is left to cancel.
+    gap = b * x - a * y
+    log_x = torch.where(  # log(x (a + b) / a)
+        gap > -0.5 * a, (gap / a).clamp_min(-0.5).log1p(), (x * (a + b) / a).log()
     )
-    bt = torch.exp(ln_bt)
-    sym = x64 > (a64 + 1.0) / (a64 + b64 + 2.0)
-    xs = torch.where(sym, 1.0 - x64, x64)
-    aa = torch.where(sym, b64, a64)
-    bb = torch.where(sym, a64, b64)
-    cf = _betacf_fixed(aa, bb, xs) if _cf_fixed_depth(device) else _betacf(aa, bb, xs)
-    # Numerical Recipes ``betai``: I_x(a, b) = bt * cf(a, b, x) / a, and under
-    # symmetry 1 - bt * cf(b, a, 1 - x) / b. ``aa`` already holds b on the
-    # symmetric branch, so both branches divide by ``aa``.
-    near = bt * cf / aa
-    return _tail(torch.where(sym == upper, near, 1.0 - near), log, dtype)
+    log_near = (
+        a * log_x
+        + b * torch.log1p(-gap / b)
+        + 0.5 * ((b / (a * (a + b))).log() - _LOG_2PI)
+        + (_stirling_error(a + b) - _stirling_error(a) - _stirling_error(b))
+        + _beta_series(a, b, x, y).log()
+    ).masked_fill(empty, -math.inf)
+    near = log_near.exp()
+    if log:
+        return torch.where(far == upper, log_near, torch.log1p(-near)).to(dtype)
+    return torch.where(far == upper, near, 1.0 - near).to(dtype)
 
 
 def _reg_inc_gamma(
