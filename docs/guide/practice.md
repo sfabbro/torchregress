@@ -1,0 +1,103 @@
+---
+icon: lucide/wrench
+---
+
+# In practice
+
+## A first model in five steps
+
+1. **Split four ways:** training, validation (early stopping, choices), calibration (temperature,
+   conformal thresholds) and test (the numbers you report). Rows that belong together, such as two
+   visits of one patient, go to the same side.
+2. **Standardize** the inputs and the targets with the mean and scale of the training rows. A torch
+   `Transform` holds the units: `units.inv(y)` for training, and
+   [`propagate`][torchregress.distributions.propagate]`(units, pred)` for the prediction.
+3. **Fit a baseline** with squared error, and check that it beats a constant and a linear model.
+4. **Predict a distribution**, Gaussian first, and compare [`nll`][torchregress.metrics.nll] and
+   [`crps`][torchregress.metrics.crps] with the baseline. The mean should not get worse.
+5. **Calibrate** on the calibration rows, then report the error, a proper score, the coverage and
+   the width on the test rows. [`report`][torchregress.metrics.report] prints them together.
+
+```python
+import torch
+from torch.distributions import AffineTransform
+from torchregress.conformal import SplitConformal
+from torchregress.distributions import propagate
+from torchregress.losses import GaussianNLLLoss
+from torchregress.metrics import report
+
+torch.manual_seed(0)
+x = torch.randn(4000, 3)
+y = 500 + 80 * (x[:, :1] + 0.5 * x[:, 1:2] ** 2) + 20 * x[:, 2:].exp() * torch.randn(4000, 1)
+y[::10] = float("nan")                                   # 10% of the targets are missing
+seen = y.isfinite()
+fit, cal, test = slice(0, 2500), slice(2500, 3250), slice(3250, None)
+
+units = AffineTransform(y[fit][seen[fit]].mean(), y[fit][seen[fit]].std())   # standardized -> y
+loss_fn = GaussianNLLLoss()
+net = torch.nn.Sequential(torch.nn.Linear(3, 64), torch.nn.SiLU(), torch.nn.Linear(64, 2))
+opt = torch.optim.AdamW(net.parameters(), lr=1e-2, weight_decay=1e-3)
+for _ in range(300):
+    opt.zero_grad()
+    loss_fn(net(x[fit]), units.inv(y[fit]), mask=seen[fit]).backward()
+    opt.step()
+
+
+@torch.no_grad()
+def predict(x):                                          # in the units of y
+    return propagate(units, loss_fn.distribution(net(x)))
+
+
+rows = seen[cal][:, 0]
+cp = SplitConformal(alpha=0.1, normalize=True).fit(predict(x[cal][rows]), y[cal][rows])
+for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items():
+    print(f"{name:18} {score:.3f}")
+```
+
+The intervals cover 0.896 of the test targets with a mean width of 107. Every loss and metric takes
+`mask` (true where the target was observed; the other values may be NaN) and `weights`.
+
+Any `torch.nn.Module` can take the place of the small network. For tables with many columns there is a
+transformer, [`FTTransformer`][torchregress.models.FTTransformer], whose
+[`FeatureTokenizer`][torchregress.models.FeatureTokenizer] makes one token per column. Boosted trees
+and other fitted models join through
+[their predictions](distributions.md#predictions-you-already-have).
+
+## When something looks wrong
+
+| You see | It is often | Try |
+|:--|:--|:--|
+| `NaN` in the loss | targets with NaN and no mask, or a learning rate that is too high | `mask=y.isfinite()`, a lower rate, `torch.nn.utils.clip_grad_norm_` |
+| `ValueError: … outside the support` | zeros under a `LogNormal`, negative counts | another family, or [`censor`][torchregress.distributions.censor] for limits |
+| `ValueError: target has shape …` | `[N]` against `[N, D]`, which would broadcast in plain PyTorch | give both the same shape; only `[N]` and `[N, 1]` match |
+| A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] |
+| A good training score, a bad test score | an over-confident variance | early stopping, weight decay, an [ensemble](ensembles.md), [recalibration](calibration.md) |
+| Right coverage on average, wrong in groups | one threshold for all rows | `normalize=True`, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
+| Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, `cv=` |
+| Coverage that drops on new data | the data changed | [Data that change](shift.md) |
+
+## Speed
+
+Losses, distribution operators and fitted post-hoc steps run on the GPU and inside
+`torch.compile(fullgraph=True)`; a test checks each of them.
+
+```python
+@torch.compile
+def step(x, y, mask):
+    return loss_fn(net(x), units.inv(y), mask=mask)
+
+
+step(x[:256], y[:256], seen[:256]).backward()
+```
+
+- Compile the network and the loss together, as above. Fit post-hoc steps outside of the compiled
+  function: a fit runs once.
+- While `torch.compile` traces, checks on tensor values are skipped. Run one batch without it first.
+- Not compiled: [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss],
+  [`RankSimLoss`][torchregress.losses.RankSimLoss] and
+  [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss].
+- Under `torch.autocast` the network runs in half precision and the losses in single precision.
+- Train an [ensemble](ensembles.md) as one batched network with `torch.func.vmap`, not in a loop:
+  see [Compose predictions](compose.md#ensembles).
+- For a benchmark of what a distribution costs over squared error, see
+  [Benchmarks](../benchmarks/index.md).

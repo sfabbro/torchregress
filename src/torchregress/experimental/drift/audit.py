@@ -38,7 +38,7 @@ from scipy.special import betaincinv
 from scipy.stats import binom
 from torch import Tensor
 
-from torchregress.conformal.predictors import finite_sample_quantile
+from torchregress.conformal import finite_sample_quantile
 
 from .budget import BudgetFamily, DriftBudget
 

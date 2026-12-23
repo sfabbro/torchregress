@@ -11,7 +11,7 @@ from torchregress.inference import (
     EstimatingEquationPPI,
     block_folds,
     cross_fit_predict,
-    ppi_pp_mean_ci,
+    ppi_mean,
 )
 
 DT = torch.float64
@@ -38,11 +38,11 @@ def _mean_data(n=300, big_n=20_000, seed=0, d=1):
 def test_mean_matches_ppi_pp():
     y, f, fu = _mean_data()
     est = EstimatingEquationPPI(mean_score, y, f, fu).fit([0.0])
-    ref = ppi_pp_mean_ci(y[:, 0], f[:, 0], fu[:, 0], lambdas=[est.lam])
+    ref = ppi_mean(y[:, 0], f[:, 0], fu[:, 0], power=est.lam)
     assert est.converged
-    assert est.theta.item() == pytest.approx(ref["estimate"], abs=1e-6)
-    # ppi_pp_mean_ci uses unbiased per-sample variances; ours uses a K/(K-1) factor.
-    assert est.se.item() == pytest.approx(ref["se"], rel=1e-2)
+    assert est.theta.item() == pytest.approx(float(ref.loc), abs=1e-6)
+    # The variances differ by (n - 1) / n against (K - 1) / K with K blocks in all.
+    assert est.se.item() == pytest.approx(float(ref.scale), rel=1e-2)
     assert 0.0 < est.lam <= 1.0
     assert est.variance_ratio.item() < 1.0
 
@@ -76,6 +76,30 @@ def test_linear_score_and_one_step():
     # Linear score: one Gauss-Newton step is exact.
     torch.testing.assert_close(one.theta, solved.theta, atol=1e-8, rtol=0)
     assert torch.all((solved.theta - beta).abs() < 4 * solved.se)
+
+
+def test_single_precision_rows_reach_the_score_in_double():
+    g = torch.Generator().manual_seed(2)
+    x = torch.stack([torch.ones(2000), torch.randn(2000, generator=g)], dim=-1)
+    y = x @ torch.tensor([1.0, 2.0]) + torch.randn(2000, generator=g)
+    block = torch.arange(2000) // 10
+
+    def fit(x, y):
+        labeled = {"x": x[:300], "y": y[:300], "row": torch.arange(300)}
+        rest = {"x": x[300:], "y": y[300:], "row": torch.arange(1700)}
+        ppi = EstimatingEquationPPI(
+            linear_score,
+            labeled,
+            labeled,
+            rest,
+            labeled_blocks=block[:300],
+            unlabeled_blocks=block[300:],
+        )
+        return ppi.fit(torch.zeros(2))
+
+    single, double = fit(x, y), fit(x.double(), y.double())
+    torch.testing.assert_close(single.theta, double.theta)
+    torch.testing.assert_close(single.se, double.se)
 
 
 def _brute_force_score(ee, theta, lam, rows_g, rows_u):

@@ -33,6 +33,18 @@ Strictly proper, local (it looks only at the density at \(y\)) and the basis
 of maximum likelihood ([Likelihood losses](likelihood.md)). It is infinite when
 \(f(y) = 0\), so it punishes overconfident tails hard.
 
+For a histogram the squared error of the density
+([`cde_loss`][torchregress.metrics.cde_loss];
+[Izbicki and Lee 2017](https://arxiv.org/abs/1704.08095)) is gentler. It is strictly proper too: if
+\(y\) has the density \(g\), its expectation is \(\int (f - g)^2\) minus a constant.
+
+<a id="eq-cde"></a>
+
+$$
+S_{2}(F, y) = \int f(t)^2\, dt - 2 f(y) .
+\tag{S3}
+$$
+
 ## CRPS
 
 The continuous ranked probability score compares the predictive CDF with the
@@ -43,7 +55,7 @@ step function at the outcome:
 $$
 \CRPS(F, y) = \int_{-\infty}^{\infty} \big( F(z) - \1\{y \le z\} \big)^2 \, dz
 = \E_F |X - y| - \tfrac12 \E_F |X - X'|,
-\tag{S3}
+\tag{S4}
 $$
 
 with \(X, X'\) independent draws from \(F\). It is strictly proper for
@@ -55,7 +67,7 @@ absolute error when \(F\) is a point mass. Integrating the pinball loss
 
 $$
 \CRPS(F, y) = 2 \int_0^1 \rho_\tau\big(y - F^{-1}(\tau)\big)\, d\tau .
-\tag{S4}
+\tag{S5}
 $$
 
 ### Closed forms
@@ -66,7 +78,7 @@ With \(z = (y - \mu)/\sigma\):
 
 $$
 \CRPS\big(\N(\mu, \sigma^2), y\big) = \sigma \left[ z\big(2\Phi(z) - 1\big) + 2\varphi(z) - \frac{1}{\sqrt{\pi}} \right].
-\tag{S5}
+\tag{S6}
 $$
 
 <a id="eq-crps-laplace"></a>
@@ -74,7 +86,7 @@ $$
 $$
 \CRPS\big(\operatorname{Laplace}(\mu, b), y\big) = b \left[ |z| + e^{-|z|} - \tfrac34 \right],
 \qquad z = (y - \mu)/b .
-\tag{S6}
+\tag{S7}
 $$
 
 For a Student-t with \(\nu > 1\) degrees of freedom, location \(\mu\) and scale
@@ -86,10 +98,16 @@ beta function:
 $$
 \CRPS = \sigma \left[ z\big(2F_\nu(z) - 1\big) + 2 f_\nu(z) \frac{\nu + z^2}{\nu - 1}
 - \frac{2\sqrt{\nu}\, B\!\left(\tfrac12, \nu - \tfrac12\right)}{(\nu - 1)\, B\!\left(\tfrac12, \tfrac{\nu}{2}\right)^2} \right].
-\tag{S7}
+\tag{S8}
 $$
 
-Censored and truncated Gaussians have closed forms too: (S15) and (S16) below.
+For ordered classes \(0, \dots, K - 1\) with cumulative probabilities \(F_k\), it is the ranked
+probability score \(\sum_{k=0}^{K-2} \big( F_k - \1\{y \le k\} \big)^2\)
+([Murphy 1971](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)).
+
+Censored and truncated Gaussians are exact too: (S14) and (S15) below.
+[`crps`][torchregress.metrics.crps] uses these forms where it can, the exact sum for draws,
+quantiles and histograms, and 256 draws otherwise.
 
 ### From samples
 
@@ -100,21 +118,21 @@ From \(S\) draws \(x_1, \dots, x_S\) of \(F\), the fair (unbiased) estimator
 
 $$
 \widehat{\CRPS} = \frac{1}{S} \sum_{s=1}^S |x_s - y| - \frac{1}{2 S (S - 1)} \sum_{s \ne t} |x_s - x_t| ,
-\tag{S8}
+\tag{S9}
 $$
 
 computed in \(O(S \log S)\) after sorting.
 
 ## Energy score
 
-The multivariate generalisation of (S3) for \(y \in \R^d\), with
+The multivariate generalisation of (S4) for \(y \in \R^d\), with
 \(\beta \in (0, 2)\):
 
 <a id="eq-energy"></a>
 
 $$
 \operatorname{ES}_\beta(F, y) = \E_F \lVert X - y \rVert^\beta - \tfrac12 \E_F \lVert X - X' \rVert^\beta .
-\tag{S9}
+\tag{S10}
 $$
 
 Strictly proper for \(\beta \in (0, 2)\); \(\beta = 1\) and \(d = 1\) give the
@@ -129,7 +147,7 @@ dependence structure ([Scheuerer and Hamill 2015](https://doi.org/10.1175/mwr-d-
 
 $$
 \operatorname{VS}_p(F, y) = \sum_{j, k = 1}^d w_{jk} \Big( |y_j - y_k|^p - \E_F |X_j - X_k|^p \Big)^2 .
-\tag{S10}
+\tag{S11}
 $$
 
 Proper, not strictly proper (it cannot see a shift of all targets by the same
@@ -144,7 +162,7 @@ Uses only the predictive mean and covariance
 
 $$
 \operatorname{DS}(F, y) = \log\det\Sigma + (y - \mu)^\top \Sigma^{-1} (y - \mu) .
-\tag{S11}
+\tag{S12}
 $$
 
 Proper for any \(F\) with finite second moments; for a Gaussian it equals
@@ -160,40 +178,13 @@ For a central \((1 - \alpha)\) interval \([l, u]\)
 
 $$
 \operatorname{IS}_\alpha(l, u; y) = (u - l) + \frac{2}{\alpha}(l - y)\,\1\{y < l\} + \frac{2}{\alpha}(y - u)\,\1\{y > u\} .
-\tag{S12}
+\tag{S13}
 $$
 
 The width term rewards sharp intervals, the other two penalise misses in
 proportion to their distance. It is proper for the pair of quantiles
 \((q_{\alpha/2}, q_{1 - \alpha/2})\) and equals \(2/\alpha\) times the sum of the
 two pinball losses (Q1) at those levels.
-
-## Calibration: PIT and coverage
-
-The probability integral transform of an outcome is
-
-<a id="eq-pit"></a>
-
-$$
-u = F(y \given x) .
-\tag{S13}
-$$
-
-If the forecasts are calibrated, \(u\) is uniform on \([0, 1]\): a PIT
-histogram that is U-shaped means too narrow, hump-shaped means too wide,
-sloped means biased. Empirical coverage of intervals,
-
-<a id="eq-coverage"></a>
-
-$$
-\widehat{c} = \frac{1}{n} \sum_{i=1}^n \1\{ l_i \le y_i \le u_i \},
-\tag{S14}
-$$
-
-should be close to \(1 - \alpha\); with \(n\) test rows its standard error is
-about \(\sqrt{\alpha(1-\alpha)/n}\). Calibration is necessary, not sufficient:
-the climatological forecast is calibrated and useless. A proper score checks
-both.
 
 ## Censored and truncated Gaussians
 
@@ -213,22 +204,22 @@ masses \(\Phi(a)\) at \(l\) and \(1 - \Phi(b)\) at \(u\)) is
 
 $$
 \CRPS = \sigma \big[ K(z_c) - K(a) + K(-z_c) - K(-b) + |z - z_c| \big],
-\tag{S15}
+\tag{S14}
 $$
 
 and that of the truncated Gaussian
 ([`truncate`][torchregress.distributions.truncate]), with
-\(Z = \Phi(b) - \Phi(a)\) and \(J(l', u', c) = \int_{l'}^{u'} (\Phi(s) - c)^2\, ds\)
-(closed form through \(K\) and \(\int \Phi = t\Phi(t) + \varphi(t)\)), is
+\(Z = \Phi(b) - \Phi(a)\) and \(J(l', u', c) = \int_{l'}^{u'} (\Phi(s) - c)^2\, ds\), is
 
 <a id="eq-crps-truncated"></a>
 
 $$
 \CRPS = \sigma \left[ \frac{J\big(a, z_c, \Phi(a)\big) + J\big(-b, -z_c, \Phi(-b)\big)}{Z^2} + |z - z_c| \right].
-\tag{S16}
+\tag{S15}
 $$
 
-Both match the censored and truncated normal scores of
+\(J\) is computed by quadrature: its closed form through \(K\) loses every digit when
+\([l, u]\) lies in a tail. Both scores match those of
 [Jordan, Krüger and Lerch (2019)](https://doi.org/10.18637/jss.v090.i12).
 
 ## References
@@ -236,6 +227,9 @@ Both match the censored and truncated normal scores of
 - Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
   prediction, and estimation. *JASA* 102, 359-378.
   [doi:10.1198/016214506000001437](https://doi.org/10.1198/016214506000001437)
+- Murphy, A. H. (1971). A note on the ranked probability score. *Journal of Applied
+  Meteorology* 10, 155-156.
+  [doi:10.1175/1520-0450(1971)010<0155:ANOTRP>2.0.CO;2](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)
 - Hersbach, H. (2000). Decomposition of the continuous ranked probability score
   for ensemble prediction systems. *Weather and Forecasting* 15, 559-570.
   [doi:10.1175/1520-0434(2000)015<0559:DOTCRP>2.0.CO;2](https://doi.org/10.1175/1520-0434(2000)015%3C0559:DOTCRP%3E2.0.CO;2)
@@ -251,6 +245,9 @@ Both match the censored and truncated normal scores of
 - Gneiting, T. and Katzfuss, M. (2014). Probabilistic forecasting. *Annual
   Review of Statistics and Its Application* 1, 125-151.
   [doi:10.1146/annurev-statistics-062713-085831](https://doi.org/10.1146/annurev-statistics-062713-085831)
+- Izbicki, R. and Lee, A. B. (2017). Converting high-dimensional regression to high-dimensional
+  conditional density estimation. *Electronic Journal of Statistics* 11, 2800-2831.
+  [arXiv:1704.08095](https://arxiv.org/abs/1704.08095)
 - Jordan, A., Krüger, F. and Lerch, S. (2019). Evaluating probabilistic
   forecasts with scoringRules. *Journal of Statistical Software* 90(12), 1-37.
   [doi:10.18637/jss.v090.i12](https://doi.org/10.18637/jss.v090.i12)

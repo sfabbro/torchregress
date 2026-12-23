@@ -1,560 +1,223 @@
-"""Tests for torchregress.estimators: ConformalRegressor, CalibratedRegressor."""
+"""``ConformalRegressor``: the conformal predictors behind the interface of scikit-learn."""
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
+import pandas as pd
 import pytest
 import torch
-from sklearn.ensemble import GradientBoostingRegressor
-from sklearn.linear_model import LinearRegression, Ridge
-from torch import nn
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LinearRegression
 from torch.distributions import Normal
 
-import torchregress as tr
-from torchregress.conformal.predictors import CQR, CVPlus, SplitConformal
-from torchregress.distributions import interval
-from torchregress.estimators import (
-    CalibratedRegressor,
-    ConformalRegressor,
-    _fold_ids,
-)
-from torchregress.losses import GaussianNLLLoss, MultiQuantileLoss, WeightedMSELoss
-from torchregress.metrics import nll
+from torchregress import ConformalRegressor
+from torchregress.conformal import CQR, CTI, CVPlus, DistributionalConformal, SplitConformal
+from torchregress.distributions import QuantileDistribution, interval
 
 
-@pytest.fixture(autouse=True)
-def _single_thread():
-    previous = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(previous)
-
-
-def _hetero(n: int, seed: int, d: int = 3) -> tuple[np.ndarray, np.ndarray]:
-    """Linear mean, noise scale growing with |x_1|."""
+def _data(n: int, seed: int, d: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """Linear mean, noise that grows with ``|x_1|``."""
     rng = np.random.default_rng(seed)
     X = rng.uniform(-2, 2, size=(n, d))
-    y = X[:, 0] + (0.2 + 0.6 * np.abs(X[:, 1])) * rng.normal(size=n)
-    return X, y
+    return X, X[:, 0] + (0.2 + 0.6 * np.abs(X[:, 1])) * rng.normal(size=n)
 
 
-def _t(a):
-    return torch.as_tensor(np.asarray(a, dtype=np.float64))
+def _quantiles(level: float) -> GradientBoostingRegressor:
+    return GradientBoostingRegressor(loss="quantile", alpha=level, n_estimators=20, random_state=0)
 
 
-def _trained_module(out_dim: int, loss_fn, X: np.ndarray, y: np.ndarray) -> nn.Module:
-    """Small MLP trained full-batch on ``(X, y)``; outputs are in target units."""
-    torch.manual_seed(0)
-    net = nn.Sequential(nn.Linear(X.shape[1], 16), nn.SiLU(), nn.Linear(16, out_dim)).double()
-    Xt, yt = torch.as_tensor(X), torch.as_tensor(y).reshape(-1, 1)
-    opt = torch.optim.Adam(net.parameters(), lr=1e-2)
-    for _ in range(200):
-        opt.zero_grad()
-        loss_fn(net(Xt), yt).backward()
-        opt.step()
-    return net
+def _gaussian(model, X) -> Normal:
+    """A linear model with a known noise model."""
+    return Normal(torch.tensor(model.predict(X)), torch.tensor(0.2 + 0.6 * np.abs(X[:, 1])))
 
 
-def _coverage(lo, hi, y) -> float:
-    return float(np.mean((y >= lo) & (y <= hi)))
+def _assert_same(got, expected) -> None:
+    for a, b in zip(got, expected, strict=True):
+        np.testing.assert_allclose(a, b.numpy(), rtol=0, atol=1e-12)
 
 
-def _tol(alpha: float, n_cal: int, n_test: int, n_rep: int) -> float:
-    """Three standard errors of an average coverage over ``n_rep`` replications."""
-    var = alpha * (1 - alpha) * (1.0 / n_cal + 1.0 / n_test) / n_rep
-    return 3.0 * float(np.sqrt(var))
+@pytest.fixture(scope="module")
+def split():
+    X, y = _data(900, 0)
+    return (X[:400], y[:400]), (X[400:700], y[400:700]), X[700:]
 
 
-# ---------------------------------------------------------------------------
-# Parity with direct use of the conformal classes
-# ---------------------------------------------------------------------------
+# -- the same intervals as the predictors --------------------------------------
 
 
-class TestParityWithConformalClasses:
-    def setup_method(self):
-        self.X, self.y = _hetero(900, 0)
-        self.Xtr, self.ytr = self.X[:400], self.y[:400]
-        self.Xc, self.yc = self.X[400:700], self.y[400:700]
-        self.Xt = self.X[700:]
+@pytest.mark.parametrize(
+    "predictor, predict",
+    [
+        (None, None),
+        (SplitConformal(0.2, normalize=True), _gaussian),
+        (DistributionalConformal(0.2), _gaussian),
+    ],
+    ids=["points", "normalized", "distributional"],
+)
+def test_a_trained_model_gives_the_intervals_of_the_predictor(split, predictor, predict):
+    (X, y), (Xc, yc), Xt = split
+    model = LinearRegression().fit(X, y)
+    cr = ConformalRegressor(model, predictor, predict=predict, prefit=True).fit(Xc, yc)
+    predict = predict or (lambda m, X: torch.tensor(m.predict(X)))
+    by_hand = copy.deepcopy(predictor or SplitConformal(0.1))
+    by_hand.fit(predict(model, Xc), torch.tensor(yc))
+    _assert_same(cr.predict_interval(Xt), interval(by_hand(predict(model, Xt))))
+    assert cr.models_ == [model]
 
-    def test_split_matches_split_conformal(self):
-        base = LinearRegression().fit(self.Xtr, self.ytr)
-        cr = ConformalRegressor(base, "split", alpha=0.1, prefit=True).fit(self.Xc, self.yc)
-        lo, hi = cr.predict_interval(self.Xt)
-        cp = SplitConformal(alpha=0.1).fit(_t(base.predict(self.Xc)), _t(self.yc))
-        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt))))
-        np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
-        np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
 
-    def test_split_matches_mapie(self):
-        mapie = pytest.importorskip("mapie.regression")
-        base = LinearRegression().fit(self.Xtr, self.ytr)
-        cr = ConformalRegressor(base, "split", alpha=0.1, prefit=True).fit(self.Xc, self.yc)
-        lo, hi = cr.predict_interval(self.Xt)
-        scr = mapie.SplitConformalRegressor(
-            estimator=base, confidence_level=0.9, conformity_score="absolute", prefit=True
-        )
-        scr.conformalize(self.Xc, self.yc)
-        _, iv = scr.predict_interval(self.Xt)
-        np.testing.assert_allclose(lo, iv[:, 0, 0], atol=1e-6)
-        np.testing.assert_allclose(hi, iv[:, 1, 0], atol=1e-6)
+def test_two_quantile_models_with_cqr(split):
+    (X, y), (Xc, yc), Xt = split
+    models = [_quantiles(q).fit(X, y) for q in (0.1, 0.9)]
 
-    def test_cqr_matches_cqr_class_and_mapie(self):
-        mapie = pytest.importorskip("mapie.regression")
-        models = [
-            GradientBoostingRegressor(loss="quantile", alpha=a, n_estimators=25, random_state=0)
-            for a in (0.05, 0.95, 0.5)
-        ]
-        for m in models:
-            m.fit(self.Xtr, self.ytr)
-        lo_m, hi_m, mid_m = models
-        cr = ConformalRegressor((lo_m, mid_m, hi_m), "cqr", alpha=0.1, prefit=True)
-        cr.fit(self.Xc, self.yc)
-        lo, hi = cr.predict_interval(self.Xt)
-
-        cqr = CQR(alpha=0.1)
-        cqr.fit(_t(np.c_[lo_m.predict(self.Xc), hi_m.predict(self.Xc)]), _t(self.yc))
-        e_lo, e_hi = interval(cqr(_t(np.c_[lo_m.predict(self.Xt), hi_m.predict(self.Xt)])))
-        np.testing.assert_allclose(lo, e_lo.numpy().ravel(), atol=1e-12)
-        np.testing.assert_allclose(hi, e_hi.numpy().ravel(), atol=1e-12)
-
-        # MAPIE order is (lower, upper, median); the symmetric correction is the CQR one.
-        cqr_m = mapie.ConformalizedQuantileRegressor(
-            estimator=[lo_m, hi_m, mid_m], confidence_level=0.9, prefit=True
-        )
-        cqr_m.conformalize(self.Xc, self.yc)
-        _, iv = cqr_m.predict_interval(self.Xt, symmetric_correction=True)
-        np.testing.assert_allclose(lo, iv[:, 0, 0], atol=1e-6)
-        np.testing.assert_allclose(hi, iv[:, 1, 0], atol=1e-6)
-
-    def test_cqr_pair_and_predict_quantiles_object(self):
-        lo_m = GradientBoostingRegressor(
-            loss="quantile", alpha=0.05, n_estimators=20, random_state=0
-        )
-        hi_m = GradientBoostingRegressor(
-            loss="quantile", alpha=0.95, n_estimators=20, random_state=0
-        )
-        lo_m.fit(self.Xtr, self.ytr)
-        hi_m.fit(self.Xtr, self.ytr)
-
-        class QObject:
-            def predict_quantiles(self, X):
-                return np.c_[lo_m.predict(X), hi_m.predict(X)]
-
-        a = ConformalRegressor((lo_m, hi_m), "cqr", prefit=True).fit(self.Xc, self.yc)
-        b = ConformalRegressor(QObject(), "cqr", prefit=True).fit(self.Xc, self.yc)
-        for u, v in zip(a.predict_interval(self.Xt), b.predict_interval(self.Xt)):
-            np.testing.assert_allclose(u, v, atol=1e-12)
-        point = a.predict(self.Xt)
-        np.testing.assert_allclose(
-            point, 0.5 * (lo_m.predict(self.Xt) + hi_m.predict(self.Xt)), atol=1e-12
+    def predict(X):
+        return QuantileDistribution(
+            [0.1, 0.9], torch.tensor(np.stack([m.predict(X) for m in models], axis=-1))
         )
 
-    def test_normalized_matches_split_conformal_with_difficulty(self):
-        class WithStd:
-            def __init__(self):
-                self.m = LinearRegression()
-
-            def fit(self, X, y):
-                self.m.fit(X, y)
-                return self
-
-            def predict(self, X):
-                return self.m.predict(X)
-
-            def predict_std(self, X):
-                return 0.2 + 0.6 * np.abs(X[:, 1])
-
-        base = WithStd().fit(self.Xtr, self.ytr)
-        cr = ConformalRegressor(base, "normalized", prefit=True).fit(self.Xc, self.yc)
-        lo, hi = cr.predict_interval(self.Xt)
-        cp = SplitConformal(alpha=0.1, normalize_fn=lambda _p, s: s)
-        cp.fit(_t(base.predict(self.Xc)), _t(self.yc), x=_t(base.predict_std(self.Xc)))
-        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt)), x=_t(base.predict_std(self.Xt))))
-        np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
-        np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
-        # Adaptive: wider where the noise is larger.
-        width = hi - lo
-        assert np.corrcoef(width, np.abs(self.Xt[:, 1]))[0, 1] > 0.9
-
-    def test_normalized_with_spread_model(self):
-        X, y = self.X[:600], self.y[:600]
-        cr = ConformalRegressor(
-            LinearRegression(),
-            "normalized",
-            spread_model=GradientBoostingRegressor(n_estimators=20),
-        ).fit(X, y, seed=3)
-        lo, hi = cr.predict_interval(self.Xt)
-        assert np.all(hi > lo)
-        assert 0.8 < _coverage(lo, hi, self.y[700:]) < 0.97
-
-    @pytest.mark.parametrize("method", ["cv+", "jackknife+"])
-    def test_cross_methods_match_cvplus(self, method):
-        n = 60 if method == "jackknife+" else 300
-        X, y = self.X[:n], self.y[:n]
-        n_folds = 5
-        cr = ConformalRegressor(LinearRegression(), method, alpha=0.2, n_folds=n_folds)
-        cr.fit(X, y, seed=7)
-        lo, hi = cr.predict_interval(self.Xt)
-
-        fold = np.arange(n) if method == "jackknife+" else _fold_ids(n, n_folds, 7)
-        k = fold.max() + 1
-        oof = np.empty(n)
-        members = np.empty((k, len(self.Xt)))
-        for j in range(k):
-            m = LinearRegression().fit(X[fold != j], y[fold != j])
-            oof[fold == j] = m.predict(X[fold == j])
-            members[j] = m.predict(self.Xt)
-        cp = CVPlus(alpha=0.2).fit(_t(oof), _t(y), folds=torch.as_tensor(fold))
-        e_lo, e_hi = interval(cp(_t(members), dim=0))
-        np.testing.assert_allclose(lo, e_lo.numpy().ravel(), atol=1e-12)
-        np.testing.assert_allclose(hi, e_hi.numpy().ravel(), atol=1e-12)
-        np.testing.assert_allclose(cr.predict(self.Xt), members.mean(0), atol=1e-12)
-
-    def test_alpha_override_equals_fresh_instance(self):
-        base = LinearRegression().fit(self.Xtr, self.ytr)
-        a = ConformalRegressor(base, alpha=0.1, prefit=True).fit(self.Xc, self.yc)
-        b = ConformalRegressor(base, alpha=0.3, prefit=True).fit(self.Xc, self.yc)
-        for u, v in zip(a.predict_interval(self.Xt, alpha=0.3), b.predict_interval(self.Xt)):
-            np.testing.assert_allclose(u, v, atol=1e-12)
-
-    def test_test_weights_match_class(self):
-        base = LinearRegression().fit(self.Xtr, self.ytr)
-        rng = np.random.default_rng(1)
-        w_cal = rng.uniform(0.5, 2.0, size=len(self.yc))
-        w_test = rng.uniform(0.5, 2.0, size=len(self.Xt))
-        cr = ConformalRegressor(base, prefit=True).fit(self.Xc, self.yc, cal_weights=w_cal)
-        lo, hi = cr.predict_interval(self.Xt, test_weights=w_test)
-        cp = SplitConformal(alpha=0.1).fit(
-            _t(base.predict(self.Xc)), _t(self.yc), weights=_t(w_cal)
-        )
-        e_lo, e_hi = interval(cp(_t(base.predict(self.Xt)), test_weights=_t(w_test)))
-        np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-12)
-        np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-12)
-        # Unit weights reproduce the unweighted interval.
-        u_lo, u_hi = cr.predict_interval(self.Xt, test_weights=np.ones(len(self.Xt)))
-        assert np.all(u_hi > u_lo)
-
-    def test_cv_rejects_test_weights(self):
-        cr = ConformalRegressor(LinearRegression(), "cv+").fit(self.X[:100], self.y[:100])
-        with pytest.raises(ValueError, match="test_weights"):
-            cr.predict_interval(self.Xt, test_weights=np.ones(len(self.Xt)))
+    cr = ConformalRegressor(models, CQR(0.2), prefit=True).fit(Xc, yc)
+    by_hand = CQR(0.2).fit(predict(Xc), torch.tensor(yc))
+    _assert_same(cr.predict_interval(Xt), interval(by_hand(predict(Xt))))
 
 
-# ---------------------------------------------------------------------------
-# Coverage
-# ---------------------------------------------------------------------------
+def test_level_sets_from_a_forest(split):
+    (X, y), (Xc, yc), Xt = split
+    forest = RandomForestRegressor(30, min_samples_leaf=10, random_state=0).fit(X, y)
+
+    def spread(forest, X):
+        trees = np.stack([tree.predict(X) for tree in forest.estimators_])
+        return Normal(torch.tensor(trees.mean(0)), torch.tensor(trees.std(0) + 0.3))
+
+    cr = ConformalRegressor(forest, CTI(0.2), predict=spread, prefit=True).fit(Xc, yc)
+    by_hand = CTI(0.2).fit(spread(forest, Xc), torch.tensor(yc))
+    _assert_same(cr.predict_interval(Xt), interval(by_hand(spread(forest, Xt))))
 
 
-class TestCoverage:
-    @pytest.mark.parametrize("method", ["split", "normalized", "cqr", "cv+"])
-    def test_marginal_coverage_over_seeds(self, method):
-        alpha, n_train, n_test, seeds = 0.1, 600, 2000, (0, 1, 2, 3, 4)
-        covs = []
-        for seed in seeds:
-            X, y = _hetero(n_train, seed)
-            Xt, yt = _hetero(n_test, 1000 + seed)
-            if method == "cqr":
-                base = tuple(
-                    GradientBoostingRegressor(
-                        loss="quantile", alpha=a, n_estimators=30, max_depth=2, random_state=seed
-                    )
-                    for a in (0.05, 0.95)
-                )
-                cr = ConformalRegressor(base, "cqr", alpha=alpha)
-            elif method == "normalized":
-                cr = ConformalRegressor(
-                    LinearRegression(),
-                    "normalized",
-                    alpha=alpha,
-                    spread_model=GradientBoostingRegressor(n_estimators=30, max_depth=2),
-                )
-            else:
-                cr = ConformalRegressor(Ridge(), method, alpha=alpha)
-            cr.fit(X, y, seed=seed)
-            lo, hi = cr.predict_interval(Xt)
-            covs.append(_coverage(lo, hi, yt))
-        n_cal = n_train if method == "cv+" else int(0.25 * n_train)
-        tol = _tol(alpha, n_cal, n_test, len(seeds))
-        assert np.mean(covs) >= 1 - alpha - tol, (method, covs)
-        # Not absurdly conservative either.
-        assert np.mean(covs) <= 1 - alpha + 0.06, (method, covs)
+@pytest.mark.parametrize("predict", [None, _gaussian], ids=["points", "distributions"])
+def test_cv_equals_cv_plus_by_hand(split, predict):
+    (X, y), _, Xt = split
+    cr = ConformalRegressor(LinearRegression(), SplitConformal(0.2), predict=predict, cv=5, seed=3)
+    cr.fit(X, y)
+    predict = predict or (lambda m, X: torch.tensor(m.predict(X)))
+    labels = np.empty(len(y), dtype=int)
+    labels[np.random.default_rng(3).permutation(len(y))] = np.arange(len(y)) % 5
+    models = [LinearRegression().fit(X[labels != k], y[labels != k]) for k in range(5)]
+    order = np.argsort(labels, kind="stable")
+    parts = [predict(m, X[labels == k]) for k, m in enumerate(models)]
+    if isinstance(parts[0], Normal):
+        oof = Normal(torch.cat([p.loc for p in parts]), torch.cat([p.scale for p in parts]))
+    else:
+        oof = torch.cat(parts)
+    cv = CVPlus(SplitConformal(0.2)).fit(
+        oof, torch.tensor(y[order]), folds=torch.tensor(labels[order])
+    )
+    _assert_same(cr.predict_interval(Xt), interval(cv([predict(m, Xt) for m in models])))
+    assert len(cr.models_) == 5
 
 
-# ---------------------------------------------------------------------------
-# Input / output types and base kinds
-# ---------------------------------------------------------------------------
+# -- the split -----------------------------------------------------------------
 
 
-class TestIOAndBases:
-    def setup_method(self):
-        self.X, self.y = _hetero(500, 0)
-        self.Xt = _hetero(100, 5)[0]
+def test_the_calibration_rows_are_not_seen_by_the_model():
+    class Memory:
+        """Predicts the target of the rows it was trained on, and 0 elsewhere."""
 
-    def test_numpy_in_numpy_out_and_tensor_in_tensor_out(self):
-        cr = ConformalRegressor(Ridge(), "split").fit(self.X, self.y, seed=2)
-        lo_n, hi_n = cr.predict_interval(self.Xt)
-        assert isinstance(lo_n, np.ndarray) and isinstance(cr.predict(self.Xt), np.ndarray)
-        Xt64 = torch.as_tensor(self.Xt)
-        lo_t, hi_t = cr.predict_interval(Xt64)
-        assert isinstance(lo_t, torch.Tensor) and lo_t.dtype == torch.float64
-        np.testing.assert_allclose(lo_t.numpy(), lo_n, atol=1e-12)
-        np.testing.assert_allclose(hi_t.numpy(), hi_n, atol=1e-12)
-        pred_t = cr.predict(Xt64)
-        assert isinstance(pred_t, torch.Tensor)
-        np.testing.assert_allclose(pred_t.numpy(), cr.predict(self.Xt), atol=1e-12)
-        lo32, _ = cr.predict_interval(Xt64.float())
-        assert lo32.dtype == torch.float32
+        def fit(self, X, y):
+            self.seen = dict(zip(X[:, 0].tolist(), y.tolist()))
+            return self
 
-    def test_tensor_training_data(self):
-        a = ConformalRegressor(Ridge(), "split").fit(self.X, self.y, seed=2)
-        b = ConformalRegressor(Ridge(), "split").fit(
-            torch.as_tensor(self.X), torch.as_tensor(self.y), seed=2
-        )
-        for u, v in zip(a.predict_interval(self.Xt), b.predict_interval(self.Xt)):
-            np.testing.assert_allclose(u, v, atol=1e-10)
+        def predict(self, X):
+            return np.array([self.seen.get(v, 0.0) for v in X[:, 0].tolist()])
 
-    def test_explicit_calibration_set(self):
-        cr = ConformalRegressor(Ridge(), "split").fit(
-            self.X[:300], self.y[:300], X_cal=self.X[300:], y_cal=self.y[300:]
-        )
-        assert cr.n_calibration_ == 200
-        base = Ridge().fit(self.X[:300], self.y[:300])
-        cp = SplitConformal(alpha=0.1).fit(_t(base.predict(self.X[300:])), _t(self.y[300:]))
-        lo, _ = cr.predict_interval(self.Xt)
-        e_lo, _ = interval(cp(_t(base.predict(self.Xt))))
-        np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-10)
-
-    def test_user_base_is_not_mutated(self):
-        base = Ridge()
-        ConformalRegressor(base, "split").fit(self.X, self.y)
-        assert not hasattr(base, "coef_")
-
-    def test_lightgbm_base(self):
-        lgb = pytest.importorskip("lightgbm")
-        for method in ("split", "cv+"):
-            cr = ConformalRegressor(
-                lgb.LGBMRegressor(n_estimators=20, num_leaves=7, verbose=-1, n_jobs=1), method
-            )
-            cr.fit(self.X, self.y, seed=1)
-            lo, hi = cr.predict_interval(self.Xt)
-            assert lo.shape == (100,) and np.all(hi > lo)
-
-    def test_prefit_module_point_and_gaussian_heads(self):
-        point = _trained_module(1, WeightedMSELoss(), self.X[:300], self.y[:300])
-        cr = ConformalRegressor(point, "split", prefit=True).fit(self.X[300:], self.y[300:])
-        assert cr.prefit and cr.n_calibration_ == 200
-        lo, hi = cr.predict_interval(self.Xt)
-        assert np.all(hi > lo)
-        with torch.no_grad():
-            expected = point(torch.as_tensor(self.Xt)).numpy().ravel()
-        np.testing.assert_allclose(cr.predict(self.Xt), expected, atol=1e-5)
-
-        gauss = _trained_module(2, GaussianNLLLoss(), self.X[:300], self.y[:300])
-        crn = ConformalRegressor(gauss, "normalized", prefit=True)
-        crn.fit(self.X[300:], self.y[300:])
-        lo, hi = crn.predict_interval(self.Xt)
-        assert np.all(hi > lo)
-        with pytest.raises(ValueError, match="prefit"):
-            ConformalRegressor(gauss, "cv+", prefit=True)
-
-    def test_prefit_module_quantile_head_cqr(self):
-        fit = _trained_module(3, MultiQuantileLoss([0.05, 0.5, 0.95]), self.X[:300], self.y[:300])
-        cr = ConformalRegressor(fit, "cqr", prefit=True).fit(self.X[300:], self.y[300:])
-        lo, hi = cr.predict_interval(self.Xt)
-        assert lo.shape == (100,)
-        with torch.no_grad():
-            raw = fit(torch.as_tensor(self.Xt)).numpy()
-        np.testing.assert_allclose(cr.predict(self.Xt), raw[:, 1], atol=1e-5)
-
-    def test_nn_module_with_training_callable(self):
-        def fit_fn(model, X, y):
-            opt = torch.optim.LBFGS(model.parameters(), max_iter=50)
-
-            def closure():
-                opt.zero_grad()
-                loss = ((model(X) - y) ** 2).mean()
-                loss.backward()
-                return loss
-
-            opt.step(closure)
-
-        module = nn.Linear(self.X.shape[1], 1)
-        cr = ConformalRegressor(module, "split", fit_fn=fit_fn).fit(self.X, self.y, seed=0)
-        assert cr.base_ is not module  # deep-copied
-        lo, hi = cr.predict_interval(self.Xt)
-        assert np.all(hi > lo)
-        assert 0.75 < _coverage(lo, hi, _hetero(100, 5)[1]) <= 1.0
-        # Tensor in, tensor out; prefit reuses the trained copy as is.
-        cr2 = ConformalRegressor(cr.base_, "split", prefit=True).fit(self.X, self.y)
-        lo_t, _ = cr2.predict_interval(torch.as_tensor(self.Xt, dtype=torch.float32))
-        assert isinstance(lo_t, torch.Tensor) and lo_t.dtype == torch.float32
-
-    def test_error_paths(self):
-        with pytest.raises(ValueError, match="method"):
-            ConformalRegressor(Ridge(), "bogus")
-        with pytest.raises(ValueError, match="alpha"):
-            ConformalRegressor(Ridge(), alpha=1.5)
-        with pytest.raises(ValueError, match="prefit"):
-            ConformalRegressor(Ridge(), "cv+", prefit=True)
-        with pytest.raises(ValueError, match="fit_fn"):
-            ConformalRegressor(nn.Linear(3, 1)).fit(self.X, self.y)
-        with pytest.raises(ValueError, match="quantile"):
-            ConformalRegressor(Ridge(), "cqr").fit(self.X, self.y)
-        with pytest.raises(ValueError, match="spread"):
-            ConformalRegressor(Ridge(), "normalized").fit(self.X, self.y)
-        with pytest.raises(RuntimeError, match="fit"):
-            ConformalRegressor(Ridge()).predict_interval(self.Xt)
-        with pytest.raises(ValueError, match="both X_cal"):
-            ConformalRegressor(Ridge()).fit(self.X, self.y, X_cal=self.X)
+    X, y = _data(200, 1)
+    cr = ConformalRegressor(Memory(), SplitConformal(0.1), held_out=0.4).fit(X, y)
+    held_out = np.array([v not in cr.models_[0].seen for v in X[:, 0].tolist()])
+    assert held_out.sum() == 80
+    rank = int(np.ceil(0.9 * 81))
+    assert float(cr.predictor_.threshold_) == np.sort(np.abs(y[held_out]))[rank - 1]
 
 
-# ---------------------------------------------------------------------------
-# CalibratedRegressor
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "predictor, predict, cv",
+    [
+        (SplitConformal(0.2), None, None),
+        (SplitConformal(0.2, normalize=True), _gaussian, None),
+        (SplitConformal(0.2), None, 10),
+    ],
+    ids=["split", "normalized", "cv"],
+)
+def test_coverage(predictor, predict, cv):
+    hits = []
+    for seed in range(40):
+        X, y = _data(400, seed)
+        cr = ConformalRegressor(LinearRegression(), predictor, predict=predict, cv=cv, seed=seed)
+        lower, upper = cr.fit(X[:200], y[:200]).predict_interval(X[200:])
+        hits.append(np.mean((lower <= y[200:]) & (y[200:] <= upper)))
+    n_cal = 200 if cv else 50
+    tolerance = 3 * np.sqrt(0.16 * (1 / n_cal + 1 / 200) / 40)
+    assert 0.8 - tolerance < np.mean(hits) < 0.8 + 1 / 51 + tolerance
 
 
-class _MisCalibrated:
-    """Gaussian base with the right mean (or a biased one) and a variance that is far too small."""
-
-    def __init__(self, var_scale: float = 0.05, mean_map=lambda m: m):
-        self.var_scale = var_scale
-        self.mean_map = mean_map
-
-    def predict(self, X):
-        mean = self.mean_map(X[:, 0])
-        var = self.var_scale * (0.2 + 0.6 * np.abs(X[:, 1])) ** 2
-        return mean, var
+# -- rows, types and shapes ----------------------------------------------------
 
 
-class TestCalibratedRegressor:
-    def setup_method(self):
-        self.Xc, self.yc = _hetero(600, 0)
-        self.Xt, self.yt = _hetero(3000, 1)
-
-    def _nll(self, base_or_cal, calibrated: bool) -> float:
-        if calibrated:
-            mean, std = base_or_cal.predict_dist(self.Xt)
-            var = std**2
-        else:
-            mean, var = base_or_cal.predict(self.Xt)
-        return float(nll(Normal(_t(mean), _t(var).sqrt()), _t(self.yt)))
-
-    def test_vts_improves_nll_and_coverage(self):
-        base = _MisCalibrated(var_scale=0.05)
-        cal = CalibratedRegressor(base, "vts", alpha=0.1).fit(self.Xc, self.yc)
-        assert cal.temperature_ > 10
-        assert self._nll(cal, True) < self._nll(base, False) - 1.0
-        lo, hi = cal.predict_interval(self.Xt)
-        assert abs(_coverage(lo, hi, self.yt) - 0.9) < 0.03
-        lo99, hi99 = cal.predict_interval(self.Xt, alpha=0.01)
-        assert _coverage(lo99, hi99, self.yt) > 0.97
-
-    def test_vts_matches_direct_scaler(self):
-        from torchregress.calibration import VarianceTemperatureScaler
-
-        base = _MisCalibrated(var_scale=0.3)
-        cal = CalibratedRegressor(base).fit(self.Xc, self.yc)
-        mean, var = base.predict(self.Xc)
-        vts = VarianceTemperatureScaler().fit(Normal(_t(mean), _t(var).sqrt()), _t(self.yc))
-        assert cal.temperature_ == pytest.approx(vts.temperature, rel=1e-12)
-        _, std = cal.predict_dist(self.Xt)
-        tmean, tvar = base.predict(self.Xt)
-        np.testing.assert_allclose(std, vts(Normal(_t(tmean), _t(tvar).sqrt())).stddev.numpy())
-
-    def test_isotonic_fixes_a_distorted_mean(self):
-        # Monotone distortion of the mean that the isotonic map can undo.
-        base_good = _MisCalibrated(var_scale=0.5)
-
-        class Stretched:
-            def predict(self, X):
-                m, v = base_good.predict(X)
-                return np.exp(0.6 * m), v  # monotone in the true mean
-
-        stretched = Stretched()
-        vts = CalibratedRegressor(stretched, "vts").fit(self.Xc, self.yc)
-        iso = CalibratedRegressor(stretched, "isotonic+vts").fit(self.Xc, self.yc)
-        assert iso.isotonic_ is not None
-        assert self._nll(iso, True) < self._nll(vts, True)
-        # Mean error shrinks too.
-        rmse = lambda c: float(np.sqrt(np.mean((c.predict(self.Xt) - self.yt) ** 2)))  # noqa: E731
-        assert rmse(iso) < rmse(vts)
-
-    def test_conformal_intervals(self):
-        base = _MisCalibrated(var_scale=0.05)
-        cal = CalibratedRegressor(base, conformal=True, alpha=0.1).fit(self.Xc, self.yc)
-        lo, hi = cal.predict_interval(self.Xt)
-        assert abs(_coverage(lo, hi, self.yt) - 0.9) < 0.03
-        mean, std = cal.predict_dist(self.Xt)
-        cp = SplitConformal(alpha=0.1, normalize_fn=lambda _p, s: s)
-        cmean, cvar = base.predict(self.Xc)
-        from torchregress.calibration import VarianceTemperatureScaler
-
-        vts = VarianceTemperatureScaler().fit(Normal(_t(cmean), _t(cvar).sqrt()), _t(self.yc))
-        cstd = vts(Normal(_t(cmean), _t(cvar).sqrt())).stddev
-        cp.fit(_t(cmean), _t(self.yc), x=cstd)
-        e_lo, e_hi = interval(cp(_t(mean), x=_t(std)))
-        np.testing.assert_allclose(lo, e_lo.numpy(), atol=1e-10)
-        np.testing.assert_allclose(hi, e_hi.numpy(), atol=1e-10)
-        with pytest.raises(ValueError, match="conformal"):
-            CalibratedRegressor(base).fit(self.Xc, self.yc).predict_interval(
-                self.Xt, test_weights=np.ones(len(self.Xt))
-            )
-
-    def test_tensor_io(self):
-        cal = CalibratedRegressor(_MisCalibrated()).fit(self.Xc, self.yc)
-        Xt = torch.as_tensor(self.Xt[:50], dtype=torch.float32)
-        mean, std = cal.predict_dist(Xt)
-        assert isinstance(mean, torch.Tensor) and mean.dtype == torch.float32
-        lo, hi = cal.predict_interval(Xt)
-        assert isinstance(lo, torch.Tensor) and bool((hi > lo).all())
-        assert isinstance(cal.predict(Xt), torch.Tensor)
-
-    def test_gaussian_module_bases(self):
-        X, y = _hetero(800, 3)
-        fit = _trained_module(2, GaussianNLLLoss(), X[:500], y[:500])
-        cal = CalibratedRegressor(fit).fit(X[500:], y[500:])
-        mean, std = cal.predict_dist(X[500:])
-        with torch.no_grad():
-            raw = fit(torch.as_tensor(X[500:])).numpy()
-        np.testing.assert_allclose(mean, raw[:, 0], atol=1e-5)
-        np.testing.assert_allclose(std**2, cal.temperature_ * np.exp(raw[:, 1]), rtol=1e-4)
-
-        # Raw module outputs [mean, log_variance] in target units.
-        module = nn.Linear(3, 2)
-        with torch.no_grad():
-            module.weight.zero_()
-            module.bias.copy_(torch.tensor([0.0, -2.0]))
-        calm = CalibratedRegressor(module).fit(X, y)
-        assert calm.temperature_ > 1.0
-        with pytest.raises(ValueError, match="Gaussian"):
-            CalibratedRegressor(Ridge().fit(X, y)).fit(X, y)
-
-    def test_unfitted_base_trained_on_split(self):
-        class MeanVar:
-            def fit(self, X, y):
-                self.lr = LinearRegression().fit(X, y)
-                self.v = float(np.var(y - self.lr.predict(X))) / 20.0
-                return self
-
-            def predict(self, X):
-                return self.lr.predict(X), np.full(len(X), self.v)
-
-        cal = CalibratedRegressor(MeanVar(), prefit=False).fit(self.Xc, self.yc, seed=1)
-        assert cal.n_calibration_ == 150 and cal.temperature_ > 5
-
-    def test_invalid_arguments(self):
-        with pytest.raises(ValueError, match="method"):
-            CalibratedRegressor(_MisCalibrated(), "nope")
-        with pytest.raises(RuntimeError, match="fit"):
-            CalibratedRegressor(_MisCalibrated()).predict_dist(self.Xt)
+def test_row_arguments_follow_the_rows_held_out(split):
+    (X, y), _, Xt = split
+    groups = (X[:, 2] > 0).astype(int)
+    weights = np.exp(X[:, 0])
+    model = LinearRegression()
+    cr = ConformalRegressor(model, SplitConformal(0.2)).fit(X, y, groups=groups, weights=weights)
+    assert not hasattr(model, "coef_")  # a copy was trained
+    held_out = np.random.default_rng(0).permutation(len(y))[:100]
+    by_hand = SplitConformal(0.2).fit(
+        torch.tensor(cr.models_[0].predict(X[held_out])),
+        torch.tensor(y[held_out]),
+        groups=torch.tensor(groups[held_out]),
+        weights=torch.tensor(weights[held_out]),
+    )
+    new = {"groups": (Xt[:, 2] > 0).astype(int), "test_weights": np.exp(Xt[:, 0])}
+    expected = by_hand(
+        torch.tensor(cr.models_[0].predict(Xt)), **{k: torch.tensor(v) for k, v in new.items()}
+    )
+    _assert_same(cr.predict_interval(Xt, **new), interval(expected))
 
 
-def test_lazy_submodule_and_exports():
-    assert tr.estimators.ConformalRegressor is ConformalRegressor
-    assert "estimators" in tr.__all__
-    assert set(tr.estimators.__all__) == {
-        "ConformalRegressor",
-        "CalibratedRegressor",
-    }
-    assert "experimental" in (tr.estimators.__doc__ or "").lower()
+@pytest.mark.parametrize("cv", [None, 4])
+def test_data_frames_and_several_targets(split, cv):
+    (X, y), _, Xt = split
+    frame = pd.DataFrame(X, columns=["a", "b", "c"], index=np.arange(len(X))[::-1])
+    targets = pd.DataFrame({"y": y, "z": -2 * y})
+    cr = ConformalRegressor(LinearRegression(), SplitConformal(0.2, per_target=True), cv=cv)
+    lower, upper = cr.fit(frame, targets).predict_interval(
+        pd.DataFrame(Xt, columns=["a", "b", "c"])
+    )
+    assert lower.shape == upper.shape == (len(Xt), 2)
+    np.testing.assert_allclose(-2 * lower[:, 0], upper[:, 1], atol=1e-9)
+    same = ConformalRegressor(LinearRegression(), SplitConformal(0.2), cv=cv).fit(X, y)
+    np.testing.assert_allclose(lower[:, 0], same.predict_interval(Xt)[0], atol=1e-9)
+
+
+def test_point_predictions_are_the_means(split):
+    (X, y), (Xc, yc), Xt = split
+    model = LinearRegression().fit(X, y)
+    cr = ConformalRegressor(model, prefit=True).fit(Xc, yc)
+    np.testing.assert_allclose(cr.predict(Xt), model.predict(Xt), atol=1e-9)
+
+
+# -- errors --------------------------------------------------------------------
+
+
+def test_errors(split):
+    (X, y), _, Xt = split
+    model = LinearRegression()
+    with pytest.raises(RuntimeError, match="must be fitted before use"):
+        ConformalRegressor(model).predict_interval(Xt)
+    with pytest.raises(ValueError, match="cv= trains a model per fold"):
+        ConformalRegressor(model, cv=5, prefit=True)
+    with pytest.raises(ValueError, match="held_out must lie in"):
+        ConformalRegressor(model, held_out=1.0)
+    with pytest.raises(TypeError, match="cv= does not combine with groups"):
+        ConformalRegressor(model, cv=5).fit(X, y, groups=np.zeros(len(y)))
+    with pytest.raises(ValueError, match="cv must lie between 2 and 400"):
+        ConformalRegressor(model, cv=1).fit(X, y)

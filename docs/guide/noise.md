@@ -1,0 +1,195 @@
+---
+icon: lucide/audio-waveform
+---
+
+# Noisy labels and inputs
+
+Measured values come with error bars. Put them in the likelihood, as distributions, and the network
+learns the relation behind the noise.
+
+## Labels with error bars
+
+`convolve(pred, noise)` is the distribution of what is measured: the target plus its error. Train
+on that, and `pred` itself describes the target without the error.
+
+```python
+import torch
+from torch.distributions import Normal
+from torchregress.distributions import convolve
+from torchregress.losses import GaussianNLLLoss
+from torchregress.metrics import nll, rmse
+
+torch.manual_seed(0)
+x = 4 * torch.rand(3000, 1) - 2
+truth = torch.sin(2 * x)
+err = 0.1 + torch.rand_like(x)                        # the error bar of each label
+y = truth + 0.1 * torch.randn_like(x) + err * torch.randn_like(x)
+
+head = GaussianNLLLoss().distribution
+
+
+def train(loss, n_outputs=2, steps=500):
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(
+        torch.nn.Linear(1, 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
+    )
+    opt = torch.optim.Adam(net.parameters(), lr=1e-2)
+    for _ in range(steps):
+        opt.zero_grad()
+        loss(net).backward()
+        opt.step()
+    return net.requires_grad_(False)
+
+
+ignored = train(lambda net: nll(head(net(x)), y))
+modelled = train(lambda net: nll(convolve(head(net(x)), Normal(0.0, err)), y))
+for net in (ignored, modelled):
+    pred = head(net(x))
+    print(rmse(pred.mean, truth), pred.stddev.mean())  # the true scatter is 0.1
+```
+
+Any noise distribution works, not only a Gaussian one. When the noise of the targets of a row is
+correlated, give its covariance: `convolve(pred, MultivariateNormal(zeros, C))`. When what is measured
+is a function of the target, such as a flux for its logarithm, put it in between:
+`convolve(propagate(ExpTransform(), pred), Normal(0.0, err))`.
+
+## Noisy inputs
+
+Noise in the inputs flattens the curve that a fit finds. If new inputs will carry the same noise and
+you only want to predict `y`, that flatter curve is the right answer: change nothing. To learn the
+relation with the clean input, use `simex`: it trains the network again on inputs with two and three
+times the noise variance, and extrapolates the predictions back to no noise.
+
+```python
+from torchregress.algorithms import simex
+
+clean = torch.randn(2000, 1)
+x_obs = clean + 0.3 * torch.randn_like(clean)               # error bar of the inputs: 0.3
+y_obs = torch.sin(2 * clean) + 0.1 * torch.randn_like(clean)
+grid = torch.linspace(-1.5, 1.5, 100)[:, None]              # clean inputs
+truth = torch.sin(2 * grid)
+
+
+def curve(inputs):
+    fit = train(lambda net: (net(inputs) - y_obs).square().mean(), n_outputs=1, steps=300)
+    return fit(grid)
+
+
+corrected = simex(curve, Normal(x_obs, 0.3), levels=(0.0, 1.0, 2.0), n_replicates=2)
+print(rmse(curve(x_obs), truth), rmse(corrected["estimate"], truth))
+```
+
+For a line, or a curve with a few parameters, one fit is enough: on
+`RegressionCalibration().fit(noisy)(noisy).mean` in place of the inputs, or with
+`OrthogonalDistanceRegressionLoss`. Both need more care with a network, which can bend to fit the
+noise.
+
+The error bar of one noisy input also widens the prediction there: `propagate(net, Normal(x_new, 0.3))`.
+
+## An unknown smooth term
+
+Each row here is a curve: a peak, whose height depends on `x`, on a baseline that nobody modelled.
+`MarginalizedNuisanceGaussianNLLLoss` averages the likelihood over every baseline in the span of a
+basis, so the network only has to predict the peak.
+
+```python
+from torchregress.losses import MarginalizedNuisanceGaussianNLLLoss, marginalize_linear_nuisance
+
+t = torch.linspace(-1, 1, 80)
+peak = torch.exp(-0.5 * (t / 0.1) ** 2)
+basis = torch.stack([t**0, t, t**2], dim=-1)                 # any parabola
+
+rows = x[:1000]
+height = 2 + torch.sin(2 * rows)
+baseline = (torch.tensor([1.0, 0.0, 0.0]) + torch.randn(1000, 3)) @ basis.T
+curves = height * peak + baseline + 0.1 * torch.randn(1000, 80)
+precision = torch.full((80,), 0.1**-2)
+
+loss_fn = MarginalizedNuisanceGaussianNLLLoss()
+
+
+def squares(net):
+    return (net(rows) * peak - curves).square().mean()
+
+
+def any_baseline(net):
+    return loss_fn(net(rows) * peak, curves, precision=precision, basis=basis)
+
+
+for loss in (squares, any_baseline):
+    net = train(loss, n_outputs=1, steps=200)
+    print(rmse(net(rows), height))
+
+fit = marginalize_linear_nuisance(net(rows) * peak, curves, precision, basis)
+print(rmse(fit.nuisance, baseline))                          # the baselines come back too
+```
+
+## From measurements back to labels
+
+When the measurement is long and noisy and the labels are few and well known, model it the other way
+round: a network from the labels to the measurement, then a fit of the labels to each new row. The
+fit weights every point by its error bar, and returns the errors of the labels.
+
+```python
+import math
+from torchregress.algorithms import (
+    BatchedIRLSFitConfig,
+    BatchedIRLSProblem,
+    batched_iteratively_reweighted_fit,
+)
+from torchregress.metrics import coverage
+
+
+def measure(labels):                                         # position and height of a peak
+    return labels[:, 1:] * torch.exp(-0.5 * ((t - labels[:, :1]) / 0.3) ** 2)
+
+
+labels = torch.stack([torch.rand(1000) - 0.5, 1 + torch.rand(1000)], dim=-1)
+decoder = torch.nn.Sequential(torch.nn.Linear(2, 32), torch.nn.Tanh(), torch.nn.Linear(32, 80))
+opt = torch.optim.LBFGS(decoder.parameters(), max_iter=400, line_search_fn="strong_wolfe")
+
+
+def closure():
+    opt.zero_grad()
+    loss = (decoder(labels) - measure(labels)).square().mean()
+    loss.backward()
+    return loss
+
+
+opt.step(closure)
+decoder.requires_grad_(False)
+
+new = labels[:500]
+sigma = 0.1 + 0.2 * torch.rand(500, 80)                      # the error bar of each point
+observed = measure(new) + sigma * torch.randn(500, 80)
+fit = batched_iteratively_reweighted_fit(
+    BatchedIRLSProblem.gauss_newton(lambda theta, rows: decoder(theta)),
+    labels.mean(0).expand(500, 2),                           # where every fit starts
+    observed,
+    sigma**-2,
+    config=BatchedIRLSFitConfig(weight_params={"nu": math.inf}),
+)
+pred = Normal(fit.theta, fit.standard_errors)
+print(rmse(pred.mean, new), coverage(pred, new, alpha=0.1))
+```
+
+`nu` infinite means Gaussian errors. The default is a Student-t
+([`student_t_nll`][torchregress.losses.student_t_nll]), which bad points cannot pull; when there are
+none, it costs 6% of the precision
+([`student_t_efficiency`][torchregress.losses.student_t_efficiency]). The error of the decoder itself
+is not in the error bars. When the two are comparable, add its variance to `sigma**2`, or give it as a
+fraction of the model: `eta=0.02` for 2%
+([`effective_precision`][torchregress.losses.effective_precision]).
+
+## Labels that are distributions
+
+- A histogram per row, such as votes: `BinnedDensityLoss(edges)` for one value or a Gaussian per row
+  (`sigma=`), `DiscreteWasserstein1Loss(edges)` for the masses, which also counts how far the
+  predicted mass is off.
+- A Gaussian per row, such as the prediction of a larger model: `GaussianWassersteinBoundLoss`.
+- `K` draws or repeated measurements per row, `[n, K]`: average the loss over them,
+  `loss_fn(out[:, None].expand(-1, K, -1), draws)`.
+- Some labels are plainly wrong: see [Outliers](robust.md).
+
+Definitions: [measurement errors](../math/noise.md). API:
+[losses](../api/losses.md), [algorithms](../api/algorithms.md).

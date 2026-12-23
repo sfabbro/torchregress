@@ -1,18 +1,8 @@
-"""
-Student-t likelihood for robust regression with known per-observation precision.
+r"""Student-t likelihood of residuals with known precisions.
 
-This module holds the Student-t family used by :class:`StudentTLoss`, by the
-``"student_t"`` weights of :func:`torchregress.algorithms.robust_weights`, and by
-:func:`torchregress.algorithms.batched_iteratively_reweighted_fit`:
-
-* :func:`student_t_nll` -- exact negative log-likelihood of ``t_nu(0, sigma^2)``
-  with ``sigma^2 = 1 / precision``, normalising constants included, masked and
-  summed per row (``nu = inf`` is the Gaussian);
-* :func:`effective_precision` -- the variance model ``1/precision + eta^2 m^2``
-  (known noise plus a model-proportional error);
-* :func:`student_t_efficiency` -- ``E[psi']^2 / E[psi^2]`` of the ``t_nu``
-  location score under Gaussian or ``t_nu`` noise (the latter is the Fisher
-  factor ``(nu + 1)/(nu + 3)``).
+Used by the ``"student_t"`` weights of :func:`torchregress.algorithms.robust_weights` and by
+:func:`torchregress.algorithms.batched_iteratively_reweighted_fit`. To train a network on a
+Student-t likelihood, score the distribution: ``nll(StudentT(df, y_pred, scale), y)``.
 
 References:
     Lange, Little, & Taylor (1989): "Robust statistical modeling using the
@@ -28,10 +18,6 @@ from typing import Literal, Optional
 import numpy as np
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Normal, StudentT
-
-from .base import DistributionLoss
-from .loss_registry import register_regression_loss
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
@@ -221,21 +207,22 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
 
 @functools.lru_cache(maxsize=64)
 def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "gaussian") -> float:
-    r"""Location efficiency ``E[ψ']² / E[ψ²]`` of the ``t_ν`` estimator.
+    r"""Efficiency of the location estimated with the Student-t likelihood.
 
-    ``ψ(z) = (ν+1) z / (ν + z²)`` is the ``t_ν`` location score at unit scale. Its
-    asymptotic variance is ``σ² E[ψ²]/E[ψ']²``, so the ratio is the information the
-    ``t_ν`` M-estimator extracts per unit Gaussian information ``1/σ²``:
+    .. math::
+        e(\nu) = \frac{\mathbb E[\psi_\nu'(z)]^2}{\mathbb E[\psi_\nu(z)^2]}, \qquad
+        \psi_\nu(z) = \frac{(\nu + 1)\, z}{\nu + z^2}
 
-    * ``noise="gaussian"`` -- the noise is ``N(0, σ²)``; a closed form in
-      ``erfc`` for ``ν < 3`` and 200-node Gauss--Hermite quadrature above, both
-      within a few ``1e-15`` (relative) of high-precision quadrature
-      (``≈ 0.942`` at ``ν = 5``, ``→ 0`` like ``√ν`` as ``ν → 0``);
-    * ``noise="student_t"`` -- the noise is ``t_ν(0, σ²)``; the estimator is the
-      MLE and the ratio is the Fisher factor ``(ν + 1)/(ν + 3)`` (``0.75`` at ``ν = 5``).
+    The variance of the estimate is :math:`\sigma^2 / e(\nu)` per row, so multiply a Gaussian
+    (inverse-variance) Fisher information by this factor. The residuals :math:`z` are
 
-    Both are 1 for ``ν = ∞``. Multiply a Gaussian (inverse-variance) Fisher
-    information by this factor to get the asymptotic ``t_ν`` information.
+    * ``noise="gaussian"``: standard normal. The efficiency is 0.942 at :math:`\nu = 5` and goes
+      to 0 like :math:`\sqrt\nu`. It is accurate to a few ``1e-15``: a closed form below
+      :math:`\nu = 3` and Gauss-Hermite quadrature above;
+    * ``noise="student_t"``: Student-t with the same :math:`\nu`. The estimate is then the
+      maximum-likelihood one and the factor is :math:`(\nu + 1) / (\nu + 3)`.
+
+    Both are 1 for :math:`\nu = \infty`.
 
     Examples:
         >>> import torch
@@ -268,93 +255,3 @@ def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "g
     e_psi2 = float((w * psi * psi).sum()) / math.sqrt(math.pi)
     e_dpsi = float((w * dpsi).sum()) / math.sqrt(math.pi)
     return e_dpsi * e_dpsi / e_psi2
-
-
-@register_regression_loss("student_t")
-class StudentTLoss(DistributionLoss):
-    """Negative log-likelihood of a zero-mean scaled Student-t distribution.
-
-    L(y, f(x)) = -log p(y | f(x)) where
-
-        p(y | μ, σ, ν) = StudentT_ν(y | μ, σ²)
-
-    The NLL is:
-
-        NLL = log Γ(ν/2) - log Γ((ν+1)/2) + ½ log(ν π)
-              + ½ (ν + 1) log(1 + (r/σ)² / ν) + log σ
-
-    where r = y - μ, σ is the scale, and ν is the degrees of freedom.
-
-    Special cases:
-    - ν = 1  → Cauchy NLL (log(1 + (r/σ)²) + log(πσ))
-    - ν = ∞ (``math.inf``) → Gaussian NLL (½ (r/σ)² + log(σ) + ½ log(2π))
-
-    ``pred`` is a point prediction (with the fixed ``nu`` and ``scale`` of the
-    loss) or a :class:`~torch.distributions.StudentT` /
-    :class:`~torch.distributions.Normal` with its own parameters.
-
-    The scale σ controls the soft threshold between quadratic behavior
-    (small residuals) and logarithmic behavior (large residuals),
-    analogous to Q in RHMF. For a per-element scale (known inverse variances)
-    use the functional :func:`student_t_nll`.
-
-    Args:
-        nu: Degrees of freedom (> 0, or ``math.inf``). Default: 1.0 (Cauchy).
-            ν = 1 gives maximal robustness; larger ν approaches Gaussian.
-        scale: Scale parameter σ (> 0). Default: 1.0.
-            Controls where the quadratic→logarithmic transition occurs.
-            Scales with the data noise level (analogous to RHMF's Q).
-        reduction: Loss reduction ('mean', 'sum', 'none'). Default: 'mean'.
-
-    Example:
-        >>> loss = StudentTLoss(nu=1.0, scale=5.0)
-        >>> y_pred = torch.tensor([0.0, 1.0, 10.0])
-        >>> y_true = torch.tensor([0.0, 0.0, 0.0])
-        >>> loss(y_pred, y_true)  # 10.0 residual is downweighted vs MSE
-        tensor(3.3037)
-
-    Example (matching RHMF toy experiment ν=1, Q=5):
-        >>> import torch
-        >>> loss = StudentTLoss(nu=1.0, scale=5.0)
-        >>> r = torch.tensor([0.5, 2.0, 10.0])
-        >>> # Compare to RHMF's w^robust = Q²/(Q² + r²)
-        >>> w_robust = 25.0 / (25.0 + r**2)
-        >>> w_robust
-        tensor([0.9901, 0.8621, 0.2000])
-
-    References
-    ----------
-    .. [1] Hilder et al. (2026). Robust Heteroskedastic Matrix Factorization.
-       arXiv:2607.08081.
-    .. [2] Lange, K. L., Little, R. J. A., & Taylor, J. M. G. (1989).
-       Robust Statistical Modeling Using the t Distribution.
-       Journal of the American Statistical Association, 84(408), 881-896.
-    """
-
-    proper = True
-
-    def __init__(
-        self,
-        nu: float = 1.0,
-        scale: float = 1.0,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(reduction=reduction)
-        if not nu > 0:
-            raise ValueError(f"nu must be > 0, got {nu}")
-        if scale <= 0:
-            raise ValueError(f"scale must be > 0, got {scale}")
-        self.nu = nu
-        self.scale = scale
-
-    accepts = (StudentT, Normal)
-
-    def distribution(self, y_pred: Tensor) -> Distribution:
-        """``StudentT(nu, y_pred, scale)`` (``Normal(y_pred, scale)`` at ``nu = inf``)."""
-        if math.isinf(self.nu):
-            return Normal(y_pred, torch.full_like(y_pred, self.scale), validate_args=False)
-        df = torch.full_like(y_pred, self.nu)
-        return StudentT(df, y_pred, torch.full_like(y_pred, self.scale), validate_args=False)
-
-    def extra_repr(self) -> str:
-        return f"nu={self.nu}, scale={self.scale}"

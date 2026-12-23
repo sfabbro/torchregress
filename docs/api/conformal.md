@@ -2,92 +2,51 @@
 icon: lucide/brackets
 ---
 
-# Conformal
+# Conformal prediction {#torchregress.conformal}
 
-Split, CQR, Mondrian, jackknife+ and other conformal predictors.
+::: torchregress.conformal
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-```python
-import torchregress.conformal
-```
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Conformal prediction for regression
-
-<small>`torchregress.conformal.predictors`</small>
+| Name | What it is |
+|:--|:--|
+| [`CQR`][torchregress.conformal.CQR] | Conformalized quantile regression: the interval of the model, widened or narrowed. |
+| [`CTI`][torchregress.conformal.CTI] | Conformal thresholded intervals: density level sets, the smallest prediction sets. |
+| [`CVPlus`][torchregress.conformal.CVPlus] | CV+ and jackknife+: conformal intervals from the models of a cross-validation. |
+| [`DistributionalConformal`][torchregress.conformal.DistributionalConformal] | Distributional conformal prediction: the central interval at a calibrated level. |
+| [`SplitConformal`][torchregress.conformal.SplitConformal] | Split conformal prediction: intervals around point predictions, or around a mean. |
+| [`finite_sample_quantile`][torchregress.conformal.finite_sample_quantile] | The threshold of split conformal prediction, for a score of your own. |
 
 ::: torchregress.conformal.CQR
     options:
-      heading_level: 3
+      heading_level: 2
+      show_bases: false
+      inherited_members: [__call__, fit]
 
 ::: torchregress.conformal.CTI
     options:
-      heading_level: 3
+      heading_level: 2
+      show_bases: false
+      inherited_members: [__call__, fit]
 
 ::: torchregress.conformal.CVPlus
     options:
-      heading_level: 3
-
-::: torchregress.conformal.ConformalPredictor
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.DensityConformal
-    options:
-      heading_level: 3
+      heading_level: 2
 
 ::: torchregress.conformal.DistributionalConformal
     options:
-      heading_level: 3
-
-::: torchregress.conformal.EnsembleBatchCP
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.LevelSetConformalPredictor
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.LocalConformal
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.LocalConformalMAD
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.MonteCarloConformal
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.MultiTargetConformal
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.MultivariateScoreConformal
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.PrevalenceAdjustedCP
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.R2CConformal
-    options:
-      heading_level: 3
-
-::: torchregress.conformal.SLSConformal
-    options:
-      heading_level: 3
+      heading_level: 2
+      show_bases: false
+      inherited_members: [__call__, fit]
 
 ::: torchregress.conformal.SplitConformal
     options:
-      heading_level: 3
-
-::: torchregress.conformal.UACQR
-    options:
-      heading_level: 3
+      heading_level: 2
+      show_bases: false
+      inherited_members: [__call__, fit]
 
 ::: torchregress.conformal.finite_sample_quantile
     options:
-      heading_level: 3
+      heading_level: 2

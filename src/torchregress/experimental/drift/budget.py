@@ -43,14 +43,9 @@ import torch
 from scipy.special import betaincinv
 from torch import Tensor
 
-from torchregress.conformal.predictors import (
-    _LEVEL_RTOL,
-    _weight_diagnostics,
-    _weighted_conformal_threshold,
-)
+from torchregress.conformal._thresholds import _ROUND_OFF, finite_sample_quantile
 
 __all__ = [
-    "BudgetFamily",
     "DriftBudget",
     "DriftRobustConformal",
     "DriftStatement",
@@ -209,19 +204,30 @@ def _budget_for_level(family: str, beta: Tensor, coverage: float) -> Tensor:
 
 @dataclass(frozen=True)
 class DriftBudget:
-    """A declared family of targets around the source, and its size.
+    r"""A declared family of targets around the source, and its size.
 
-    Build one with the class methods: :meth:`none`, :meth:`kl`, :meth:`chi2`,
-    :meth:`tv`, :meth:`odds_tilt` and :meth:`levy_prokhorov`.
+    Every target :math:`Q` of a family satisfies :math:`Q(A) \ge g(\tilde P(A))` for every
+    event :math:`A`, where :math:`\tilde P = Q_X \times P_{Y \mid X}` is the source relation on
+    the target inputs. A conformal set of source level :math:`\beta = g^{-1}(1 - \alpha)` then
+    keeps :math:`1 - \alpha` on all of them (Cauchois et al. 2024). The class methods build the
+    families:
 
-    For the KL, chi-square and TV families the ball is on the joint law of the
-    target against ``Q_X x P_{Y|X}`` (the source ``p(y | x)`` on the target
-    inputs), so it bounds the drift of ``p(y | x)`` averaged over the target
-    inputs: ``E_{Q_X} D(Q_{Y|X=x} || P_{Y|X=x}) <= rho``.  Unweighted, the
-    inputs are unchanged and the same ball covers any joint change of that
-    size.  The odds tilt bounds the drift at every ``x``.  The Lévy–Prokhorov
-    family bounds the law of the score: scores move by at most ``local``,
-    except a fraction ``mass`` that may move anywhere.
+    - :meth:`kl`: the KL divergence of :math:`p(y \mid x)`, averaged over the target inputs, is
+      at most :math:`\rho` nats; :math:`g(\beta)` is the smallest :math:`z` with
+      :math:`\mathrm{KL}(z \,\|\, \beta) \le \rho`.
+    - :meth:`chi2`: the averaged Pearson divergence is at most :math:`\rho`;
+      :math:`g(\beta) = \beta - \sqrt{\rho\, \beta (1 - \beta)}`.
+    - :meth:`tv`: the total variation is at most :math:`\epsilon`;
+      :math:`g(\beta) = \beta - \epsilon`.
+    - :meth:`odds_tilt`: at every :math:`x` the density ratio varies by at most a factor
+      :math:`\Lambda`; :math:`g(\beta) = \beta / (\beta + \Lambda (1 - \beta))`.
+    - :meth:`levy_prokhorov`: the scores move by at most ``local``, except a fraction
+      :math:`m` (``mass``) that may move anywhere; :math:`g(\beta) = \beta - m`, and the
+      threshold grows by ``local``.
+    - :meth:`none`: no drift.
+
+    Without weights the inputs count as unchanged, and the first three cover any joint change of
+    that size.
 
     Attributes:
         family: One of ``"none"``, ``"kl"``, ``"chi2"``, ``"tv"``,
@@ -473,6 +479,19 @@ def _as_1d_float64(values: Tensor, name: str, device: torch.device) -> Tensor:
     return out
 
 
+def _weight_diagnostics(weights: Optional[Tensor], n: int) -> Dict[str, float]:
+    """Kish effective sample size, largest weight share and TV distance from uniform weights
+    (``weights=None``)."""
+    w = torch.ones(n, dtype=torch.float64) if weights is None else weights.reshape(-1).double()
+    p = w / w.sum()
+    return {
+        "n": float(n),
+        "effective_sample_size": float(w.sum() ** 2 / (w * w).sum()),
+        "max_weight_ratio": float(p.max()),
+        "tv_from_uniform": float(0.5 * (p - 1.0 / n).abs().sum()),
+    }
+
+
 class DriftRobustConformal:
     """Split or weighted conformal threshold that keeps ``1 - alpha`` under a drift budget.
 
@@ -483,8 +502,7 @@ class DriftRobustConformal:
     sums); with ``calibration_conditional=delta`` (unweighted only) it is the
     order statistic that holds with probability ``1 - delta`` over the
     calibration set (Vovk 2012).  A zero budget reproduces
-    :func:`~torchregress.conformal.predictors.finite_sample_quantile` and the
-    weighted helper bit for bit.
+    :func:`~torchregress.conformal.finite_sample_quantile` bit for bit.
 
     Scores are any nonconformity scores (larger = worse); ``interval``
     assumes absolute residuals, optionally divided by a scale.  Test weights
@@ -654,7 +672,7 @@ class DriftRobustConformal:
         rev = torch.flip(torch.cumsum(torch.flip(hi, [0]), dim=0), [0])
         b_rest = torch.cat([rev[1:], rev.new_zeros(1)])  # sum of upper over i > k
         lhs = ((1.0 - q) * a_cum - q * b_rest).contiguous()
-        need = q * ut - _LEVEL_RTOL * q * (rev[0] + ut)
+        need = q * ut - _ROUND_OFF * q * (rev[0] + ut)
         idx = torch.searchsorted(lhs, need.contiguous())
         out = torch.full(idx.shape, float("inf"), dtype=s.dtype, device=s.device)
         hit = idx < s.numel()
@@ -670,7 +688,7 @@ class DriftRobustConformal:
             betaincinv(ks.numpy(), (n - ks + 1).numpy(), self.calibration_conditional),
             dtype=torch.float64,
         )
-        need = q - _LEVEL_RTOL * q
+        need = q - _ROUND_OFF * q
         idx = int(torch.searchsorted(lower, torch.tensor([need], dtype=torch.float64))[0])
         if idx >= n:
             return torch.full((1,), float("inf"), dtype=scores.dtype, device=scores.device)
@@ -689,7 +707,9 @@ class DriftRobustConformal:
                 raise ValueError("calibration_conditional supports unweighted scores only")
             out = self._pac_threshold(1.0 - a_eff)
         else:
-            thr = _weighted_conformal_threshold(scores, self._weights, a_eff, test_upper)
+            thr = finite_sample_quantile(
+                scores, a_eff, weights=self._weights, test_weights=test_upper
+            )
             out = thr.reshape(-1).expand(m).clone() if thr.dim() == 0 else thr
             out = out.to(scores.dtype)
         if budget.threshold_shift != 0.0:

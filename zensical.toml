@@ -32,7 +32,6 @@ extra_javascript = [
   "assets/katex/katex.min.js",
   "assets/katex/contrib/auto-render.min.js",
   "javascripts/katex.js",
-  "javascripts/mermaid.js",
 ]
 
 # ============================================================================
@@ -45,125 +44,39 @@ nav = [
     { "Quick start" = "getting-started/quickstart.md" },
     { "Choose a method" = "getting-started/choose.md" },
     { "Core concepts" = "getting-started/concepts.md" },
-    { "Coming from scikit-learn" = "getting-started/coming-from-sklearn.md" },
-    { "Coming from MAPIE" = "getting-started/coming-from-mapie.md" },
-    { "Coming from torchmetrics" = "getting-started/coming-from-torchmetrics.md" },
+    { "Coming from other libraries" = "getting-started/coming-from.md" },
   ] },
   { "Cookbook" = "cookbook.md" },
   { "Guide" = [
     "guide/index.md",
-    { "Compose predictions" = "guide/compose.md" },
-    { "Predictive distributions" = [
-      { "Gaussian" = "losses/gaussian.md" },
-      { "Faithful and CRPS Gaussian" = "losses/faithful_gaussian.md" },
-      { "Beta-NLL" = "losses/beta_nll.md" },
-      { "Flexible-shape families" = "losses/families.md" },
-      { "Mixture density networks" = "losses/mdn.md" },
-      { "Student-t mixtures" = "losses/student_t_mixture.md" },
-      { "Normalizing flows" = "losses/nflows.md" },
-      { "Grid and basis densities" = "losses/density_basis.md" },
-      { "Evidential regression" = "losses/advanced.md" },
-      { "Super-level sets" = "losses/sls.md" },
-      { "Multi-source Gaussian" = "losses/multisource.md" },
-      { "Known plus model covariance" = "losses/known_covariance.md" },
-      { "Linear nuisance" = "losses/linear_nuisance.md" },
-      { "Wasserstein bound" = "losses/gaussian_wasserstein.md" },
+    { "Predict" = [
+      { "Distributions" = "guide/distributions.md" },
+      { "Quantiles" = "guide/quantiles.md" },
+      { "Outliers" = "guide/robust.md" },
+      { "Several targets" = "guide/several-targets.md" },
+      { "Limits, counts, classes" = "guide/special-targets.md" },
+      { "Your own loss" = "guide/your-own-loss.md" },
     ] },
-    { "Quantiles and robust fits" = [
-      { "Quantile and expectile" = "losses/quantile_expectile.md" },
-      { "Outlier-resistant losses" = "losses/robust.md" },
-      { "Robust refits (IRLS)" = "methods/algorithms/irls.md" },
-      { "Target transforms" = "losses/transforms.md" },
-      { "Structural similarity (1-D)" = "losses/structural_similarity.md" },
+    { "Trust" = [
+      { "Intervals with a guarantee" = "guide/intervals.md" },
+      { "Calibration" = "guide/calibration.md" },
+      { "Ensembles" = "guide/ensembles.md" },
+      { "Scores" = "guide/metrics.md" },
     ] },
-    { "Intervals and calibration" = [
-      "methods/conformal/index.md",
-      { "Prediction intervals" = "methods/conformal/predictors.md" },
-      { "Distributional conformal" = "methods/conformal/distributional.md" },
-      { "Drift-budgeted conformal" = "methods/conformal/drift.md" },
-      { "Conformal training" = "losses/conformal.md" },
-      { "Post-training calibration" = "methods/calibration.md" },
-      { "Output constraints" = "methods/constraints.md" },
+    { "Difficult data" = [
+      { "Noisy labels and inputs" = "guide/noise.md" },
+      { "Imbalanced targets" = "guide/imbalanced.md" },
+      { "Data that change" = "guide/shift.md" },
     ] },
-    { "Uncertainty and ensembles" = [
-      { "Uncertainty decomposition" = "guide/uncertainty-decomposition.md" },
-      "methods/ensemble/index.md",
-      { "Ensemble methods" = "methods/ensemble/methods.md" },
-      { "Bayesian last layer" = "methods/algorithms/heteroscedastic_laplace.md" },
-      { "Bayesian learning rule (IVON)" = "methods/algorithms/ivon.md" },
-      { "Adaptive prior inference" = "methods/algorithms/adaptive_prior_vi.md" },
-      { "Covariance learning (TicTac)" = "methods/algorithms/tictac.md" },
-      { "Model-agnostic wrappers" = "methods/estimators.md" },
+    { "Conclude" = [
+      { "Averages and effects" = "guide/inference.md" },
+      { "Parameters of a simulator" = "guide/likelihood-free.md" },
     ] },
-    { "Evaluation" = [
-      "metrics/index.md",
-      { "Point predictions" = "metrics/point.md" },
-      { "Distributions" = "metrics/distribution.md" },
-      { "Intervals" = "metrics/interval.md" },
-      { "Calibration" = "metrics/calibration.md" },
-      { "Several targets" = "metrics/multivariate.md" },
-      { "Ensembles" = "metrics/ensemble.md" },
-      { "Out-of-distribution" = "metrics/ood.md" },
-      { "Selective prediction" = "metrics/decision.md" },
-      { "Ordinal" = "metrics/ordinal.md" },
-      { "Censored" = "metrics/censored.md" },
-      { "Representations" = "metrics/representation.md" },
-    ] },
-    { "Several targets" = [
-      { "Multi-target regression" = "guide/multi-target-regression.md" },
-      { "Joint predictive distributions" = "guide/joint-regression.md" },
-    ] },
-    { "Special targets" = [
-      { "Ordinal" = "losses/ordinal.md" },
-      { "Censored and survival" = "losses/censored.md" },
-      { "Counts: Poisson and Tweedie" = "losses/poisson_tweedie.md" },
-      { "Poisson-Gaussian" = "losses/poisson_gaussian.md" },
-    ] },
-    { "Data problems" = [
-      { "Imbalanced targets" = "losses/imbalanced.md" },
-      { "Balanced MSE" = "losses/balanced_mse_bmc.md" },
-      { "RankSim" = "losses/rank_sim.md" },
-      { "PRIME and ConR" = "losses/prime_conr.md" },
-      { "Variational imbalanced regression" = "methods/algorithms/vir.md" },
-      { "Continuous group DRO" = "methods/algorithms/group_dro.md" },
-      { "Noisy labels" = "losses/noisy_labels.md" },
-      { "Noise-aware densities" = "losses/noise_aware_density.md" },
-      { "Uncertain ground truth" = "losses/uncertain_ground_truth.md" },
-      { "Errors in the inputs" = "losses/eiv.md" },
-      { "Repeated measurements (EIV)" = "losses/split_eiv.md" },
-      { "Regression calibration" = "methods/algorithms/rc.md" },
-      { "SIMEX" = "methods/algorithms/simex.md" },
-      { "Latent input regression" = "methods/algorithms/latentnn.md" },
-      { "Forward generative inversion" = "methods/algorithms/forward_inversion.md" },
-      { "Error-aware encoding" = "methods/algorithms/error_aware.md" },
-    ] },
-    { "Shift and test time" = [
-      { "Bayesian linear head" = "methods/test-time/bayesian-linear-regression.md" },
-      { "Optimal transport conformal" = "methods/test-time/ot-shift-conformal.md" },
-    ] },
-    { "Inference" = [
-      { "Prediction-powered inference" = "methods/inference.md" },
-      { "Causal effects" = "methods/causal.md" },
-      { "Likelihood-ratio inference" = "methods/likelihood_inference.md" },
-      { "Neyman confidence sets" = "methods/neyman.md" },
-      { "WALDO regions" = "methods/waldo.md" },
-      { "Neural ratio estimation" = "losses/nre.md" },
-      { "Marginal contrastive discrimination" = "methods/marginal_contrastive_density.md" },
-      { "Semi-supervised regression" = "methods/semi_supervised.md" },
-      { "Latent-label regression" = "methods/latent_label.md" },
-    ] },
-    { "Models" = [
-      { "Conditional flow matching" = "methods/flow_matching.md" },
-      { "Normalizing flow maps" = "methods/normalizing_flow_maps.md" },
-    ] },
-    { "Practice" = [
-      { "Diagnostic plots" = "methods/visualization.md" },
-      { "Best practices" = "guide/best-practices.md" },
-      { "Debugging" = "guide/debugging.md" },
-      { "Performance" = "guide/performance.md" },
-      { "Writing your own loss" = "losses/base.md" },
-      { "All losses" = "losses/index.md" },
-      { "All methods" = "methods/index.md" },
+    { "Work" = [
+      { "Compose predictions" = "guide/compose.md" },
+      { "In practice" = "guide/practice.md" },
+      { "Plots" = "guide/plots.md" },
+      { "Experimental methods" = "guide/experimental.md" },
     ] },
   ] },
   { "Math" = [
@@ -172,9 +85,14 @@ nav = [
     { "Scoring rules" = "math/scores.md" },
     { "Quantiles and expectiles" = "math/quantiles.md" },
     { "Robust estimation" = "math/robust.md" },
-    { "Uncertainty" = "math/uncertainty.md" },
-    { "Conformal prediction" = "math/conformal.md" },
     { "Special targets" = "math/special.md" },
+    { "Measurement errors" = "math/noise.md" },
+    { "Uncertainty" = "math/uncertainty.md" },
+    { "Calibration and coverage" = "math/checks.md" },
+    { "Conformal prediction" = "math/conformal.md" },
+    { "Recalibration and shift" = "math/calibration.md" },
+    { "Joint prediction" = "math/joint.md" },
+    { "Inference" = "math/inference.md" },
   ] },
   { "Examples" = [
     "examples/index.md",
@@ -189,10 +107,10 @@ nav = [
     { "Targets with several modes" = "examples/mixture-density.md" },
     { "Targets cut off at a limit" = "examples/censored-targets.md" },
     { "Predict several targets together" = "examples/joint-targets.md" },
-    { "Intervals under covariate shift" = "examples/covariate-shift.md" },
-    { "Abstain on the hardest cases" = "examples/selective-prediction.md" },
-    { "Estimate a mean with few labels" = "examples/prediction-powered-mean.md" },
-    { "Estimate a treatment effect" = "examples/causal-effect.md" },
+    { "Intervals for patients of another kind" = "examples/covariate-shift.md" },
+    { "Leave the hardest cases to a person" = "examples/selective-prediction.md" },
+    { "Estimate a mean from few labels" = "examples/prediction-powered-mean.md" },
+    { "Estimate the effect of a treatment" = "examples/causal-effect.md" },
   ] },
   { "Benchmarks" = [
     "benchmarks/index.md",
@@ -208,26 +126,20 @@ nav = [
   ] },
   { "API" = [
     "api/index.md",
-    { "Losses: distributional" = "api/losses-distributional.md" },
-    { "Losses: point, robust, quantile" = "api/losses-point.md" },
-    { "Losses: special targets" = "api/losses-targets.md" },
-    { "Losses: data problems" = "api/losses-data.md" },
+    { "Losses" = "api/losses.md" },
     { "Distributions" = "api/distributions.md" },
     { "Metrics" = "api/metrics.md" },
-    { "Conformal" = "api/conformal.md" },
-    { "Joint" = "api/joint.md" },
-    { "Ensembles" = "api/ensemble.md" },
+    { "Conformal prediction" = "api/conformal.md" },
     { "Calibration" = "api/calibration.md" },
+    { "Ensembles" = "api/ensemble.md" },
+    { "Several targets" = "api/joint.md" },
     { "Inference" = "api/inference.md" },
     { "Algorithms" = "api/algorithms.md" },
-    { "Test-time adaptation" = "api/test_time.md" },
+    { "Shift" = "api/test_time.md" },
     { "Models" = "api/models.md" },
     { "Estimators" = "api/estimators.md" },
-    { "Constraints" = "api/constraints.md" },
-    { "Causal" = "api/causal.md" },
-    { "Visualisation" = "api/viz.md" },
+    { "Plots" = "api/viz.md" },
     { "Utilities" = "api/utils.md" },
-    { "Comparison helpers" = "api/comparison.md" },
     { "Experimental" = "api/experimental.md" },
   ] },
   { "Project" = [
@@ -235,19 +147,6 @@ nav = [
     { "Roadmap" = "project/roadmap.md" },
     { "Contributing" = "project/contributing.md" },
     { "Releasing" = "project/releasing.md" },
-    { "Reports" = [
-      "reports/index.md",
-      { "Benchmark results (0.3)" = "reports/results.md" },
-      { "Method selection matrix" = "reports/method_selection_matrix.md" },
-      { "Method catalog" = "reports/method_catalog_generated.md" },
-      { "Comparative evidence" = "reports/comparative_evidence_matrix.md" },
-      { "Real-data recommendations" = "reports/real_data_recommendation_guide.md" },
-      { "Flow research notes" = "losses/flow_research.md" },
-      { "Docs quality audit" = "reports/docs_quality_audit.md" },
-      { "0.3.0 release audit" = "reports/audit_0.3.0.md" },
-      { "0.3.0 API review" = "reports/api_review_0.3.0.md" },
-      { "Loss test coverage map" = "project/loss_test_coverage.md" },
-    ] },
   ] },
 ]
 
@@ -358,13 +257,19 @@ toggle.icon = "lucide/moon"
 toggle.name = "Switch to light mode"
 
 # ============================================================================
+# Pages of docs/project that show a file of the repository
+# ============================================================================
+[project.plugins.include-markdown]
+
+# ============================================================================
 # API reference: mkdocstrings (pages generated by scripts/gen_api_pages.py)
 # ============================================================================
 [project.plugins.mkdocstrings.handlers.python]
 paths = ["src"]
 
 [project.plugins.mkdocstrings.handlers.python.options]
-docstring_style = "auto"
+docstring_style = "google"
+extensions = ["scripts/docstring_markdown.py"]  # reST roles and tables to Markdown
 docstring_section_style = "table"
 show_source = false
 show_root_heading = true
@@ -379,4 +284,4 @@ members_order = "source"
 inherited_members = false
 show_bases = true
 show_if_no_docstring = false
-filters = ["!^_", "!^forward$", "!^update$", "!^compute$", "!^reset$", "!^extra_repr$", "!^training$"]
+filters = ["!^_", "!^forward$", "!^update$", "!^compute$", "!^reset$", "!^extra_repr$", "!^training$", "^__call__$"]

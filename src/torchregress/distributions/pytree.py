@@ -32,6 +32,7 @@ alone.
 from __future__ import annotations
 
 import contextlib
+import copy
 from collections.abc import Callable, Generator, Sequence
 from typing import Any, TypeVar
 
@@ -41,6 +42,7 @@ import torch.distributions.transforms as T
 import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Distribution
+from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
@@ -102,13 +104,58 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
 
 def _map_params(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     """``tree_map`` that drops what the trees carry: for building new distributions out
-    of parts (operators, tables), which keep nothing of their inputs' calibration."""
+    of parts (operators, tables). What an operator keeps, ``_carry_bounds`` adds."""
     return _pytree.tree_map(fn, tree, *rests)
 
 
 # What a prediction carries (see ``tree_map``): the calibrated level and set of a
 # conformal output (``intervals``), and the provenance of its post-hoc steps (``_rows``).
 _LEVEL, _SET, _PROVENANCE = "_torchregress_alpha", "_torchregress_set", "_torchregress_provenance"
+
+
+class BoundsSet:
+    """The interval ``[lower, upper]`` of each value of a prediction, which the output of an
+    interval predictor carries. The quantiles of its distribution are these bounds up to
+    rounding, which matters where many targets sit on a bound (claims of zero), and an
+    unbounded interval has no quantiles at all."""
+
+    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
+        self.lower = lower
+        self.upper = upper
+        self.alphas = (float(alpha),)
+
+    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
+        return self.lower, self.upper
+
+    def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
+        sets = (self, *others)
+        _same_levels(sets)
+        lower = fn(*(s.lower for s in sets))
+        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
+
+
+def _same_levels(sets: tuple[Any, ...]) -> None:
+    if any(s.alphas != sets[0].alphas for s in sets[1:]):
+        raise ValueError("these predictions carry sets calibrated at different levels")
+
+
+def _carry_bounds(
+    src: Distribution, dst: Distribution, image: Callable[[Tensor], Tensor]
+) -> Distribution:
+    """``dst``, whose values an operator made one by one from those of ``src``, with the
+    calibrated interval of ``src`` if it has one, its bounds mapped by the increasing ``image``.
+    A bound outside the domain of a transform (the logarithm of a negative one) is infinite."""
+    carried = getattr(src, _SET, None)
+    if not isinstance(carried, BoundsSet):
+        return dst
+    lower, upper = image(carried.lower), image(carried.upper)
+    if isinstance(image, T.Transform):
+        lower = torch.where(image.domain.check(carried.lower), lower, -torch.inf)
+        upper = torch.where(image.domain.check(carried.upper), upper, torch.inf)
+    dst, alpha = copy.copy(dst), carried.alphas[0]
+    _attach(dst, _SET, BoundsSet(lower, upper, alpha))
+    _attach(dst, _LEVEL, alpha)
+    return dst
 
 
 def _is_prediction(x: Any) -> bool:
@@ -222,8 +269,18 @@ def _public_name(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def _register(cls: type, parts: _Parts, build: _Build) -> None:
+def _register(
+    cls: type,
+    parts: _Parts,
+    build: _Build,
+    dump: Callable[[Any], Any] = lambda context: context,
+    load: Callable[[Any], Any] = _tuplify,
+) -> None:
     """Register ``cls`` as a pytree node.
+
+    ``parts(obj)`` gives the names of its children, the children and a context, from which
+    ``build(children, context)`` makes the object again. ``dump`` turns the context into JSON
+    values, for tables and exported programs, and ``load`` turns them back.
 
     torch's own pytree utilities rebuild trees from placeholder leaves (torch
     2.16's ``vmap`` unflattens ``[0] * n`` to match ``out_dims``). A tree with a
@@ -263,8 +320,8 @@ def _register(cls: type, parts: _Parts, build: _Build) -> None:
         flatten,
         unflatten,
         serialized_type_name=_public_name(cls),
-        to_dumpable_context=lambda c: c,
-        from_dumpable_context=_tuplify,
+        to_dumpable_context=dump,
+        from_dumpable_context=load,
         flatten_with_keys_fn=flatten_with_keys,
     )
 
@@ -534,11 +591,33 @@ def _register_transforms() -> None:
         lambda c, context: c[0].inv,
     )
 
+    knots = ("horizontal", "vertical", "derivatives")
+
+    def spline_build(children: list[Any], cache_size: Any) -> Any:
+        t = object.__new__(MonotonicRQSTransform)  # its constructor takes unconstrained values
+        T.Transform.__init__(t, cache_size=cache_size)
+        for name, value in zip(knots, children, strict=True):
+            setattr(t, name, value)
+        return t
+
+    _register(
+        MonotonicRQSTransform,
+        lambda t: (knots, [getattr(t, name) for name in knots], t._cache_size),
+        spline_build,
+    )
+
 
 def _register_torchregress() -> None:
-    for cls in (GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT):
-        _by_params(cls, cls._param_names)
-    _by_params(ZeroInflatedPoisson, ZeroInflatedPoisson._param_names)
+    for cls in (
+        AsymmetricLaplace,
+        GEV,
+        JohnsonSU,
+        SinhArcsinh,
+        SkewNormal,
+        SkewT,
+        ZeroInflatedPoisson,
+    ):
+        _by_params(cls, tuple(cls.arg_constraints))
 
     def empirical_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
         # [S, *batch, *event] -> [*batch, S, *event], so the batch leads.
@@ -551,10 +630,10 @@ def _register_torchregress() -> None:
 
     def quantile_parts(d: Any) -> tuple[Sequence[str], list[Any], Any]:
         levels = d.levels.expand(d.batch_shape + d.levels.shape[-1:])
-        return ("levels", "values"), [levels, d.values], d.min_width
+        return ("levels", "values"), [levels, d.values], None
 
-    def quantile_build(children: list[Any], min_width: Any) -> Any:
-        return QuantileDistribution(children[0], children[1], min_width, validate_args=False)
+    def quantile_build(children: list[Any], context: Any) -> Any:
+        return QuantileDistribution(children[0], children[1], validate_args=False)
 
     _register(QuantileDistribution, quantile_parts, quantile_build)
 

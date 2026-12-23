@@ -23,12 +23,21 @@ import torch.distributions as D
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.distributions.transforms import AffineTransform
+from torch.types import _size
 
-from ._recalibrated import Recalibrated
+from ._recalibrated import Recalibrated, RecalibratedJoint
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
-from .operators import Censored, Mixture, Truncated
+from .operators import (
+    Censored,
+    Mixture,
+    Truncated,
+    _covariance,
+    _marginal_transformed,
+    _register_marginal,
+)
 from .pytree import _expand_transform, _register
+from .student_t_mixture import StudentTMixture
 
 __all__ = ["onto", "scale_about", "shift"]
 
@@ -72,7 +81,7 @@ _LOC_SCALE: dict[type, Sequence[str]] = {
     D.Gumbel: ("loc", "scale"),
     D.StudentT: ("df", "loc", "scale"),
     **{
-        cls: cls._param_names
+        cls: tuple(cls.arg_constraints)
         for cls in (SkewNormal, SkewT, JohnsonSU, SinhArcsinh, GEV, AsymmetricLaplace)
     },
 }
@@ -112,6 +121,33 @@ def _independent(d: D.Independent, f: _Map) -> Distribution:
     return D.Independent(_apply(d.base_dist, f), ndims, validate_args=False)
 
 
+def _rows(k: _Num) -> _Num:
+    """``k`` for a matrix whose rows are the targets."""
+    return k.unsqueeze(-1) if isinstance(k, Tensor) and k.dim() else k
+
+
+@_rule(D.MultivariateNormal)
+def _mvn(d: D.MultivariateNormal, f: _Map) -> Distribution:
+    tril = _rows(f.k) * d.scale_tril
+    return D.MultivariateNormal(f.loc(d.loc), scale_tril=tril, validate_args=False)
+
+
+@_rule(D.LowRankMultivariateNormal)
+def _low_rank(d: D.LowRankMultivariateNormal, f: _Map) -> Distribution:
+    factor, diag = _rows(f.k) * d.cov_factor, f.k * f.k * d.cov_diag
+    return D.LowRankMultivariateNormal(f.loc(d.loc), factor, diag, validate_args=False)
+
+
+@_rule(StudentTMixture)
+def _student_t_mixture(d: StudentTMixture, f: _Map) -> Distribution:
+    f = f.insert_axis(1)
+    k = f.k if d._form == "diag" else _rows(f.k)
+    # A precision factor T has scale matrix T^-T T^-1.
+    factor = d._factor / k if d._form == "precision_tril" else k * d._factor
+    form: Any = {{"diag": "scale_diag"}.get(d._form, d._form): factor}
+    return StudentTMixture(d.log_weights, f.loc(d.loc), df=d.df, validate_args=False, **form)
+
+
 @_rule(D.MixtureSameFamily)
 def _mixture_same_family(d: D.MixtureSameFamily, f: _Map) -> Distribution:
     components = _apply(d.component_distribution, f.insert_axis(len(d.event_shape)))
@@ -132,7 +168,7 @@ def _empirical(d: Empirical, f: _Map) -> Distribution:
 @_rule(QuantileDistribution)
 def _quantiles(d: QuantileDistribution, f: _Map) -> Distribution:
     values = f.insert_axis(0).loc(d.values)
-    return QuantileDistribution(d.levels, values, d.min_width, validate_args=False)
+    return QuantileDistribution(d.levels, values, validate_args=False)
 
 
 @_rule(Histogram)
@@ -151,8 +187,13 @@ def _bounded(d: Any, f: _Map) -> Distribution:
 
 @_rule(Recalibrated)
 def _recalibrated(d: Recalibrated, f: _Map) -> Distribution:
-    # R(F(T^-1(y))) is R applied to the CDF of T(base): map the base, keep the knots.
+    # G(F(T^-1(y))) is G applied to the CDF of T(base): map the base, keep the knots.
     return Recalibrated(_apply(d.base, f), d.maps, d.cell)
+
+
+@_rule(RecalibratedJoint)
+def _recalibrated_joint(d: RecalibratedJoint, f: _Map) -> Distribution:
+    return RecalibratedJoint(_apply(d.base, f), cast(Recalibrated, _recalibrated(d.marginals, f)))
 
 
 class AffineTransformed(D.TransformedDistribution):
@@ -170,6 +211,10 @@ class AffineTransformed(D.TransformedDistribution):
     ):
         super().__init__(base_dist, [transform], validate_args=validate_args)
 
+    def expand(self, batch_shape: _size, _instance: Any = None) -> AffineTransformed:
+        new = self._get_checked_instance(AffineTransformed, _instance)
+        return cast(AffineTransformed, super().expand(batch_shape, _instance=new))
+
     @property
     def _affine(self) -> AffineTransform:
         return cast(AffineTransform, self.transforms[0])
@@ -181,8 +226,23 @@ class AffineTransformed(D.TransformedDistribution):
 
     @property
     def variance(self) -> Tensor:
-        t = self._affine
-        return torch.as_tensor(t.scale) ** 2 * self.base_dist.variance
+        return self._affine.scale * self._affine.scale * self.base_dist.variance
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        cov = _covariance(self.base_dist)
+        if cov is None:
+            raise NotImplementedError("the base distribution has no closed-form covariance")
+        k = torch.as_tensor(self._affine.scale, dtype=cov.dtype, device=cov.device)
+        k = k.expand(self.batch_shape + self.event_shape)
+        return cov * k.unsqueeze(-1) * k.unsqueeze(-2)
+
+
+@_register_marginal(AffineTransformed)
+def _marginal_affine(d: AffineTransformed, idx: list[int], squeeze: bool) -> Distribution:
+    part = cast(D.TransformedDistribution, _marginal_transformed(d, idx, squeeze))
+    t = cast(AffineTransform, part.transforms[0])
+    return _apply(part.base_dist, _Map(k=t.scale, delta=t.loc))
 
 
 def _wrap(d: Distribution, f: _Map) -> Distribution:
@@ -212,12 +272,15 @@ def onto(
     """The law of ``T(Y)`` for ``Y ~ dist``, where ``T`` is the increasing affine map
     with ``T(source[0]) = target[0]`` and ``T(source[1]) = target[1]``.
 
-    ``source[1] - source[0]`` must be positive and ``target[1] - target[0]``
-    non-negative; all four broadcast against a value of ``Y``.
+    Neither interval may have a negative width; all four bounds broadcast against a value of
+    ``Y``. Where the source is a point, no map stretches it: ``T`` then shifts it to the
+    middle of the target.
     """
     (s0, s1), (t0, t1) = source, target
-    k = (t1 - t0) / (s1 - s0)
-    return _apply(dist, _Map(center=s0, k=k, delta=t0 - s0))
+    point = s1 == s0
+    k = torch.where(point, 1.0, (t1 - t0) / torch.where(point, 1.0, s1 - s0))
+    start = torch.where(point, 0.5 * (t0 + t1), t0)
+    return _apply(dist, _Map(center=s0, k=k, delta=start - s0))
 
 
 def _register_affine() -> None:

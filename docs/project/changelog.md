@@ -2,4 +2,4 @@
 icon: lucide/history
 ---
 
---8<-- "CHANGELOG.md"
+{% include-markdown "../../CHANGELOG.md" %}

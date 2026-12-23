@@ -1,0 +1,113 @@
+"""Counts: the CDFs torch leaves out, integer intervals, the randomized PIT and the CRPS."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import scoringrules
+import torch
+from scipy import stats
+from torch.distributions import (
+    Binomial,
+    Categorical,
+    Independent,
+    MixtureSameFamily,
+    NegativeBinomial,
+    Poisson,
+)
+
+from torchregress.distributions import ZeroInflatedPoisson, contains, interval
+from torchregress.distributions._univariate import _cdf
+from torchregress.metrics import crps, pit, pit_ks
+
+F64 = torch.float64
+
+
+def _t(value: float) -> torch.Tensor:
+    return torch.tensor(value, dtype=F64)
+
+
+COUNTS = {
+    "Poisson": (Poisson(_t(3.7)), stats.poisson(3.7)),
+    "Poisson_large": (Poisson(_t(5e4)), stats.poisson(5e4)),
+    # torch counts successes before `total_count` failures, scipy the other way around.
+    "NegativeBinomial": (NegativeBinomial(_t(2.5), probs=_t(0.6)), stats.nbinom(2.5, 0.4)),
+    "Binomial": (Binomial(_t(12.0), probs=_t(0.3)), stats.binom(12, 0.3)),
+}
+
+
+@pytest.mark.parametrize("name", COUNTS)
+def test_cdf_and_intervals_match_scipy(name) -> None:
+    dist, ref = COUNTS[name]
+    k = np.unique(np.concatenate([ref.ppf([1e-6, 0.01, 0.3, 0.5, 0.9, 1 - 1e-6]), [-3.0]]))
+    for shift in (0.0, 0.4):  # flat between the integers
+        got = _cdf(dist, torch.from_numpy(k + shift))
+        torch.testing.assert_close(got, torch.from_numpy(ref.cdf(k)), rtol=1e-9, atol=1e-12)
+    for alpha in (0.5, 0.1, 0.01):
+        low, high = interval(dist, alpha)
+        assert (low.item(), high.item()) == (ref.ppf(alpha / 2), ref.ppf(1 - alpha / 2))
+        assert ref.cdf(high.item()) - ref.cdf(low.item() - 1) >= 1 - alpha
+
+
+def test_zero_inflated_and_mixed_counts() -> None:
+    zip_ = ZeroInflatedPoisson(_t(2.5), _t(-0.8))
+    k = torch.arange(-1.0, 12.0, dtype=F64)
+    masses = torch.cat([_t(0.0)[None], zip_.log_prob(k[1:]).exp()])
+    torch.testing.assert_close(zip_.cdf(k), masses.cumsum(0))
+    mixed = MixtureSameFamily(
+        Categorical(torch.tensor([0.3, 0.7])), Poisson(torch.tensor([1.0, 9.0]))
+    )
+    low, high = interval(mixed, 0.1)
+    assert low == low.round() and high == high.round()
+    torch.manual_seed(0)
+    assert contains(mixed, mixed.sample((20_000,)), 0.1).float().mean() >= 0.9
+
+
+def test_a_batch_of_counts_keeps_its_gradient() -> None:
+    rate = torch.tensor([0.5, 3.0, 40.0], dtype=F64, requires_grad=True)
+    y = torch.tensor([0.0, 5.0, 38.0], dtype=F64)
+    _cdf(Poisson(rate), y).sum().backward()
+    want = -torch.from_numpy(stats.poisson(rate.detach().numpy()).pmf(y.numpy()))
+    torch.testing.assert_close(rate.grad, want)
+    low, high = interval(Independent(Poisson(rate.expand(2, 3)), 1), 0.1)
+    assert low.shape == high.shape == (2, 3) and (low <= high).all()
+
+
+def test_the_randomized_pit_is_uniform() -> None:
+    torch.manual_seed(0)
+    rate = 0.2 + 4 * torch.rand(20_000)
+    y = Poisson(rate).sample()
+    levels = pit(Poisson(rate), y)
+    assert pit_ks(levels) < 0.015  # the 1% critical value is 0.0115 without ties
+    assert pit_ks(pit(Poisson(1.3 * rate), y)) > 0.05
+    torch.testing.assert_close(levels, pit(Poisson(rate), y))  # the same seed
+
+
+def test_poisson_crps_matches_scoringrules() -> None:
+    rate = torch.tensor([0.3, 2.0, 7.5], dtype=F64)
+    y = torch.tensor([0.0, 4.0, 5.0], dtype=F64)
+    want = torch.tensor(
+        [scoringrules.crps_poisson(b.item(), a.item()) for a, b in zip(rate, y, strict=True)]
+    )
+    torch.testing.assert_close(crps(Poisson(rate), y, reduction="none"), want.double())
+    # E|X - y| - E|X - X'| / 2 by summing over the counts, also between two counts.
+    k = np.arange(1200)
+    for mean, value in ((2.0, 4.0), (2.0, 2.5), (2.0, -1.0), (800.0, 790.0)):
+        p = stats.poisson(mean).pmf(k)
+        brute = (p * np.abs(k - value)).sum() - 0.5 * (
+            p[:, None] * p * np.abs(k[:, None] - k)
+        ).sum()
+        got = crps(Poisson(_t(mean)), _t(value))
+        assert got.item() == pytest.approx(brute, rel=1e-9)
+
+
+def test_count_cdfs_under_vmap() -> None:
+    k = torch.arange(6.0)
+    for make in (Poisson, lambda r: NegativeBinomial(r, probs=torch.tensor(0.4))):
+        rate = torch.tensor([1.0, 4.0])
+        got = torch.vmap(
+            lambda r, make=make: _cdf(
+                make(r, validate_args=False) if make is Poisson else make(r), k
+            )
+        )(rate)
+        torch.testing.assert_close(got[1], _cdf(make(rate[1]), k))

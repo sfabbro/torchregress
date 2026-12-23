@@ -51,8 +51,8 @@ from torchregress.metrics import (
     coverage,                                    # fraction of rows inside the interval
     interval_score,                              # Winkler score (sharpness + coverage penalty)
     interval_width,
-    kolmogorov_smirnov_uniform_statistic,
     pit,                                         # F(y) per row
+    pit_ks,                                      # distance of those levels from uniform
 )
 
 coverage(pred, y_test)                           # a conformal output: its calibrated level
@@ -63,27 +63,24 @@ coverage(dist, y_test, alpha=0.1)                # any distribution: its central
 - Report `interval_score` AND mean width — coverage alone is meaningless (a
   trivially wide interval hits any coverage).
 - PIT check: for a calibrated predictive distribution, PIT values are
-  ~ Uniform(0,1); test with the KS statistic. U-shaped PIT = overconfidence,
+  ~ Uniform(0,1); test with `pit_ks`. U-shaped PIT = overconfidence,
   ∩-shaped = underconfidence.
 
 ## 3. Proper scoring rules
 
 - Full predictive distribution: `crps(dist, y)` (closed form for Normal,
   Gaussian mixtures, quantile and histogram predictives) and `nll(dist, y)`,
-  from `torchregress.metrics`; `ContinuousRankedProbabilityScore` and
-  `NLLScore` accumulate over batches.
-- Quantile heads: `MultiQuantileLoss` for training, paired with
-  `QuantileCrossoverLoss` to prevent quantile crossing.
+  from `torchregress.metrics`. `report(dist, y)` runs every score that applies.
+- Quantile heads: `MultiQuantileLoss` for training; its `distribution(output)`
+  sorts the quantiles, so they never cross.
 - A point metric (MSE/MAE) is never the headline for a science claim.
 
 ## 4. Calibration diagnostics and plots
 
-- Metrics (`torchregress.calibration`): `ExpectedCalibrationError()` (update
-  with `y_pred_quantiles: Dict[float, Tensor]`, `y_true`) and
-  `MarginalCalibrationError(n_bins=20)` (update with samples).
-- Plots (`torchregress.viz.diagnostic`): `plot_reliability_diagram`,
-  `plot_qq_plot`, `plot_residuals`, `plot_prediction_intervals`,
-  `plot_residual_histogram` — check docstrings for expected argument shapes.
+- Metrics (`torchregress.metrics`): `calibration_error`,
+  `marginal_calibration_error`, `coverage_by_group` and
+  `conditional_coverage_gap` (is the coverage the same everywhere?).
+- Plots (`torchregress.viz`): see `docs/guide/plots.md`.
 - Post-hoc fixes (fit on the CALIBRATION split, apply to test — never refit
   on test): `VarianceTemperatureScaler`, `IsotonicMeanCalibrator`,
   `PITCalibrator`. Each is `fit(pred_cal, y_cal)`, then called on test
@@ -103,11 +100,10 @@ coverage(dist, y_test, alpha=0.1)                # any distribution: its central
 ## 6. Semi-supervised and shift-aware calibration
 
 - Covariate shift with unlabelled target inputs: estimate density ratios
-  (`DomainClassifierRatioEstimator`, test_time/) and pass them to the conformal
+  (`DensityRatio`, test_time/) and pass them to the conformal
   fit and call: `SplitConformal(alpha).fit(pred_cal, y_cal, weights=w_cal)`,
   then `cp(pred_test, test_weights=w_test)`.
-- `RepresentationShiftInflator` / `BinnedLabelShiftEstimator`
-  (calibration/shift.py) handle distribution shift at test time — report both
+- Label shift: `LabelShift` corrects the predictions. Report both
   in-distribution and shifted coverage.
 
 ## Application per repo

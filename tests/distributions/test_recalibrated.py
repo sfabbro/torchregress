@@ -1,14 +1,29 @@
-"""The distribution with CDF R(F(y)) that the PIT calibrators return."""
+"""Distributions recalibrated through their CDF, and the maps that do it."""
 
 from __future__ import annotations
+
+import math
 
 import pytest
 import torch
 import torch.distributions as D
 
-from torchregress.distributions import Empirical, from_table, interval, mixture, to_table
+from torchregress.distributions import (
+    Empirical,
+    from_table,
+    interval,
+    marginal,
+    mixture,
+    to_table,
+    tree_map,
+)
 from torchregress.distributions._affine import scale_about
-from torchregress.distributions._recalibrated import _MAX_KNOTS, Recalibrated, pit_map
+from torchregress.distributions._recalibrated import (
+    Recalibrated,
+    RecalibratedJoint,
+    _Spline,
+    score_map,
+)
 
 F64 = torch.float64
 
@@ -17,85 +32,231 @@ def _g(seed: int = 0) -> torch.Generator:
     return torch.Generator().manual_seed(seed)
 
 
-def _identity() -> tuple[tuple[float, ...], tuple[float, ...]]:
-    return (0.0, 0.25, 1.0), (0.0, 0.25, 1.0)
+def _randn(*shape: int, seed: int = 0) -> torch.Tensor:
+    return torch.randn(shape, generator=_g(seed), dtype=F64)
 
 
-def test_pit_map_knots() -> None:
-    u, r = pit_map(torch.tensor([0.2, 0.2, 0.6, 0.9], dtype=F64))
-    assert u == (0.0, 0.2, 0.6, 0.9, 1.0)
-    # ties share the mean of their levels (i + 1/2) / n
-    assert r == pytest.approx((0.0, 0.25, 0.625, 0.875, 1.0))
-    u, r = pit_map(torch.rand(5000, generator=_g(), dtype=F64))
-    assert len(u) == len(r) == _MAX_KNOTS + 2
-    assert all(b > a for a, b in zip(u, u[1:])) and all(b > a for a, b in zip(r, r[1:]))
+# ── the map ──────────────────────────────────────────────────────────
+
+
+def test_spline_interpolates_increases_and_inverts() -> None:
+    x = torch.tensor([-2.0, -0.5, 0.0, 0.7, 3.0], dtype=F64)
+    y = torch.tensor([-3.0, -2.9, 0.5, 0.6, 1.0], dtype=F64)
+    spline = _Spline(x, y)
+    torch.testing.assert_close(spline(x)[0], y)
+    v = torch.linspace(-6.0, 6.001, 4001, dtype=F64)
+    out, log_slope = spline(v)
+    assert bool((out.diff() > 0).all())
+    back, same_slope = spline(out, inverse=True)
+    torch.testing.assert_close(back, v, rtol=0, atol=1e-9)
+    torch.testing.assert_close(same_slope, log_slope, rtol=0, atol=1e-6)
+    slope = torch.func.grad(lambda t: spline(t)[0].sum())(v)
+    torch.testing.assert_close(log_slope.exp(), slope)
+    at_knot = spline(torch.stack([x - 1e-9, x + 1e-9]))[1]  # no jump: it is C1
+    torch.testing.assert_close(at_knot[0], at_knot[1], rtol=0, atol=1e-6)
+    # linear beyond the knots, and exact where the knots lie on a line
+    torch.testing.assert_close(
+        spline(torch.tensor([-12.0]).double())[0], torch.tensor([-11 / 3]).double()
+    )
+    line, zero = _Spline(x, 2.0 * x + 1.0)(v)
+    torch.testing.assert_close(line, 2.0 * v + 1.0)
+    torch.testing.assert_close(zero, torch.full_like(v, math.log(2.0)))
+
+
+def test_spline_rejects_bad_knots() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        _Spline([0.0], [0.0])
+    with pytest.raises(ValueError, match="increasing"):
+        _Spline([0.0, 1.0, 1.0], [0.0, 1.0, 2.0])
+
+
+@pytest.mark.parametrize(("m", "expected"), [(5, 5), (300, 10), (2000, 22), (100_000, 100)])
+def test_score_map_picks_its_number_of_knots(m: int, expected: int) -> None:
+    assert len(score_map(_randn(m)).x) == expected
+
+
+def test_score_map_puts_ranks_on_normal_scores() -> None:
+    w = _randn(99)
+    spline = score_map(w, "all")
+    levels = torch.special.ndtr(spline(w.sort().values)[0])
+    torch.testing.assert_close(levels, torch.arange(1, 100, dtype=F64) / 100)
+    # ties share one knot at their mean rank, one distinct value is a shift
+    tied = score_map(torch.tensor([0.0, 0.0, 1.0]), "all")
+    torch.testing.assert_close(torch.special.ndtr(tied.y), torch.tensor([1.5, 3.0]).double() / 4)
+    out, log_slope = score_map(torch.zeros(3))(torch.tensor([0.0, 2.0], dtype=F64))
+    torch.testing.assert_close(out, torch.tensor([0.0, 2.0], dtype=F64))
+    torch.testing.assert_close(log_slope, torch.zeros(2, dtype=F64))
     with pytest.raises(ValueError, match="at least one"):
-        pit_map(torch.zeros(0))
+        score_map(torch.zeros(0))
 
 
-def test_identity_map_returns_the_base_law() -> None:
-    base = D.Normal(torch.randn(6, generator=_g(), dtype=F64), 2.0)
-    out = Recalibrated(base, (_identity(),))
-    y = torch.randn(3, 6, generator=_g(1), dtype=F64)
-    torch.testing.assert_close(out.cdf(y), base.cdf(y))
+@pytest.mark.parametrize("n_knots", [None, "all", 2, 6])
+def test_symmetric_scores_give_an_odd_map(n_knots: object) -> None:
+    r = _randn(200).abs()
+    spline = score_map(torch.cat([r, -r]), n_knots)  # type: ignore[arg-type]
+    torch.testing.assert_close(spline.x, -spline.x.flip(0))
+    torch.testing.assert_close(spline.y, -spline.y.flip(0), rtol=0, atol=1e-12)
+
+
+# ── one target ───────────────────────────────────────────────────────
+
+_IDENTITY = _Spline([-1.0, 0.0, 2.0], [-1.0, 0.0, 2.0])
+
+
+def _bases() -> dict[str, D.Distribution]:
+    loc = _randn(4)
+    parts = [D.Normal(loc, 0.6), D.StudentT(torch.full((4,), 4.0, dtype=F64), loc + 1.0, 1.2)]
+    return {
+        "normal": D.Normal(loc, torch.tensor(1.5, dtype=F64)),
+        "student": parts[1],
+        "mixture": mixture(parts),
+        "log-normal": D.LogNormal(loc, torch.tensor(0.5, dtype=F64)),
+        "gamma": D.Gamma(loc.exp() + 1.0, torch.tensor(2.0, dtype=F64)),
+    }
+
+
+@pytest.mark.parametrize("name", list(_bases()))
+def test_identity_map_returns_the_base_law(name: str) -> None:
+    base = _bases()[name]
+    out = Recalibrated(base, (_IDENTITY,))
+    y = base.sample((3,)) if name != "mixture" else _randn(3, 4)
     torch.testing.assert_close(out.log_prob(y), base.log_prob(y))
-    q = torch.rand(3, 6, generator=_g(2), dtype=F64)
-    torch.testing.assert_close(out.icdf(q), base.icdf(q))
-    torch.testing.assert_close(out.mean, base.mean, rtol=1e-6, atol=1e-6)
-    torch.testing.assert_close(out.variance, base.variance.expand(6), rtol=1e-4, atol=1e-4)
+    q = torch.rand(3, 4, generator=_g(2), dtype=F64)
+    torch.testing.assert_close(out.cdf(out.icdf(q)), q)
+    assert out.support is base.support or str(out.support) == str(base.support)
+    if name != "student":  # tails too heavy for a quadrature over scores within 8
+        torch.testing.assert_close(out.mean, base.mean, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("name", list(_bases()))
+def test_density_is_the_derivative_of_the_cdf(name: str) -> None:
+    out = Recalibrated(_bases()[name], (score_map(1.5 * _randn(400) - 0.3),))
+    y = out.icdf(torch.tensor([1e-3, 0.2, 0.5, 0.9, 0.9999], dtype=F64)[:, None].expand(5, 4))
+    h = 1e-5 * y.abs()
+    slope = (out.cdf(y + h) - out.cdf(y - h)) / (2 * h)
+    torch.testing.assert_close(out.log_prob(y).exp(), slope, rtol=1e-4, atol=1e-7)
 
 
 def test_moments_match_draws_and_cells_pick_their_maps() -> None:
-    wide = pit_map(torch.distributions.Normal(0.0, 2.0).cdf(torch.randn(4000, generator=_g())))
-    narrow = pit_map(torch.distributions.Normal(0.0, 0.5).cdf(torch.randn(4000, generator=_g(1))))
-    base = D.Normal(torch.zeros(2, dtype=F64), 1.0)
-    out = Recalibrated(base, (wide, narrow), torch.tensor([0, 1]))
+    # the first cell was fitted where the model is twice too wide, the second where it is twice
+    # too narrow
+    maps = (score_map(0.5 * _randn(4000)), score_map(2.0 * _randn(4000, seed=1)))
+    out = Recalibrated(D.Normal(torch.zeros(2, dtype=F64), 1.0), maps, torch.tensor([0, 1]))
+    torch.testing.assert_close(out.stddev, torch.tensor([0.5, 2.0], dtype=F64), rtol=0.05, atol=0)
     torch.manual_seed(0)
-    draws = out.sample((40000,))
+    draws = out.sample((40_000,))
     torch.testing.assert_close(out.mean, draws.mean(0), rtol=0.0, atol=0.03)
     torch.testing.assert_close(out.variance, draws.var(0), rtol=0.05, atol=0.0)
-    # cell 0's map was fitted where the model was twice too wide, cell 1's where it was
-    # twice too narrow
-    assert out.variance[0] < 0.5 and out.variance[1] > 2.0
     lo, hi = interval(out, alpha=0.1)
     torch.testing.assert_close(out.cdf(hi) - out.cdf(lo), torch.full((2,), 0.9, dtype=F64))
+    one = Recalibrated(D.Normal(torch.zeros(1, dtype=F64), 1.0), maps[1:])
+    y = _randn(7, 1)
+    torch.testing.assert_close(out.log_prob(y.expand(7, 2))[:, 1:], one.log_prob(y))
 
 
-def test_bases_without_icdf_and_with_sample_shaped_values() -> None:
-    maps = (pit_map(torch.rand(300, generator=_g(), dtype=F64)),)
-    mix = mixture(
-        [D.Normal(torch.zeros(4, dtype=F64), 1.0), D.Laplace(torch.ones(4, dtype=F64), 1.0)]
-    )
-    out = Recalibrated(mix, maps)
-    q = torch.rand(5, 4, generator=_g(1), dtype=F64)
-    torch.testing.assert_close(out.cdf(out.icdf(q)), q, rtol=1e-6, atol=1e-6)
-    drawn = Recalibrated(Empirical(torch.randn(200, 4, generator=_g(2), dtype=F64)), maps)
-    assert drawn.icdf(q).shape == (5, 4) and drawn.mean.shape == (4,)
+def test_far_tails_stay_finite_in_float32() -> None:
+    base = D.Normal(torch.zeros(4), torch.full((4,), 0.05))
+    out = Recalibrated(base, (score_map(_randn(400) / 0.05),))  # scores of about 20
+    far = torch.tensor([-8.0, 8.0, -3.0, 3.0])
+    assert out.mean.dtype == out.log_prob(far).dtype == torch.float32
+    assert bool(torch.isfinite(out.log_prob(far)).all())
+    torch.testing.assert_close(out.stddev, torch.ones(4), rtol=0.1, atol=0)
+    assert out.icdf(torch.zeros(4)).eq(-torch.inf).all()
+    assert out.icdf(torch.ones(4)).eq(torch.inf).all()
 
 
-def test_table_round_trip() -> None:
-    base = D.Normal(torch.randn(5, generator=_g(), dtype=F64), 1.0)
-    maps = (pit_map(torch.rand(200, generator=_g(1))), pit_map(torch.rand(200, generator=_g(2))))
+def test_table_round_trip_and_row_selection() -> None:
+    maps = (score_map(_randn(200)), score_map(_randn(200, seed=1)))
+    base = D.Normal(_randn(5), torch.ones((), dtype=F64))
+    y = _randn(5, seed=3).abs()
     for d in (
         Recalibrated(base, maps, torch.tensor([0, 1, 1, 0, 1])),
+        Recalibrated(D.StudentT(4.0, base.loc, 1.0), maps[:1]),
+        scale_about(Recalibrated(base, maps[:1]), 0.5, torch.full((5,), 2.0, dtype=F64)),
         scale_about(D.Gamma(torch.ones(5, dtype=F64), 2.0), 0.5, torch.full((5,), 2.0, dtype=F64)),
     ):
         columns, meta = to_table(d)
         back = from_table(columns, meta)
         assert type(back) is type(d)
-        y = torch.rand(5, generator=_g(3), dtype=F64) + 0.2
-        torch.testing.assert_close(back.cdf(y), d.cdf(y))
+        torch.testing.assert_close(back.cdf(y + 0.5), d.cdf(y + 0.5))
+        rows = tree_map(lambda t: t[1:3], d)
+        torch.testing.assert_close(rows.cdf(y[1:3]), d.cdf(y)[1:3])
 
 
-def test_float32_base_with_extreme_calibration_pits_has_finite_moments() -> None:
-    # Calibration PITs within float32 rounding of 0 or 1 put knots at levels that
-    # round to 0 or 1 in float32, where the base quantile is infinite.
-    base = D.Normal(torch.zeros(4), torch.full((4,), 0.05))
-    y = torch.randn(400, generator=_g(2))
-    pit = D.Normal(0.0, 0.05).cdf(y).to(F64)
-    assert bool(((pit < 1e-7) | (pit > 1 - 1e-7)).any())
-    out = Recalibrated(base, (pit_map(pit),))
-    assert out.mean.dtype == torch.float32
-    assert bool(torch.isfinite(out.mean).all()) and bool(torch.isfinite(out.stddev).all())
-    assert out.icdf(torch.zeros(4)).eq(-torch.inf).all()
-    assert out.icdf(torch.ones(4)).eq(torch.inf).all()
+def test_needs_a_scalar_event() -> None:
+    with pytest.raises(ValueError, match="scalar-event"):
+        Recalibrated(D.Independent(D.Normal(torch.zeros(3, 2), 1.0), 1), (_IDENTITY,))
+
+
+# ── several targets ──────────────────────────────────────────────────
+
+
+def _joint(n: int = 3) -> RecalibratedJoint:
+    root = torch.tril(_randn(n, 3, 3)) + 1.5 * torch.eye(3, dtype=F64)
+    base = D.MultivariateNormal(_randn(n, 3), scale_tril=root.abs())
+    skewed = [r.where(r > 0, 0.5 * r) * (1.0 + j) for j, r in enumerate(_randn(3, 500))]
+    maps = tuple(score_map(r) for r in skewed)
+    marginals = Recalibrated(D.Normal(base.loc, base.stddev), maps, torch.arange(3))
+    return RecalibratedJoint(base, marginals)
+
+
+def test_joint_density_is_that_of_the_copula_and_the_new_marginals() -> None:
+    dist = _joint()
+    y = dist.sample((6,))
+    normal = dist.marginals.base
+    z = torch.special.ndtri(dist.marginals.cdf(y))
+    corr = dist.base.covariance_matrix / (normal.stddev[..., None] * normal.stddev[:, None])
+    copula = D.MultivariateNormal(torch.zeros(3, 3, dtype=F64), corr).log_prob(z)
+    copula = copula - D.Normal(0.0, 1.0).log_prob(z).sum(-1)
+    want = copula + dist.marginals.log_prob(y).sum(-1)
+    torch.testing.assert_close(dist.log_prob(y), want, rtol=1e-6, atol=1e-6)
+
+
+def test_masks_give_the_density_of_the_observed_targets() -> None:
+    dist = _joint()
+    y = dist.sample((4,))
+    for dims in ([0], [0, 2], [1, 2]):
+        mask = torch.zeros(3, 3, dtype=torch.bool)
+        mask[:, dims] = True
+        part = marginal(dist, dims)
+        torch.testing.assert_close(dist.log_prob(y, mask=mask), part.log_prob(y[..., dims]))
+        torch.testing.assert_close(part.mean, dist.mean[:, dims])
+    none = torch.zeros(3, 3, dtype=torch.bool)
+    assert dist.log_prob(y, mask=none).eq(0.0).all()
+    one = marginal(dist, 1)
+    assert type(one) is Recalibrated
+    torch.testing.assert_close(one.log_prob(y[..., 1]), marginal(dist, [1]).log_prob(y[..., 1:2]))
+
+
+def test_joint_draws_keep_the_ranks_of_the_base() -> None:
+    dist = _joint()
+    torch.manual_seed(3)
+    base = dist.base.sample((2000,))
+    torch.manual_seed(3)
+    new = dist.sample((2000,))
+    torch.testing.assert_close(new.argsort(0), base.argsort(0))
+    error = (new.mean(0) - dist.mean).abs() / (new.std(0) / 2000**0.5)
+    assert float(error.max()) < 4.0
+    lo, hi = interval(dist, alpha=0.2)
+    inside = ((new >= lo) & (new <= hi)).double().mean(0)
+    torch.testing.assert_close(inside, torch.full_like(inside, 0.8), rtol=0, atol=0.04)
+
+
+def test_joint_survives_tables_row_selection_and_a_change_of_units() -> None:
+    dist = _joint()
+    y = dist.sample()
+    back = from_table(*to_table(dist))
+    torch.testing.assert_close(back.log_prob(y), dist.log_prob(y))
+    rows = tree_map(lambda t: t[1:], dist)
+    torch.testing.assert_close(rows.log_prob(y[1:]), dist.log_prob(y)[1:])
+    k = torch.tensor([2.0, 0.5, 10.0], dtype=F64)
+    scaled = scale_about(dist, 0.0, k)
+    assert type(scaled) is RecalibratedJoint
+    torch.testing.assert_close(scaled.log_prob(k * y), dist.log_prob(y) - k.log().sum())
+
+
+def test_draws_have_a_recalibrated_law_too() -> None:
+    draws = Empirical(_randn(200, 4, seed=2))
+    out = Recalibrated(draws, (_IDENTITY,))
+    q = torch.rand(5, 4, generator=_g(1), dtype=F64)
+    assert out.icdf(q).shape == (5, 4) and out.mean.shape == (4,)

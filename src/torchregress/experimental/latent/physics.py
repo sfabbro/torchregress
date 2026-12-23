@@ -11,9 +11,7 @@ residual cannot change the first-order score of ``theta`` at the current
 ``theta``, so ``theta`` keeps the meaning it has in the cheap model ``g``
 (its local maximum-likelihood fit is unchanged to first order).
 
-Identifiability
----------------
-Projecting out the Jacobian span is a *choice of gauge*, not a discovery. A
+**Identifiability.** Projecting out the Jacobian span is a *choice of gauge*, not a discovery. A
 true discrepancy ``delta`` splits into ``P delta`` and ``(I - P) delta``.
 The orthogonal part is learnable from the observations. The parallel part is
 locally indistinguishable from a shift of ``theta``
@@ -72,7 +70,16 @@ class ForwardComponents:
 
 
 class OrthogonalResidualForward(nn.Module):
-    """Physics-anchored forward model ``g(theta) + (I - P_theta) r(theta)``.
+    r"""Physics-anchored forward model: a cheap model plus a learned residual.
+
+    .. math::
+
+        m(\theta) = g(\theta) + (I - P_\theta)\, r(\theta), \qquad
+        P_\theta = J (J^\top W J)^{-1} J^\top W, \qquad J = \frac{\partial g}{\partial \theta},
+
+    with :math:`W` the inverse noise variances. The residual cannot imitate a change of
+    :math:`\theta`, so it leaves the fit of :math:`\theta` unchanged to first order. The part of a
+    real discrepancy that does look like a change of :math:`\theta` still biases it.
 
     Args:
         physics: Cheap differentiable model ``(theta [N, D], context [N, F] | None) -> [N, P]``

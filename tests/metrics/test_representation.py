@@ -36,10 +36,10 @@ def test_gap_and_ordering() -> None:
 def test_frozen_readouts_and_report() -> None:
     f, y = _blobs(n=200)
     metrics = frozen_readout_metrics(f, y, seed=0)
-    assert "ols_RMSE" in metrics and "knn_RMSE" in metrics
-    assert 0.0 < metrics["ols_RMSE"] < 1.0
+    assert "ols_rmse" in metrics and "knn_rmse" in metrics
+    assert 0.0 < metrics["ols_rmse"] < 1.0
     report = representation_geometry_report(f, y, k=10, seed=0)
-    assert {"neighbour_target_gap", "target_ordering", "ols_RMSE"} <= set(report)
+    assert {"neighbour_target_gap", "target_ordering", "ols_rmse"} <= set(report)
 
 
 def _brute_force_gap(features: np.ndarray, y: np.ndarray, k: int) -> float:
@@ -88,10 +88,9 @@ def test_frozen_readout_nmad_is_textbook() -> None:
     d = np.sqrt(((fe[:, None, :] - ft[None, :, :]) ** 2).sum(-1))
     idx = np.argsort(d, axis=1, kind="stable")[:, :5]
     err = y[train][idx].mean(axis=1) - y[test]
-    assert metrics["knn_NMAD"] == pytest.approx(
-        1.482602218505602 * np.median(np.abs(err)), rel=1e-12
-    )
-    assert metrics["knn_MAE"] == pytest.approx(np.abs(err).mean(), rel=1e-12)
+    centred = np.abs(err - np.median(err))
+    assert metrics["knn_nmad"] == pytest.approx(1.482602218505602 * np.median(centred), rel=1e-12)
+    assert metrics["knn_mae"] == pytest.approx(np.abs(err).mean(), rel=1e-12)
 
 
 def test_representation_metrics_accept_tensors_with_grad() -> None:

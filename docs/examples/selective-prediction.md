@@ -2,79 +2,57 @@
 icon: lucide/filter
 ---
 
-# Abstain on the hardest cases
+# Leave the hardest cases to a person
 
-If the model may defer some patients to a human, it should defer the ones it is least sure about.
+If a model may pass some patients on to a doctor, it should pass on the ones it is least sure about.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
+from torch.distributions import AffineTransform
 
+from torchregress.distributions import mixture, propagate
 from torchregress.losses import GaussianNLLLoss
+from torchregress.metrics import risk_coverage_curve
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-X_train, y_train, X_test, y_test = X[:300], y[:300], X[300:], y[300:]
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: propagate(units, loss_fn.distribution(net(x_new).detach()))
 
 
-members = []
-for seed in range(5):  # a deep ensemble of five Gaussian heads
-    net, ym, ys = train(X_train, y_train, 2, GaussianNLLLoss(), seed=seed)
-    out = net(X_test)
-    members.append(torch.stack([ym + ys * out[:, 0], ys**2 * out[:, 1].exp()]))
-mu, var = torch.stack(members).unbind(1)  # each [M, n], target units
-mean = mu.mean(0)
-total_std = (var.mean(0) + mu.var(0, unbiased=False)).sqrt()
-err = (mean - y_test).abs()
-
-kept = torch.linspace(0.1, 1.0, 46)
-
-
-def curve(score):  # mean error of the rows we keep
-    order = score.argsort()
-    return [float(err[order[: max(1, int(k * len(err)))]].mean()) for k in kept]
-
+pred = mixture([fit(X[:300], y[:300], GaussianNLLLoss(), 2, seed=s)(X[300:]) for s in range(5)])
+error = (pred.mean - y[300:]).abs()[:, 0]
 
 fig, ax = plt.subplots(figsize=(5.5, 4))
-ax.plot(kept, curve(total_std), label="reject the most uncertain first")
-ax.axhline(float(err.mean()), c="C1", label="reject at random (on average)")
-ax.plot(
-    kept, curve(err), ls=":", c="k", label="oracle (reject the largest errors)"
-)
-ax.set(
-    xlabel="fraction of patients kept",
-    ylabel="mean absolute error of kept patients",
-)
+by_spread = risk_coverage_curve(error, pred.stddev[:, 0])
+by_error = risk_coverage_curve(error, error)
+ax.plot(by_spread["coverage"], by_spread["risk"], label="drop the largest spreads first")
+ax.axhline(error.mean(), c="C2", label="drop at random")
+ax.plot(by_error["coverage"], by_error["risk"], ls=":", c="k", label="drop the largest errors first")
+ax.set(xlabel="share of patients kept", ylabel="mean absolute error of those kept")
 ax.legend()
 ```
 
-![Abstain on the hardest cases](../assets/gallery/selective-prediction.png)
+![Mean error of the patients kept, by predicted spread, at random and by true error](../assets/gallery/selective-prediction.png)
 
-## What to look at
+- Keeping the tenth of the patients with the smallest predicted spread cuts the mean error from 42 to 17; keeping half, to 36.
+- The dotted curve sorts by the true errors: no measure of uncertainty can do better.
 
-- Keeping the 20% of patients with the smallest predicted spread halves the mean error.
-- The gap to the oracle curve is how much better a perfect uncertainty estimate would do.
-
-**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`plot_risk_coverage_curve`][torchregress.viz.plot_risk_coverage_curve].
+**Used here:** [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve], [`mixture`][torchregress.distributions.mixture], [risk and coverage](../math/checks.md#which-rows-to-trust).

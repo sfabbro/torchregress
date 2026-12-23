@@ -1,9 +1,7 @@
 """Research-track methods: useful, tested, but their API and defaults may change.
 
-Everything here backs ongoing papers (SAGE-Reg, shift-factored transport,
-latent labels, drift budgets). Nothing under ``torchregress.experimental`` is
-covered by the deprecation policy: a name can change or move between minor
-releases. Stable code lives in the other top-level modules.
+Methods of ongoing papers (SAGE-Reg, latent labels, drift budgets), and methods with a paper but
+too little evidence for the other modules.
 
 Submodules (imported lazily):
 
@@ -15,12 +13,14 @@ Submodules (imported lazily):
   were selected on the label.
 - :mod:`~torchregress.experimental.drift`: conformal thresholds under a declared
   drift of ``p(y | x)``, budget audits, environment thresholds.
-- :mod:`~torchregress.experimental.joint_tta`: joint distributional test-time
-  adaptation (:class:`JointDistributionalTTA`).
 - :mod:`~torchregress.experimental.multiple_testing`: Benjamini--Hochberg and e-BH
   false-discovery-rate control, higher criticism, rank p-values against null draws.
-- :mod:`~torchregress.experimental.transport`: shift-factored predictive
-  transport (SPT).
+- :mod:`~torchregress.experimental.imbalanced`: ConR, a contrastive regularizer for rare
+  target values.
+- :mod:`~torchregress.experimental.multisource`: spline heads that put the scales of several
+  surveys of the same objects on a common one.
+- :mod:`~torchregress.experimental.wifi`: a density ratio as a linear combination of trained
+  ones, with the standard errors of its weights.
 """
 
 from __future__ import annotations
@@ -30,12 +30,13 @@ from typing import Any
 
 _LAZY_SUBMODULES = {
     "drift",
-    "joint_tta",
+    "imbalanced",
     "latent",
     "multiple_testing",
+    "multisource",
     "ppi_selection",
     "semi_supervised",
-    "transport",
+    "wifi",
 }
 
 

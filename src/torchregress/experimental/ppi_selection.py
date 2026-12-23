@@ -26,10 +26,8 @@ This module covers that case.
   estimate; reporting the :math:`\Gamma` at which a conclusion breaks is honest
   whatever :math:`\pi` is.
 
-Sharp bounds
-------------
-For a linear score :math:`h(y) - \theta` with diagonal power tuning :math:`\lambda`,
-each coordinate of the estimate is a constant plus a Hájek ratio,
+**Sharp bounds.** For a linear score :math:`h(y) - \theta` with diagonal power tuning
+:math:`\lambda`, each coordinate of the estimate is a constant plus a Hájek ratio,
 
 .. math::
 
@@ -59,15 +57,14 @@ covariance of an estimate with fitted :math:`\pi` ignores the uncertainty of
 :math:`\pi`; fit :math:`\pi` on folds that exclude the scored blocks and read the
 sensitivity band alongside.
 
-References
-----------
-.. [1] Tan, Z. (2006). A distributional approach for causal inference using
-   propensity scores. *JASA* 101, 1619.
-.. [2] Zhao, Q., Small, D. S. & Bhattacharya, B. B. (2019). Sensitivity analysis for
-   inverse probability weighting estimators via the percentile bootstrap. *JRSS-B*
-   81, 735. arXiv:1711.11286.
-.. [3] Little, R. J. A. & Rubin, D. B. (2019). *Statistical Analysis with Missing
-   Data*, 3rd ed., ch. 15 (selection models).
+References:
+    - Tan, Z. (2006). A distributional approach for causal inference using propensity scores.
+      *JASA* 101, 1619-1637. https://doi.org/10.1198/016214506000000023
+    - Zhao, Q., Small, D. S., & Bhattacharya, B. B. (2019). Sensitivity analysis for inverse
+      probability weighting estimators via the percentile bootstrap. *JRSS B* 81, 735-761.
+      https://arxiv.org/abs/1711.11286
+    - Little, R. J. A., & Rubin, D. B. (2019). *Statistical Analysis with Missing Data*, 3rd ed.,
+      ch. 15 (selection models).
 """
 
 from __future__ import annotations
@@ -99,7 +96,7 @@ __all__ = [
 
 
 def _probability(pi: Tensor, name: str = "selection_probability") -> Tensor:
-    pi = torch.as_tensor(pi).to(_DTYPE).reshape(-1)
+    pi = torch.as_tensor(pi, dtype=_DTYPE).reshape(-1)
     if not bool(torch.isfinite(pi).all()) or bool(((pi <= 0) | (pi > 1)).any()):
         raise ValueError(f"{name} must lie in (0, 1]")
     return pi
@@ -108,7 +105,7 @@ def _probability(pi: Tensor, name: str = "selection_probability") -> Tensor:
 def _analysis(a: Tensor | None, n: int, like: Tensor) -> Tensor:
     if a is None:
         return torch.ones(n, dtype=_DTYPE, device=like.device)
-    a = torch.as_tensor(a, device=like.device).to(_DTYPE).reshape(-1)
+    a = torch.as_tensor(a, dtype=_DTYPE, device=like.device).reshape(-1)
     if a.numel() != n:
         raise ValueError(f"analysis_weights must have {n} entries, got {a.numel()}")
     if not bool(torch.isfinite(a).all()) or bool((a < 0).any()):
@@ -211,8 +208,8 @@ def gold_weight_box(
 
 
 def _check_box(lower: Tensor, upper: Tensor, n: int) -> tuple[Tensor, Tensor]:
-    lower = torch.as_tensor(lower).to(_DTYPE).reshape(-1)
-    upper = torch.as_tensor(upper).to(_DTYPE).reshape(-1)
+    lower = torch.as_tensor(lower, dtype=_DTYPE).reshape(-1)
+    upper = torch.as_tensor(upper, dtype=_DTYPE).reshape(-1)
     if lower.numel() != n or upper.numel() != n:
         raise ValueError(f"weight box must have {n} entries per side")
     finite = torch.isfinite(lower).all() & torch.isfinite(upper).all()
@@ -252,7 +249,7 @@ def hajek_bounds(residuals: Tensor, lower: Tensor, upper: Tensor) -> tuple[Tenso
     Returns:
         ``(min, max)``, each ``[]`` or ``[Q]``.
     """
-    r = torch.as_tensor(residuals).to(_DTYPE)
+    r = torch.as_tensor(residuals, dtype=_DTYPE)
     squeeze = r.dim() == 1
     if squeeze:
         r = r.unsqueeze(-1)
@@ -336,9 +333,9 @@ def ppi_selection_bounds(
     if n_boot < 0:
         raise ValueError("n_boot must be >= 0")
     ee = ppi.ee
-    h = torch.as_tensor(ee.labeled).to(_DTYPE)
-    mg = torch.as_tensor(ee.labeled_pred).to(_DTYPE)
-    mu = torch.as_tensor(ee.unlabeled_pred).to(_DTYPE)
+    h = torch.as_tensor(ee.labeled, dtype=_DTYPE)
+    mg = torch.as_tensor(ee.labeled_pred, dtype=_DTYPE)
+    mu = torch.as_tensor(ee.unlabeled_pred, dtype=_DTYPE)
     dev = h.device
     p = ppi.p
     lam = _lam_vector(estimate.ppi.lam, p).to(dev)

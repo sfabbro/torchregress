@@ -1,0 +1,162 @@
+---
+icon: lucide/shapes
+---
+
+# Special targets
+
+Limits, counts, waiting times and ratings are not Gaussian, and treating them as if they were
+biases the fit. The likelihood of each kind is one call away.
+
+| Target | Score it with |
+|:--|:--|
+| a value known only up to a limit | [`censor(pred, low=, high=)`][torchregress.distributions.censor] |
+| a waiting time that may not be over | the same, on a positive family |
+| rows beyond a limit are missing altogether | [`truncate(pred, low=, high=)`][torchregress.distributions.truncate] |
+| a count | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with `Poisson`, `NegativeBinomial` or [`ZeroInflatedPoisson`][torchregress.distributions.ZeroInflatedPoisson] |
+| photons read out by a detector | [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] |
+| an amount that is often zero: rain, claims | [`TweedieLoss`][torchregress.losses.TweedieLoss] |
+| an ordered class: a rating, a stage | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] |
+| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss], on the score [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
+
+## Limits
+
+A detection limit, a saturated detector or a questionnaire that stops at "10 or more" give rows of
+which only a bound is known. `censor` puts the probability of everything beyond the bound on the
+bound itself:
+
+```python
+import torch
+from torch.distributions import Normal
+from torchregress.distributions import censor
+from torchregress.losses import GaussianNLLLoss
+from torchregress.metrics import nll, rmse
+
+torch.manual_seed(0)
+x = 4 * torch.rand(2000, 1) - 2
+truth = torch.sin(2 * x)
+y = truth + 0.3 * torch.randn_like(x)
+limit = 0.5
+seen = y.clamp(max=limit)  # everything above reads 0.5
+
+
+def make_net(n_outputs):
+    torch.manual_seed(0)
+    return torch.nn.Sequential(
+        torch.nn.Linear(1, 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
+    )
+
+
+def train(net, loss, steps=400):
+    opt = torch.optim.Adam(net.parameters(), lr=1e-2)
+    for _ in range(steps):
+        opt.zero_grad()
+        loss(net(x)).backward()
+        opt.step()
+    return net.requires_grad_(False)
+
+
+head = GaussianNLLLoss().distribution
+naive = train(make_net(2), lambda out: nll(head(out), seen))
+aware = train(make_net(2), lambda out: nll(censor(head(out), high=limit), seen))
+print(rmse(head(naive(x)).mean, truth), rmse(head(aware(x)).mean, truth))
+```
+
+The error of the mean falls from 0.21 to 0.03. Bounds can differ from row to row; `inf` means that a row has none.
+Keep the rows at the limit: dropping them biases the fit as much as believing them. If they never
+reached the table, use `truncate`.
+
+## Waiting times
+
+A time to an event is positive, and some rows are still waiting when the study ends. They are rows
+with a lower limit:
+
+```python
+from torch.distributions import Exponential, LogNormal
+from torchregress.metrics import concordance_index, pit, pit_ks
+
+time = LogNormal(truth, 0.4).sample()
+end = Exponential(torch.full_like(x, 0.3)).sample()   # when each row leaves the study
+waiting = time > end
+observed = torch.where(waiting, end, time)
+limit = torch.where(waiting, end, torch.inf)          # only for the rows that still wait
+
+
+def survival(out):
+    return LogNormal(out[:, :1], torch.nn.functional.softplus(out[:, 1:]))
+
+
+net = train(make_net(2), lambda out: nll(censor(survival(out), high=limit), observed))
+pred = survival(net(x))
+print(rmse(pred.loc, truth), concordance_index(pred.mean, observed, censoring=waiting.int()))
+print(pit_ks(pit(censor(pred, high=limit), observed)))   # distance of the levels from uniform
+```
+
+A row that still waits has a random level above that of its limit, so the levels of a right model are
+uniform and the usual [calibration plots](plots.md) apply.
+
+## Counts
+
+A Poisson count spreads as the square root of its mean. Most counts spread more, and a negative
+binomial learns by how much:
+
+```python
+from torch.distributions import NegativeBinomial, Poisson
+from torchregress.losses import DistributionNLLLoss
+
+counts = NegativeBinomial(3.0, logits=truth).sample()
+for family in (Poisson, NegativeBinomial):
+    loss_fn = DistributionNLLLoss(family)
+    net = train(make_net(loss_fn.n_outputs), lambda out: loss_fn(out, counts))
+    print(family.__name__, loss_fn(net(x), counts))
+```
+
+A detector does not return counts but `gain * count + bias`, with its own read noise.
+`PoissonGaussianLoss` sums over the counts that a reading can come from, and the network predicts
+the expected count:
+
+```python
+from torchregress.losses import PoissonGaussianLoss
+
+rate = 5 * truth.exp()                                # a faint source
+reading = 2.0 * Poisson(rate).sample() + 100 + 3.0 * torch.randn_like(x)
+ccd = PoissonGaussianLoss(gain=2.0, offset=100.0, read_noise_variance=9.0, log_input=True)
+net = train(make_net(1), lambda out: ccd(out[:500], reading[:500]), steps=200)
+print(rmse(net(x).exp(), rate) / rate.mean())
+```
+
+## Ordered classes
+
+```python
+from torchregress.losses import CumulativeLinkLoss
+from torchregress.metrics import quadratic_weighted_kappa
+from torchregress.models import CORALHead
+
+rating = torch.bucketize(y[:, 0], torch.tensor([-0.8, -0.2, 0.2, 0.8]))  # 5 classes
+loss_fn = CumulativeLinkLoss()
+net = torch.nn.Sequential(torch.nn.Linear(1, 64), torch.nn.SiLU(), CORALHead(64, n_classes=5))
+net = train(net, lambda out: loss_fn(out, rating))
+pred = loss_fn.distribution(net(x))                   # a Categorical over the classes
+print(quadratic_weighted_kappa(pred.probs.argmax(-1), rating))
+```
+
+The loss compares the probability of exceeding each class, so an error by three classes costs more
+than an error by one. `CORALHead` keeps these probabilities in order. For a network with one logit
+per class, [`crps`][torchregress.metrics.crps]`(Categorical(logits=out), rating)` has the same
+property.
+
+## Other recipes
+
+- **Rows missing beyond a limit** (a survey that only lists bright objects):
+  `nll(truncate(pred, low=limit), y)`.
+- **Positive amounts with many zeros**: `TweedieLoss(p=1.5)` predicts the mean. For a full
+  distribution of counts with too many zeros, use `DistributionNLLLoss(ZeroInflatedPoisson)`.
+- **Positive or bounded targets**: `DistributionNLLLoss` with `LogNormal`, `Gamma` or `Beta`, or any
+  distribution moved by a transform of
+  [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html#module-torch.distributions.transforms).
+- **Two curves that agree up to a smooth factor** (a spectrum with an unknown continuum):
+  [`MarginalizedNuisanceGaussianNLLLoss`][torchregress.losses.MarginalizedNuisanceGaussianNLLLoss]
+  ([Noisy labels and inputs](noise.md#an-unknown-smooth-term)).
+
+Definitions: [special targets](../math/special.md),
+[counts](../math/likelihood.md#counts-and-positive-targets). API:
+[losses](../api/losses.md), [distributions](../api/distributions.md).

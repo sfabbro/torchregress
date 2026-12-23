@@ -4,4 +4,4 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 pixi run lint
-pixi run python -m compileall -q src/torchregress tests tools
+pixi run python -m compileall -q src/torchregress tests tools scripts

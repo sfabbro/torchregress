@@ -1,0 +1,192 @@
+"""IVON: an optimizer that learns a Gaussian posterior over the weights."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from typing import Any, Optional
+
+import torch
+from torch import Tensor
+from torch.distributions import Independent, Normal
+
+__all__ = ["IVON"]
+
+
+class IVON(torch.optim.Optimizer):
+    r"""Variational inference over the weights at the cost of Adam (Shen et al. 2024).
+
+    IVON (improved variational online Newton) minimizes the variational objective of a
+    Gaussian posterior with one variance per weight,
+
+    .. math::
+        \mathcal L(m, \sigma) = N\, \mathbb E_{\theta \sim \mathcal N(m, \sigma^2)}
+        \bigl[\bar\ell(\theta)\bigr]
+        + \mathrm{KL}\bigl(\mathcal N(m, \sigma^2) \,\|\, \mathcal N(0, (N \delta)^{-1} I)\bigr),
+
+    where :math:`\bar\ell` is the **mean negative log-likelihood per row**, :math:`N` the
+    number of training rows and :math:`\delta` the weight decay. Each step evaluates the
+    gradient :math:`\hat g` at weights :math:`\theta = m + \sigma \epsilon` drawn from the
+    posterior, reads the curvature from the same gradient, and takes a Newton step:
+
+    .. math::
+        \hat h &= \hat g \, (\theta - m) / \sigma^2 \\
+        g &\leftarrow \beta_1 g + (1 - \beta_1) \hat g \\
+        h &\leftarrow h + (1 - \beta_2) (\hat h - h)
+             + \tfrac12 (1 - \beta_2)^2 (\hat h - h)^2 / (h + \delta) \\
+        m &\leftarrow m - \alpha \, (h_0 + \delta)
+             \frac{g / (1 - \beta_1^t) + \delta m}{h + \delta} \\
+        \sigma^2 &= 1 / \bigl(N (h + \delta)\bigr)
+
+    The quadratic term keeps :math:`h + \delta` positive. Between steps the parameters hold the
+    mean :math:`m`.
+
+    Args:
+        params: Parameters, or parameter groups, as for any torch optimizer.
+        lr: Learning rate :math:`\alpha`, on the scale of the learning rates of SGD.
+        n_data: Number of training rows :math:`N`.
+        betas: Decay rates of the averages of the gradient and of the curvature. The second
+            average should span ten epochs or more, since the curvature is noisy (its relative
+            variance is about :math:`(1 - \beta_2) / 2` times the number of steps per epoch),
+            but only a part of the training: 0.999 suits a few thousand steps, 0.99999 suits
+            :math:`10^5`.
+        weight_decay: :math:`\delta`; the prior on each weight has the precision
+            :math:`N \delta`.
+        hess_init: Initial curvature :math:`h_0`. A larger value starts from a narrower
+            posterior.
+        n_samples: Draws of the weights, and so gradients, per step.
+
+    Example:
+        >>> import torch
+        >>> from torch import nn
+        >>> from torchregress.ensemble import IVON, posterior_predictive
+        >>> from torchregress.losses import GaussianNLLLoss
+        >>> _ = torch.manual_seed(0)
+        >>> x = torch.randn(200, 3)
+        >>> y = x.sum(1, keepdim=True) + 0.3 * torch.randn(200, 1)
+        >>> net, loss_fn = nn.Linear(3, 2), GaussianNLLLoss()
+        >>> optimizer = IVON(net.parameters(), lr=0.1, n_data=len(x))
+        >>> def closure():  # called once per draw of the weights
+        ...     optimizer.zero_grad()
+        ...     loss = loss_fn(net(x), y)
+        ...     loss.backward()
+        ...     return loss
+        >>> for _ in range(300):
+        ...     loss = optimizer.step(closure)
+        >>> dist = posterior_predictive(
+        ...     net, x, loss_fn.distribution, posterior=optimizer.posterior()
+        ... )
+        >>> dist.batch_shape
+        torch.Size([200, 1])
+
+    References:
+        Shen, Daheim, Cong, Nickl, Marconi, Bazan, Yokota, Gurevych, Cremers, Khan &
+        Möllenhoff (2024). Variational Learning is Effective for Large Deep Networks. *ICML*.
+        https://arxiv.org/abs/2402.17641
+
+        Lin, Schmidt & Khan (2020). Handling the Positive-Definite Constraint in the Bayesian
+        Learning Rule. *ICML*. https://arxiv.org/abs/2002.10060
+    """
+
+    def __init__(
+        self,
+        params: Any,
+        lr: float = 0.1,
+        *,
+        n_data: int,
+        betas: tuple[float, float] = (0.9, 0.999),
+        weight_decay: float = 1e-4,
+        hess_init: float = 1.0,
+        n_samples: int = 1,
+    ) -> None:
+        for name, value in (("n_data", n_data), ("hess_init", hess_init), ("n_samples", n_samples)):
+            if not value > 0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        if not (0 <= betas[0] < 1 and 0 <= betas[1] < 1):
+            raise ValueError(f"betas must be in [0, 1), got {betas}")
+        if not weight_decay > 0:
+            raise ValueError(
+                f"weight_decay must be positive, since it is the prior, got {weight_decay}"
+            )
+        self.n_samples = int(n_samples)
+        defaults = {
+            "lr": lr,
+            "n_data": n_data,
+            "betas": betas,
+            "weight_decay": weight_decay,
+            "hess_init": hess_init,
+        }
+        super().__init__(params, defaults)
+
+    @torch.no_grad()
+    def step(self, closure: Callable[[], Any]) -> Any:  # ty: ignore[invalid-method-override]
+        """One update of the posterior.
+
+        Args:
+            closure: Clears the gradients, evaluates the loss, calls ``backward()`` and returns
+                the loss. It is called ``n_samples`` times, each time with other weights in the
+                parameters.
+
+        Returns:
+            The mean loss over the draws.
+        """
+        closure = torch.enable_grad()(closure)
+        slots = []
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.requires_grad:
+                    state = self.state[p]
+                    if not state:
+                        state["step"] = 0
+                        state["momentum"] = torch.zeros_like(p)
+                        state["hess"] = torch.full_like(p, group["hess_init"])
+                    precision = group["n_data"] * (state["hess"] + group["weight_decay"])
+                    gradient, curvature = torch.zeros_like(p), torch.zeros_like(p)
+                    slots.append((group, p, p.clone(), precision, gradient, curvature))
+        total = 0.0
+        for _ in range(self.n_samples):
+            for _, p, mean, precision, _, _ in slots:
+                torch.normal(mean, precision.rsqrt(), out=p)
+            loss = closure()
+            total = total + (loss.detach() if isinstance(loss, Tensor) else loss) / self.n_samples
+            for _, p, mean, precision, gradient, curvature in slots:
+                if p.grad is not None:
+                    gradient.add_(p.grad, alpha=1.0 / self.n_samples)
+                    curvature.add_(p.grad * (p - mean) * precision, alpha=1.0 / self.n_samples)
+        for group, p, mean, _, gradient, curvature in slots:
+            state, (beta1, beta2) = self.state[p], group["betas"]
+            delta, hess = group["weight_decay"], state["hess"]
+            state["step"] += 1
+            state["momentum"].lerp_(gradient, 1.0 - beta1)
+            change = (1.0 - beta2) * (curvature - hess)
+            hess.add_(change + 0.5 * change.square() / (hess + delta))
+            slope = state["momentum"] / (1.0 - beta1 ** state["step"]) + delta * mean
+            rate = group["lr"] * (group["hess_init"] + delta)
+            p.copy_(mean - rate * slope / (hess + delta))
+        return total
+
+    @torch.no_grad()
+    def posterior(self, params: Optional[Iterable[Tensor]] = None) -> Independent:
+        r"""The posterior :math:`\mathcal N(m, \sigma^2)` over the parameter vector.
+
+        Args:
+            params: The parameters in the order of the vector. Default: the order in which the
+                optimizer got them. With several parameter groups, pass ``net.parameters()``.
+        """
+        if params is None:
+            if len(self.param_groups) > 1:
+                raise ValueError("several parameter groups: pass params=net.parameters()")
+            params = self.param_groups[0]["params"]
+        groups = {p: group for group in self.param_groups for p in group["params"]}
+        loc, scale = [], []
+        for p in params:
+            state = self.state[p] if p in self.state else None
+            if state:
+                group = groups[p]
+                std = (group["n_data"] * (state["hess"] + group["weight_decay"])).rsqrt()
+            else:  # a frozen weight, which no step has changed
+                std = torch.full_like(p, torch.finfo(p.dtype).tiny)
+            loc.append(p.detach().reshape(-1).clone())
+            scale.append(std.reshape(-1))
+        if not loc:
+            raise ValueError("no parameters")
+        return Independent(Normal(torch.cat(loc), torch.cat(scale)), 1)

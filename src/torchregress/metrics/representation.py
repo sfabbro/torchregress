@@ -1,10 +1,4 @@
-"""Representation-geometry and readout diagnostics for regression."
-
-These metrics implement the companion methods-paper comparison: neighbourhood
-target homogeneity, how well feature distances order target distances, and
-simple frozen-feature readouts (OLS and k-NN).  They are descriptive summaries,
-not a single ranking criterion.
-"""
+"""Do frozen features carry the target? Neighbourhoods, ordering and simple readouts."""
 
 from __future__ import annotations
 
@@ -14,7 +8,8 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.tensor_ops import _MAD_TO_SIGMA, _median
+from ..utils.numerics import median
+from .point import mae, nmad, rmse
 
 # Distance rows are computed in chunks of about this many (row, column) cells, so
 # peak memory is O(chunk * N) rather than O(N^2) (2**24 float64 cells = 128 MiB).
@@ -57,14 +52,14 @@ def _knn_indices(queries: Tensor, reference: Tensor, k: int, *, exclude_self: bo
 
 
 def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
-    """Median over points of the mean absolute target difference to their k nearest features.
+    r"""How different the targets of neighbours in feature space are.
 
-    For each point, the absolute target differences to its ``k`` nearest
-    neighbours (Euclidean, standardized features, the point itself excluded)
-    are averaged; the median of these per-point means (even counts average the
-    two middle values) is divided by the target standard deviation, so lower is
-    more target-homogeneous.  Distances are computed in row chunks on the
-    input's device, with O(chunk * N) memory.
+    .. math::
+        \frac{1}{\operatorname{sd}(y)}\, \operatorname*{median}_i\,
+        \frac1k \sum_{j \in N_k(i)} |y_i - y_j|
+
+    with :math:`N_k(i)` the ``k`` nearest rows in the standardized features (Euclidean). Lower
+    means that nearby features have nearby targets. Memory grows as the chunk size times ``N``.
 
     Examples:
         >>> import torch
@@ -85,19 +80,19 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     f = _standardize(f)
     idx = _knn_indices(f, f, k, exclude_self=True)
     gaps = (y[idx] - y[:, None]).abs().mean(dim=1)
-    return _median(gaps) / y.std().clamp_min(1e-12)
+    return median(gaps) / y.std().clamp_min(1e-12)
 
 
 def target_ordering(
     features: Any, target: Any, *, max_pairs: int = 2_000_000, seed: int = 0
 ) -> Tensor:
-    """Spearman correlation between feature distance and target distance.
+    r"""Spearman correlation between the distances in feature space and in the targets.
 
-    A high positive value means nearby features also have nearby targets.  All
-    ``N (N - 1) / 2`` pairs are used when that is at most ``max_pairs``;
-    otherwise ``max_pairs`` random pairs (drawn with ``seed``, self-pairs
-    dropped) are used.  Distances are computed in chunks on the input's device;
-    only the pair distances are moved to the CPU for the rank correlation.
+    .. math::
+        \rho_S\bigl(\lVert z_i - z_j \rVert,\; |y_i - y_j|\bigr) \quad \text{over pairs } i < j
+
+    A high value means that nearby features have nearby targets. It uses all
+    ``N (N - 1) / 2`` pairs if there are at most ``max_pairs``, else that many random ones.
 
     Examples:
         >>> import torch
@@ -154,13 +149,11 @@ def frozen_readout_metrics(
     test_fraction: float = 0.2,
     seed: int = 0,
 ) -> dict[str, float]:
-    """RMSE/MAE/NMAD for OLS and k-NN readouts on frozen features.
+    """Errors of a linear and a k-nearest-neighbour readout of frozen features.
 
-    A deterministic split is used; this is a quick diagnostic, not a substitute
-    for a task-specific validation protocol.  NMAD is
-    ``1.482602218505602 * median |r|`` (even counts average the two middle
-    values).  Work stays on the input's device; the k-NN search runs in test-row
-    chunks with O(chunk * N_train) memory.
+    Both are fitted on a random ``1 - test_fraction`` of the rows and scored on the others with
+    :func:`rmse`, :func:`mae` and :func:`nmad`. A quick check, not a benchmark: for that, tune
+    the readouts on validation rows. The neighbour search runs in chunks of test rows.
 
     Examples:
         >>> import torch
@@ -169,7 +162,7 @@ def frozen_readout_metrics(
         >>> features = torch.randn(300, 4)
         >>> target = features[:, 0] + 0.1 * torch.randn(300)
         >>> sorted(frozen_readout_metrics(features, target, k=10))
-        ['knn_MAE', 'knn_NMAD', 'knn_RMSE', 'ols_MAE', 'ols_NMAD', 'ols_RMSE']
+        ['knn_mae', 'knn_nmad', 'knn_rmse', 'ols_mae', 'ols_nmad', 'ols_rmse']
     """
     f = _as_float64(features)
     y = _as_float64(target).reshape(-1).to(f.device)
@@ -195,10 +188,8 @@ def frozen_readout_metrics(
     knn_pred = yt[idx].mean(dim=1)
     out: dict[str, float] = {}
     for name, pred in (("ols", ols_pred), ("knn", knn_pred)):
-        err = pred - ye
-        out[f"{name}_RMSE"] = float(torch.sqrt(torch.mean(err**2)))
-        out[f"{name}_MAE"] = float(torch.mean(err.abs()))
-        out[f"{name}_NMAD"] = float(_MAD_TO_SIGMA * _median(err.abs()))
+        for metric in (rmse, mae, nmad):
+            out[f"{name}_{metric.__name__}"] = float(metric(pred, ye))
     return out
 
 
@@ -210,7 +201,9 @@ def representation_geometry_report(
     readouts: bool = True,
     seed: int = 0,
 ) -> dict[str, float]:
-    """Aggregate the paper's neighbourhood/ordering/readout diagnostics.
+    """:func:`neighbour_target_gap`, :func:`target_ordering` and the frozen readouts as floats.
+
+    The first two can move in opposite directions: report both, not one quality score.
 
     Examples:
         >>> import torch

@@ -1,17 +1,19 @@
 """torchregress: regression with uncertainty in PyTorch.
 
-The top level holds the subpackages and a short list of the names most
-workflows start with::
+The top level holds the subpackages and the names that most workflows start with::
 
     import torchregress as tr
 
-    loss = tr.GaussianNLLLoss()  # use in your own training loop
-    cp = tr.SplitConformal(alpha=0.1)
+    loss_fn = tr.GaussianNLLLoss()               # train with it in your own loop
+    pred = loss_fn.distribution(net(x))          # a torch.distributions object
+    low, high = tr.interval(pred, alpha=0.1)
+    print(tr.crps(pred, y), tr.nll(pred, y))
 
-Everything else lives in its subpackage (``tr.losses``, ``tr.metrics``,
-``tr.conformal``, ``tr.distributions``, ...). Every name is imported on first
-use, so ``import torchregress`` stays fast.
+Everything else is in its subpackage (``tr.losses``, ``tr.metrics``, ``tr.conformal``,
+``tr.distributions``, ...). Names load on first use, so ``import torchregress`` is fast.
 """
+
+# ruff: noqa: F401 — the names under TYPE_CHECKING are re-exports
 
 from __future__ import annotations
 
@@ -24,42 +26,30 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+dev"
 
-# Eager import only the small, high-value top-level symbols.
-# Keep top-level import light; large subpackages are resolved lazily to reduce
-# import overhead and avoid pulling optional/heavy plotting dependencies unless used.
-_LAZY_SUBMODULES = {
-    "distributions",
-    "losses",
-    "conformal",
-    "experimental",
-    "metrics",
+# Imported on first use: name of a subpackage, or of the subpackage that defines the name.
+_SUBPACKAGES = (
     "algorithms",
-    "ensemble",
-    "test_time",
-    "inference",
-    "constraints",
     "calibration",
-    "causal",
-    "viz",
-    "comparison",
-    "utils",
-    "models",
+    "conformal",
+    "distributions",
+    "ensemble",
     "estimators",
+    "experimental",
+    "inference",
     "joint",
-}
-
-
-if TYPE_CHECKING:
-    from .conformal import CQR, SplitConformal
-    from .estimators import CalibratedRegressor, ConformalRegressor
-    from .losses import GaussianNLLLoss, MultiQuantileLoss, WeightedHuberLoss
-    from .metrics import coverage, crps, interval_score, rmse
-
-# The curated top level: name -> subpackage that defines it.
+    "losses",
+    "metrics",
+    "models",
+    "test_time",
+    "utils",
+    "viz",
+)
 _TOP_LEVEL = {
     "GaussianNLLLoss": "losses",
     "MultiQuantileLoss": "losses",
-    "WeightedHuberLoss": "losses",
+    "interval": "distributions",
+    "mixture": "distributions",
+    "nll": "metrics",
     "crps": "metrics",
     "coverage": "metrics",
     "interval_score": "metrics",
@@ -67,57 +57,28 @@ _TOP_LEVEL = {
     "SplitConformal": "conformal",
     "CQR": "conformal",
     "ConformalRegressor": "estimators",
-    "CalibratedRegressor": "estimators",
 }
+
+__all__ = [*_SUBPACKAGES, *_TOP_LEVEL, "__version__"]
+
+if TYPE_CHECKING:
+    from .conformal import CQR, SplitConformal
+    from .distributions import interval, mixture
+    from .estimators import ConformalRegressor
+    from .losses import GaussianNLLLoss, MultiQuantileLoss
+    from .metrics import coverage, crps, interval_score, nll, rmse
 
 
 def __getattr__(name: str) -> Any:
-    if name in _LAZY_SUBMODULES:
-        module = import_module(f".{name}", __name__)
-        globals()[name] = module
-        return module
-    if name in _TOP_LEVEL:
+    if name in _SUBPACKAGES:
+        value = import_module(f".{name}", __name__)
+    elif name in _TOP_LEVEL:
         value = getattr(import_module(f".{_TOP_LEVEL[name]}", __name__), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
 
 
 def __dir__() -> list[str]:
     return sorted(__all__)
-
-
-__all__ = [
-    # Main modules
-    "distributions",
-    "losses",
-    "conformal",
-    "experimental",
-    "metrics",
-    "algorithms",
-    "ensemble",
-    "test_time",
-    "inference",
-    "constraints",
-    "calibration",
-    "causal",
-    "viz",
-    "comparison",
-    "utils",
-    "models",
-    "estimators",
-    "joint",
-    # The curated top level (keep in step with _TOP_LEVEL)
-    "GaussianNLLLoss",
-    "MultiQuantileLoss",
-    "WeightedHuberLoss",
-    "crps",
-    "coverage",
-    "interval_score",
-    "rmse",
-    "SplitConformal",
-    "CQR",
-    "ConformalRegressor",
-    "CalibratedRegressor",
-    "__version__",
-]

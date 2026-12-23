@@ -6,71 +6,52 @@ icon: lucide/waves
 
 A point prediction says nothing about how far off it may be; a Gaussian head predicts the spread too.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
+from torch.distributions import AffineTransform
 
+from torchregress.distributions import interval, propagate
 from torchregress.losses import GaussianNLLLoss
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-X_train, y_train, X_test, y_test = X[:340], y[:340], X[340:], y[340:]
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: propagate(units, loss_fn.distribution(net(x_new).detach()))
 
 
-net, ym, ys = train(X_train, y_train, 2, GaussianNLLLoss())
-out = net(X_test)  # [n, 2] = [mean, log_var], standardised units
-mean, std = ym + ys * out[:, 0], ys * (0.5 * out[:, 1]).exp()
+pred = fit(X[:340], y[:340], GaussianNLLLoss(), 2)(X[340:])  # a Normal per patient
+order = pred.mean[:, 0].argsort()
 
-order = mean.argsort()
-rank = torch.arange(len(order))
 fig, ax = plt.subplots(figsize=(7, 3.6))
-for z, a in [(1.645, 0.2), (0.674, 0.35)]:  # 90% and 50% bands
-    ax.fill_between(
-        rank,
-        (mean - z * std)[order],
-        (mean + z * std)[order],
-        color="C0",
-        alpha=a,
-        lw=0,
-    )
-ax.plot(
-    rank, mean[order], c="C1", lw=1.5, label="predicted mean, 50% and 90% bands"
-)
-ax.scatter(rank, y_test[order], s=10, c="k", label="observed")
-ax.set(
-    xlabel="test patients, sorted by predicted mean",
-    ylabel="disease progression",
-)
+for alpha, shade in [(0.1, 0.2), (0.5, 0.35)]:  # 90% and 50% intervals
+    low, high = interval(pred, alpha)
+    ax.fill_between(range(102), low[order, 0], high[order, 0], color="C0", alpha=shade, lw=0)
+ax.plot(pred.mean[order], c="C1", lw=1.5, label="predicted mean, 50% and 90% intervals")
+ax.scatter(range(102), y[340:][order], s=10, c="k", label="observed")
+ax.set(xlabel="test patients, sorted by predicted mean", ylabel="disease progression")
 ax.legend(loc="upper left")
 ```
 
-![Predict a mean and a spread](../assets/gallery/gaussian-head.png)
+![Predicted mean with 50% and 90% intervals for 102 test patients](../assets/gallery/gaussian-head.png)
 
-## What to look at
+- The bands widen where the network expects larger errors: it learned one spread per patient.
+- About 9 of 10 points should be inside the light band. [Reading a PIT histogram](pit-diagnostics.md) checks every level at once.
 
-- The bands widen where the model expects larger errors: the spread is learned per patient, not one number for everyone.
-- Roughly 9 in 10 observed points should fall inside the light band. The [recalibration](recalibration.md) and [PIT](pit-diagnostics.md) examples check that properly.
-
-**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [Gaussian NLL](../math/likelihood.md#eq-gaussian-nll).
+**Used here:** [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`interval`][torchregress.distributions.interval], [Gaussian likelihood](../math/likelihood.md#eq-gaussian-nll).

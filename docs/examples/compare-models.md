@@ -4,106 +4,78 @@ icon: lucide/trophy
 
 # Compare models with proper scores
 
-Point, Gaussian, quantile and ensemble models all become torch distributions, so the same proper scores rank them.
+Points with a constant spread, a Gaussian head, quantiles and an ensemble all predict distributions, so the same scores rank them.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later. Each model is trained twice: for 100 steps, and for 300, which is too long for 250 patients.
 
 ```python
+from functools import partial
+
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
-from torch.distributions import Normal
+from torch.distributions import AffineTransform, Normal
 
-from torchregress.distributions import QuantileDistribution, mixture
-from torchregress.losses import (
-    GaussianNLLLoss,
-    MultiQuantileLoss,
-    WeightedMSELoss,
-)
-from torchregress.metrics import (
-    coverage,
-    crps,
-    interval_score,
-)
+from torchregress import losses
+from torchregress.distributions import mixture, propagate
+from torchregress.metrics import report, rmse
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
-train_rows, cal, test = slice(0, 250), slice(250, 340), slice(340, None)
-levels = torch.linspace(0.05, 0.95, 19)
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
+torch.manual_seed(0)
+train, cal, test = torch.randperm(442).split([250, 90, 102])
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: propagate(units, loss_fn.distribution(net(x_new).detach()))
 
 
-X_tr, y_tr = X[train_rows], y[train_rows]
-net, ym, ys = train(X_tr, y_tr, 1, WeightedMSELoss())
-point = ym + ys * net(X)[:, 0]
-resid_std = (point[cal] - y[cal]).pow(2).mean().sqrt()
-net, ym, ys = train(X_tr, y_tr, 2, GaussianNLLLoss())
-gauss = net(X[test])  # [mean, log_var], standardised units
-net, ym, ys = train(X_tr, y_tr, 19, MultiQuantileLoss(levels.tolist()))
-quant = ym + ys * net(X[test])
-members = []
-for seed in range(5):
-    net, ym, ys = train(X_tr, y_tr, 2, GaussianNLLLoss(), seed=seed)
-    out = net(X[test])
-    members.append(torch.stack([ym + ys * out[:, 0], ys**2 * out[:, 1].exp()]))
-mu, var = torch.stack(members).unbind(1)  # each [M, n], target units
+squared_error = losses.DistributionNLLLoss(partial(Normal, scale=1.0))
+quantiles = losses.MultiQuantileLoss(torch.linspace(0.05, 0.95, 19).tolist())
 
-# every model becomes a torch distribution, so one set of metrics scores them all
-preds = {
-    "MSE + constant spread": Normal(point[test], resid_std),
-    "Gaussian head": Normal(
-        ym + ys * gauss[:, 0], ys * (0.5 * gauss[:, 1]).exp()
-    ),
-    "19 quantiles": QuantileDistribution(levels, quant),
-    "deep ensemble (5)": mixture(Normal(mu, var.sqrt()), dim=0),
-}
-scores = {
-    name: (
-        float(crps(p, y[test], n_samples=2000)),
-        float(interval_score(p, y[test], alpha=0.1)),
-        float(coverage(p, y[test], alpha=0.1)),
-    )
-    for name, p in preds.items()
-}
 
-fig, axes = plt.subplots(1, 3, figsize=(9, 3.4))
-names = list(scores)
-for k, (ax, title) in enumerate(
-    zip(axes, ["CRPS (lower is better)", "90% interval score", "90% coverage"])
-):
-    ax.barh(
-        names, [scores[n][k] for n in names], color=[f"C{i}" for i in range(4)]
-    )
+def predictions(steps):
+    data = X[train], y[train]
+    point = fit(*data, squared_error, 1, steps=steps)
+    members = [fit(*data, losses.GaussianNLLLoss(), 2, s, steps)(X[test]) for s in range(5)]
+    return {
+        "constant spread": Normal(point(X[test]).mean, rmse(point(X[cal]).mean, y[cal])),
+        "Gaussian head": members[0],
+        "19 quantiles": fit(*data, quantiles, 19, steps=steps)(X[test]),
+        "ensemble of 5": mixture(members),
+    }
+
+
+names = {"rmse": "RMSE", "crps": "CRPS", "interval_score": "90% interval score", "coverage": "coverage"}
+fig, axes = plt.subplots(1, 4, figsize=(10, 2.7), sharey=True, layout="constrained")
+for steps, color in [(100, "C0"), (300, "C2")]:
+    scores = {name: report(p, y[test], alpha=0.1) for name, p in predictions(steps).items()}
+    for ax, key in zip(axes, names):
+        values = [s[key] for s in scores.values()]
+        ax.plot(values, list(scores), "o", c=color, ms=9, label=f"{steps} steps")
+for ax, title in zip(axes, names.values()):
     ax.set_title(title, fontsize=10)
-    if k:
-        ax.set_yticks([])
-axes[2].axvline(0.9, c="k", ls=":", lw=1)
-axes[2].set_xlim(0.5, 1.0)
+    ax.margins(x=0.1, y=0.15)
+    ax.grid(axis="y", c="0.9")
+axes[0].invert_yaxis()
+axes[0].legend(fontsize=8)
+axes[3].axvline(0.9, c="k", ls=":", lw=1)
 ```
 
-![Compare models with proper scores](../assets/gallery/compare-models.png)
+![RMSE, CRPS, interval score and coverage of four models, trained for 100 and for 300 steps](../assets/gallery/compare-models.png)
 
-## What to look at
+- After 100 steps the four models score alike, within the noise of 102 patients.
+- After 300, the constant spread has the worst RMSE and the best interval score: it was measured on held-out patients. The other models learned their spread on patients that they had seen, and their 90% intervals hold 58 to 70% of the new ones.
 
-- The CRPS and the interval score reward calibration and sharpness together, so a model cannot win by being wide.
-- Coverage alone does not rank: the ensemble over-covers yet scores best, because its intervals are not much wider.
-
-**Used here:** [`crps`][torchregress.metrics.crps], [`interval_score`][torchregress.metrics.interval_score], [`QuantileDistribution`][torchregress.distributions.QuantileDistribution], [`mixture`][torchregress.distributions.mixture], [proper scores](../math/scores.md).
+**Used here:** [`report`][torchregress.metrics.report], [`mixture`][torchregress.distributions.mixture], [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss], [proper scores](../math/scores.md).

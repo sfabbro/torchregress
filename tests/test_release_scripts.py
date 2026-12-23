@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BUMP_SCRIPT = REPO_ROOT / "scripts" / "release" / "bump_version.py"
 VERIFY_SCRIPT = REPO_ROOT / "scripts" / "release" / "verify_version.py"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "release" / "build_package.sh"
+SMOKE_SCRIPT = REPO_ROOT / "scripts" / "release" / "smoke_install.py"
 
 
 def _write_pyproject(path: Path, version: str) -> None:
@@ -168,6 +169,12 @@ class TestVerifyVersion:
         result = _run_verify(pyproject, "0.1.0")
         assert result.returncode == 1
         assert "Invalid release tag" in result.stderr
+
+
+def test_smoke_install_script() -> None:
+    result = subprocess.run([sys.executable, str(SMOKE_SCRIPT)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "workflow: ok" in result.stdout
 
 
 def test_build_package_script() -> None:

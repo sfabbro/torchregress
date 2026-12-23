@@ -5,12 +5,22 @@ icon: lucide/blocks
 # Compose predictions
 
 A prediction is a [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html)
-object, so predictions compose as Python calls: operators make new distributions
-from old ones, torch's constraint algebra shapes the outputs, and post-hoc objects
-are fitted, then called on predictions. This page builds one model from these
-pieces: labels with known errors and upper limits, constraints, an ensemble, a
-recalibrated conformal interval and a table on disk. The blocks run top to bottom
-in one session, as `tests/test_docs_recipes.py` runs them.
+object, so predictions compose as Python calls. Six operators make new distributions from old ones:
+
+| Operator | Gives the distribution of |
+|:--|:--|
+| [`mixture`][torchregress.distributions.mixture]`(members)` | a draw from one of the members, such as an ensemble |
+| [`convolve`][torchregress.distributions.convolve]`(p, noise)` | \(Y + \varepsilon\), a measurement with a known error |
+| [`propagate`][torchregress.distributions.propagate]`(f, p)` | \(f(Y)\), such as a change of units |
+| [`censor`][torchregress.distributions.censor]`(p, low, high)` | \(Y\) reported at the limit when it is beyond it |
+| [`truncate`][torchregress.distributions.truncate]`(p, low, high)` | \(Y\), given that it is between the limits |
+| [`marginal`][torchregress.distributions.marginal]`(p, dims)` | some of several targets |
+
+A noise scale, a limit or the weights of a mixture can differ from row to row. For one target their shape
+is `[N]` or `[N, 1]`, whichever of the two the prediction has.
+
+The page builds one model from such pieces: labels with known errors and upper limits, constraints, an
+ensemble, a recalibrated conformal interval and a table on disk.
 
 ## Sample data
 
@@ -69,10 +79,9 @@ grid = torch.linspace(-3, 3, 61).unsqueeze(-1)  # reaches past the data
 
 A hard constraint maps a raw output onto its set: `transform_to(constraint)` is
 torch's differentiable map onto `positive`, `interval(a, b)`, `simplex` and the
-others ([output constraints](../methods/constraints.md)). A soft constraint is a
-penalty added to the loss, and torchregress has no penalty classes. Each grid row
-moves only its own output, so the gradient of the summed mean is the slope at each
-row; `torch.func.jacrev` gives full Jacobians.
+others. A soft constraint is a penalty added to the loss. Each grid row moves only its own
+output, so the gradient of the summed mean is the slope at each row;
+`torch.func.jacrev` gives full Jacobians.
 
 ## Noisy labels and upper limits
 
@@ -104,8 +113,7 @@ target plus that label's error, so the network fits the noise-free target and it
 scatter. `censor(..., low=limits)` scores an upper limit by its probability
 \(F(\text{limit})\) instead of a density. Both are exact for Gaussian errors on
 Normal and Gaussian-mixture predictives; other predictives of one target use
-quadrature over the error ([noisy labels](../losses/noisy_labels.md),
-[censored targets](../losses/censored.md)).
+quadrature over the error ([noisy data](noise.md), [censored targets](special-targets.md)).
 
 ## Ensembles
 
@@ -142,7 +150,7 @@ for _ in range(500):
 `vmap` runs the members as one batched network. The operators broadcast over the
 member axis, so every member trains on the same likelihood, and
 `mixture(..., dim=0)` turns the member predictives into the ensemble's, a Gaussian
-mixture with batch shape `[n, 1]` ([ensembles](../methods/ensemble/index.md)).
+mixture with batch shape `[n, 1]` ([ensembles](ensembles.md)).
 
 ## Post-hoc steps in a chain
 
@@ -172,8 +180,7 @@ coverage = ((y[test] >= lo) & (y[test] <= hi)).float().mean()  # about 0.9
 A fitted object takes a prediction and returns one, so a chain is nested calls. A
 conformal fit refuses rows that a step upstream was fitted on: its guarantee needs
 fresh rows. With `cv=5` it cross-fits the temperature instead (CV+), so both steps
-use all 500 rows
-([sharing rows](../methods/conformal/index.md#sharing-rows-with-a-recalibrator-cv)).
+use all 500 rows ([intervals](intervals.md)).
 
 ## Tables
 
@@ -227,3 +234,5 @@ torchregress dependency: [torchfits](https://astroai.github.io/torchfits/) write
 the columns and metadata to FITS as they are, vector columns and long header values
 included, and pyarrow writes Parquet. `from_table` takes the number of rows from the
 columns, so a catalogue written in chunks reads back with the metadata of one chunk.
+
+API: [distributions](../api/distributions.md).

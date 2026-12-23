@@ -47,6 +47,10 @@ set, the coverage over future test points follows a
 \(\operatorname{Beta}(k, n + 1 - k)\) distribution, so small calibration sets
 give noisy coverage.
 
+Ties leave the lower bound intact, but with many equal targets, such as claims of
+zero, coverage can be far above \(1 - \alpha\). Bounds are rounded outward by a
+few units in the last place, so that targets that tie with \(\hat q\) stay inside.
+
 ## Adaptive widths
 
 **Normalised scores.** Dividing the residual by a difficulty estimate
@@ -70,13 +74,44 @@ $$
 \(\hat q\) is negative when the quantile band was too wide, so CQR both widens
 and narrows.
 
+**Distributional** ([`DistributionalConformal`][torchregress.conformal.DistributionalConformal];
+[Chernozhukov, Wüthrich and Zhu 2021](https://arxiv.org/abs/1909.07889)) calibrates the level of
+the central interval of a predictive CDF:
+
+<a id="eq-distributional-conformal"></a>
+
+$$
+s = \big| \Phi^{-1}\big( F(y \given x) \big) \big|,
+\qquad
+C(x) = \big[ F^{-1}\big( \Phi(-\hat q) \given x \big),\; F^{-1}\big( \Phi(\hat q) \given x \big) \big] .
+\tag{C4}
+$$
+
+**Density level sets** ([`CTI`][torchregress.conformal.CTI];
+[Luo and Zhou 2025](https://arxiv.org/abs/2407.14495)) are the smallest sets on average when the
+density is right, and split into several intervals when it has several modes:
+
+<a id="eq-cti"></a>
+
+$$
+s = -\log f(y \given x),
+\qquad
+C(x) = \big\{ y : f(y \given x) \ge e^{-\hat q} \big\} .
+\tag{C5}
+$$
+
 ## Group-wise coverage
 
 **Mondrian conformal** applies (C1) separately within each group \(g\)
-(pass `groups=` to `calibrate`), so coverage holds within every group:
+(`groups=`), so coverage holds within every group:
 \(\Prob(y \in C(x) \given g) \ge 1 - \alpha\)
 ([Vovk 2012](https://proceedings.mlr.press/v25/vovk12.html)). Each group needs
 enough calibration rows: \(n_g \ge 1/\alpha - 1\) for a finite threshold.
+
+**Local weights** ([Hore and Barber 2025](https://arxiv.org/abs/2310.07850); `x=` in `fit`)
+let the calibration rows near \(x\) count more. A centre \(\tilde x\) is drawn from a kernel
+\(H(x, \cdot)\) around the test point, and row \(i\) gets the weight \(H(x_i, \tilde x)\) in
+(C6). Drawing the centre, instead of using \(x\) itself, keeps the marginal guarantee exact.
 
 ## Covariate shift
 
@@ -92,12 +127,12 @@ $$
 \sum_{i=1}^n p_i(x)\, \delta_{s_i} + p_{n+1}(x)\, \delta_{+\infty},
 \qquad
 p_i(x) = \frac{w(x_i)}{\sum_{j=1}^n w(x_j) + w(x)},
-\tag{C4}
+\tag{C6}
 $$
 
-with \(p_{n+1}(x)\) the test point's own weight. Pass `weights=` to
-`fit` and `test_weights=` to the call. The weights must be
-known or estimated well; estimating them adds error that (C4) does not
+with \(p_{n+1}(x)\) the test point's own weight (`weights=` in `fit`, `test_weights=` in the
+call). The weights must be known or estimated well ([`DensityRatio`][torchregress.test_time.DensityRatio],
+[K4](calibration.md#eq-density-ratio)); estimating them adds error that (C6) does not
 account for.
 
 ## Jackknife+ and CV+
@@ -112,7 +147,7 @@ each row, the out-of-fold model \(\hat\mu_{-k(i)}\) and residual
 $$
 C(x) = \Big[ \hat q^{-}_{\alpha}\big\{ \hat\mu_{-k(i)}(x) - R_i \big\},\;
 \hat q^{+}_{1-\alpha}\big\{ \hat\mu_{-k(i)}(x) + R_i \big\} \Big],
-\tag{C5}
+\tag{C7}
 $$
 
 where \(\hat q^{-}_\alpha\) is the \(\lfloor \alpha(n+1) \rfloor\)-th smallest and
@@ -126,7 +161,7 @@ $$
 P\{Y_{n+1} \in C(X_{n+1})\} \ge 1 - 2\alpha
 - \min\Big\{ \frac{2(1 - 1/K)}{n/K + 1},\ \frac{1 - K/n}{K + 1} \Big\}
 \ge 1 - 2\alpha - \sqrt{2/n}.
-\tag{C6}
+\tag{C8}
 $$
 
 In practice coverage is usually close to \(1 - \alpha\).
@@ -140,6 +175,8 @@ post-hoc steps upstream of a conformal predictor (a recalibrator, say) instead o
 model: each step is refit without each fold, and a test row is predicted by the
 \(K\) chains of refitted steps.
 
+Several targets at once: [Joint prediction](joint.md#regions).
+
 ## References
 
 - Vovk, V., Gammerman, A. and Shafer, G. (2005). *Algorithmic Learning in a
@@ -148,6 +185,13 @@ model: each step is refit without each fold, and a test row is predicted by the
   *JASA* 113, 1094-1111. [arXiv:1604.04173](https://arxiv.org/abs/1604.04173)
 - Romano, Y., Patterson, E. and Candès, E. (2019). Conformalized quantile
   regression. *NeurIPS*. [arXiv:1905.03222](https://arxiv.org/abs/1905.03222)
+- Chernozhukov, V., Wüthrich, K. and Zhu, Y. (2021). Distributional conformal prediction.
+  *PNAS* 118, e2107794118. [arXiv:1909.07889](https://arxiv.org/abs/1909.07889)
+- Luo, R. and Zhou, Z. (2025). Conformal thresholded intervals for efficient regression.
+  *AAAI*. [arXiv:2407.14495](https://arxiv.org/abs/2407.14495)
+- Hore, R. and Barber, R. F. (2025). Conformal prediction with local weights: randomization
+  enables robust guarantees. *JRSS B* 87, 549-578.
+  [arXiv:2310.07850](https://arxiv.org/abs/2310.07850)
 - Tibshirani, R. J. et al. (2019). Conformal prediction under covariate shift.
   *NeurIPS*. [arXiv:1904.06019](https://arxiv.org/abs/1904.06019)
 - Barber, R. F. et al. (2021). Predictive inference with the jackknife+.

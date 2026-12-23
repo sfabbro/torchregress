@@ -2,144 +2,23 @@
 icon: lucide/wrench
 ---
 
-# Utilities
+# Utilities {#torchregress.utils}
 
-Target transforms, bases, augmentation and propensity weights.
-
-```python
-import torchregress.utils
-```
-
-## Setup checks
-
-Two helpers that live in submodules rather than the package namespace.
-
-::: torchregress.health.check_health
+::: torchregress.utils
     options:
-      heading_level: 3
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-::: torchregress.utils.tensor_ops.float_dtype
-    options:
-      heading_level: 3
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Bases
-
-<small>`torchregress.utils.bases`</small>
-
-::: torchregress.utils.CDFBasis
-    options:
-      heading_level: 3
-
-::: torchregress.utils.HistogramBasis
-    options:
-      heading_level: 3
-
-::: torchregress.utils.LinearSplineBasis
-    options:
-      heading_level: 3
-
-## Bspline
-
-<small>`torchregress.utils.bspline`</small>
+| Name | What it is |
+|:--|:--|
+| [`BSplineDensityBasis`][torchregress.utils.BSplineDensityBasis] | Unit-integral (M-spline) B-spline basis on a clamped knot vector. |
+| [`HistogramBasis`][torchregress.utils.HistogramBasis] | Bin indicators on ``edges`` ``[K + 1]``: bins ``[e_k, e_{k+1})``, the last one closed. |
 
 ::: torchregress.utils.BSplineDensityBasis
     options:
-      heading_level: 3
+      heading_level: 2
 
-## Data augmentation utilities
-
-<small>`torchregress.utils.augment`</small>
-
-::: torchregress.utils.Augmentation
+::: torchregress.utils.HistogramBasis
     options:
-      heading_level: 3
-
-::: torchregress.utils.Adversarial
-    options:
-      heading_level: 3
-
-::: torchregress.utils.EnsemblePerturbationAugmenter
-    options:
-      heading_level: 3
-
-## Utilities for ordinal / ordered-target regression
-
-<small>`torchregress.utils.ordinal`</small>
-
-::: torchregress.utils.cumulative_probs_to_pmf
-    options:
-      heading_level: 3
-
-::: torchregress.utils.cumulative_logits_to_pmf
-    options:
-      heading_level: 3
-
-::: torchregress.utils.ordinal_predict
-    options:
-      heading_level: 3
-
-::: torchregress.utils.CORALHead
-    options:
-      heading_level: 3
-
-## Propensity
-
-<small>`torchregress.utils.propensity`</small>
-
-::: torchregress.utils.ipw_weights
-    options:
-      heading_level: 3
-
-## PyTorch compatibility utilities
-
-<small>`torchregress.utils.pytorch_compat`</small>
-
-::: torchregress.utils.set_all_seeds
-    options:
-      heading_level: 3
-
-## Utilities for semi-supervised regression workflows
-
-<small>`torchregress.utils.semisupervised`</small>
-
-::: torchregress.utils.generate_pseudo_labels
-    options:
-      heading_level: 3
-
-::: torchregress.utils.update_ema_teacher_
-    options:
-      heading_level: 3
-
-## Target-space transforms for regression workflows
-
-<small>`torchregress.utils.transform`</small>
-
-::: torchregress.utils.TargetTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.IdentityTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.LogTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.BoxCoxTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.SqrtTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.YeoJohnsonTransform
-    options:
-      heading_level: 3
-
-::: torchregress.utils.make_target_transform
-    options:
-      heading_level: 3
+      heading_level: 2

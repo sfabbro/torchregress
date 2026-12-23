@@ -4,61 +4,52 @@ icon: lucide/chart-column
 
 # Read a PIT histogram
 
-The probability integral transform of a calibrated forecast is uniform; its histogram shows at a glance whether the spread is too small or too large.
+The PIT value of a target is the predicted probability of a lower one; over calibrated predictions these values are uniform.
 
-**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) that ships with scikit-learn: 442 patients, 10 inputs, disease progression one year later.
+**Data.** The [diabetes data](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) of scikit-learn: 442 patients, 10 inputs, disease progression one year later.
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 from sklearn.datasets import load_diabetes
-from torch.distributions import Normal
+from torch.distributions import AffineTransform, Normal
 
+from torchregress.distributions import propagate
 from torchregress.losses import GaussianNLLLoss
-from torchregress.metrics import crps, pit
+from torchregress.metrics import crps
+from torchregress.viz import plot_pit
 
-X, y = load_diabetes(return_X_y=True)
-X = torch.tensor(X, dtype=torch.float32)
-y = torch.tensor(y, dtype=torch.float32)
+X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
+X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
 
 
-def train(x, y, out_dim, loss_fn, seed=0):
-    """Small MLP fitted full-batch on standardised inputs and target."""
+def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
+    """Train a small network; return the function from inputs to predictions."""
     torch.manual_seed(seed)
-    xm, xs, ym, ys = x.mean(0), x.std(0), y.mean(), y.std()
+    units = AffineTransform(y.mean(), y.std())  # train on targets of unit spread
     net = torch.nn.Sequential(
-        torch.nn.Linear(x.shape[1], 64),
-        torch.nn.SiLU(),
-        torch.nn.Linear(64, out_dim),
+        torch.nn.Linear(x.shape[1], 64), torch.nn.SiLU(), torch.nn.Linear(64, n_outputs)
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
-    for _ in range(500):
+    for _ in range(steps):  # few: with so few rows it soon overfits
         opt.zero_grad()
-        loss_fn(net((x - xm) / xs), ((y - ym) / ys)[:, None]).backward()
+        loss_fn(net(x), units.inv(y)).backward()
         opt.step()
-    # outputs stay in standardised units; ym and ys map them back
-    return lambda x_new: net((x_new - xm) / xs).detach(), ym, ys
+    return lambda x_new: propagate(units, loss_fn.distribution(net(x_new).detach()))
 
 
-net, ym, ys = train(X[:340], y[:340], 2, GaussianNLLLoss())
-out = net(X[340:])
-mean, std, y_test = ym + ys * out[:, 0], ys * (0.5 * out[:, 1]).exp(), y[340:]
+pred = fit(X[:340], y[:340], GaussianNLLLoss(), 2)(X[340:])
 
-cases = {"spread x 0.5": 0.5, "as learned": 1.0, "spread x 2": 2.0}
-fig, axes = plt.subplots(1, 3, figsize=(8, 2.8), sharey=True)
-for ax, (name, k) in zip(axes, cases.items()):
-    pred = Normal(mean, k * std)
-    ax.hist(pit(pred, y_test), bins=10, range=(0, 1), density=True)
-    ax.axhline(1, c="k", ls=":", lw=1)
-    ax.set(title=f"{name}\nCRPS {float(crps(pred, y_test)):.1f}", xlabel="PIT")
-axes[0].set_ylabel("density")
+fig, axes = plt.subplots(1, 3, figsize=(8.5, 2.9), sharey=True, layout="constrained")
+for ax, (name, k) in zip(axes, {"half the spread": 0.5, "as learned": 1, "twice the spread": 2}.items()):
+    changed = Normal(pred.mean, k * pred.stddev)
+    plot_pit(changed, y[340:], bins=10, ax=ax)
+    ax.set_title(f"{name}: CRPS {crps(changed, y[340:]):.1f}", fontsize=10)
 ```
 
-![Read a PIT histogram](../assets/gallery/pit-diagnostics.png)
+![PIT histograms with half the learned spread, the learned spread and twice the spread](../assets/gallery/pit-diagnostics.png)
 
-## What to look at
+- Too small a spread puts the targets in the tails: a U. Too large a spread piles them up in the middle: a hump. The band holds 95% of the bars of a calibrated prediction.
+- The CRPS, a proper score, is lowest for the spread that the network learned.
 
-- Too small a spread puts targets in the tails: a U shape. Too large a spread piles them in the middle: a hump.
-- The CRPS, a proper score, is lowest for the spread as learned.
-
-**Used here:** [`pit`][torchregress.metrics.pit], [`crps`][torchregress.metrics.crps], [proper scores](../math/scores.md).
+**Used here:** [`plot_pit`][torchregress.viz.plot_pit], [`pit`][torchregress.metrics.pit], [`crps`][torchregress.metrics.crps], [definitions](../math/scores.md).

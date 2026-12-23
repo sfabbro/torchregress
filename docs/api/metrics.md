@@ -2,432 +2,258 @@
 icon: lucide/ruler
 ---
 
-# Metrics
-
-Point, interval, distributional, calibration, ensemble and OOD scores.
-
-```python
-import torchregress.metrics
-```
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Representation geometry
-
-<small>`torchregress.metrics.representation`</small>
-
-::: torchregress.metrics.frozen_readout_metrics
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.neighbour_target_gap
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.representation_geometry_report
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.target_ordering
-    options:
-      heading_level: 3
-
-## Sbi
-
-<small>`torchregress.metrics.sbi`</small>
-
-::: torchregress.metrics.simulation_based_calibration_ranks
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.sbc_rank_histogram
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.sbc_uniformity_pvalue
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.tarp_coverage
-    options:
-      heading_level: 3
-
-## Metrics for censored and interval-censored regression tasks
-
-<small>`torchregress.metrics.censored`</small>
-
-::: torchregress.metrics.censoring_rate
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.observed_mae
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.concordance_index
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.interval_overlap_rate
-    options:
-      heading_level: 3
-
-## Scores for probabilistic predictions
-
-<small>`torchregress.metrics.distribution`</small>
-
-::: torchregress.metrics.ContinuousRankedProbabilityScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.DawidSebastianiScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.EnergyScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.NLLScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.PinballScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.VariogramScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.conditional_density_estimation_loss
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.crps
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.dawid_sebastiani
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.distribution_metrics_report
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.energy_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.hpd_coverage
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.hpd_level
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.kolmogorov_smirnov_uniform_statistic
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.nll
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.pinball
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.pit
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.variogram_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.wasserstein2
-    options:
-      heading_level: 3
-
-## Generic calibration and binned-distribution diagnostics
-
-<small>`torchregress.metrics.density`</small>
-
-::: torchregress.metrics.pit_cvm
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.paired_bootstrap_ci
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.block_bootstrap_ci
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.block_bootstrap_indices
-    options:
-      heading_level: 3
-
-## Decision
-
-<small>`torchregress.metrics.decision`</small>
-
-::: torchregress.metrics.RiskCoverageCurve
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.RejectionPolicy
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.risk_coverage_curve
-    options:
-      heading_level: 3
-
-## Ensemble forecasting metrics and uncertainty decomposition
-
-<small>`torchregress.metrics.ensemble`</small>
-
-::: torchregress.metrics.EnsembleIntervalMetrics
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_interval_bounds
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_interval_metrics
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_mean
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_std
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_statistics
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ensemble_variance_decomposition
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.uncertainty_decomposition
-    options:
-      heading_level: 3
-
-## Prediction-interval metrics
-
-<small>`torchregress.metrics.interval`</small>
-
-::: torchregress.metrics.Coverage
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.IntervalScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.IntervalWidth
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.coverage
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.interval_metrics_report
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.interval_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.interval_width
-    options:
-      heading_level: 3
-
-## Multivariate regression metrics for vector-valued outputs
-
-<small>`torchregress.metrics.multivariate`</small>
-
-::: torchregress.metrics.MultivariateMAE
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.MultivariateRMSE
-    options:
-      heading_level: 3
-
-## Tac
-
-<small>`torchregress.metrics.tac`</small>
-
-::: torchregress.metrics.TaskAgnosticCorrelations
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.task_agnostic_correlations
-    options:
-      heading_level: 3
-
-## Ood
-
-<small>`torchregress.metrics.ood`</small>
-
-::: torchregress.metrics.EntropyScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.KernelDensityScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.MahalanobisDistance
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.TypicalityScore
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.entropy_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.kernel_density_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.mahalanobis_distance
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.typicality_score
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.ood_metrics_report
-    options:
-      heading_level: 3
-
-## Ordinal regression metrics for ordered class targets
-
-<small>`torchregress.metrics.ordinal`</small>
-
-::: torchregress.metrics.ordinal_accuracy
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.mean_absolute_class_error
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.quadratic_weighted_kappa
-    options:
-      heading_level: 3
-
-## Point prediction metrics for regression evaluation
-
-<small>`torchregress.metrics.point`</small>
-
-::: torchregress.metrics.HuberMetric
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.MedianAbsoluteError
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.MedianAbsoluteDeviation
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.NormalizedRMSE
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.OutlierFraction
-    options:
-      heading_level: 3
-
-::: torchregress.metrics.TrimmedMeanSquaredError
-    options:
-      heading_level: 3
+# Metrics {#torchregress.metrics}
+
+::: torchregress.metrics
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
+
+| Name | What it is |
+|:--|:--|
+| [`attenuation_factor`][torchregress.metrics.attenuation_factor] | Least-squares slope of the predictions on the targets. |
+| [`bias`][torchregress.metrics.bias] | Mean residual \(\overline{\hat y - y}\). |
+| [`concordance_index`][torchregress.metrics.concordance_index] | Harrell's concordance index: the share of comparable pairs ranked correctly. |
+| [`mae`][torchregress.metrics.mae] | Mean absolute error, \(\overline{\vert \hat y - y\vert }\). |
+| [`mse`][torchregress.metrics.mse] | Mean squared error, \(\overline{(\hat y - y)^2}\). |
+| [`nmad`][torchregress.metrics.nmad] | Normalised median absolute deviation of the residuals, a robust standard deviation. |
+| [`outlier_fraction`][torchregress.metrics.outlier_fraction] | Fraction of residuals with \(\vert \hat y - y\vert \) above ``threshold``. |
+| [`quadratic_weighted_kappa`][torchregress.metrics.quadratic_weighted_kappa] | Quadratic weighted kappa of ordered class labels (integers from 0). |
+| [`r2`][torchregress.metrics.r2] | Coefficient of determination \(1 - \sum (y - \hat y)^2 / \sum (y - \bar y)^2\). |
+| [`rmse`][torchregress.metrics.rmse] | Root mean squared error, \(\sqrt{\overline{(\hat y - y)^2}}\). |
+| [`tail_mask`][torchregress.metrics.tail_mask] | Rows whose target lies in a tail of the target distribution, a ``mask`` for any metric. |
+| [`cde_loss`][torchregress.metrics.cde_loss] | Conditional density estimation loss \(\int \hat f(t)^2\,dt - 2 \hat f(y)\). |
+| [`crps`][torchregress.metrics.crps] | Continuous ranked probability score, one per target. |
+| [`dawid_sebastiani`][torchregress.metrics.dawid_sebastiani] | Dawid-Sebastiani score from the predictive mean and (co)variance. |
+| [`energy_score`][torchregress.metrics.energy_score] | Energy score, the CRPS of a vector (fair estimator from draws). |
+| [`nll`][torchregress.metrics.nll] | Negative log score, \(-\log f(y \mid x)\). |
+| [`pinball`][torchregress.metrics.pinball] | Mean pinball (quantile) loss over ``levels``. |
+| [`reduced_chi2`][torchregress.metrics.reduced_chi2] | Squared error in units of the predicted covariance, per target. |
+| [`task_agnostic_correlations`][torchregress.metrics.task_agnostic_correlations] | Error of each target predicted from the others through the predictive covariance. |
+| [`variogram_score`][torchregress.metrics.variogram_score] | Variogram score of order ``p`` (Scheuerer & Hamill, 2015). |
+| [`coverage`][torchregress.metrics.coverage] | Fraction of targets inside the prediction set, \(\overline{\mathbf 1\{y \in C(x)\}}\). |
+| [`interval_score`][torchregress.metrics.interval_score] | Interval (Winkler) score of a central ``1 - alpha`` interval. |
+| [`interval_width`][torchregress.metrics.interval_width] | Mean width of the intervals, \(\overline{u(x) - l(x)}\): lower is sharper. |
+| [`calibration_error`][torchregress.metrics.calibration_error] | Mean gap between nominal levels and the share of targets below those quantiles. |
+| [`dependence_error`][torchregress.metrics.dependence_error] | Predicted correlations of the targets against those of the residuals. |
+| [`hpd_coverage`][torchregress.metrics.hpd_coverage] | Share of the targets inside the highest-density region of mass \(c\). |
+| [`hpd_level`][torchregress.metrics.hpd_level] | Mass of the smallest highest-density region that contains ``y``. |
+| [`marginal_calibration_error`][torchregress.metrics.marginal_calibration_error] | Mean gap between the average predictive CDF and the distribution of the targets. |
+| [`multivariate_ranks`][torchregress.metrics.multivariate_ranks] | Ranks of each observation among its draws by six summaries of all the targets. |
+| [`pit`][torchregress.metrics.pit] | Probability integral transform \(F(y)\), one value per target. |
+| [`pit_cvm`][torchregress.metrics.pit_cvm] | Cramér-von Mises distance of levels from uniform, \(\int_0^1 (\hat F(u) - u)^2 du\). |
+| [`pit_ks`][torchregress.metrics.pit_ks] | Kolmogorov-Smirnov distance of levels from uniform, \(\max_u \vert \hat F(u) - u\vert \). |
+| [`rank_pvalues`][torchregress.metrics.rank_pvalues] | P-value of a chi-square test that ranks are uniform on \(\{0, \dots, S\}\). |
+| [`sbc_ranks`][torchregress.metrics.sbc_ranks] | Rank \(\#\{s : \theta_s < \theta^\star\}\) of each target among its draws. |
+| [`tarp_level`][torchregress.metrics.tarp_level] | Mass of the ball around ``reference`` whose surface passes through ``y`` (TARP). |
+| [`conditional_coverage`][torchregress.metrics.conditional_coverage] | Coverage \(P(y \in C(x) \mid x)\) as a smooth function of ``x``, with a band. |
+| [`conditional_coverage_gap`][torchregress.metrics.conditional_coverage_gap] | How much better than \(1 - \alpha\) a classifier predicts coverage from ``x``. |
+| [`coverage_by_group`][torchregress.metrics.coverage_by_group] | Coverage in each group of rows, with intervals that hold for all groups at once. |
+| [`worst_slab_coverage`][torchregress.metrics.worst_slab_coverage] | Coverage in the slab of feature space where it is lowest (Cauchois et al. 2021). |
+| [`mahalanobis_distance`][torchregress.metrics.mahalanobis_distance] | Distance \(\sqrt{(x - \mu)^\top \Sigma^{-1} (x - \mu)}\) of each row from a Gaussian. |
+| [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve] | Mean risk of the rows a model keeps when it rejects its most uncertain ones. |
+| [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition] | Split the uncertainty of an ensemble into aleatoric and epistemic parts. |
+| [`frozen_readout_metrics`][torchregress.metrics.frozen_readout_metrics] | Errors of a linear and a k-nearest-neighbour readout of frozen features. |
+| [`neighbour_target_gap`][torchregress.metrics.neighbour_target_gap] | How different the targets of neighbours in feature space are. |
+| [`representation_geometry_report`][torchregress.metrics.representation_geometry_report] | [`neighbour_target_gap`][torchregress.metrics.neighbour_target_gap], [`target_ordering`][torchregress.metrics.target_ordering] and the frozen readouts as floats. |
+| [`target_ordering`][torchregress.metrics.target_ordering] | Spearman correlation between the distances in feature space and in the targets. |
+| [`block_bootstrap_ci`][torchregress.metrics.block_bootstrap_ci] | Block (cluster) bootstrap of any statistic of the rows. |
+| [`block_bootstrap_indices`][torchregress.metrics.block_bootstrap_indices] | Row indices of ``n_boot`` block-bootstrap draws. |
+| [`report`][torchregress.metrics.report] | Scores of one prediction as floats, under the names of the functions behind them. |
 
 ::: torchregress.metrics.attenuation_factor
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.mean_squared_error
+::: torchregress.metrics.bias
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.mean_absolute_error
+::: torchregress.metrics.concordance_index
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.median_absolute_error
+::: torchregress.metrics.mae
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.huber_loss
+::: torchregress.metrics.mse
     options:
-      heading_level: 3
+      heading_level: 2
+
+::: torchregress.metrics.nmad
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.outlier_fraction
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.quadratic_weighted_kappa
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.r2
+    options:
+      heading_level: 2
 
 ::: torchregress.metrics.rmse
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.r2_score
+::: torchregress.metrics.tail_mask
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.trimmed_mean_squared_error
+::: torchregress.metrics.cde_loss
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.median_absolute_deviation
+::: torchregress.metrics.crps
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.normalized_rmse
+::: torchregress.metrics.dawid_sebastiani
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.tail_mae
+::: torchregress.metrics.energy_score
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.tail_rmse
+::: torchregress.metrics.nll
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.regression_metrics_report
+::: torchregress.metrics.pinball
     options:
-      heading_level: 3
+      heading_level: 2
 
-## Metrics for uncertain/weak ground-truth workflows
-
-<small>`torchregress.metrics.uncertain`</small>
-
-::: torchregress.metrics.consistency_error
+::: torchregress.metrics.reduced_chi2
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.pseudo_label_acceptance_rate
+::: torchregress.metrics.task_agnostic_correlations
     options:
-      heading_level: 3
+      heading_level: 2
 
-::: torchregress.metrics.uncertain_gt_metrics_report
+::: torchregress.metrics.variogram_score
     options:
-      heading_level: 3
+      heading_level: 2
+
+::: torchregress.metrics.coverage
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.interval_score
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.interval_width
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.calibration_error
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.dependence_error
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.hpd_coverage
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.hpd_level
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.marginal_calibration_error
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.multivariate_ranks
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.pit
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.pit_cvm
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.pit_ks
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.rank_pvalues
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.sbc_ranks
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.tarp_level
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.conditional_coverage
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.conditional_coverage_gap
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.coverage_by_group
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.worst_slab_coverage
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.mahalanobis_distance
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.risk_coverage_curve
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.uncertainty_decomposition
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.frozen_readout_metrics
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.neighbour_target_gap
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.representation_geometry_report
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.target_ordering
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.block_bootstrap_ci
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.block_bootstrap_indices
+    options:
+      heading_level: 2
+
+::: torchregress.metrics.report
+    options:
+      heading_level: 2

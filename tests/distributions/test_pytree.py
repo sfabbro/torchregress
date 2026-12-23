@@ -112,6 +112,15 @@ def test_stack_and_cast(case: tuple[str, D.Distribution]) -> None:
     assert all(t.dtype == torch.float32 for t in pytree.tree_leaves(single))
 
 
+def test_expand_adds_batch_axes(case: tuple[str, D.Distribution]) -> None:
+    """Operators expand the parts they combine, so every class needs a working ``expand``."""
+    _, d = case
+    grown = d.expand((2, N))
+    assert grown.batch_shape == (2, N) and grown.event_shape == d.event_shape
+    y = _sample(d)
+    torch.testing.assert_close(_score(grown, y), torch.stack([_score(d, y)] * 2))
+
+
 def test_vmap_returns_distribution(case: tuple[str, D.Distribution]) -> None:
     name, d = case
     shift = torch.zeros(3, dtype=torch.float64)

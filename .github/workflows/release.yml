@@ -65,7 +65,7 @@ jobs:
         run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install the wheel (no extras)
         run: python -m pip install dist/*.whl
-      - name: Import every submodule and run torchregress-health
+      - name: Import every submodule and run a small workflow
         working-directory: ${{ runner.temp }}
         run: python ${{ github.workspace }}/scripts/release/smoke_install.py
 

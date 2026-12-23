@@ -7,7 +7,7 @@ icon: lucide/chart-no-axes-column
 ## Pinball loss
 
 For a level \(\tau \in (0, 1)\) and residual \(r = y - q\)
-([`QuantileLoss`][torchregress.losses.QuantileLoss];
+([`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss];
 [Koenker and Bassett 1978](https://doi.org/10.2307/1913643)):
 
 <a id="eq-pinball"></a>
@@ -34,12 +34,13 @@ assumption on the shape of the noise. \(\tau = \tfrac12\) gives half the
 absolute error and the median.
 
 **Several levels.** [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss]
-averages (Q1) over \(Q\) increasing levels for a head of shape `[n, Q, d]`.
-Separate fits can cross (\(q_{0.9} < q_{0.1}\) on some rows); sorting the
-outputs, or [`QuantileCrossoverLoss`][torchregress.losses.QuantileCrossoverLoss],
-prevents it. A set of quantiles at levels \(\tau_1 < \dots < \tau_Q\) defines a
-piecewise-linear predictive CDF, and averaging (Q1) over a uniform grid of
-levels approximates the CRPS ([S4](scores.md#eq-crps-quantile)).
+averages (Q1) over \(Q\) increasing levels, one output per level. Separate outputs can
+cross (\(q_{0.9} < q_{0.1}\) on some rows); `crossing_penalty` \(= \lambda\) adds
+\(\lambda \sum_k (q_k - q_{k+1})_+\), and
+[`QuantileDistribution`][torchregress.distributions.QuantileDistribution] sorts them. A set
+of quantiles at levels \(\tau_1 < \dots < \tau_Q\) defines a piecewise-linear
+predictive CDF, and averaging (Q1) over a uniform grid of levels approximates half the
+CRPS ([S5](scores.md#eq-crps-quantile)).
 
 **Intervals.** The pair \((q_{\alpha/2}, q_{1-\alpha/2})\) is a
 \((1-\alpha)\) interval if the quantiles are right. Conformalized quantile
@@ -49,14 +50,14 @@ they are not.
 ## Expectile loss
 
 The squared-error analogue
-([`ExpectileLoss`][torchregress.losses.ExpectileLoss];
-[Newey and Powell 1987](https://doi.org/10.2307/1911031)), scaled so that
-\(\tau = \tfrac12\) is the squared error:
+([`MultiExpectileLoss`][torchregress.losses.MultiExpectileLoss];
+[Newey and Powell 1987](https://doi.org/10.2307/1911031)); \(\tau = \tfrac12\) is half
+the squared error:
 
 <a id="eq-expectile"></a>
 
 $$
-\ell_\tau(r) = 2\, \big| \tau - \1\{r < 0\} \big|\, r^2 .
+\ell_\tau(r) = \big| \tau - \1\{r < 0\} \big|\, r^2 .
 \tag{Q3}
 $$
 

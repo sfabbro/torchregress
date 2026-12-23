@@ -4,21 +4,25 @@ icon: lucide/sigma
 
 # Math
 
-The definitions behind every loss, score and method, in one notation. Each
-page gives the setup, the definition, the property that justifies it, the
-conditions it needs and the paper it comes from. Equations carry numbers such
-as (S3); the API entries and the unit tests that check a formula cite the same
-number.
+The definitions behind the losses, scores and methods, in one notation: the
+formula, the property that justifies it, the conditions it needs and the paper
+it comes from. Every class and function has its own formula in the
+[API reference](../api/index.md).
 
 | Page | What it covers |
 |:--|:--|
-| [Likelihood losses](likelihood.md) | Negative log-likelihoods: Gaussian (diagonal, full, low-rank), Student-t, mixtures, flows, counts |
-| [Scoring rules](scores.md) | Proper scores: log score, CRPS and its closed forms (also censored and truncated Gaussians), energy, variogram, Dawid-Sebastiani, interval score, PIT |
+| [Likelihood losses](likelihood.md) | Gaussian (diagonal, full, low-rank), Student-t, mixtures, flows, counts, histograms, flow matching |
+| [Scoring rules](scores.md) | Log score, CRPS and its closed forms, energy, variogram, Dawid-Sebastiani, interval score |
+| [Calibration and coverage](checks.md) | PIT, calibration errors, coverage by group and by \(x\), levels and correlations of a vector, selective prediction, point scores, error bars |
 | [Quantiles and expectiles](quantiles.md) | Pinball and expectile losses, what they estimate |
 | [Robust estimation](robust.md) | M-estimators, influence functions, IRLS |
-| [Uncertainty](uncertainty.md) | Aleatoric and epistemic uncertainty, ensembles, Laplace, evidential |
-| [Conformal prediction](conformal.md) | Exchangeability, the split conformal quantile, CQR, Mondrian, weighted conformal, jackknife+ |
-| [Special targets](special.md) | Censored, ordinal, imbalanced and truncated targets, errors in the inputs and in the targets |
+| [Special targets](special.md) | Censored, truncated, ordinal and imbalanced targets |
+| [Measurement errors](noise.md) | Errors in the targets and in the inputs, shared nuisances, inversion |
+| [Uncertainty](uncertainty.md) | Aleatoric and epistemic parts, ensembles, posteriors over the weights, stacking |
+| [Conformal prediction](conformal.md) | The split conformal quantile and its guarantee, CQR, level sets, groups, weights, CV+ |
+| [Recalibration and shift](calibration.md) | Variance scaling, PIT maps, isotonic regression, density ratios, label shift |
+| [Joint prediction](joint.md) | Conditionals, copulas, conformal regions, latent calibration |
+| [Inference](inference.md) | Prediction-powered estimates, effects, likelihood ratios, Neyman sets, simulators |
 
 ## Notation
 
@@ -56,10 +60,10 @@ $$
 \tag{N1}
 $$
 
-A masked entry contributes exactly zero, even when \(\ell_i\) is not finite.
-Masks and weights broadcast over the target dimension; for a loss with one
-value per row and a \([n, d]\) mask, a row counts only when all its entries are
-observed.
+A masked entry contributes exactly zero, even when \(y_i\) is NaN. A mask or weight of shape
+`[n]` applies to the whole row of an `[n, d]` target. A Gaussian or a mixture over several
+targets scores a partly observed row by the marginal of its observed entries
+([J1](joint.md#eq-joint-conditional)).
 
 ## Shapes
 
@@ -67,9 +71,9 @@ observed.
 |:--|:--|
 | inputs | `[n, p]` |
 | targets | `[n]` or `[n, d]` |
-| packed Gaussian head | `[n, 2d]`: means then log-variances along the last dimension |
-| quantile head | `[n, Q, d]` for \(Q\) levels |
-| draws (`sample((S,))` of any distribution, joint predictives included) | `[S, n, d]`, draws first |
+| Gaussian head | `[n, 2d]`: means, then log-variances |
+| quantile head | `[n, Q]`, or `[n, d, Q]`: the \(Q\) levels on the last axis |
+| draws, `dist.sample((S,))` | `[S, n]` or `[S, n, d]`: the draws first |
 | interval bounds | two tensors shaped like the target |
 
 ## Conventions

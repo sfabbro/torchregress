@@ -1,4 +1,4 @@
-"""Cross-fitted conformal prediction: ``fit(..., cv=K)`` and :class:`CVPlus`.
+"""Cross-fitted conformal prediction: ``fit(..., cv=K)``.
 
 ``cv=K`` refits the post-hoc steps upstream of a prediction that were fitted on the
 calibration rows, once per fold, and combines the ``K`` chains by the CV+ rule. These
@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import math
 import pickle
+from functools import partial
 
 import pytest
 import torch
-from torch.distributions import MixtureSameFamily, Normal
+from torch.distributions import MultivariateNormal, Normal
 
-from torchregress._crossfit import fold_ids
 from torchregress._rows import _FIT
 from torchregress.calibration import (
     BinnedPITCalibrator,
@@ -23,19 +23,18 @@ from torchregress.calibration import (
     PITCalibrator,
     VarianceTemperatureScaler,
 )
-from torchregress.conformal import (
-    CQR,
-    CTI,
-    CVPlus,
-    DistributionalConformal,
-    MonteCarloConformal,
-    SplitConformal,
-)
+from torchregress.conformal import CQR, CTI, DistributionalConformal, SplitConformal
+from torchregress.conformal._crossfit import fold_ids
 from torchregress.distributions import interval, tree_map
-from torchregress.joint import GaussianJoint, MarginalRecalibrator, ScaleRecalibrator
+from torchregress.joint import JointConformal, ScaleRecalibrator
 
 ALPHA = 0.1
-CROSS_FITTED = [SplitConformal, CQR, DistributionalConformal, MonteCarloConformal]
+CROSS_FITTED = [
+    SplitConformal,
+    partial(SplitConformal, normalize=True),
+    CQR,
+    DistributionalConformal,
+]
 
 
 def _rows(n: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -68,7 +67,7 @@ def test_matches_a_brute_force_cv_plus():
     n, m = 120, 40
     x, y = _rows(n + m, 1)
     vts = VarianceTemperatureScaler().fit(_model(x[:n]), y[:n])
-    cp = MonteCarloConformal(alpha=ALPHA).fit(vts(_model(x[:n])), y[:n], cv=4)
+    cp = SplitConformal(alpha=ALPHA, normalize=True).fit(vts(_model(x[:n])), y[:n], cv=4)
     lower, upper = interval(cp(vts(_model(x[n:]))))
 
     folds = fold_ids(4, n, "test")
@@ -114,7 +113,7 @@ def test_chains_of_steps_are_refitted_in_order():
     cp = CQR(alpha=ALPHA).fit(pit(vts(_model(x[:300]))), y[:300], cv=5)
     copies = cp._cv[0]._chains[0]  # type: ignore[index]
     assert copies[0] is not vts and copies[1] is not pit
-    assert abs(float(copies[0].temperature) - float(vts.temperature)) > 0
+    assert abs(float(copies[0].temperature_) - float(vts.temperature_)) > 0
     assert 0.8 < _coverage(cp(pit(vts(_model(x[300:])))), y[300:]) < 0.97
 
 
@@ -220,10 +219,10 @@ def test_point_predictions_and_fold_labels():
 def test_classes_and_options_without_cross_fitting_raise():
     x, y = _rows(400, 7)
     vts = VarianceTemperatureScaler().fit(_model(x[:300]), y[:300])
-    with pytest.raises(TypeError, match="does not take cv="):
+    with pytest.raises(TypeError, match="takes no cv="):
         CTI(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
     groups = (x[:300] > 1.5).long()
-    with pytest.raises(ValueError, match="groups= or weights="):
+    with pytest.raises(ValueError, match="does not combine with groups="):
         SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5, groups=groups)
     cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
     with pytest.raises(ValueError, match="test_weights"):
@@ -232,50 +231,13 @@ def test_classes_and_options_without_cross_fitting_raise():
         SplitConformal(alpha=0.01).fit(vts(_model(x[:50])), y[:50], cv=5)
 
 
-def test_marginal_recalibrator_refuses_reused_rows():
+def test_a_joint_region_refuses_the_rows_of_a_recalibrator():
     g = torch.Generator().manual_seed(8)
     mu = torch.randn(300, 2, generator=g)
     y = mu + 1.5 * torch.randn(300, 2, generator=g)
-    pred = GaussianJoint(mu, torch.eye(2, dtype=mu.dtype).expand(300, 2, 2).clone())
-    scale = ScaleRecalibrator().fit(pred, y)
-    with pytest.raises(ValueError, match="already used"):
-        MarginalRecalibrator().fit(scale(pred), y)
-    MarginalRecalibrator().fit(scale(pred), y + 0.01)  # other rows pass
-
-
-# -- CVPlus -------------------------------------------------------------------
-
-
-def test_cvplus_bounds_are_the_cv_plus_order_statistics():
-    g = torch.Generator().manual_seed(9)
-    n, k, m = 200, 5, 30
-    y = torch.randn(n, generator=g, dtype=torch.float64)
-    oof = y + 0.3 * torch.randn(n, generator=g, dtype=torch.float64)
-    folds = torch.arange(n) % k
-    members = 0.1 * torch.randn(k, m, generator=g, dtype=torch.float64)
-    lower, upper = interval(CVPlus(alpha=ALPHA).fit(oof, y, folds=folds)(members, dim=0))
-    scores = (y - oof).abs()
-    cand_lo = members[folds] - scores[:, None]
-    cand_hi = members[folds] + scores[:, None]
-    k_lo, k_hi = math.floor(ALPHA * (n + 1)), math.ceil((1 - ALPHA) * (n + 1))
-    torch.testing.assert_close(lower, cand_lo.sort(0).values[k_lo - 1])
-    torch.testing.assert_close(upper, cand_hi.sort(0).values[k_hi - 1])
-
-
-def test_cvplus_members_as_a_list_or_distributions():
-    g = torch.Generator().manual_seed(10)
-    y = torch.randn(300, generator=g)
-    oof = Normal(y + 0.3 * torch.randn(300, generator=g), 0.3)
-    cp = CVPlus(alpha=ALPHA).fit(oof, y, folds=torch.arange(300) % 5)
-    members = Normal(0.1 * torch.randn(5, 40, generator=g), 0.3)
-    out = cp(members, dim=0)
-    assert isinstance(out, MixtureSameFamily)  # the members pooled, then pinned
-    as_points = cp(list(members.mean.unbind(0)))
-    for a, b in zip(interval(out), interval(as_points)):
-        torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-5)
-    with pytest.raises(ValueError, match="takes 5 members"):
-        cp(members.mean[:3], dim=0)
-    with pytest.raises(ValueError, match="dim="):
-        cp(members.mean)
-    with pytest.raises(ValueError, match="folds"):
-        CVPlus(alpha=ALPHA).fit(oof, y, folds=torch.arange(10))
+    pred = MultivariateNormal(mu, torch.eye(2))
+    for step in (ScaleRecalibrator(), PITCalibrator()):
+        step.fit(pred, y)
+        with pytest.raises(ValueError, match="already used"):
+            JointConformal(ALPHA).fit(step(pred), y)
+        JointConformal(ALPHA).fit(step(pred), y + 0.01)  # other rows pass

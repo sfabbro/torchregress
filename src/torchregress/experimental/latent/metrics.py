@@ -24,6 +24,7 @@ from typing import cast
 import torch
 from torch import Tensor
 
+from ...utils.numerics import interp
 from .likelihood import LatentLabelNLL
 from .measurement import GaussianMeasurement, MeasurementHead, OutlierMixtureMeasurement
 from .nodes import LatentNodes, gaussian_nodes
@@ -311,12 +312,7 @@ def distribution_distances(
     )
 
     def quantile(c: Tensor) -> Tensor:
-        c = torch.cummax(c, -1).values
-        idx = torch.searchsorted(c.contiguous(), levels).clamp(1, y.shape[-1] - 1)
-        c0, c1 = c.gather(-1, idx - 1), c.gather(-1, idx)
-        y0, y1 = y.gather(-1, idx - 1), y.gather(-1, idx)
-        t = ((levels - c0) / _floor(c1 - c0)).clamp(0, 1)
-        return y0 + t * (y1 - y0)
+        return interp(levels, torch.cummax(c, -1).values, y)
 
     w2 = (quantile(cp) - quantile(cq)).square().mean(-1).sqrt()
 

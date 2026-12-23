@@ -31,15 +31,15 @@ References:
 
 from __future__ import annotations
 
-from typing import Any, Literal, NamedTuple, Optional
+from typing import Literal, NamedTuple, Optional
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from ..utils.reduction import align
 from ..utils.validation import validate_reduction
-from .base import RegressionLoss
-from .loss_registry import register_regression_loss
+from .base import BaseLoss
 
 SSIMPadding = Literal["valid", "same", "reflect"]
 _PADDINGS = ("valid", "same", "reflect")
@@ -379,8 +379,7 @@ def structural_similarity_1d(
     return out, ssim_map.reshape(*lead, ssim_map.shape[-1])
 
 
-@register_regression_loss("structural_similarity_1d")
-class StructuralSimilarity1dLoss(RegressionLoss):
+class StructuralSimilarity1dLoss(BaseLoss):
     r"""``1 - SSIM`` of 1-D sequences, one value per row of ``[..., N]`` inputs.
 
     See :func:`structural_similarity_1d` for the definition and arguments. The
@@ -388,9 +387,10 @@ class StructuralSimilarity1dLoss(RegressionLoss):
     windows; rows without a valid window (fully masked) are dropped from
     ``"mean"``/``"sum"`` and are 0 under ``reduction="none"``.
 
-    ``weights`` follows :func:`structural_similarity_1d`: per-sample weights
-    inside the local moments, not per-row weights of the reduction. For
-    per-row weights use ``reduction="none"`` and weight the result.
+    Shapes:
+        ``y_pred`` and ``target`` are ``[..., N]``. ``mask`` is ``[..., N]``, or ``[...]`` for
+        whole rows. ``weights`` of shape ``[..., N]`` weight the samples inside the local
+        moments, as in :func:`structural_similarity_1d`; ``[...]`` weight the rows.
 
     SSIM has no noise model and is insensitive to local gain and offset errors
     (its structure term is a windowed correlation); see
@@ -406,8 +406,6 @@ class StructuralSimilarity1dLoss(RegressionLoss):
         0.0
     """
 
-    proper = None  # a structural similarity, not a score
-
     def __init__(
         self,
         kernel_size: int = 11,
@@ -419,7 +417,7 @@ class StructuralSimilarity1dLoss(RegressionLoss):
         min_coverage: float = 0.5,
         reduction: str = "mean",
     ) -> None:
-        super().__init__(reduction=reduction)
+        super().__init__(reduction)
         _validate_options(kernel_size, sigma, k1, k2, padding, min_coverage)
         if data_range is not None and not float(data_range) > 0.0:
             raise ValueError(f"data_range must be > 0, got {data_range}")
@@ -437,16 +435,12 @@ class StructuralSimilarity1dLoss(RegressionLoss):
         target: Tensor,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
-        **kwargs: Any,
     ) -> Tensor:
-        """Return the reduced ``1 - SSIM`` loss.
-
-        Args:
-            y_pred: Predicted sequences ``[..., N]``.
-            target: Reference sequences, same shape.
-            mask: Optional boolean sample mask broadcastable to ``y_pred``.
-            weights: Optional per-sample moment weights broadcastable to ``y_pred``.
-        """
+        row_weights = None
+        if weights is not None and weights.dim() < y_pred.dim():
+            weights, row_weights = None, weights
+        if mask is not None and mask.dim() < y_pred.dim():
+            mask = align(mask, y_pred, "mask")
         rows, lead = _ssim_rows(
             y_pred,
             target,
@@ -461,4 +455,4 @@ class StructuralSimilarity1dLoss(RegressionLoss):
             weights=weights,
         )
         loss = (1.0 - rows.score).reshape(lead)
-        return self._reduce(loss, rows.has_window.reshape(lead))
+        return self._reduce(loss, rows.has_window.reshape(lead), row_weights)

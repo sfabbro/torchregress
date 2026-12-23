@@ -46,24 +46,20 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, constraints
+from torch.types import _size
 
-from ..utils.distributions import normal_icdf, normal_log_cdf
-from ._special import _student_t_log_cdf_vec
+from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
+from ._special import _student_t_log_cdf_vec, _t_log_density
 
 __all__ = ["StudentTMixture"]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-
-#: Above ``x = nu/2`` of this size :func:`_lgamma_ratio` uses the difference of two
-#: Stirling series instead of ``lgamma(x + a) - lgamma(x)`` (which cancels to an
-#: absolute error of ``eps * x log x``). The series truncation error at 50 is below
-#: ``1e-15`` for any ``a >= 0``.
-_LGAMMA_SERIES_X = 50.0
 
 #: Elements per chunk of the ``[rows, P, Q, K]`` (or ``[rows, P, K]``) Student-t
 #: CDF evaluations of :meth:`StudentTMixture.marginal_cdf` and
@@ -77,88 +73,6 @@ _CDF_CHUNK = 1 << 20
 # ---------------------------------------------------------------------------
 
 
-def _work_dtype(device: torch.device) -> torch.dtype:
-    """float64 for the O(B K) Student-t transforms (float32 on MPS, which has no f64)."""
-    return torch.float32 if device.type == "mps" else torch.float64
-
-
-def _lgamma_ratio(x: Tensor, a: Tensor) -> Tensor:
-    r"""``log Γ(x + a) − log Γ(x) − a log x`` for finite ``x > 0``, ``a ≥ 0``.
-
-    Tends to 0 as ``x → ∞`` (it is the ``nu``-dependent part of the Student-t
-    normaliser). Below ``_LGAMMA_SERIES_X`` it is the ``lgamma`` difference; above,
-    the difference of the Stirling series of both terms,
-
-    .. math::
-
-        (x + a - \tfrac12)\log(1 + a/x) - a + \sum_m \frac{B_{2m}}{2m(2m-1)}
-        \left[(x+a)^{1-2m} - x^{1-2m}\right],
-
-    which has no cancellation worse than ``eps * a``.
-    """
-    small = x < _LGAMMA_SERIES_X
-    xs = torch.where(small, x, torch.full_like(x, _LGAMMA_SERIES_X))
-    direct = torch.lgamma(xs + a) - torch.lgamma(xs) - a * torch.log(xs)
-    xl = torch.where(small, torch.full_like(x, _LGAMMA_SERIES_X), x)
-    inv = 1.0 / xl
-    inva = 1.0 / (xl + a)
-    inv2, inva2 = inv * inv, inva * inva
-    series = (
-        (xl + a - 0.5) * torch.log1p(a * inv)
-        - a
-        + (inva - inv) / 12.0
-        - (inva * inva2 - inv * inv2) / 360.0
-        + (inva * inva2 * inva2 - inv * inv2 * inv2) / 1260.0
-    )
-    return torch.where(small, direct, series)
-
-
-def _compact(t: Tensor) -> Tensor:
-    """View of ``t`` with every broadcast (stride-0) dimension reduced to size 1.
-
-    Functions of ``df`` alone (the ``lgamma`` normaliser) are then evaluated once
-    per distinct value instead of once per row and component; the result
-    broadcasts back (and autograd sums its gradient over the broadcast, exactly
-    as through the original ``expand``).
-    """
-    for i, (stride, size) in enumerate(zip(t.stride(), t.shape, strict=True)):
-        if stride == 0 and size > 1:
-            t = t.narrow(i, 0, 1)
-    return t
-
-
-def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) -> Tensor:
-    r"""Log density of a ``dim``-variate ``t_df`` from its Mahalanobis term.
-
-    .. math::
-
-        \log t_\nu = \log\Gamma(\tfrac{\nu+d}{2}) - \log\Gamma(\tfrac\nu2)
-        - \tfrac d2\log(\nu\pi) - \tfrac12\log|\Sigma|
-        - \tfrac{\nu+d}{2}\log\!\left(1 + \frac{q}{\nu}\right),
-
-    evaluated in float64 (it is ``O(rows x K)``) and returned in ``quad``'s dtype;
-    ``df = inf`` gives the Gaussian exactly, and the infinite branch never
-    receives a NaN gradient. ``dim = 0`` gives 0 (no observation).
-    """
-    out_dtype = torch.promote_types(quad.dtype, half_log_det.dtype)
-    work = _work_dtype(quad.device)
-    q = quad.to(work)
-    # The normaliser depends on (df, dim) only: evaluate it on their compact views.
-    nu_c = _compact(df).to(work)
-    d_c = _compact(dim).to(work)
-    inf_c = torch.isinf(nu_c)
-    norm = _lgamma_ratio(0.5 * torch.where(inf_c, torch.ones_like(nu_c), nu_c), 0.5 * d_c)
-    nu = df.to(work)
-    d = dim.to(work)
-    inf = torch.isinf(nu)
-    nu_s = torch.where(inf, torch.ones_like(nu), nu)
-    half_d = 0.5 * d
-    finite = norm - 0.5 * (nu_s + d) * torch.log1p(q / nu_s)
-    gauss = -0.5 * q
-    core = torch.where(inf, gauss, finite) - half_d * _LOG_2PI
-    return core.to(out_dtype) - half_log_det.to(out_dtype)
-
-
 def _t_log_cdf(z: Tensor, df: Tensor) -> Tensor:
     """``log T_df(z)`` (standard Student-t log-CDF; ``df = inf`` is ``log Φ``).
 
@@ -166,7 +80,7 @@ def _t_log_cdf(z: Tensor, df: Tensor) -> Tensor:
     (:func:`torchregress.distributions._special._student_t_log_cdf_vec`)
     in float64. ``z = ±inf`` gives ``0`` / ``-inf``.
     """
-    work = _work_dtype(z.device)
+    work = work_dtype(z.device)
     zw, nu = torch.broadcast_tensors(z.to(work), df.to(work))
     inf_df = torch.isinf(nu)
     pos_inf, neg_inf = zw == math.inf, zw == -math.inf
@@ -276,6 +190,8 @@ class StudentTMixture(Distribution):
     arg_constraints: dict[str, constraints.Constraint] = {}
     support = constraints.real_vector
     has_rsample = False
+    #: ``log_prob`` takes ``mask=`` and integrates out the missing targets.
+    exact_marginals = True
 
     def __init__(
         self,
@@ -331,6 +247,11 @@ class StudentTMixture(Distribution):
             self._check_values()
         super().__init__(batch_shape, torch.Size((n_dim,)), validate_args=False)
 
+    def expand(self, batch_shape: _size, _instance: Any = None) -> StudentTMixture:
+        logits = self.log_weights.expand(torch.Size(batch_shape) + self.log_weights.shape[-1:])
+        factor = "scale_diag" if self._form == "diag" else self._form
+        return StudentTMixture(logits, self.loc, df=self.df, **{factor: self._factor})  # type: ignore[arg-type]
+
     def _check_values(self) -> None:
         diag = self._factor if self._form == "diag" else self._factor.diagonal(dim1=-2, dim2=-1)
         checks = torch.stack(
@@ -375,9 +296,7 @@ class StudentTMixture(Distribution):
         if self._form == "scale_tril":
             return self._factor
         if self._form == "diag":
-            return torch.diag_embed(self._factor).to(
-                device=self._factor.device, dtype=self._factor.dtype
-            )
+            return torch.diag_embed(self._factor)
         inv = self._precision_inverse()
         r = torch.linalg.qr(inv, mode="r")[1]
         sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
@@ -417,9 +336,7 @@ class StudentTMixture(Distribution):
     def _sqrt_matrix(self) -> Tensor:
         """A square root ``S_k`` of ``Σ_k`` (not necessarily triangular) ``[..., K, P, P]``."""
         if self._form == "diag":
-            return torch.diag_embed(self._factor).to(
-                device=self._factor.device, dtype=self._factor.dtype
-            )
+            return torch.diag_embed(self._factor)
         if self._form == "scale_tril":
             return self._factor
         return self._precision_inverse().mT
@@ -499,7 +416,7 @@ class StudentTMixture(Distribution):
         # add exactly nothing to the quadratic form or the log-determinant.
         mf = m.to(resid.dtype)
         rows = mf.unsqueeze(-1) * self._sqrt_matrix()
-        cov = rows @ rows.mT + torch.diag_embed(1.0 - mf).to(device=rows.device, dtype=rows.dtype)
+        cov = rows @ rows.mT + torch.diag_embed(1.0 - mf)
         return self._gaussian_form_terms(resid, cov, dim)
 
     def _gaussian_form_terms(self, resid: Tensor, cov: Tensor, dim: Tensor) -> Tensor:
@@ -588,7 +505,7 @@ class StudentTMixture(Distribution):
             vf = v.to(rows.dtype)
             rows = rows * vf.unsqueeze(-1)
             diag = torch.where(v, noise, torch.ones((), dtype=rows.dtype, device=rows.device))
-            cov = rows @ rows.mT + torch.diag_embed(diag).to(device=rows.device, dtype=rows.dtype)
+            cov = rows @ rows.mT + torch.diag_embed(diag)
             return self._gaussian_form_terms(resid, cov, dim)
         # Information form: N^{-1/2} with zero precision on invalid entries.
         w = torch.where(v, torch.rsqrt(torch.where(v, noise, torch.ones_like(noise))), 0.0)
@@ -863,7 +780,7 @@ class StudentTMixture(Distribution):
             for ``Q`` levels.
         """
         logw, loc, scale, df = self._marginal_params()
-        work = _work_dtype(loc.device)
+        work = work_dtype(loc.device)
         levels = torch.as_tensor(q, dtype=work, device=loc.device)
         scalar = levels.dim() == 0
         levels = levels.reshape(-1)

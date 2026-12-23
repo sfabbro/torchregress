@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import importlib.util
 import math
-import sys
-from pathlib import Path
-from types import ModuleType
 
 import pytest
 import torch
@@ -16,29 +12,13 @@ from torchregress.distributions import Empirical, Histogram, QuantileDistributio
 from torchregress.experimental.semi_supervised import (
     SAGERegLoss,
     TeacherStudentTrainer,
+    conformal_width_to_weight,
     disagreement_to_weight,
     distributional_pseudo_loss,
+    doubly_robust_pseudo_loss,
     predictive_agreement_score,
+    uncertainty_to_weight,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES_DIR = REPO_ROOT / "examples"
-
-
-def _load_example_module(stem: str) -> ModuleType:
-    path = EXAMPLES_DIR / f"{stem}.py"
-    spec = importlib.util.spec_from_file_location(f"_example_{stem}", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load example module from {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    sys.path.insert(0, str(EXAMPLES_DIR))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.pop(0)
-    return module
-
 
 LEVELS = torch.tensor([0.1, 0.5, 0.9])
 
@@ -106,6 +86,55 @@ def test_predictive_agreement_score_tracks_mismatch_and_weights() -> None:
     stable_weight = torch.exp(-identical / 0.15).mean()
     unstable_weight = torch.exp(-shifted / 0.15).mean()
     assert float(stable_weight.item()) > float(unstable_weight.item())
+
+
+def _three_views() -> list[Normal]:
+    gen = torch.Generator().manual_seed(0)
+    mean = torch.randn(8, 1, generator=gen)
+    return [Normal(mean + 0.3 * k * torch.randn(8, 1, generator=gen), 0.5) for k in range(3)]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"tau": 5.0},
+        {
+            "tau": 0.5,
+            "weight_power": 2.0,
+            "hard_weight_threshold": 0.05,
+            "batch_relative_mode": True,
+            "batch_trust_top_k": 5,
+        },
+    ],
+)
+def test_every_trust_weight_option_reaches_the_weights(options: dict) -> None:
+    views = _three_views()
+    expected = {"tau": 0.2, **options}
+    expected["power"] = expected.pop("weight_power", 1.0)
+    weights = disagreement_to_weight(predictive_agreement_score(views), **expected)
+    trainer = TeacherStudentTrainer(
+        optimizer=torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=0.1),
+        supervised_loss_fn=lambda model, x, y: torch.zeros(()),
+        predictive_fn=lambda model, x: views[0],
+        **options,
+    )
+    got = trainer.sample_weight_fn(views, trainer.compute_consensus(views))
+    torch.testing.assert_close(got, weights)
+    torch.testing.assert_close(SAGERegLoss(**options).agreement(views).weights, weights)
+
+
+def test_disagreement_to_weight_top_k_and_batch_relative() -> None:
+    d = torch.linspace(0.0, 1.0, 10)
+    w = disagreement_to_weight(d, tau=0.2, batch_trust_top_k=3)
+    assert torch.equal(w > 0, d <= d[2])  # the 3 most consistent rows
+    torch.testing.assert_close(w[:3], torch.exp(-d[:3] / 0.2))
+    # batch-relative weights do not change with an affine rescaling of the disagreement
+    w1 = disagreement_to_weight(d, tau=0.5, batch_relative_mode=True)
+    w2 = disagreement_to_weight(10.0 * d + 3.0, tau=0.5, batch_relative_mode=True)
+    torch.testing.assert_close(w1, w2)
+    with pytest.raises(ValueError, match="batch_trust_top_k"):
+        disagreement_to_weight(d, tau=0.2, batch_trust_top_k=0)
 
 
 def test_disagreement_to_weight_supports_tempered_and_hard_gates() -> None:
@@ -411,11 +440,6 @@ def test_predictive_agreement_score_requires_multiple_views() -> None:
 
 
 def test_teacher_student_trainer_modular_runs() -> None:
-    from torchregress.experimental.semi_supervised import (
-        TeacherStudentTrainer,
-        uncertainty_to_weight,
-    )
-
     torch.manual_seed(0)
     x_labeled = torch.linspace(-1.0, 1.0, 8).unsqueeze(-1)
     y_labeled = 0.5 * x_labeled
@@ -481,8 +505,6 @@ def test_teacher_student_trainer_modular_runs() -> None:
 
 
 def test_uncertainty_to_weight_values() -> None:
-    from torchregress.experimental.semi_supervised import uncertainty_to_weight
-
     std = torch.tensor([0.1, 0.5, 1.0, 2.0], dtype=torch.float32)
     weights = uncertainty_to_weight(Normal(torch.zeros_like(std), std), tau=1.0)
     # weights should be exp(-std / tau)
@@ -491,8 +513,6 @@ def test_uncertainty_to_weight_values() -> None:
 
 
 def test_conformal_width_to_weight_values() -> None:
-    from torchregress.experimental.semi_supervised import conformal_width_to_weight
-
     lower = torch.tensor([1.0, 2.0, 3.0])
     upper = torch.tensor([2.0, 4.0, 4.0])  # widths = [1.0, 2.0, 1.0]
 
@@ -582,8 +602,6 @@ def test_fit_without_val_loader_keeps_history_keys() -> None:
 def test_doubly_robust_pseudo_loss_is_unbiased_under_a_wrong_teacher() -> None:
     """Fitting one constant by squared loss: plain pseudo-labelling inherits the
     teacher's offset, the doubly robust loss recovers the unlabelled-row mean."""
-    from torchregress.experimental.semi_supervised import doubly_robust_pseudo_loss
-
     g = torch.Generator().manual_seed(0)
     y_l = torch.randn(400, generator=g)
     y_u = torch.randn(4000, generator=g)
@@ -608,8 +626,6 @@ def test_doubly_robust_pseudo_loss_is_unbiased_under_a_wrong_teacher() -> None:
 
 
 def test_doubly_robust_pseudo_loss_limits_weights_and_fails_closed() -> None:
-    from torchregress.experimental.semi_supervised import doubly_robust_pseudo_loss
-
     ll, lp, up = torch.tensor([1.0, 3.0]), torch.tensor([2.0, 2.0]), torch.tensor([5.0])
     # weight 0: labelled loss only; a perfect teacher (lp == ll): pooled mean
     assert float(doubly_robust_pseudo_loss(ll, lp, up, weight=0.0)) == 2.0

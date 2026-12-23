@@ -1,59 +1,18 @@
-"""Unified calibration surface for torchregress.
+"""Post-hoc calibration of predictive distributions.
 
-This package groups three related concerns:
-
-- **posthoc** — calibrators fitted on held-out rows, ``cal.fit(dist, y)``, then
-  called on predictions, ``cal(dist)``, which return calibrated distributions
-- **metrics** — calibration scoring rules (ECE, marginal error, reports)
-- **shift** — representation-shift temperature scaling at test time
-
-EIV measurement-error calibration lives in ``torchregress.algorithms.rc.RegressionCalibration``.
+Fit an object on the predictions of held-out rows, ``cal.fit(pred, y)``, and call it on others:
+``cal(pred)`` returns calibrated distributions. Calls chain, ``pit(scaler(model(x)))``, and each
+prediction remembers the rows its calibrators were fitted on, so that a conformal predictor
+downstream refuses to reuse them.
 """
 
-from .metrics import (
-    ExpectedCalibrationError,
-    MarginalCalibrationError,
-    bias,
-    calibration_metrics_report,
-    calibration_score,
-    expected_calibration_error,
-    marginal_calibration_error,
-)
-from .multisource import (
-    CommonScaleSplineHead,
-    ConditionBiasHead,
-    RelativeSurveySplineHead,
-    bspline_basis_with_derivative,
-)
-from .posthoc import (
-    BinnedPITCalibrator,
-    IsotonicMeanCalibrator,
-    PITCalibrator,
-    VarianceRestoringCalibrator,
-    VarianceTemperatureScaler,
-)
-from .shift import BinnedLabelShiftEstimator, RepresentationShiftInflator
+from .isotonic import IsotonicMeanCalibrator
+from .pit import BinnedPITCalibrator, PITCalibrator
+from .scaling import VarianceTemperatureScaler
 
 __all__ = [
-    "CommonScaleSplineHead",
-    "ConditionBiasHead",
-    "RelativeSurveySplineHead",
-    "bspline_basis_with_derivative",
-    # posthoc calibrators
-    "VarianceTemperatureScaler",
+    "BinnedPITCalibrator",
     "IsotonicMeanCalibrator",
     "PITCalibrator",
-    "BinnedPITCalibrator",
-    "VarianceRestoringCalibrator",
-    # calibration metrics
-    "ExpectedCalibrationError",
-    "MarginalCalibrationError",
-    "bias",
-    "calibration_metrics_report",
-    "calibration_score",
-    "expected_calibration_error",
-    "marginal_calibration_error",
-    # shift-aware test-time calibration
-    "RepresentationShiftInflator",
-    "BinnedLabelShiftEstimator",
+    "VarianceTemperatureScaler",
 ]

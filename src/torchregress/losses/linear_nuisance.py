@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import math
 import numbers
-from typing import Any, NamedTuple, Optional
+from typing import NamedTuple, Optional
 
 import torch
 from torch import Tensor
 
-from .base import DistributionLoss
-from .loss_registry import register_regression_loss
+from ..utils.reduction import align
+from ..utils.validation import _values_checked
+from .base import BaseLoss
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
@@ -361,7 +362,7 @@ def _marginalize(
         if prior_precision is None:
             p = torch.zeros((rows, m), dtype=dtype, device=device)
         elif not isinstance(prior_precision, numbers.Real):
-            p_t = torch.as_tensor(prior_precision).to(device=device, dtype=dtype)
+            p_t = torch.as_tensor(prior_precision, device=device, dtype=dtype)
             checks.append(
                 (
                     (torch.isfinite(p_t) & (p_t >= 0)).all(),
@@ -381,7 +382,7 @@ def _marginalize(
 
     # A = diag(p) + G, Jacobi-scaled Cholesky. A pivot^2 below m * eps of the
     # unit-diagonal matrix means a direction is fixed only to round-off.
-    a_mat = gram + torch.diag_embed(p).to(device=device, dtype=dtype)
+    a_mat = gram + torch.diag_embed(p)
     diag = torch.diagonal(a_mat, dim1=-2, dim2=-1)
     ok_diag = torch.isfinite(diag) & (diag > 0)
     scale = torch.where(ok_diag, diag, torch.ones_like(diag)).rsqrt()
@@ -398,7 +399,7 @@ def _marginalize(
     ok = good.all()
     for flag, _ in checks:
         ok = ok & flag
-    if not bool(ok):  # the one host synchronisation of a successful call
+    if _values_checked() and not bool(ok):  # the one wait for the device in a valid call
         for flag, message in checks:
             if not bool(flag):
                 raise ValueError(message)
@@ -447,61 +448,55 @@ def _marginalize(
     )
 
 
-@register_regression_loss("marginalized_nuisance_gaussian_nll")
-class MarginalizedNuisanceGaussianNLLLoss(DistributionLoss):
-    r"""Gaussian NLL of ``[..., N]`` rows with linear nuisance marginalised out.
+class MarginalizedNuisanceGaussianNLLLoss(BaseLoss):
+    r"""Gaussian likelihood of ``[..., N]`` rows with a linear nuisance marginalised out.
 
-    One NLL per row, :math:`-\log\mathcal N(y - \hat y;\,0,\,\Lambda^{-1} + USU^\top)`,
-    computed by :func:`marginalize_linear_nuisance` (see there for the formula,
-    the flat-prior convention and the fail-closed conditions). Reduction is over
-    rows: ``"mean"`` averages the per-row joint NLL (not per sample); rows with
-    no unmasked sample are dropped from ``"mean"``/``"sum"``. ``weights`` are
-    per-row weights broadcastable to the leading shape ``[...]``.
+    .. math::
+
+        \ell = -\log \mathcal N\bigl(y - \hat y;\, 0,\, \Lambda^{-1} + U S U^\top\bigr)
+
+    One value per row: the ``nll`` of :func:`marginalize_linear_nuisance`, which has the
+    formula, the convention for flat priors and the conditions that raise. Call that function
+    for the fitted nuisance and the residual.
 
     Args:
-        reduction: ``"mean"`` | ``"sum"`` | ``"none"``.
+        reduction: ``"mean"`` averages over the rows that have an observed sample, ``"sum"``
+            adds them, ``"none"`` returns one value per row.
 
-    Use :func:`marginalize_linear_nuisance` directly for the fitted nuisance
-    (posterior mean coefficients) and conditional residuals.
+    Shapes:
+        ``y_pred``, ``target`` and ``precision`` are ``[..., N]``, ``basis`` is ``[N, m]`` or
+        ``[..., N, m]``. ``mask`` is ``[..., N]``, or ``[...]`` for whole rows, and ``weights``
+        is ``[...]``.
 
-    Examples:
+    Example:
         >>> import torch
-        >>> _ = torch.manual_seed(0)
         >>> from torchregress.losses import MarginalizedNuisanceGaussianNLLLoss
-        >>> issubclass(MarginalizedNuisanceGaussianNLLLoss, torch.nn.Module)
+        >>> grid = torch.linspace(-1, 1, 50)
+        >>> basis = torch.stack([grid**0, grid], dim=-1)  # any offset and slope
+        >>> y_pred, precision = torch.randn(8, 50), torch.full((50,), 100.0)
+        >>> loss_fn = MarginalizedNuisanceGaussianNLLLoss()
+        >>> exact = loss_fn(y_pred, y_pred, precision=precision, basis=basis)
+        >>> tilted = loss_fn(y_pred, y_pred + 3 + 2 * grid, precision=precision, basis=basis)
+        >>> torch.allclose(exact, tilted, atol=1e-3)
         True
     """
 
     proper = True
 
-    def __init__(self, reduction: str = "mean") -> None:
-        super().__init__(reduction=reduction)
-
-    def forward(
+    def forward(  # type: ignore[override]
         self,
         y_pred: Tensor,
         target: Tensor,
+        mask: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+        *,
         precision: Tensor,
         basis: Tensor,
         prior_precision: float | Tensor | None = None,
         prior_covariance: Optional[Tensor] = None,
-        mask: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-        **kwargs: Any,
     ) -> Tensor:
-        """Return the reduced marginal NLL.
-
-        Args:
-            y_pred: Predictions ``[..., N]``.
-            target: Observations ``[..., N]``.
-            precision: Known inverse variances, broadcastable to ``[..., N]``.
-            basis: Nuisance basis ``[N, m]`` or ``[..., N, m]``.
-            prior_precision: Diagonal coefficient prior precision (0 = flat);
-                default flat in every direction.
-            prior_covariance: Full coefficient prior covariance (alternative).
-            mask: Optional boolean sample mask broadcastable to ``[..., N]``.
-            weights: Optional per-row weights broadcastable to ``[...]``.
-        """
+        if mask is not None and mask.dim() < y_pred.dim():
+            mask = align(mask, y_pred, "mask")
         # Only the NLL: no posterior covariance, fitted nuisance or residual.
         with torch.autocast(device_type=y_pred.device.type, enabled=False):
             nll, _ = _marginalize(

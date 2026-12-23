@@ -8,8 +8,8 @@ hide:
 <div class="tr-hero__fan"></div>
 <div class="tr-hero__inner" markdown>
 <p class="tr-hero__headline">Regression that says how sure it is</p>
-<p class="tr-hero__lede">torchregress is a PyTorch library of losses, metrics and methods for
-predictive distributions, intervals with guaranteed coverage, and robust fits.</p>
+<p class="tr-hero__lede">torchregress adds predictive distributions, intervals with guaranteed
+coverage and robust fits to your PyTorch training loop.</p>
 <div class="tr-hero__actions" markdown>
 [:lucide-rocket: Quick start](getting-started/quickstart.md){ .tr-btn .tr-btn--primary }
 [:lucide-chef-hat: Cookbook](cookbook.md){ .tr-btn .tr-btn--ghost }
@@ -34,96 +34,104 @@ pip install torchregress
 
 <div class="grid cards" markdown>
 
--   :lucide-waves:{ .lg .middle } **Predictive distributions**
+-   :lucide-waves:{ .lg .middle } **Predict a distribution**
 
     ---
 
-    Train a network to output a Gaussian, a Student-t, a mixture or a flow,
-    and score it with the negative log-likelihood or the CRPS.
+    Gaussian, skewed, heavy-tailed, counts, mixtures, flows, quantiles: one loss each, and one kind
+    of prediction, a `torch.distributions` object.
 
-    [:octicons-arrow-right-24: Distributions](losses/gaussian.md)
+    [:octicons-arrow-right-24: Distributions](guide/distributions.md)
 
--   :lucide-brackets:{ .lg .middle } **Intervals you can trust**
-
-    ---
-
-    Wrap any trained model in split conformal, CQR or Mondrian conformal
-    prediction: 90% intervals cover 90% of new points.
-
-    [:octicons-arrow-right-24: Conformal](methods/conformal/index.md)
-
--   :lucide-shield:{ .lg .middle } **Robust to bad data**
+-   :lucide-brackets:{ .lg .middle } **Intervals that hold**
 
     ---
 
-    Outlier-resistant losses, noisy and censored labels, imbalanced
-    targets, errors in the inputs.
+    Conformal prediction around any model: 90% intervals contain 90% of the new values, overall, per
+    group or near each input.
 
-    [:octicons-arrow-right-24: Robust losses](losses/robust.md)
+    [:octicons-arrow-right-24: Intervals](guide/intervals.md)
 
--   :lucide-scatter-chart:{ .lg .middle } **Several targets at once**
+-   :lucide-shield:{ .lg .middle } **Difficult data**
 
     ---
 
-    Joint predictive distributions over several outputs, with dependence,
-    joint regions and calibration checks.
+    Outliers, error bars on labels and inputs, limits, missing values, rare targets, new inputs that
+    differ from the old.
 
-    [:octicons-arrow-right-24: Several targets](guide/multi-target-regression.md)
+    [:octicons-arrow-right-24: Guide](guide/index.md)
+
+-   :lucide-scatter-chart:{ .lg .middle } **Several targets together**
+
+    ---
+
+    Joint predictions that keep the link between targets, with regions for the whole vector and
+    checks of the dependence.
+
+    [:octicons-arrow-right-24: Several targets](guide/several-targets.md)
 
 </div>
 
 ## At a glance
 
-=== "Train a distribution"
+=== "Train"
 
     ```python
     import torch
-    from torchregress.losses import GaussianNLLLoss
+    import torchregress as tr
 
+    x, y = torch.randn(512, 8), torch.randn(512, 1)
     net = torch.nn.Sequential(torch.nn.Linear(8, 64), torch.nn.SiLU(), torch.nn.Linear(64, 2))
-    loss_fn = GaussianNLLLoss()               # the head outputs [mean, log_var]
+    loss_fn = tr.GaussianNLLLoss()
 
-    x, y = torch.randn(256, 8), torch.randn(256, 1)
-    loss = loss_fn(net(x), y)                 # a proper scoring rule
-    loss.backward()
+    loss_fn(net(x), y).backward()        # a loss is a module: use it in your own loop
+    pred = loss_fn.distribution(net(x))  # a torch.distributions object, one per row
     ```
 
-=== "Wrap it in conformal"
+=== "Guarantee"
 
     ```python
-    import torch
-    from torchregress.conformal import SplitConformal
-    from torchregress.distributions import interval
+    x_cal, y_cal, x_new = torch.randn(200, 8), torch.randn(200, 1), torch.randn(50, 8)
+    pred_cal, pred_new = (loss_fn.distribution(net(v).detach()) for v in (x_cal, x_new))
 
-    y_cal, pred_cal = torch.randn(500), torch.randn(500)   # any model's predictions
-    cp = SplitConformal(alpha=0.1).fit(pred_cal, y_cal)    # 90% intervals
-    lower, upper = interval(cp(torch.randn(100)))
+    cp = tr.SplitConformal(alpha=0.1, normalize=True).fit(pred_cal, y_cal)
+    low, high = tr.interval(cp(pred_new))  # 90% of new targets fall inside
     ```
 
-=== "Score it"
+=== "Score"
 
     ```python
-    import torch
-    from torchregress.metrics import interval_score, rmse
+    from torchregress.metrics import report
 
-    y, y_pred = torch.randn(100), torch.randn(100)
-    lower, upper = y_pred - 1.64, y_pred + 1.64
-    print(rmse(y_pred, y), interval_score((lower, upper), y, alpha=0.1))
+    print(tr.crps(pred, y), tr.nll(pred, y), tr.coverage(pred, y, alpha=0.1))
+    print(report(pred, y))               # all the scores that apply, as floats
+    ```
+
+=== "Compose"
+
+    ```python
+    from torch.distributions import AffineTransform, Normal
+    from torchregress.distributions import censor, convolve, propagate
+
+    ensemble = tr.mixture([pred, Normal(pred.mean + 0.1, pred.stddev)])
+    measured = convolve(ensemble, Normal(0.0, 0.3))        # plus a known error bar
+    reading = censor(measured, high=2.0)                   # on an instrument that stops at 2
+    kelvin = propagate(AffineTransform(273.15, 1.0), measured)
     ```
 
 ## Why torchregress
 
 | You need | In plain PyTorch | With torchregress |
 |:--|:--|:--|
-| A predictive distribution | `nn.GaussianNLLLoss`, Gaussian only | Gaussian, Student-t, skewed and count families, mixtures, flows; masks and weights on every loss |
-| Coverage you can state | write split conformal by hand | `SplitConformal`, `CQR`, Mondrian, jackknife+, weighted conformal under shift |
-| Outliers in the labels | `nn.HuberLoss` | Huber, Cauchy, Tukey, Barron's adaptive loss, IRLS refits |
-| Honest evaluation | MSE | CRPS, energy and variogram scores, PIT, interval score, calibration error, each checked against reference implementations |
-| Several targets | independent heads | full and low-rank covariance, copulas, joint conformal regions |
+| A predictive distribution | `nn.GaussianNLLLoss`, Gaussian only | the families of torch and seven more, mixtures, flows, quantiles; masks and weights on every loss |
+| Coverage that you can state | split conformal by hand | [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], per group, local, cross-validated, weighted for new inputs |
+| Honest evaluation | MSE | [CRPS, likelihood, interval, energy and variogram scores](guide/metrics.md), PIT and calibration errors, tested against reference implementations |
+| Several targets | independent heads | covariances, copulas and flows, [one region per row](guide/several-targets.md) |
+| A number for a paper | a mean of predictions, with their bias | [prediction-powered and doubly robust estimates](guide/inference.md), with confidence intervals |
 
-Every loss is an `nn.Module` and every metric a function on tensors, so they
-drop into your own training loop. Results against MAPIE, LightGBM, TabPFN and
-other libraries are on the [Benchmarks](benchmarks/index.md) pages.
+There is no trainer to adopt: losses are modules, metrics are functions, and predictions are
+`torch.distributions` objects. The [benchmarks](benchmarks/index.md) compare the results with MAPIE,
+LightGBM, TabPFN and other libraries.
 
 ## Where to go next
 
@@ -133,26 +141,25 @@ other libraries are on the [Benchmarks](benchmarks/index.md) pages.
 
     ---
 
-    Train a model, get 90% intervals and check their coverage, in 30 lines.
+    Train a model, get 90% intervals and check their coverage.
 
 -   :lucide-compass:{ .lg .middle } **[Choose a method](getting-started/choose.md)**
 
     ---
 
-    One table from your problem to the loss or method to start with.
+    From your problem to the loss or method to start with.
 
 -   :lucide-chef-hat:{ .lg .middle } **[Cookbook](cookbook.md)**
 
     ---
 
-    Common tasks as short recipes, next to the scikit-learn, MAPIE or
-    torchmetrics code that does the same job.
+    Short recipes, next to the scikit-learn, MAPIE or torchmetrics code that does the same.
 
 -   :lucide-sigma:{ .lg .middle } **[Math](math/index.md)**
 
     ---
 
-    Notation, definitions and the properties each loss and score relies on.
+    The definition and the properties behind each loss, score and guarantee.
 
 </div>
 

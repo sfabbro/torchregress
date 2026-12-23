@@ -1,547 +1,268 @@
-"""Binned (histogram / ordinal CDF) density heads.
-
-:class:`BinnedDensityLoss` is a categorical model over fixed target bins for a
-scalar target, trained with one-hot labels or Gaussian bin masses (a soft-target
-cross-entropy). :class:`JointBinnedDensityLoss` is the joint histogram over a
-few targets.
-
-Known Gaussian label noise on any other density head is
-``nll(convolve(head.distribution(output), noise), y)``: see
-:func:`torchregress.distributions.convolve`.
-"""
+"""Classification over target bins as a density: one target, or a few targets jointly."""
 
 from __future__ import annotations
 
 import math
-from typing import Any, Optional
+from collections.abc import Sequence
+from typing import Optional, Union
 
-import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal, Uniform
 
+from ..distributions.empirical import Histogram
+from ..utils.reduction import align, effective_weights
+from ..utils.validation import match_shape, validate_positive
 from .base import BaseLoss
 
-_MIN_SIGMA = 1.0e-8
+__all__ = ["BinnedDensityLoss", "JointBinnedDensityLoss"]
+
+Edges = Union[Tensor, Sequence[float]]
 
 
-def _as_sigma(sigma: Tensor | float | None, target: Tensor) -> Optional[Tensor]:
-    """Broadcast a scalar / per-row / per-element sigma to ``target`` shape."""
+def _checked_edges(edges: Edges) -> Tensor:
+    edges = torch.as_tensor(edges)
+    if not edges.is_floating_point():
+        edges = edges.to(torch.get_default_dtype())
+    if edges.dim() != 1 or edges.numel() < 2:
+        raise ValueError(f"bin edges must be [K + 1] with K >= 1, got {tuple(edges.shape)}")
+    if not bool(edges.isfinite().all() and (edges.diff() > 0).all()):
+        raise ValueError("bin edges must be finite and strictly increasing")
+    return edges
+
+
+def _checked_smoothing(value: float) -> float:
+    if not 0.0 <= value < 1.0:
+        raise ValueError(f"label_smoothing must be in [0, 1), got {value}")
+    return float(value)
+
+
+def _bin_masses(target: Tensor, edges: Tensor, sigma: Optional[Tensor]) -> Tensor:
+    """Mass of ``N(target, sigma^2)`` in each bin, ``[..., K]``; one-hot without ``sigma``.
+
+    Targets beyond the edges belong to the nearest bin.
+    """
+    index = torch.searchsorted(edges, target.contiguous(), right=True)
+    one_hot = F.one_hot(index.clamp(1, len(edges) - 1) - 1, len(edges) - 1).to(target)
     if sigma is None:
-        return None
-    if not isinstance(sigma, Tensor):
-        sigma = torch.as_tensor(sigma, device=target.device, dtype=target.dtype)
-    sigma = sigma.to(device=target.device, dtype=target.dtype)
-    if not torch.isfinite(sigma).all() or (sigma < 0).any():
-        raise ValueError("sigma must contain finite nonnegative standard deviations")
-    if sigma.numel() == 1:
-        return sigma.reshape(()).expand_as(target)
-    if sigma.shape == target.shape + (1,):
-        sigma = sigma.squeeze(-1)
-    if sigma.dim() == 1:
-        if sigma.shape[0] == target.shape[0]:
-            sigma = sigma.reshape(-1, *([1] * (target.dim() - 1)))
-        elif sigma.shape[0] == target.shape[-1]:
-            sigma = sigma.reshape(*([1] * (target.dim() - 1)), -1)
-        else:
-            raise ValueError(
-                f"sigma shape {tuple(sigma.shape)} is neither one-per-sample nor one-per-feature"
-            )
-    try:
-        return sigma.expand_as(target)
-    except RuntimeError as exc:
-        raise ValueError(
-            f"sigma shape {tuple(sigma.shape)} cannot broadcast to target shape "
-            f"{tuple(target.shape)}"
-        ) from exc
+        return one_hot
+    noisy = sigma > 0
+    scale = torch.where(noisy, sigma, 1.0).unsqueeze(-1)
+    cdf = Normal(target.unsqueeze(-1), scale, validate_args=False).cdf(edges)
+    mass = cdf.diff(dim=-1).clamp_min(1e-12)
+    return torch.where(noisy.unsqueeze(-1), mass / mass.sum(-1, keepdim=True), one_hot)
 
 
 class BinnedDensityLoss(BaseLoss):
-    r"""Smoothed histogram / ordinal CDF head for scalar targets.
+    r"""Cross-entropy over target bins: a histogram as predictive density.
 
-    The model outputs one logit per target bin.  Hard labels are one-hot
-    categorical targets; with ``sigma`` the target is replaced by its Gaussian
-    measurement distribution integrated over each bin, yielding a soft-target
-    cross-entropy. This is not a deconvolved measurement likelihood.
-    Sampling and the CDF use uniform density within each finite bin.
-
-    With a fixed ``sigma`` of about 0.75 bin widths this is the HL-Gauss loss
-    (histogram loss with a Gaussian target, Imani & White 2018), a strong
-    replacement for MSE as a point-regression objective (Farebrother et al. 2024;
-    Rudenko et al. 2026, arXiv:2610.13909). The point prediction is the expected
-    bin centre, :meth:`mean`:
+    The network outputs one logit :math:`z_k` per bin :math:`[e_k, e_{k+1})`. The target is
+    the bin that holds :math:`y`, or, with ``sigma``, the mass of
+    :math:`\mathcal N(y, \sigma^2)` in each bin:
 
     .. math::
 
-        p_k(y) = \Phi\Big(\frac{e_{k+1} - y}{\sigma}\Big)
-               - \Phi\Big(\frac{e_k - y}{\sigma}\Big),
-        \qquad
-        L = -\sum_k p_k(y) \log \operatorname{softmax}(z)_k,
-        \qquad
-        \hat y = \sum_k \operatorname{softmax}(z)_k \, \frac{e_k + e_{k+1}}{2},
+        \ell = -\sum_{k=1}^{K} t_k(y) \log \operatorname{softmax}(z)_k, \qquad
+        t_k(y) \propto \Phi\!\left(\frac{e_{k+1} - y}{\sigma}\right)
+            - \Phi\!\left(\frac{e_k - y}{\sigma}\right).
 
-    with :math:`p_k` renormalised over the finite bin range.
+    Without ``sigma`` this is the negative log likelihood of the histogram, up to the log
+    bin width. A fixed ``sigma`` of about 0.75 bin widths is the HL-Gauss loss, a strong
+    replacement for squared error in point regression: predict
+    ``loss_fn.distribution(logits).mean``. It smooths the predicted density, so it is not
+    a correction for noisy labels; for that, convolve the prediction with the noise
+    (:func:`torchregress.distributions.convolve`).
 
-    Parameters
-    ----------
-    bin_edges:
-        Strictly increasing bin boundaries, length ``K + 1`` for ``K`` logits.
-    sigma:
-        Default Gaussian target width, used when :meth:`forward` gets no
-        ``sigma``. ``None`` (default) gives one-hot targets. For HL-Gauss use
-        ``0.75 * bin_width``.
-    label_smoothing:
-        Uniform categorical smoothing in ``[0, 1)``.
-    reduction:
-        ``"mean"``, ``"sum"``, or ``"none"``.
+    Args:
+        bin_edges: Increasing edges :math:`e_1 < \dots < e_{K+1}`. Targets beyond them count
+            in the end bins.
+        sigma: Width of the Gaussian target, in target units.
+        label_smoothing: Share of the target mass spread evenly over all bins.
+        reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
-    Examples
-    --------
-    >>> import torch
-    >>> _ = torch.manual_seed(0)
-    >>> from torchregress.losses import BinnedDensityLoss
-    >>> loss = BinnedDensityLoss(torch.linspace(-3, 3, 13))  # 12 bins
-    >>> loss(torch.randn(8, 12), torch.randn(8)).shape    # bin logits
-    torch.Size([])
+    Shapes:
+        ``y_pred`` is ``[..., K]`` and ``target`` ``[...]``. ``sigma`` can also be given per
+        call, one value per row.
+
+    Example:
+        >>> import torch
+        >>> from torchregress.losses import BinnedDensityLoss
+        >>> edges = torch.linspace(-3.0, 3.0, 13)  # 12 bins of width 0.5
+        >>> loss_fn = BinnedDensityLoss(edges, sigma=0.75 * 0.5)
+        >>> logits = torch.zeros(8, 12)
+        >>> loss_fn(logits, torch.randn(8))  # log 12 for a uniform prediction
+        tensor(2.4849)
+        >>> loss_fn.distribution(logits).stddev[0]
+        tensor(1.7321)
+
+    Reference:
+        Imani & White (2018), "Improving Regression Performance with Distributional
+        Losses", ICML, arXiv:1806.04613. Farebrother et al. (2024), "Stop Regressing:
+        Training Value Functions via Classification for Scalable Deep RL", ICML,
+        arXiv:2403.03950 (the 0.75 rule).
     """
 
-    proper = True  # False with sigma or label smoothing (smoothed targets)
-
+    _parameter_axes = 1
     bin_edges: Tensor
 
     def __init__(
         self,
-        bin_edges: Tensor | list[float] | tuple[float, ...],
+        bin_edges: Edges,
         *,
         sigma: Optional[float] = None,
         label_smoothing: float = 0.0,
         reduction: str = "mean",
     ) -> None:
-        super().__init__(reduction=reduction)
-        if sigma is not None and (not math.isfinite(float(sigma)) or float(sigma) < 0):
-            raise ValueError("sigma must be a finite nonnegative number")
-        self.sigma = None if sigma is None else float(sigma)
-        edge_dtype = (
-            bin_edges.dtype
-            if isinstance(bin_edges, Tensor) and bin_edges.is_floating_point()
-            else torch.float32
-        )
-        edges = torch.as_tensor(bin_edges, dtype=edge_dtype)
-        if edges.dim() != 1 or edges.numel() < 2:
-            raise ValueError("bin_edges must be a 1D sequence with at least two edges")
-        if not torch.isfinite(edges).all() or not bool(torch.all(edges[1:] > edges[:-1])):
-            raise ValueError("bin_edges must be finite and strictly increasing")
-        self.register_buffer("bin_edges", edges)
-        if not 0.0 <= float(label_smoothing) < 1.0:
-            raise ValueError("label_smoothing must be in [0, 1)")
-        self.label_smoothing = float(label_smoothing)
-        self.proper = self.sigma is None and self.label_smoothing == 0.0
-
-    @property
-    def n_bins(self) -> int:
-        return int(self.bin_edges.numel() - 1)
-
-    def bin_probabilities(
-        self,
-        target: Tensor,
-        sigma: Optional[Tensor | float] = None,
-    ) -> Tensor:
-        """Gaussian bin masses, on the target device without lowering precision.
-
-        Hard one-hot targets are used when sigma is absent. Nonfinite targets
-        must be explicitly masked through :meth:`forward` before binning.
-        """
-        if target.dim() > 1:
-            if target.numel() != target.shape[0]:
-                raise ValueError("BinnedDensityLoss supports one scalar target per row")
-            target = target.reshape(-1)
-        # The input owns the device. Promoting precision avoids rounding a
-        # float64 target across an otherwise exactly representable bin edge.
-        dtype = torch.promote_types(
-            target.dtype if target.is_floating_point() else self.bin_edges.dtype,
-            self.bin_edges.dtype,
-        )
-        target = target.reshape(-1).to(dtype=dtype)
-        if not torch.isfinite(target).all():
-            raise ValueError("target must contain finite scalar values")
-        edges: Tensor = self.bin_edges.to(target)
-        sigma_t = _as_sigma(sigma, target)
-        if sigma_t is None or bool(torch.all(sigma_t <= _MIN_SIGMA * 10)):
-            idx = torch.searchsorted(edges, target.reshape(-1)).clamp(1, self.n_bins) - 1
-            probs = torch.zeros(
-                target.shape[0], self.n_bins, device=target.device, dtype=edges.dtype
-            )
-            probs.scatter_(1, idx.unsqueeze(1), 1.0)
-        else:
-            normal = torch.distributions.Normal(
-                loc=target.reshape(-1, 1), scale=sigma_t.reshape(-1, 1).clamp_min(_MIN_SIGMA)
-            )
-            cdf = normal.cdf(edges.reshape(1, -1))
-            probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(1.0e-12)
-            probs = probs / probs.sum(dim=-1, keepdim=True)
-        if self.label_smoothing > 0.0:
-            probs = (1.0 - self.label_smoothing) * probs + self.label_smoothing / self.n_bins
-        return probs
+        super().__init__(reduction)
+        self.register_buffer("bin_edges", _checked_edges(bin_edges))
+        self.n_outputs = self.bin_edges.numel() - 1
+        self.sigma = None if sigma is None else float(validate_positive(sigma, "sigma", True))
+        self.label_smoothing = _checked_smoothing(label_smoothing)
+        self.proper = not self.sigma and not self.label_smoothing
 
     def forward(
         self,
         y_pred: Tensor,
         target: Tensor,
-        sigma: Optional[Tensor | float] = None,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
-        **kwargs: Any,
+        *,
+        sigma: Union[Tensor, float, None] = None,
     ) -> Tensor:
-        del kwargs
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.n_bins:
-            raise ValueError(f"y_pred must be [B, {self.n_bins}] bin logits")
-        if target.numel() != y_pred.shape[0]:
-            raise ValueError("BinnedDensityLoss supports one scalar target per row")
-        target = target.reshape(-1)
-        if sigma is None:
-            sigma = self.sigma
-        if mask is not None:
-            if mask.numel() != len(target):
-                raise ValueError("mask must contain one entry per scalar target")
-            mask = mask.reshape(-1).to(device=target.device, dtype=torch.bool)
-            target = torch.where(mask, target, torch.zeros_like(target))
-            if isinstance(sigma, Tensor) and sigma.numel() == len(target):
-                sigma = torch.where(mask, sigma.reshape(-1).to(target), 0)
-        if weights is not None:
-            if weights.numel() != len(target):
-                raise ValueError("weights must contain one entry per scalar target")
-            weights = weights.reshape(-1)
-        probs = self.bin_probabilities(target, sigma).to(device=y_pred.device, dtype=y_pred.dtype)
-        log_probs = torch.log_softmax(y_pred, dim=-1)
-        nll = -(probs * log_probs).sum(dim=-1)
-        return self._reduce(nll, mask, weights)
+        y_pred = self._outputs(y_pred)
+        target = self._observed_target(y_pred, target, mask)
+        sigma = self.sigma if sigma is None else sigma
+        width = None if sigma is None else align(sigma, target, "sigma").to(target)
+        masses = _bin_masses(target, self.bin_edges.to(target), width)
+        loss = -(masses * F.log_softmax(y_pred, dim=-1)).sum(-1)
+        if self.label_smoothing:
+            uniform = -F.log_softmax(y_pred, dim=-1).mean(-1)
+            loss = torch.lerp(loss, uniform, self.label_smoothing)
+        return self._reduce(loss, mask, weights)
 
-    def mean(self, y_pred: Tensor) -> Tensor:
-        """Point prediction: the expected bin centre under the predicted bin probabilities.
-
-        Example
-        -------
-        >>> loss_fn = BinnedDensityLoss(torch.linspace(-3, 3, 61), sigma=0.075)
-        >>> loss_fn.mean(torch.zeros(2, 60)).abs().max() < 1e-6  # uniform: mid-range
-        tensor(True)
-        """
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.n_bins:
-            raise ValueError(f"y_pred must be [B, {self.n_bins}] bin logits")
+    def distribution(self, y_pred: Tensor) -> Histogram:
+        """The predictive histogram, uniform within each bin."""
+        y_pred = self._outputs(y_pred)
         edges = self.bin_edges.to(y_pred)
-        centres = 0.5 * (edges[1:] + edges[:-1])
-        return torch.softmax(y_pred, dim=-1) @ centres
+        return Histogram(edges, F.softmax(y_pred, dim=-1), validate_args=False)
 
-    def log_prob(self, y_pred: Tensor, target: Tensor) -> Tensor:
-        """Per-sample log density of the uniform-within-bin distribution."""
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.n_bins:
-            raise ValueError(f"y_pred must be [B, {self.n_bins}] bin logits")
-        if target.numel() != y_pred.shape[0]:
-            raise ValueError("BinnedDensityLoss supports one scalar target per row")
-        target = target.reshape(-1).to(device=y_pred.device, dtype=y_pred.dtype)
-        edges = self.bin_edges.to(y_pred)
-        idx = torch.searchsorted(edges, target).clamp(1, self.n_bins) - 1
-        log_p = torch.log_softmax(y_pred, dim=-1).gather(1, idx.unsqueeze(1)).squeeze(1)
-        widths = (edges[1:] - edges[:-1])[idx]
-        log_density = log_p - torch.log(widths)
-        inside = (target >= edges[0]) & (target <= edges[-1])
-        return torch.where(inside, log_density, torch.full_like(log_density, -torch.inf))
-
-    def cdf(self, y_pred: Tensor, values: Tensor) -> Tensor:
-        """CDF of the uniform-within-bin distribution, one query per row."""
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.n_bins:
-            raise ValueError(f"y_pred must be [B, {self.n_bins}] bin logits")
-        if values.numel() != y_pred.shape[0]:
-            raise ValueError("values must contain one query per prediction row")
-        edges = self.bin_edges.to(y_pred)
-        query = values.reshape(-1, 1).to(y_pred)
-        fraction = ((query - edges[:-1]) / (edges[1:] - edges[:-1])).clamp(0, 1)
-        return (torch.softmax(y_pred, dim=-1) * fraction).sum(-1).reshape(values.shape)
-
-    def sample(self, y_pred: Tensor, n_samples: int = 1) -> Tensor:
-        """Draw bin indices and uniform intra-bin target values."""
-        probs = torch.softmax(y_pred, dim=-1)
-        idx = torch.distributions.Categorical(probs=probs).sample((n_samples,)).transpose(0, 1)
-        edges: Tensor = self.bin_edges.to(probs)
-        left = edges[:-1][idx]
-        right = edges[1:][idx]
-        return left + (right - left) * torch.rand_like(left)
+    def extra_repr(self) -> str:
+        return f"n_outputs={self.n_outputs}, sigma={self.sigma}, {super().extra_repr()}"
 
 
 class JointBinnedDensityLoss(BaseLoss):
-    """Joint binned density / CDF head for low-dimensional multi-target data.
+    r"""Cross-entropy over the cells of a joint histogram of a few targets.
 
-    Joint API: ``torchregress.joint.as_joint(loss, logits)`` gives its
-    :class:`~torchregress.joint.ConditionalModelJoint`.
+    The network outputs one logit per cell :math:`(k_1, \dots, k_D)`, flattened with the last
+    target running fastest. The loss is that of :class:`BinnedDensityLoss` with the
+    product of the target masses, so the predicted density keeps any dependence between
+    the targets. The number of cells grows as :math:`K^D`: use it for two or three targets.
 
-    The model emits one logit per joint histogram cell.  With ``D`` targets and
-    ``K_d`` bins on target ``d`` the output has ``prod_d K_d`` entries, flattened
-    in C order (target 0 slowest, target D-1 fastest).  The density is uniform
-    within each cell.  A Gaussian label-noise model is applied independently per
-    target before forming the joint soft target, so this is a genuine joint
-    histogram rather than a product of independent scalar heads.
+    Args:
+        bin_edges: One edge vector per target, or one shared by ``n_targets`` targets.
+        n_targets: Number of targets when the edges are shared.
+        max_cells: Largest number of cells accepted.
+        label_smoothing: Share of the target mass spread evenly over all cells.
+        reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
-    This is intentionally limited to low dimensions: the exact joint histogram
-    grows as ``K**D``.  ``max_joint_bins`` (default 4096) rejects configurations
-    that would make the output impractically large.
-
-    Parameters
-    ----------
-    bin_edges:
-        One edge tensor per target, or a single shared edge tensor.  If a single
-        tensor is passed, ``n_targets`` must be given.
-    n_targets:
-        Number of targets when ``bin_edges`` is shared.  Ignored for a list.
-    max_joint_bins:
-        Upper bound on the flattened joint output size.
-    label_smoothing:
-        Uniform categorical smoothing in ``[0, 1)``.
-    reduction:
-        ``"mean"``, ``"sum"`` or ``"none"``.
+    Shapes:
+        ``y_pred`` is ``[..., K_1 ... K_D]`` and ``target`` ``[..., D]``. The loss has one
+        value per row, and a mask drops the rows where any target is missing. ``sigma``,
+        given per call, is the Gaussian noise of the labels: one value per row, or
+        ``[..., D]``.
 
     Example:
         >>> import torch
         >>> from torchregress.losses import JointBinnedDensityLoss
-        >>> edges = torch.linspace(-3.0, 3.0, 9)  # 8 bins per target, shared
-        >>> loss_fn = JointBinnedDensityLoss(edges, n_targets=2)  # 8 x 8 = 64 joint cells
-        >>> logits = torch.zeros(5, 64)  # one logit per joint cell, from your network
-        >>> loss_fn(logits, torch.zeros(5, 2)).shape
-        torch.Size([])
+        >>> loss_fn = JointBinnedDensityLoss(torch.linspace(-3.0, 3.0, 9), n_targets=2)
+        >>> logits = torch.zeros(5, loss_fn.n_outputs)  # 8 x 8 cells
+        >>> loss_fn(logits, torch.randn(5, 2))  # log 64 for a uniform prediction
+        tensor(4.1589)
+        >>> loss_fn.distribution(logits).sample((100,)).shape
+        torch.Size([100, 5, 2])
     """
 
-    proper = True  # False with label smoothing
-
-    bin_edges: list[Tensor]
+    cell_low: Tensor
+    cell_high: Tensor
 
     def __init__(
         self,
-        bin_edges: Tensor | list[Tensor] | tuple[Tensor, ...],
+        bin_edges: Union[Edges, Sequence[Edges]],
         *,
         n_targets: Optional[int] = None,
-        max_joint_bins: int = 4096,
+        max_cells: int = 4096,
         label_smoothing: float = 0.0,
         reduction: str = "mean",
     ) -> None:
-        super().__init__(reduction=reduction)
-        if isinstance(bin_edges, Tensor):
-            if bin_edges.dim() != 1:
-                raise ValueError("a shared bin_edges tensor must be 1D")
-            if n_targets is None or int(n_targets) < 2:
-                raise ValueError("n_targets>=2 is required when bin_edges is shared")
-            edges_list = [bin_edges] * int(n_targets)
-        elif isinstance(bin_edges, (list, tuple)):
-            if len(bin_edges) < 2:
-                raise ValueError("JointBinnedDensityLoss requires at least two targets")
-            edges_list = [torch.as_tensor(e) for e in bin_edges]
+        super().__init__(reduction)
+        if n_targets is not None:
+            edges = [_checked_edges(bin_edges)] * int(n_targets)
+        elif isinstance(bin_edges, (list, tuple)) and not isinstance(bin_edges[0], float):
+            edges = [_checked_edges(e) for e in bin_edges]
         else:
-            raise TypeError("bin_edges must be a tensor or a sequence of tensors")
-
-        normalized: list[Tensor] = []
-        for edges in edges_list:
-            if edges.dim() != 1 or edges.numel() < 2:
-                raise ValueError("each bin_edges tensor must be 1D with at least two edges")
-            if not edges.is_floating_point():
-                edges = edges.float()
-            if not torch.isfinite(edges).all() or not bool(torch.all(edges[1:] > edges[:-1])):
-                raise ValueError("bin edges must be finite and strictly increasing")
-            normalized.append(edges)
-        self.bin_edges = normalized
-        self.n_targets = len(normalized)
-        self.n_bins_per_target = [int(e.numel() - 1) for e in normalized]
-        joint_bins = int(np.prod(self.n_bins_per_target))
-        if joint_bins > int(max_joint_bins):
+            raise ValueError("give n_targets with shared bin_edges, or one edge vector per target")
+        if len(edges) < 2:
+            raise ValueError("a joint histogram needs two or more targets: use BinnedDensityLoss")
+        self.n_targets = len(edges)
+        self.n_outputs = math.prod(e.numel() - 1 for e in edges)
+        if self.n_outputs > max_cells:
             raise ValueError(
-                f"joint output has {joint_bins} bins, above max_joint_bins={max_joint_bins}; "
-                "use a coarser binning or a lower target dimension"
+                f"{self.n_outputs} joint cells exceed max_cells={max_cells}: use "
+                "coarser bins or fewer targets"
             )
-        self.joint_bins = joint_bins
-        if not 0.0 <= float(label_smoothing) < 1.0:
-            raise ValueError("label_smoothing must be in [0, 1)")
-        self.label_smoothing = float(label_smoothing)
-        self.proper = self.label_smoothing == 0.0
-        # Strides for C-order flattening; target d contributes stride_d.
-        strides: list[int] = []
-        running = 1
-        for k in reversed(self.n_bins_per_target):
-            strides.append(running)
-            running *= k
-        self._strides = list(reversed(strides))
+        self.label_smoothing = _checked_smoothing(label_smoothing)
+        self.proper = not self.label_smoothing
+        for d, e in enumerate(edges):
+            self.register_buffer(f"bin_edges_{d}", e)
+        self.register_buffer("cell_low", torch.cartesian_prod(*(e[:-1] for e in edges)))
+        self.register_buffer("cell_high", torch.cartesian_prod(*(e[1:] for e in edges)))
 
-    def _validate_target(self, target: Tensor) -> None:
-        if target.dim() != 2 or target.shape[1] != self.n_targets:
-            raise ValueError(f"target must be [B, {self.n_targets}]")
-        if not torch.isfinite(target).all():
-            raise ValueError("target must contain finite values")
-
-    def _bin_indices(self, target: Tensor) -> Tensor:
-        """Hard per-target bin indices [B, D]."""
-        dtype = torch.promote_types(target.dtype, self.bin_edges[0].dtype)
-        target = target.to(dtype)
-        idx = []
-        for d, edges in enumerate(self.bin_edges):
-            e = edges.to(target)
-            idx.append(torch.searchsorted(e, target[:, d]).clamp(1, self.n_bins_per_target[d]) - 1)
-        return torch.stack(idx, dim=-1)
-
-    def _flat_index(self, target: Tensor) -> Tensor:
-        idx = self._bin_indices(target).long()
-        stride = torch.as_tensor(self._strides, device=target.device, dtype=torch.long)
-        return (idx * stride).sum(dim=-1)
-
-    def bin_probabilities(
-        self,
-        target: Tensor,
-        sigma: Optional[Tensor | float] = None,
-    ) -> Tensor:
-        """Joint Gaussian-smoothed bin masses, shape ``[B, joint_bins]``."""
-        self._validate_target(target)
-        b = target.shape[0]
-        dtype = torch.promote_types(target.dtype, self.bin_edges[0].dtype)
-        target = target.to(dtype)
-        sigma_t = _as_sigma(sigma, target) if sigma is not None else None
-        per_dim: list[Tensor] = []
-        for d, edges in enumerate(self.bin_edges):
-            e = edges.to(target)
-            if sigma_t is None or bool(torch.all(sigma_t[:, d] <= _MIN_SIGMA * 10)):
-                idx = self._bin_indices(target)[:, d]
-                probs = torch.zeros(b, e.numel() - 1, device=target.device, dtype=dtype)
-                probs.scatter_(1, idx.unsqueeze(1), 1.0)
-            else:
-                normal = torch.distributions.Normal(
-                    loc=target[:, d : d + 1],
-                    scale=sigma_t[:, d : d + 1].clamp_min(_MIN_SIGMA),
-                )
-                cdf = normal.cdf(e.reshape(1, -1))
-                probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(1.0e-12)
-                probs = probs / probs.sum(dim=-1, keepdim=True)
-            per_dim.append(probs)
-        # Outer product across target dimensions.
-        joint = per_dim[0]
-        for probs in per_dim[1:]:
-            joint = (joint.unsqueeze(-1) * probs.unsqueeze(-2)).reshape(joint.shape[0], -1)
-        if self.label_smoothing > 0.0:
-            joint = (1.0 - self.label_smoothing) * joint + self.label_smoothing / self.joint_bins
-        return joint
+    @property
+    def bin_edges(self) -> list[Tensor]:
+        """The bin edges of each target."""
+        return [self.get_buffer(f"bin_edges_{d}") for d in range(self.n_targets)]
 
     def forward(
         self,
         y_pred: Tensor,
         target: Tensor,
-        sigma: Optional[Tensor | float] = None,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
-        **kwargs: Any,
+        *,
+        sigma: Union[Tensor, float, None] = None,
     ) -> Tensor:
-        del kwargs
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.joint_bins:
-            raise ValueError(f"y_pred must be [B, {self.joint_bins}] joint logits")
-        if target.shape[0] != y_pred.shape[0]:
-            raise ValueError("target and y_pred must agree on batch size")
-        self._validate_target(target)
-        target = target.to(device=y_pred.device, dtype=y_pred.dtype)
-        sample_mask: Optional[Tensor] = None
+        y_pred = self._outputs(y_pred)
+        target = match_shape(target, y_pred.shape[:-1] + (self.n_targets,)).to(y_pred)
+        rows = None
         if mask is not None:
-            m = mask.to(device=y_pred.device, dtype=torch.bool)
-            if m.shape == target.shape:
-                sample_mask = m.all(dim=-1)
-            elif m.numel() == target.shape[0]:
-                sample_mask = m.reshape(-1)
-            else:
-                raise ValueError("mask must be [B] or [B, D]")
-            target = torch.where(sample_mask.unsqueeze(-1), target, torch.zeros_like(target))
-            if isinstance(sigma, Tensor):
-                sigma = sigma.to(y_pred.device)
-                if sigma.shape == target.shape:
-                    sigma = torch.where(sample_mask.unsqueeze(-1), sigma, torch.zeros_like(sigma))
-        if weights is not None and weights.numel() != target.shape[0]:
-            raise ValueError("weights must contain one entry per sample")
-        probs = self.bin_probabilities(target, sigma).to(device=y_pred.device, dtype=y_pred.dtype)
-        log_probs = torch.log_softmax(y_pred, dim=-1)
-        nll = -(probs * log_probs).sum(dim=-1)
-        return self._reduce(nll, sample_mask, weights)
+            rows = (effective_weights(target, mask) > 0).all(-1)
+            target = torch.where(rows.unsqueeze(-1), target, self.cell_low[0].to(target))
+        width = None if sigma is None else align(sigma, target, "sigma").to(target)
+        joint = target.new_ones(target.shape[:-1] + (1,))
+        for d, edges in enumerate(self.bin_edges):
+            masses = _bin_masses(
+                target[..., d], edges.to(target), None if width is None else width[..., d]
+            )
+            joint = (joint.unsqueeze(-1) * masses.unsqueeze(-2)).flatten(-2)
+        log_probs = F.log_softmax(y_pred, dim=-1)
+        loss = -(joint * log_probs).sum(-1)
+        if self.label_smoothing:
+            loss = torch.lerp(loss, -log_probs.mean(-1), self.label_smoothing)
+        return self._reduce(loss, rows, weights)
 
-    def log_prob(self, y_pred: Tensor, target: Tensor) -> Tensor:
-        """Log joint density (uniform within bins), shape ``[B]``."""
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.joint_bins:
-            raise ValueError(f"y_pred must be [B, {self.joint_bins}] joint logits")
-        self._validate_target(target)
-        target = target.to(device=y_pred.device, dtype=y_pred.dtype)
-        flat = self._flat_index(target)
-        log_probs = torch.log_softmax(y_pred, dim=-1)
-        log_density = log_probs.gather(1, flat.unsqueeze(1)).squeeze(1)
-        widths = torch.ones(target.shape[0], device=target.device, dtype=target.dtype)
-        for d, edges in enumerate(self.bin_edges):
-            e = edges.to(target)
-            widths = widths * (e[1:] - e[:-1])[self._bin_indices(target)[:, d]]
-        inside = torch.ones(target.shape[0], device=target.device, dtype=torch.bool)
-        for d, edges in enumerate(self.bin_edges):
-            e = edges.to(target)
-            inside = inside & (target[:, d] >= e[0]) & (target[:, d] <= e[-1])
-        return torch.where(
-            inside, log_density - torch.log(widths), torch.full_like(log_density, -torch.inf)
+    def distribution(self, y_pred: Tensor) -> MixtureSameFamily:
+        """The predictive joint histogram: a mixture of uniform cells."""
+        y_pred = self._outputs(y_pred)
+        low, high = self.cell_low.to(y_pred), self.cell_high.to(y_pred)
+        # Uniform excludes its upper bound: nudge the last edge, where the data may end.
+        top = high == high.amax(0)
+        high = torch.where(top, torch.nextafter(high, torch.full_like(high, math.inf)), high)
+        shape = y_pred.shape + (self.n_targets,)
+        cells = Independent(Uniform(low.expand(shape), high.expand(shape), validate_args=False), 1)
+        return MixtureSameFamily(
+            Categorical(logits=y_pred, validate_args=False), cells, validate_args=False
         )
 
-    def sample(self, y_pred: Tensor, n_samples: int = 1) -> Tensor:
-        """Draw ``[B, n_samples, D]`` samples uniformly within joint cells."""
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.joint_bins:
-            raise ValueError(f"y_pred must be [B, {self.joint_bins}] joint logits")
-        probs = torch.softmax(y_pred, dim=-1)
-        flat = torch.distributions.Categorical(probs=probs).sample((n_samples,)).transpose(0, 1)
-        out = []
-        remainder = flat
-        for d in range(self.n_targets):
-            stride = self._strides[d]
-            k = self.n_bins_per_target[d]
-            idx = (remainder // stride) % k
-            edges = self.bin_edges[d].to(y_pred)
-            left, right = edges[:-1][idx], edges[1:][idx]
-            out.append(left + (right - left) * torch.rand_like(left))
-            remainder = remainder % stride
-        return torch.stack(out, dim=-1)
-
-    def cdf(self, y_pred: Tensor, values: Tensor) -> Tensor:
-        """Joint CDF at one query point per row; uniform within cells."""
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.joint_bins:
-            raise ValueError(f"y_pred must be [B, {self.joint_bins}] joint logits")
-        if values.dim() != 2 or values.shape != (y_pred.shape[0], self.n_targets):
-            raise ValueError(f"values must be [B, {self.n_targets}]")
-        values = values.to(y_pred)
-        probs = torch.softmax(y_pred, dim=-1)
-        # Build per-cell probability grid and query fractions.
-        fracs = []
-        for d, edges in enumerate(self.bin_edges):
-            e = edges.to(values)
-            q = values[:, d : d + 1]
-            frac = ((q - e[:-1]) / (e[1:] - e[:-1])).clamp(0, 1)
-            fracs.append(frac)
-        # Sum over cells with product of below-query fractions.
-        # Iterate over joint cells via meshgrid-free indexing over flattened grid.
-        weights = probs.clone()
-        for d in range(self.n_targets):
-            f = fracs[d].reshape(y_pred.shape[0], 1, self.n_bins_per_target[d], 1)
-            # reshape weights so axis d is K
-            prefix = int(np.prod(self.n_bins_per_target[:d])) if d else 1
-            suffix = int(np.prod(self.n_bins_per_target[d + 1 :])) if d + 1 < self.n_targets else 1
-            w = weights.reshape(y_pred.shape[0], prefix, self.n_bins_per_target[d], suffix)
-            w = w * f
-            weights = w.reshape(y_pred.shape[0], -1)
-        return weights.sum(dim=-1)
-
-    def marginal_cdf(self, y_pred: Tensor, dim: int, values: Tensor) -> Tensor:
-        """Marginal CDF for one target dimension."""
-        if not 0 <= int(dim) < self.n_targets:
-            raise ValueError("dim out of range")
-        if y_pred.dim() != 2 or y_pred.shape[-1] != self.joint_bins:
-            raise ValueError(f"y_pred must be [B, {self.joint_bins}] joint logits")
-        if values.numel() != y_pred.shape[0]:
-            raise ValueError("values must contain one query per row")
-        probs = torch.softmax(y_pred, dim=-1)
-        shape = [y_pred.shape[0]] + self.n_bins_per_target
-        grid = probs.reshape(shape)
-        # Sum over all dimensions except `dim`.
-        other = [d for d in range(self.n_targets) if d != int(dim)]
-        for d in sorted(other, reverse=True):
-            grid = grid.sum(dim=d + 1)
-        marginal = grid  # [B, K_dim]
-        e = self.bin_edges[int(dim)].to(values)
-        q = values.reshape(-1, 1).to(marginal)
-        frac = ((q - e[:-1]) / (e[1:] - e[:-1])).clamp(0, 1)
-        return (marginal * frac).sum(dim=-1)
+    def extra_repr(self) -> str:
+        return f"n_targets={self.n_targets}, n_outputs={self.n_outputs}, {super().extra_repr()}"

@@ -244,22 +244,13 @@ class BSplineDensityBasis:
         ``mass = coefficients @ T.T``.  If the edges cover ``[lo, hi]`` every
         column sums to one.  Exact to floating-point round-off.
 
-        Parameters
-        ----------
-        edges : Tensor or sequence of float
-            Strictly increasing bin edges, shape ``(K + 1,)``.
-        dtype : torch.dtype, optional
-            Floating dtype of the result.  Defaults to the dtype of ``edges`` when it
-            is a floating tensor, else ``float64``.
-        device : torch.device or str, optional
-            Device of the result.  Defaults to the device of ``edges`` when it is a
-            tensor, else CPU.
+        Args:
+            edges: Strictly increasing bin edges ``[K + 1]``.
+            dtype: Default: the dtype of ``edges``, else float64.
+            device: Default: the device of ``edges``.
 
-        Returns
-        -------
-        Tensor
-            Shape ``(K, n_basis)``.  Always a fresh tensor (the internal cache is
-            never aliased), so in-place edits by the caller are safe.
+        Returns:
+            Tensor ``[K, n_basis]``, a copy of the cached one.
         """
         if dtype is None:
             if isinstance(edges, Tensor) and edges.is_floating_point():

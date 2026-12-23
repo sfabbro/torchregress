@@ -51,8 +51,7 @@ def fit_quantiles(x: torch.Tensor, y: torch.Tensor) -> torch.nn.Module:
     xs = (x - 5.0) / 3.0
     for _ in range(3000):
         opt.zero_grad()
-        pred = net(xs).unsqueeze(-1)  # [n, Q, 1]
-        loss = loss_fn(pred, y)
+        loss = loss_fn(net(xs), y)
         loss.backward()
         opt.step()
     return net

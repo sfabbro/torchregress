@@ -1,10 +1,9 @@
 """Calibration-row fingerprints for post-hoc objects (private).
 
-Every post-hoc object (calibrator, conformal predictor, test-time adapter) keeps the
-keys of the rows it was fitted on (a test-time adapter adds the labelled rows of each
-update, in a :class:`RowLog`), and the predictions it returns carry the keys of every
-object upstream of them. A conformal fit refuses rows that an upstream object was
-fitted on, because reusing them voids its finite-sample guarantee.
+Every post-hoc object (calibrator, conformal predictor) keeps the keys of the rows it was
+fitted on, and the predictions it returns carry the keys of every object upstream of them.
+A conformal fit refuses rows that an upstream object was fitted on, because reusing them voids
+its finite-sample guarantee.
 
 A row's key mixes a hash of the row's base prediction (the prediction that entered the
 first post-hoc object of the chain) with a hash of its target, so the same rows give the
@@ -24,7 +23,7 @@ operators, ``to_table``) drop it, and the check then sees no upstream fit.
 The prediction also carries the chain of steps that made it from its base: each fitted
 object, how it was fitted (:class:`FitRecord`, kept by :func:`records_fit`) and the
 per-row arguments of the call. A conformal fit with ``cv=`` refits copies of those steps
-on folds of its rows (``torchregress._crossfit``).
+on folds of its rows (``torchregress.conformal._crossfit``).
 """
 
 from __future__ import annotations
@@ -42,11 +41,11 @@ from torch.distributions import Distribution
 __all__ = [
     "FitRecord",
     "Provenance",
-    "RowLog",
     "Step",
     "carry_provenance",
     "check_fresh",
     "mark",
+    "not_fitted",
     "provenance",
     "records_fit",
     "row_keys",
@@ -56,6 +55,7 @@ Prediction = Union[Distribution, Tensor]
 _Out = TypeVar("_Out", Distribution, Tensor)
 _F = TypeVar("_F", bound=Callable[..., Any])
 
+_MAX_COLUMNS = 256  # values of one tensor of a prediction that enter the key of a row
 _ATTR = "_torchregress_provenance"
 _FIT = "_torchregress_fit"
 _MASK64 = (1 << 64) - 1
@@ -156,35 +156,45 @@ def _n_rows(pred: Prediction) -> int:
     return int(pred.shape[0]) if pred.dim() > 0 else 1
 
 
+def _row_values(t: Tensor, batch: torch.Size, n: int) -> Tensor:
+    """The values of ``t [*batch, ...]`` as ``[n, k]``, or ``_MAX_COLUMNS`` evenly spaced ones
+    of each row (of its draws, say) when it holds more."""
+    rest = t.shape[len(batch) :]
+    k = rest.numel()
+    if k > _MAX_COLUMNS:
+        at = torch.arange(_MAX_COLUMNS, device=t.device) * (k - 1) // (_MAX_COLUMNS - 1)
+        t = t[(..., *torch.unravel_index(at, rest))]
+    return t.expand(batch + t.shape[len(batch) :]).reshape(n, -1).to(torch.float32)
+
+
 def _base_columns(pred: Prediction, n: int) -> Optional[Tensor]:
     """The values that identify each row of a prediction, as ``[n, k]``."""
     if isinstance(pred, Tensor):
-        return pred.reshape(n, -1)
-    batch = tuple(pred.batch_shape)
+        return _row_values(pred, pred.shape[:1], n)
+    batch = torch.Size(pred.batch_shape)
     leaves = [leaf for leaf in _pytree.tree_leaves(pred) if isinstance(leaf, Tensor)]
     try:
-        columns = [leaf.expand(batch + leaf.shape[len(batch) :]).reshape(n, -1) for leaf in leaves]
-        if not columns:  # a class that is not a pytree node
-            columns = _summary_columns(pred, n)
+        if not leaves:  # a class that is not a pytree node
+            leaves = _summaries(pred)
+        return torch.cat([_row_values(leaf, batch, n) for leaf in leaves], 1)
     except (RuntimeError, NotImplementedError, AttributeError):
         return None
-    return torch.cat([c.to(torch.float64) for c in columns], 1)
 
 
-def _summary_columns(pred: Distribution, n: int) -> list[Tensor]:
+def _summaries(pred: Distribution) -> list[Tensor]:
     """The ``center`` of a joint predictive, else the mean and variance. Any Monte
     Carlo draws they cost come from a fixed seed (the caller's RNG state is restored),
     so that two predictions of the same rows get the same keys."""
     with torch.random.fork_rng():
         torch.manual_seed(0)
         if hasattr(type(pred), "center"):
-            return [getattr(pred, "center").reshape(n, -1)]
-        columns = [pred.mean.reshape(n, -1)]
+            return [cast(Any, pred).center]
+        out = [pred.mean]
         try:
-            columns.append(pred.variance.reshape(n, -1))
+            out.append(pred.variance)
         except (NotImplementedError, AttributeError):
             pass
-        return columns
+        return out
 
 
 def provenance(pred: Prediction) -> Provenance:
@@ -247,39 +257,9 @@ def check_fresh(
         )
 
 
-class RowLog:
-    """The rows an online post-hoc object has learned from, batch after batch.
-
-    :attr:`rows` is what the object keeps as ``_rows``: the keys and explicit ids of
-    every batch so far, as views of buffers that double when full. Learning from a
-    stream then takes time linear in its rows, and a prediction that holds an earlier
-    view keeps it unchanged (later batches are written past its end).
-    """
-
-    def __init__(self) -> None:
-        self._buffers: list[Optional[Tensor]] = [None, None]  # keys, ids
-        self._sizes = [0, 0]
-
-    def add(self, keys: Optional[Tensor], ids: Optional[Tensor]) -> None:
-        """Append the keys and ids of one batch (either may be ``None``)."""
-        for i, new in enumerate((keys, ids)):
-            if new is None:
-                continue
-            new = new.reshape(-1).to(torch.long)
-            buf, n, m = self._buffers[i], self._sizes[i], new.numel()
-            if buf is None or n + m > buf.numel() or buf.device != new.device:
-                grown = torch.empty(max(2 * (n + m), 64), dtype=torch.long, device=new.device)
-                if buf is not None:
-                    grown[:n] = buf[:n].to(new.device)
-                buf = self._buffers[i] = grown
-            buf[n : n + m] = new
-            self._sizes[i] = n + m
-
-    @property
-    def rows(self) -> tuple[Optional[Tensor], Optional[Tensor]]:
-        """``(keys, ids)`` of every row so far; ``None`` where no batch had any."""
-        keys, ids = (None if buf is None else buf[:n] for buf, n in zip(self._buffers, self._sizes))
-        return keys, ids
+def not_fitted(obj: Any, call: str = "fit(pred, y)") -> RuntimeError:
+    """The error of a post-hoc object that is used before its ``fit``."""
+    return RuntimeError(f"{type(obj).__name__} must be fitted before use: call {call} first")
 
 
 def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
@@ -292,8 +272,7 @@ def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     upstream = provenance(source)
     keys, ids = getattr(obj, "_rows", (None, None))
     fitted, fitted_ids = upstream.fitted, upstream.fitted_ids
-    # Keys are never written in place, so a step with nothing upstream shares its own
-    # (an online adapter called on every batch of a stream then copies nothing).
+    # Keys are never written in place, so a step with nothing upstream shares its own.
     if keys is not None:
         fitted = keys if not fitted.numel() else torch.cat([fitted.to(keys.device), keys])
     if ids is not None:

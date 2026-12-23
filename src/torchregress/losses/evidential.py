@@ -1,441 +1,104 @@
-"""
-Evidential Regression for uncertainty quantification.
+"""Evidential regression: a prior over the Gaussian parameters, predicted by the network."""
 
-This module implements Evidential Deep Learning for regression, which places
-a higher-order prior distribution over the parameters of a Gaussian likelihood.
-This enables principled separation of aleatoric and epistemic uncertainty.
+from __future__ import annotations
 
-The method uses a Normal-Inverse-Gamma (NIG) distribution as a conjugate prior
-over the mean and variance of a Gaussian, allowing for closed-form uncertainty
-quantification.
+from typing import Optional
 
-References:
-    - Amini et al. "Deep Evidential Regression" (NeurIPS 2020)
-    - Sensoy et al. "Evidential Deep Learning to Quantify Classification Uncertainty" (NeurIPS 2018)
-"""
-
-import math
-from typing import Any, Optional, Tuple, cast
-
-import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import StudentT
 
+from ..distributions._support import log_density
+from ..utils.validation import validate_positive
 from .base import DistributionLoss
-from .loss_registry import register_regression_loss
+
+__all__ = ["EvidentialRegressionLoss"]
 
 
-@register_regression_loss("evidential")
 class EvidentialRegressionLoss(DistributionLoss):
-    """
-    Evidential Regression loss using Normal-Inverse-Gamma (NIG) prior.
+    r"""Student-t likelihood of a normal-inverse-gamma head, plus a penalty on evidence.
 
-    Joint API: ``torchregress.joint.as_joint(loss, y_pred)`` gives independent Student-t targets.
+    The network predicts the parameters of a normal-inverse-gamma law over the mean and
+    variance of a Gaussian,
 
-    This loss function models uncertainty by placing a NIG prior over the
-    Gaussian parameters (mean and variance). The model outputs four parameters
-    (γ, ν, α, β) that define the NIG distribution:
+    .. math::
 
-    - γ (gamma): predicted mean
-    - ν (nu): virtual number of observations for the mean
-    - α (alpha): shape parameter of inverse gamma (for variance)
-    - β (beta): scale parameter of inverse gamma (for variance)
+        \sigma^2 \sim \mathrm{InvGamma}(\alpha, \beta), \qquad
+        \mu \mid \sigma^2 \sim \mathcal N(\gamma, \sigma^2 / \nu),
 
-    The NIG distribution provides:
-    - Aleatoric uncertainty: from β/(α-1) (expected variance of data)
-    - Epistemic uncertainty: from β/(ν(α-1)) (uncertainty about mean)
+    which integrates to a Student-t predictive for :math:`y`. The loss is its negative log
+    likelihood plus :math:`\lambda` times the evidence placed on a wrong prediction:
+
+    .. math::
+
+        \ell = -\log t_{2\alpha}\!\left(y;\, \gamma, \frac{\beta (1 + \nu)}{\nu \alpha}\right)
+            + \lambda\, |y - \gamma|\, (2\nu + \alpha) .
+
+    :meth:`evidence` returns the four parameters. The usual split of the variance is
+    :math:`\beta / (\alpha - 1)` for the noise and :math:`\beta / (\nu (\alpha - 1))` for the
+    mean. The likelihood fixes only the Student-t, not :math:`\nu`, so the second depends on
+    :math:`\lambda`: treat it as a score that ranks predictions, not as a variance.
 
     Args:
-        coeff_nig: Coefficient for NIG regularization term. Default: 0.01
-            Higher values encourage less overconfident predictions
-        reduction: Loss reduction method ('mean', 'sum', 'none'). Default: 'mean'
-        unconstrained_inputs: If True (default), the raw network outputs for
-            nu/alpha/beta are constrained internally via
-            ``softplus(x) + {0.01, 1.01, 0.01}``. If False, inputs are
-            consumed directly as pre-constrained parameters
-            (nu > tiny, alpha > 1 + tiny, beta > tiny) with only
-            numerical-safety clamps applied — use this when the model head
-            already enforces positivity to avoid double activation.
+        coeff_nig: Weight :math:`\lambda \ge 0` of the penalty.
+        reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+
+    Shapes:
+        ``y_pred`` is ``[..., 4 D]``: ``D`` values each of :math:`\gamma`, :math:`\nu`,
+        :math:`\alpha` and :math:`\beta`, before the softplus that makes the last three
+        positive; or a ``StudentT``, which has no penalty. ``target`` is ``[..., D]``.
 
     Example:
         >>> import torch
-        >>> _ = torch.manual_seed(0)
         >>> from torchregress.losses import EvidentialRegressionLoss
-        >>> model = torch.nn.Linear(10, 4)  # raw [gamma, nu, alpha, beta] per target
-        >>> loss_fn = EvidentialRegressionLoss(coeff_nig=0.01)
-        >>> x, y = torch.randn(32, 10), torch.randn(32, 1)
-        >>> loss_fn(model(x), y).shape
+        >>> loss_fn = EvidentialRegressionLoss()
+        >>> output = torch.nn.Linear(10, 4)(torch.randn(32, 10))
+        >>> loss_fn(output, torch.randn(32)).shape
         torch.Size([])
-        >>> mean, aleatoric, epistemic = loss_fn.predict_with_uncertainty(model(x))
-        >>> mean.shape
+        >>> gamma, nu, alpha, beta = loss_fn.evidence(output)
+        >>> epistemic = beta / (nu * (alpha - 1))
+        >>> loss_fn.distribution(output).stddev.shape
         torch.Size([32, 1])
 
-        - Constraints: nu > 0, alpha > 1, beta > 0
-        - With ``unconstrained_inputs=True`` (default), raw network outputs
-          are constrained internally via ``softplus(x) + {0.01, 1.01, 0.01}``
-          for nu/alpha/beta, so models can output unconstrained values.
-        - With ``unconstrained_inputs=False``, inputs are treated as
-          pre-constrained NIG parameters (e.g. from a head that already
-          applies positivity activations) and only numerical-safety clamps
-          are applied, avoiding double softplus activation.
-        - Epistemic uncertainty decreases with more evidence (higher nu, alpha)
-        - Aleatoric uncertainty is data-dependent and irreducible
-
-    Mathematical Details:
-        NIG(μ, σ² | γ, ν, α, β) is defined as:
-        - μ | σ² ~ N(γ, σ²/ν)  (normal distribution for mean)
-        - σ² ~ InvGamma(α, β)  (inverse gamma for variance)
-
-        Expected values:
-        - E[μ] = γ
-        - E[σ²] = β/(α-1) for α > 1  (aleatoric uncertainty)
-        - Var[μ] = β/(ν(α-1)) for α > 1  (epistemic uncertainty)
-
-    References
-    ----------
-    .. [1] Amini, A., Schwarting, W., Soleimany, A., & Rus, D. (2020).
-       Deep Evidential Regression. In *NeurIPS 2020*.
-       https://arxiv.org/abs/1910.02600
-    .. [2] Sensoy, M., Kaplan, L., & Kandemir, M. (2018).
-       Evidential Deep Learning to Quantify Classification Uncertainty.
-       In *NeurIPS 2018*. https://arxiv.org/abs/1806.01768
+    Reference:
+        Amini et al. (2020), "Deep Evidential Regression", NeurIPS, arXiv:1910.02600.
+        Meinert, Gawlikowski & Lavin (2023), "The Unreasonable Effectiveness of Deep
+        Evidential Regression", AAAI, arXiv:2205.10060 (on :math:`\nu`).
     """
 
-    proper = False  # the evidence regulariser biases the fit; True for coeff_nig = 0
+    accepts = (StudentT,)
 
-    def __init__(
-        self,
-        coeff_nig: float = 0.01,
-        reduction: str = "mean",
-        unconstrained_inputs: bool = True,
-    ) -> None:
-        super().__init__(reduction=reduction)
-        self.coeff_nig = coeff_nig
-        self.proper = coeff_nig == 0
-        self.unconstrained_inputs = unconstrained_inputs
+    def __init__(self, coeff_nig: float = 0.01, reduction: str = "mean") -> None:
+        super().__init__(reduction)
+        self.coeff_nig = float(validate_positive(coeff_nig, "coeff_nig", allow_zero=True))
+        self.proper = self.coeff_nig == 0.0
 
-        if coeff_nig < 0:
-            raise ValueError(f"coeff_nig must be >= 0, got {coeff_nig}")
+    def evidence(self, y_pred: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        r"""The parameters :math:`(\gamma, \nu, \alpha, \beta)`, each ``[..., D]``."""
+        y_pred = self._outputs(y_pred)
+        if y_pred.shape[-1] % 4:
+            raise ValueError(
+                f"y_pred needs 4 values per target on its last axis, got {tuple(y_pred.shape)}"
+            )
+        gamma, nu, alpha, beta = y_pred.chunk(4, dim=-1)
+        return gamma, F.softplus(nu) + 0.01, F.softplus(alpha) + 1.01, F.softplus(beta) + 0.01
 
-    def _extract_nig_parameters(
-        self,
-        y_pred: Tensor | Tuple[Tensor, Tensor, Tensor, Tensor],
-    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
-        """
-        Extract (and constrain) NIG parameters from model output.
-
-        Args:
-            y_pred: Either model output [batch_size, 4*n_features] with format
-                [gamma, nu, alpha, beta] per feature, or a pre-split tuple of
-                four tensors ``(gamma, nu, alpha, beta)`` each with shape
-                [batch_size, n_features].
-
-        Returns:
-            Tuple of (gamma, nu, alpha, beta)
-            Each with shape [batch_size, n_features]
-
-        Raises:
-            ValueError: If the output doesn't have the correct shape
-        """
-        if isinstance(y_pred, (tuple, list)):
-            if len(y_pred) != 4:
-                raise ValueError(
-                    "Tuple y_pred must contain exactly 4 tensors "
-                    f"(gamma, nu, alpha, beta), got {len(y_pred)}."
-                )
-            gamma_raw, nu_raw, alpha_raw, beta_raw = y_pred
-        else:
-            if y_pred.dim() < 2 or y_pred.shape[-1] % 4 != 0:
-                raise ValueError(
-                    f"y_pred must have shape [..., 4*n_features], got {y_pred.shape}. "
-                    f"Evidential regression requires 4 outputs per target dimension."
-                )
-
-            n_features = y_pred.shape[-1] // 4
-            gamma_raw = y_pred[..., :n_features]  # mean (raw)
-            nu_raw = y_pred[..., n_features : 2 * n_features]
-            alpha_raw = y_pred[..., 2 * n_features : 3 * n_features]
-            beta_raw = y_pred[..., 3 * n_features :]
-
-        if self.unconstrained_inputs:
-            # Constrain raw network outputs: softplus + fixed offsets so the
-            # train-time parameterization matches the harness wrapper
-            # constraint and the parameters are strictly positive by
-            # construction.
-            gamma = gamma_raw
-            nu = F.softplus(nu_raw) + 0.01
-            alpha = F.softplus(alpha_raw) + 1.01
-            beta = F.softplus(beta_raw) + 0.01
-        else:
-            # Pre-constrained inputs: numerical-safety clamps only.
-            tiny: float = 1e-6
-            gamma = gamma_raw
-            nu = torch.clamp(nu_raw, min=tiny)
-            alpha = torch.clamp(alpha_raw, min=1.0 + tiny)
-            beta = torch.clamp(beta_raw, min=tiny)
-
-        return gamma, nu, alpha, beta
-
-    def _nig_nll(
-        self,
-        target: Tensor,
-        gamma: Tensor,
-        nu: Tensor,
-        alpha: Tensor,
-        beta: Tensor,
-    ) -> Tensor:
-        """
-        Negative log-likelihood of the NIG marginal predictive (Student-t).
-
-        Integrating the Gaussian likelihood over the NIG prior gives
-        ``y ~ St(gamma, beta*(1+nu)/(nu*alpha), 2*alpha)``, whose NLL is
-        (Amini et al. 2020, Eq. 8)
-
-        .. math::
-
-            \\tfrac12\\log\\tfrac{\\pi}{\\nu} - \\alpha\\log\\Omega
-            + (\\alpha + \\tfrac12)\\log\\big((y-\\gamma)^2\\nu + \\Omega\\big)
-            + \\log\\frac{\\Gamma(\\alpha)}{\\Gamma(\\alpha + \\frac12)},
-            \\qquad \\Omega = 2\\beta(1 + \\nu).
-
-        Args:
-            target: Ground truth values [batch_size, n_features]
-            gamma: Mean parameter [batch_size, n_features]
-            nu: Evidence for mean [batch_size, n_features]
-            alpha: Shape of inverse gamma [batch_size, n_features]
-            beta: Scale of inverse gamma [batch_size, n_features]
-
-        Returns:
-            NLL per sample [batch_size, n_features]
-
-        References
-        ----------
-        .. [1] Amini, A., Schwarting, W., Soleimany, A., & Rus, D. (2020).
-           Deep Evidential Regression. In *NeurIPS 2020*, Eq. 8.
-        """
-        # For numerical stability, we compute in parts
-        residual = target - gamma
-        residual_sq = residual**2
-        # Omega = 2*beta*(1 + nu) (Amini et al. 2020, Eq. 8). Using 2*beta
-        # alone gives the Student-t of the *mean* mu (scale^2 = beta/(nu*alpha)),
-        # not the predictive of y that distribution() returns.
-        omega = 2.0 * beta * (1.0 + nu)
-
-        # Term 1: log normalizing constant
-        nll = 0.5 * torch.log(math.pi / nu)
-
-        # Term 2: -alpha * log(Omega)
-        # A4: no +1e-6 floors — softplus offsets guarantee positivity
-        nll -= alpha * torch.log(omega)
-
-        # Term 3: (alpha + 0.5) * log(nu * residual^2 + Omega)
-        nll += (alpha + 0.5) * torch.log(nu * residual_sq + omega)
-
-        # Term 4: log Gamma functions
-        # loggamma(alpha) - loggamma(alpha + 0.5)
-        nll += torch.lgamma(alpha) - torch.lgamma(alpha + 0.5)
-
-        return nll
-
-    def _nig_regularizer(
-        self,
-        target: Tensor,
-        gamma: Tensor,
-        nu: Tensor,
-        alpha: Tensor,
-        beta: Tensor,
-    ) -> Tensor:
-        """
-        NIG regularization term to penalize overconfident predictions.
-
-        This term encourages the model to output higher uncertainty (lower nu, alpha)
-        when predictions are wrong, preventing overconfidence on incorrect predictions.
-
-        Args:
-            target: Ground truth values
-            gamma: Predicted mean
-            nu: Evidence for mean
-            alpha: Shape parameter
-            beta: Scale parameter
-
-        Returns:
-            Regularization term per sample
-        """
-        # Error-based regularization
-        error = torch.abs(target - gamma)
-
-        # Penalize small nu and alpha (high confidence) when error is large
-        # This encourages: high error → high uncertainty
-        reg = error * (2.0 * nu + alpha)
-
-        return reg
+    def distribution(self, y_pred: Tensor) -> StudentT:
+        gamma, nu, alpha, beta = self.evidence(y_pred)
+        scale = (beta * (1.0 + nu) / (nu * alpha)).sqrt()
+        return StudentT(2.0 * alpha, gamma, scale, validate_args=False)
 
     def forward(
         self,
-        y_pred: Tensor | Tuple[Tensor, Tensor, Tensor, Tensor],
+        y_pred: Tensor,
         target: Tensor,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
-        **kwargs: Any,
     ) -> Tensor:
-        """
-        Compute evidential regression loss.
-
-        Args:
-            y_pred: Model predictions [batch_size, 4*n_features] containing
-                [gamma, nu, alpha, beta] per feature, or a pre-split tuple
-                ``(gamma, nu, alpha, beta)`` of tensors each with shape
-                [batch_size, n_features]
-            target: Ground truth values [batch_size, n_features]
-            mask: Optional boolean mask for missing values
-            weights: Optional sample weights
-            **kwargs: Additional arguments
-
-        Returns:
-            Evidential loss combining NLL and regularization
-
-        Raises:
-            ValueError: If shapes are incompatible
-        """
-        # Extract NIG parameters
-        gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
-
-        # Validate target shape
-        if target.shape[-1] != gamma.shape[-1]:
-            raise ValueError(
-                f"Target dimension {target.shape[-1]} doesn't match "
-                f"predicted dimension {gamma.shape[-1]}"
-            )
-
-        # Compute negative log-likelihood
-        nll = self._nig_nll(target, gamma, nu, alpha, beta)
-
-        # Compute regularization term
-        reg = self._nig_regularizer(target, gamma, nu, alpha, beta)
-
-        # Total loss: NLL + coefficient * regularization
-        loss = nll + self.coeff_nig * reg
-
+        if not isinstance(y_pred, Tensor) or not self.coeff_nig:
+            return super().forward(y_pred, target, mask, weights)
+        gamma, nu, alpha, _ = self.evidence(y_pred)
+        target = self._observed_target(gamma, target, mask)
+        penalty = (target - gamma).abs() * (2.0 * nu + alpha)
+        loss = self.coeff_nig * penalty - log_density(self.distribution(y_pred), target)
         return self._reduce(loss, mask, weights)
-
-    def predict_with_uncertainty(self, y_pred: Tensor) -> Tuple[Tensor, Tensor, Tensor]:
-        """
-        Get predictions with decomposed uncertainty.
-
-        Args:
-            y_pred: Model output [batch_size, 4*n_features]
-
-        Returns:
-            Tuple of (mean, aleatoric_uncertainty, epistemic_uncertainty):
-                - mean: Predicted mean E[μ] = γ
-                - aleatoric_uncertainty: E[σ²] = β/(α-1) (data noise)
-                - epistemic_uncertainty: Var[μ] = β/(ν(α-1)) (model uncertainty)
-
-        Example:
-            >>> import torch
-            >>> from torchregress.losses import EvidentialRegressionLoss
-            >>> loss_fn = EvidentialRegressionLoss()
-            >>> mean, ale, epi = loss_fn.predict_with_uncertainty(torch.randn(8, 4))
-            >>> total_std = (ale + epi).sqrt()
-            >>> total_std.shape
-            torch.Size([8, 1])
-        """
-        gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
-
-        # Mean prediction
-        mean = gamma
-
-        # Aleatoric uncertainty: expected variance of the data
-        # E[σ²] = β / (α - 1) for α > 1
-        aleatoric = beta / (alpha - 1.0 + 1e-6)
-
-        # Epistemic uncertainty: uncertainty about the mean
-        # Var[μ] = β / (ν(α - 1)) for α > 1
-        epistemic = beta / (nu * (alpha - 1.0) + 1e-6)
-
-        return mean, aleatoric, epistemic
-
-    def sample_predictions(self, y_pred: Tensor, n_samples: int = 100) -> Tensor:
-        """
-        Sample predictions from the evidential distribution.
-
-        Samples from the NIG prior over (μ, σ²) and then from N(μ, σ²).
-
-        Args:
-            y_pred: Model output [batch_size, 4*n_features]
-            n_samples: Number of samples to generate. Default: 100
-
-        Returns:
-            Samples [n_samples, batch_size, n_features]
-
-        Example:
-            >>> import torch
-            >>> from torchregress.losses import EvidentialRegressionLoss
-            >>> loss_fn = EvidentialRegressionLoss()
-            >>> samples = loss_fn.sample_predictions(torch.randn(8, 4), n_samples=1000)
-            >>> samples.shape
-            torch.Size([1000, 8, 1])
-        """
-        gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
-
-        # Sample variance from Inverse Gamma
-        # InvGamma(α, β) = 1 / Gamma(α, 1/β)
-        # Using torch.distributions would be cleaner but more heavyweight
-        # We use the property: if X ~ Gamma(α, β), then 1/X ~ InvGamma(α, β)
-
-        # Sample from Gamma(alpha, beta)
-        # Note: torch.distributions.Gamma uses rate parameterization (1/scale)
-        from torch.distributions import Gamma, Normal
-
-        # Shape for sampling: [n_samples, batch_size, n_features]
-        alpha_expanded = alpha.unsqueeze(0).expand(n_samples, -1, -1)
-        beta_expanded = beta.unsqueeze(0).expand(n_samples, -1, -1)
-
-        # Sample variance: σ² ~ InvGamma(α, β)
-        gamma_dist = Gamma(alpha_expanded, beta_expanded)
-        variance_samples = 1.0 / gamma_dist.sample()  # InvGamma
-
-        # Sample mean: μ | σ² ~ N(γ, σ²/ν)
-        gamma_expanded = gamma.unsqueeze(0).expand(n_samples, -1, -1)
-        nu_expanded = nu.unsqueeze(0).expand(n_samples, -1, -1)
-
-        mean_variance = variance_samples / nu_expanded
-        mean_dist = Normal(gamma_expanded, torch.sqrt(mean_variance))
-        mean_samples = mean_dist.sample()
-
-        # Sample final predictions: y | μ, σ² ~ N(μ, σ²)
-        pred_dist = Normal(mean_samples, torch.sqrt(variance_samples))
-        prediction_samples = pred_dist.sample()
-
-        return cast(Tensor, prediction_samples)
-
-    def distribution(self, y_pred: Tensor | Tuple[Tensor, Tensor, Tensor, Tensor]) -> StudentT:
-        r"""The predictive of ``y``: the Student-t that the NIG prior integrates to.
-
-        Integrating the Gaussian likelihood over the NIG prior gives
-        ``StudentT(df=2α, loc=γ, scale=sqrt(β(1 + ν) / (ν α)))`` (Amini et al. 2020,
-        Eq. 8), with batch shape ``[batch_size, n_features]``. Its ``log_prob`` is minus
-        the NLL term of this loss, and its quantiles, from
-        :func:`torchregress.distributions.interval`, have the heavier tails of a
-        low-evidence prediction (small ``α``) that a Gaussian of the same variance
-        misses.
-
-        Args:
-            y_pred: Model output [batch_size, 4*n_features], or the tuple
-                ``(gamma, nu, alpha, beta)``.
-
-        Returns:
-            The ``StudentT`` predictive.
-
-        Example:
-            >>> import torch
-            >>> from torchregress.distributions import interval
-            >>> from torchregress.losses import EvidentialRegressionLoss
-            >>> loss_fn = EvidentialRegressionLoss()
-            >>> lower, upper = interval(loss_fn.distribution(torch.randn(8, 4)), alpha=0.05)
-            >>> lower.shape, bool((lower < upper).all())
-            (torch.Size([8, 1]), True)
-        """
-        gamma, nu, alpha, beta = self._extract_nig_parameters(y_pred)
-        return StudentT(2.0 * alpha, gamma, (beta * (1.0 + nu) / (nu * alpha)).sqrt())

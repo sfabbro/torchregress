@@ -26,7 +26,16 @@ from torch.distributions import Distribution, Independent, MixtureSameFamily, No
 
 from ..distributions import Histogram, QuantileDistribution, mixture
 from ..distributions.operators import Mixture
-from ..utils import update_ema_teacher_
+from ..utils.numerics import interp
+
+
+@torch.no_grad()
+def _ema_update(teacher: nn.Module, student: nn.Module, decay: float) -> None:
+    """Move the teacher's parameters towards the student's; copy the buffers."""
+    for old, new in zip(teacher.parameters(), student.parameters()):
+        old.lerp_(new, 1.0 - decay)
+    for old, new in zip(teacher.buffers(), student.buffers()):
+        old.copy_(new)
 
 
 @dataclass(frozen=True)
@@ -63,29 +72,18 @@ def disagreement_to_weight(
     Computes ``w = min(exp(-d / tau), 1) ** power`` per sample, with optional
     batch-relative normalisation and gating.
 
-    Parameters
-    ----------
-    disagreement
-        Per-sample disagreement scores (lower means more trustworthy).
-    tau
-        Temperature; larger values give flatter weights. Must be positive.
-    power
-        Exponent applied to the weights. Must be positive.
-    eps
-        Floor on the batch standard deviation used by ``batch_relative_mode``.
-    hard_weight_threshold
-        If set, weights below this value are set to zero (applied last).
-    batch_relative_mode
-        If true, z-score the disagreement within the batch,
-        ``d <- (d - mean(d)) / max(std(d), eps)``, before the exponential, so the
-        weighting adapts to the batch's disagreement scale.
-    batch_trust_top_k
-        If set, only the ``k`` samples with the lowest disagreement in the batch
-        keep their weight; all others get weight zero. Must be a positive integer.
+    Args:
+        disagreement: Disagreement scores, lower for a sample that can be trusted more.
+        tau: Temperature: a larger value gives flatter weights.
+        power: Exponent of the weights.
+        eps: Floor of the batch's standard deviation in ``batch_relative_mode``.
+        hard_weight_threshold: Weights below this value become zero (applied last).
+        batch_relative_mode: Standardize the disagreement within the batch,
+            ``d <- (d - mean(d)) / max(std(d), eps)``, before the exponential.
+        batch_trust_top_k: Only the ``k`` samples of the batch with the lowest disagreement
+            keep their weight.
 
-    Returns
-    -------
-    Tensor
+    Returns:
         Weights in ``[0, 1]`` with the shape of ``disagreement``.
     """
     if tau <= 0.0:
@@ -138,18 +136,13 @@ def conformal_width_to_weight(
     *,
     threshold: float | None = None,
 ) -> Tensor:
-    """Compute pseudo-label weights or masks based on conformal prediction interval width.
+    """Pseudo-label weights ``[N]`` from the width of a prediction interval.
 
-    Parameters
-    ----------
-    lower : Tensor
-        Lower prediction intervals, shape (N,).
-    upper : Tensor
-        Upper prediction intervals, shape (N,).
-    tau : float, optional
-        If set, returns soft weights exp(-width / tau).
-    threshold : float, optional
-        If set, returns binary mask (width <= threshold).
+    Args:
+        lower: Lower ends ``[N]``.
+        upper: Upper ends ``[N]``.
+        tau: Return the soft weights ``exp(-width / tau)``.
+        threshold: Return 1 where ``width <= threshold`` and 0 elsewhere.
     """
     width = (upper - lower).clamp_min(0.0)
     if tau is not None:
@@ -194,9 +187,9 @@ def _bounds(
 ) -> tuple[Tensor, Tensor]:
     """A range that holds (nearly) all of ``dist``'s mass, broadcastable to its value shape.
 
-    Histograms and quantile distributions use the ends of their support widened by
-    ``margin`` times its width, mixtures the union of their components' ranges, and
-    any other family ``mean -/+ span * stddev``.
+    Histograms use the ends of their support widened by ``margin`` times its width,
+    quantile distributions their central 99.8% interval, mixtures the union of their
+    components' ranges, and any other family ``mean -/+ span * stddev``.
     """
     if isinstance(dist, Independent):
         return _bounds(dist.base_dist, span=span, margin=margin, min_scale=min_scale)
@@ -217,21 +210,21 @@ def _bounds(
         return lo, hi
     if isinstance(dist, Histogram):
         lo, hi = dist.edges[..., 0], dist.edges[..., -1]
-    elif isinstance(dist, QuantileDistribution):
-        lo, hi = dist.knots[..., 0], dist.knots[..., -1]
-    else:
-        try:
-            mean, std = dist.mean, dist.stddev
-        except NotImplementedError as exc:
-            raise TypeError(
-                f"SAGE-Reg needs a mean and a standard deviation to place its grid, and "
-                f"{type(dist).__name__} has none; pass a Histogram or QuantileDistribution "
-                "of the prediction instead"
-            ) from exc
-        std = std.clamp_min(min_scale)
-        return mean - span * std, mean + span * std
-    width = (hi - lo).clamp_min(min_scale)
-    return lo - margin * width, hi + margin * width
+        width = (hi - lo).clamp_min(min_scale)
+        return lo - margin * width, hi + margin * width
+    if isinstance(dist, QuantileDistribution):
+        tail = torch.full_like(dist.values[..., 0], 1e-3)
+        return dist.icdf(tail), dist.icdf(1.0 - tail)
+    try:
+        mean, std = dist.mean, dist.stddev
+    except NotImplementedError as exc:
+        raise TypeError(
+            f"SAGE-Reg needs a mean and a standard deviation to place its grid, and "
+            f"{type(dist).__name__} has none; pass a Histogram or QuantileDistribution "
+            "of the prediction instead"
+        ) from exc
+    std = std.clamp_min(min_scale)
+    return mean - span * std, mean + span * std
 
 
 def _support_grid(lo: Tensor, hi: Tensor, *, n_support: int) -> Tensor:
@@ -300,9 +293,10 @@ def predictive_agreement_score(
     """Average pairwise symmetric KL divergence between predictive views, per row.
 
     Each view's density is evaluated on a common per-row grid of ``n_support``
-    points, which spans every view (``mean -/+ gaussian_std_span * stddev``, or the
-    support of a histogram or quantile distribution widened by ``range_margin``), and
-    normalised there; the divergences are trapezoid integrals on that grid.
+    points, which spans every view (``mean -/+ gaussian_std_span * stddev``, the central
+    99.8% of a quantile distribution, or the support of a histogram widened by
+    ``range_margin``), and normalised there; the divergences are trapezoid integrals on
+    that grid.
     """
     views = list(predictive_views)
     if len(views) < 2:
@@ -377,15 +371,6 @@ def _row_moments(dist: Distribution, n: int, min_scale: float) -> tuple[Tensor, 
     return mean, var
 
 
-def _interp_rows(x: Tensor, xp: Tensor, fp: Tensor) -> Tensor:
-    """Per-row linear interpolation of ``fp`` at ``x`` (clamped to the ends of ``xp``)."""
-    idx = torch.searchsorted(xp.contiguous(), x.contiguous()).clamp(1, xp.shape[-1] - 1)
-    x0, x1 = torch.gather(xp, -1, idx - 1), torch.gather(xp, -1, idx)
-    y0, y1 = torch.gather(fp, -1, idx - 1), torch.gather(fp, -1, idx)
-    t = ((x - x0) / (x1 - x0).clamp_min(torch.finfo(xp.dtype).tiny)).clamp(0.0, 1.0)
-    return y0 + t * (y1 - y0)
-
-
 def _bin_masses(
     consensus: Distribution, edges: Tensor, grid: Callable[[], Tensor], eps: float
 ) -> Tensor:
@@ -402,7 +387,7 @@ def _bin_masses(
         density = _density_on(consensus, support, eps)
         cum = torch.cumulative_trapezoid(density, support, dim=-1)
         cum = torch.cat([torch.zeros_like(cum[:, :1]), cum], dim=-1)
-        cdf = _interp_rows(edges.to(support.dtype), support, cum)
+        cdf = interp(edges.to(support.dtype), support, cum)
     mass = cdf.diff(dim=-1).clamp_min(0.0)
     return mass / mass.sum(dim=-1, keepdim=True).clamp_min(eps)
 
@@ -903,7 +888,7 @@ class TeacherStudentTrainer:
                 total_loss.backward()
                 self.optimizer.step()
                 if teacher is not model and self.ema_decay is not None:
-                    update_ema_teacher_(teacher, model, momentum=self.ema_decay)
+                    _ema_update(teacher, model, self.ema_decay)
 
                 disagreement = predictive_agreement_score(
                     predictive_views,

@@ -11,9 +11,8 @@ from torchregress.inference import (
     DistributionPPI,
     EstimatingEquationPPI,
     cross_fit_density_ratio,
-    grid_expectation,
 )
-from torchregress.utils import CDFBasis, HistogramBasis, LinearSplineBasis
+from torchregress.utils import HistogramBasis
 
 DT = torch.float64
 EDGES = torch.linspace(-4.0, 6.0, 11, dtype=DT)
@@ -39,18 +38,10 @@ def _truth(basis, g):
     return basis.evaluate(y).mean(0)
 
 
-def test_bases():
+def test_histogram_basis():
     h = HistogramBasis(torch.tensor([0.0, 1.0, 2.0], dtype=DT))
     out = h.evaluate(torch.tensor([-0.1, 0.0, 0.99, 1.0, 2.0, 2.1], dtype=DT))
     assert out.tolist() == [[0, 0], [1, 0], [1, 0], [0, 1], [0, 1], [0, 0]]
-    lin = LinearSplineBasis(torch.tensor([0.0, 1.0, 3.0], dtype=DT))
-    v = lin.evaluate(torch.tensor([0.0, 0.5, 2.0, 3.0, 3.5], dtype=DT))
-    assert torch.allclose(v[:4].sum(1), torch.ones(4, dtype=DT))
-    assert torch.allclose(v[1], torch.tensor([0.5, 0.5, 0.0], dtype=DT))
-    assert torch.allclose(v[2], torch.tensor([0.0, 0.5, 0.5], dtype=DT))
-    assert float(v[4].sum()) == 0.0
-    c = CDFBasis(torch.tensor([0.0, 1.0], dtype=DT)).evaluate(torch.tensor([0.5], dtype=DT))
-    assert c.tolist() == [[0.0, 1.0]]
     with pytest.raises(ValueError):
         HistogramBasis(torch.tensor([0.0, 0.0, 1.0]))
 
@@ -60,8 +51,8 @@ def test_lam_one_is_classical_ppi_formula():
     basis = HistogramBasis(EDGES)
     xg, yg = _population(300, g)
     xu, _ = _population(5_000, g)
-    mg = grid_expectation(_pred_masses(xg, bias=0.3), GRID, basis)
-    mu = grid_expectation(_pred_masses(xu, bias=0.3), GRID, basis)
+    mg = _pred_masses(xg, bias=0.3) @ basis.evaluate(GRID)
+    mu = _pred_masses(xu, bias=0.3) @ basis.evaluate(GRID)
     est = DistributionPPI(basis, yg, mg, mu, lam=1.0).fit()
     manual = mu.mean(0) + (basis.evaluate(yg) - mg).mean(0)
     assert torch.allclose(est.theta, manual, atol=1e-10)
@@ -107,7 +98,7 @@ def test_design_based_greg_is_unbiased_under_informative_sampling():
         x, y = _population(20_000, g)
         pi = torch.sigmoid(1.5 * x - 3.0)  # bright (large x) objects over-targeted
         take = torch.rand(x.numel(), generator=g, dtype=DT) < pi
-        m = grid_expectation(_pred_masses(x, bias=0.4), GRID, basis)  # biased model
+        m = _pred_masses(x, bias=0.4) @ basis.evaluate(GRID)  # biased model
         w = DistributionPPI(basis, y[take], m[take], m, labeled_weights=1 / pi[take]).fit()
         naive = basis.evaluate(y[take]).mean(0)
         errs_w.append(w.theta - truth)
@@ -128,8 +119,8 @@ def test_transport_aipw_with_cross_fit_density_ratio():
     r = cross_fit_density_ratio(xg, xt, folds_g, folds_t)
     true_r = torch.exp(-0.5 * xg**2 + 0.5 * (xg - 0.8) ** 2)
     assert float(torch.corrcoef(torch.stack([r.log(), true_r.log()]))[0, 1]) > 0.99
-    m_t = grid_expectation(_pred_masses(xt, bias=0.4), GRID, basis)
-    m_g = grid_expectation(_pred_masses(xg, bias=0.4), GRID, basis)
+    m_t = _pred_masses(xt, bias=0.4) @ basis.evaluate(GRID)
+    m_g = _pred_masses(xg, bias=0.4) @ basis.evaluate(GRID)
     est = DistributionPPI(basis, yg, m_g, m_t, labeled_weights=r).fit()
     stack_err = (m_t.mean(0) - truth).abs().max()
     err = (est.theta - truth).abs().max()
@@ -156,16 +147,20 @@ def test_region_and_mean_functional():
     assert bool(reg.contains[0]) and not bool(reg.contains[1])
 
 
-def test_cdf_basis_monotone_summary():
+def test_cdf_features_give_a_monotone_summary():
     g = torch.Generator().manual_seed(5)
-    basis = CDFBasis(torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0], dtype=DT))
+    knots = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0], dtype=DT)
+
+    def basis(y):  # any callable works as features: here the CDF at the knots
+        return (y[:, None] <= knots).to(DT)
+
     xg, yg = _population(200, g)
     xu, _ = _population(5_000, g)
     ppi = DistributionPPI(
         basis,
         yg,
-        grid_expectation(_pred_masses(xg), GRID, basis),
-        grid_expectation(_pred_masses(xu), GRID, basis),
+        _pred_masses(xg) @ basis(GRID),
+        _pred_masses(xu) @ basis(GRID),
     )
     est = ppi.fit()
     mono = est.constrained("monotone")
@@ -177,11 +172,7 @@ def test_fail_closed():
     pred = torch.full((4, 2), 0.5, dtype=DT)
     with pytest.raises(ValueError, match="sum to one"):
         DistributionPPI(basis, torch.tensor([0.5, 1.5, 0.2, 3.0], dtype=DT), pred, pred)
-    with pytest.raises(ValueError):
-        grid_expectation(
-            torch.tensor([[0.5, 0.6]], dtype=DT), torch.tensor([0.0, 1.0], dtype=DT), basis
-        )
     xg = torch.tensor([0.0, 0.1, 0.2, 0.3], dtype=DT)
     xt = torch.tensor([5.0, 5.1, 5.2, 5.3], dtype=DT)  # separable
-    with pytest.raises(RuntimeError, match="converge"):
+    with pytest.raises(RuntimeError, match="separated"):
         cross_fit_density_ratio(xg, xt, torch.tensor([0, 1, 0, 1]), torch.tensor([0, 1, 0, 1]))

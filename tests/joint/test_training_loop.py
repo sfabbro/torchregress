@@ -1,5 +1,5 @@
-"""The shared training loop of ``torchregress.joint``: early stopping, skipped batches,
-and the accelerator path that takes a step without a host sync."""
+"""The training loop shared by ``torchregress.joint``: early stopping, skipped batches, and
+the accelerator path that takes a step without a host sync."""
 
 from __future__ import annotations
 
@@ -51,16 +51,13 @@ def _fit(skip_every: int, deferred: bool, monkeypatch: pytest.MonkeyPatch, **kw:
     return model, result, calls
 
 
-@pytest.mark.parametrize("optimizer", ["adam", "adamw"])
 def test_deferred_path_skips_the_same_batches_and_trains_the_same_model(
-    monkeypatch: pytest.MonkeyPatch, optimizer: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.warns(RuntimeWarning, match="skipped"):
-        plain, r_plain, c_plain = _fit(
-            5, False, monkeypatch, optimizer=optimizer, weight_decay=1e-3
-        )
+        plain, r_plain, c_plain = _fit(5, False, monkeypatch, weight_decay=1e-3)
     with pytest.warns(RuntimeWarning, match="skipped"):
-        fused, r_fused, c_fused = _fit(5, True, monkeypatch, optimizer=optimizer, weight_decay=1e-3)
+        fused, r_fused, c_fused = _fit(5, True, monkeypatch, weight_decay=1e-3)
     assert c_plain == c_fused  # same permutations, same batches
     assert r_plain.n_skipped == r_fused.n_skipped > 0
     assert r_plain.n_steps == r_fused.n_steps
@@ -69,14 +66,12 @@ def test_deferred_path_skips_the_same_batches_and_trains_the_same_model(
         torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-6)
 
 
-def test_deferred_path_raises_when_every_batch_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("deferred", [False, True])
+def test_training_raises_when_every_batch_is_skipped(
+    deferred: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with pytest.raises(RuntimeError, match="not finite on any"):
-        _fit(1, True, monkeypatch)
-
-
-def test_deferred_path_warns_about_skipped_batches(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.warns(RuntimeWarning, match="skipped"):
-        _fit(7, True, monkeypatch)
+        _fit(1, deferred, monkeypatch)
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an MPS device")
@@ -190,11 +185,9 @@ def test_mixture_density_losses_are_captured(covariance: str, max_std: object) -
     gen = torch.Generator().manual_seed(0)
     x = torch.randn(4096, 4, generator=gen).to(device)
     y = torch.randn(4096, 3, generator=gen).to(device)
-    mdn = MixtureDensityLoss(
-        n_components=3, n_features=3, covariance_type=covariance, max_std=bound
-    )
+    mdn = MixtureDensityLoss(3, 3, covariance, max_std=bound)
     torch.manual_seed(0)
-    net = nn.Sequential(nn.Linear(4, 32), nn.SiLU(), nn.Linear(32, mdn.expected_output_size))
+    net = nn.Sequential(nn.Linear(4, 32), nn.SiLU(), nn.Linear(32, mdn.n_outputs))
     net = net.to(device)
 
     def batch_loss(idx: Tensor) -> Tensor:

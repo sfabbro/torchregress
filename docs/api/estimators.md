@@ -2,24 +2,18 @@
 icon: lucide/box
 ---
 
-# Estimators
+# Estimators {#torchregress.estimators}
 
-sklearn-style wrappers that return intervals.
+::: torchregress.estimators
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
 
-```python
-import torchregress.estimators
-```
-
-<!-- generated below: scripts/gen_api_pages.py -->
-
-## Model-agnostic uncertainty wrappers (experimental)
-
-<small>`torchregress.estimators`</small>
+| Name | What it is |
+|:--|:--|
+| [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] | A regression model with conformal prediction intervals. |
 
 ::: torchregress.estimators.ConformalRegressor
     options:
-      heading_level: 3
-
-::: torchregress.estimators.CalibratedRegressor
-    options:
-      heading_level: 3
+      heading_level: 2

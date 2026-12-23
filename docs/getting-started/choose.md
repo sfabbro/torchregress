@@ -4,45 +4,43 @@ icon: lucide/compass
 
 # Choose a method
 
-Start from the problem you have. Each row gives a first choice that is cheap
-and hard to get wrong, then the next thing to try if it falls short.
+Start from the problem. Each row names a first choice that is cheap and hard to get wrong; the page
+beside it has the alternatives.
 
-## What do you need from the prediction?
+## What do you need?
 
-| You need | Start with | Then try | Read |
-|:--|:--|:--|:--|
-| A good point prediction | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] if there are outliers | [Robust losses](../losses/robust.md) |
-| A spread that varies with \(x\) | [`GaussianCRPSLoss`][torchregress.losses.GaussianCRPSLoss] | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss] | [Gaussian losses](../losses/gaussian.md) |
-| Intervals with a coverage guarantee | [`SplitConformal`][torchregress.conformal.SplitConformal] around any model | [`CQR`][torchregress.conformal.CQR] on quantile heads, Mondrian groups | [Conformal](../methods/conformal/index.md) |
-| Quantiles, no distribution assumed | [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss] | [`ExpectileLoss`][torchregress.losses.ExpectileLoss] | [Quantile and expectile](../losses/quantile_expectile.md) |
-| Skewed or multimodal \(y \given x\) | [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], flexible families | [Mixtures](../losses/mdn.md) |
-| To know when the model is out of its depth | a deep ensemble, [`BaseEnsembleModel`][torchregress.ensemble.BaseEnsembleModel] | [`SWAG`][torchregress.ensemble.SWAG], [`FullNetworkLaplace`][torchregress.ensemble.FullNetworkLaplace], MC dropout | [Ensembles](../methods/ensemble/index.md) |
-| Several correlated targets | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss] | [`JointRegressor`][torchregress.joint.JointRegressor] with joint conformal regions | [Several targets](../guide/multi-target-regression.md) |
-| An estimate for the population, from few labels | [`ppi_mean_ci`][torchregress.inference.ppi_mean_ci] | [`EstimatingEquationPPI`][torchregress.inference.EstimatingEquationPPI] | [Inference](../methods/inference.md) |
+| You need | Start with | Guide |
+|:--|:--|:--|
+| A good point prediction | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] | [In practice](../guide/practice.md) |
+| A spread that varies with the input | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | [Distributions](../guide/distributions.md) |
+| A skewed, heavy-tailed or two-peaked prediction | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with a family, [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] | [Distributions](../guide/distributions.md) |
+| Quantiles, with no family assumed | [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss] | [Quantiles](../guide/quantiles.md) |
+| Intervals with a guaranteed coverage | [`SplitConformal`][torchregress.conformal.SplitConformal] on any prediction, [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] around any fitted model | [Intervals](../guide/intervals.md) |
+| Predicted spreads that match the errors | [`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler], [`PITCalibrator`][torchregress.calibration.PITCalibrator] | [Calibration](../guide/calibration.md) |
+| To know where the model is guessing | a [`mixture`][torchregress.distributions.mixture] of five networks | [Ensembles](../guide/ensembles.md) |
+| Several targets together | [`JointRegressor`][torchregress.joint.JointRegressor] | [Several targets](../guide/several-targets.md) |
+| A mean or a coefficient, from few labels and many predictions | [`ppi_mean`][torchregress.inference.ppi_mean], [`EstimatingEquationPPI`][torchregress.inference.EstimatingEquationPPI] | [Averages and effects](../guide/inference.md) |
+| The parameters of a simulator | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss] on simulated pairs | [Parameters of a simulator](../guide/likelihood-free.md) |
 
 ## What is wrong with the data?
 
-| The data has | Start with | Then try | Read |
-|:--|:--|:--|:--|
-| Outliers in \(y\) | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] | [`CauchyLoss`][torchregress.losses.CauchyLoss], [`TukeyBiweightLoss`][torchregress.losses.TukeyBiweightLoss], [`AdaptiveRobustLoss`][torchregress.losses.AdaptiveRobustLoss] | [Robust losses](../losses/robust.md) |
-| Censored values (survival, detection limits) | [`censor`][torchregress.distributions.censor] the predictive | [`AFTLoss`][torchregress.losses.AFTLoss], [`CensoredQuantileLoss`][torchregress.losses.CensoredQuantileLoss] | [Censored](../losses/censored.md) |
-| Ordered classes | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] | [`OrdinalCrossEntropyLoss`][torchregress.losses.OrdinalCrossEntropyLoss] | [Ordinal](../losses/ordinal.md) |
-| Counts or positive skewed values | [`TweedieLoss`][torchregress.losses.TweedieLoss] | [`NegativeBinomialNLLLoss`][torchregress.losses.NegativeBinomialNLLLoss], [`GammaLoss`][torchregress.losses.GammaLoss] | [Counts](../losses/poisson_tweedie.md) |
-| Rare target ranges | [`GaussianCRPSLoss`][torchregress.losses.GaussianCRPSLoss], evaluated per range | [`DensityConformal`][torchregress.conformal.DensityConformal], [`RankSimLoss`][torchregress.losses.RankSimLoss] | [Imbalanced](../losses/imbalanced.md) |
-| Noisy or uncertain labels | [`convolve`][torchregress.distributions.convolve] the predictive with the label noise | robust losses, ensembles | [Noisy labels](../losses/noisy_labels.md) |
-| Errors in the inputs | [`InputNoiseAugmentationLoss`][torchregress.losses.InputNoiseAugmentationLoss] | [`StructuralEIVLoss`][torchregress.losses.StructuralEIVLoss], regression calibration, SIMEX | [Input errors](../losses/eiv.md) |
-| A shift between training and test inputs | weighted conformal (`weights=` in `calibrate`) | [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] on fixed features | [Test-time adaptation](../methods/test-time/bayesian-linear-regression.md) |
-| Labels missing for some rows | [`PropensityWeightedLoss`][torchregress.losses.PropensityWeightedLoss] | semi-supervised losses | [Semi-supervised](../methods/semi_supervised.md) |
+| The data have | Start with | Guide |
+|:--|:--|:--|
+| Outliers in the target | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] | [Outliers](../guide/robust.md) |
+| Error bars on the target | [`convolve`][torchregress.distributions.convolve] the prediction with the error | [Noise](../guide/noise.md) |
+| Error bars on the inputs | [`simex`][torchregress.algorithms.simex] | [Noise](../guide/noise.md) |
+| Limits: "below 0.1", "still alive" | [`censor`][torchregress.distributions.censor] the prediction | [Special targets](../guide/special-targets.md) |
+| Counts, amounts that are often zero, ratings | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss], [`TweedieLoss`][torchregress.losses.TweedieLoss], [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] | [Special targets](../guide/special-targets.md) |
+| Rare targets that matter | [`DensityWeights`][torchregress.losses.DensityWeights] on any loss | [Rare targets](../guide/imbalanced.md) |
+| Missing targets | `mask=` on any loss | [In practice](../guide/practice.md) |
+| New inputs that differ from the old | [`DensityRatio`][torchregress.test_time.DensityRatio] | [Data that change](../guide/shift.md) |
 
 ## Three rules that save time
 
-1. **Always score the distribution, not only the mean.** Report the CRPS or
-   the log score next to the RMSE ([Scoring rules](../math/scores.md)); a model
-   with a better RMSE can have a worse predictive distribution.
-2. **Check calibration on held-out rows.** Plot the PIT histogram and the
-   coverage of your intervals. If they are off, recalibrate or wrap the model in
-   conformal prediction before trusting the intervals.
-3. **Escalate only on evidence.** Try the heavier method (flows, ensembles,
-   EIV losses) when the simple one fails a check you can name, and keep the
-   simple one as the baseline. The [Benchmarks](../benchmarks/index.md) show
-   where the heavier methods pay off.
+1. **Score the distribution, not only its mean.** Report the [CRPS](../math/scores.md) or the
+   likelihood beside the RMSE: a better RMSE can hide a worse prediction.
+2. **Check calibration on rows that the model has not seen.** If the
+   [PIT histogram](../examples/pit-diagnostics.md) is not flat, recalibrate or use conformal
+   prediction before you trust an interval.
+3. **Move to the heavier method when the simple one fails a check you can name,** and keep the
+   simple one as the baseline. The [benchmarks](../benchmarks/index.md) show where it pays.

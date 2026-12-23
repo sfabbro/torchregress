@@ -4,9 +4,7 @@ A measurement head gives ``log p_s(y_obs | y, context)`` for source ``s``,
 evaluated at every latent node. Heads return ``[B, Q]`` log-densities summed
 over the observed components of a row; components masked out add nothing.
 
-Gauge
------
-If every source carries a free additive bias (or slope), the latent label is
+**Gauge.** If every source carries a free additive bias (or slope), the latent label is
 only defined up to that common shift: the likelihood is exactly invariant to
 ``y -> y + c`` together with ``b_s -> b_s - c`` for all ``s``. At least one
 source (an anchor: a reference survey, benchmark objects, a simulator) must
@@ -23,6 +21,8 @@ from typing import Any, cast
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+
+from ...distributions._special import _t_log_density
 
 __all__ = [
     "MeasurementHead",
@@ -176,14 +176,8 @@ class StudentTMeasurement(_LocationScaleMeasurement):
         return F.softplus(self.raw_df) + 1e-3
 
     def _elementwise(self, z, half_log_var):
-        nu = self.df
-        return (
-            torch.lgamma((nu + 1) / 2)
-            - torch.lgamma(nu / 2)
-            - 0.5 * torch.log(nu * math.pi)
-            - (nu + 1) / 2 * torch.log1p(z.square() / nu)
-            - half_log_var
-        )
+        df = self.df.expand_as(z)
+        return _t_log_density(z.square(), half_log_var, df, torch.ones_like(df))
 
 
 class OutlierMixtureMeasurement(MeasurementHead):

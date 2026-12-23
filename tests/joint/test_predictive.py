@@ -1,776 +1,602 @@
-"""The JointPredictive interface: layouts, densities, marginals, wrappers."""
+"""``as_joint``: every family has the same layouts, densities, masks, latent map and moments."""
 
 from __future__ import annotations
 
+import copy
 import math
+import pickle
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import pytest
 import torch
-from scipy.stats import kstest
-from torch.distributions import MultivariateNormal
-
-from torchregress.distributions import StudentTMixture
-from torchregress.joint import (
-    AffineJoint,
-    DistributionJoint,
-    FlowJoint,
-    GaussianJoint,
-    JointPredictive,
-    SampleJoint,
+from torch import Tensor
+from torch.distributions import (
+    AffineTransform,
+    Categorical,
+    Distribution,
+    ExpTransform,
+    Gamma,
+    Independent,
+    LowRankMultivariateNormal,
+    MixtureSameFamily,
+    MultivariateNormal,
+    Normal,
+    StudentT,
+    TransformedDistribution,
 )
-from torchregress.joint._common import moment_draws
-from torchregress.joint.predictive import MixtureJoint, ProjectedJoint
-from torchregress.losses.nflows import NormalizingFlowLoss, create_flow_model
+
+from torchregress.calibration import PITCalibrator
+from torchregress.distributions import (
+    Empirical,
+    QuantileDistribution,
+    interval,
+    marginal,
+    mixture,
+    tree_map,
+)
+from torchregress.joint import (
+    GaussianCopula,
+    JointPredictive,
+    LatentRecalibrator,
+    SklarJoint,
+    as_joint,
+)
+from torchregress.joint._common import moment_draws, seeded
+from torchregress.joint.predictive import GaussianJoint, SampleJoint, rescale
+from torchregress.losses import (
+    EvidentialRegressionLoss,
+    FlowMatchingLoss,
+    GaussianCopulaSplineLoss,
+    JointBinnedDensityLoss,
+    MixtureDensityLoss,
+    NormalizingFlowLoss,
+)
+from torchregress.metrics import energy_score, hpd_level, nll, pit_ks
+from torchregress.models import FlowMatchingMLP, create_flow_model
 
 F64 = torch.float64
+N, D = 6, 3
 
 
-def _gaussian(n: int = 6, d: int = 4, seed: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
-    gen = torch.Generator().manual_seed(seed)
-    mean = torch.randn(n, d, generator=gen, dtype=F64)
-    raw = torch.randn(n, d, d, generator=gen, dtype=F64)
-    tril = raw.tril(-1) + torch.diag_embed(torch.rand(n, d, generator=gen, dtype=F64) + 0.5).to(
-        dtype=F64
+def _gen(seed: int) -> torch.Generator:
+    return torch.Generator().manual_seed(seed)
+
+
+def _randn(*shape: int, seed: int = 0) -> Tensor:
+    return torch.randn(shape, generator=_gen(seed), dtype=F64)
+
+
+def _factor(*batch: int, seed: int = 1) -> Tensor:
+    """Lower-triangular factors with a diagonal between 0.5 and 1.5."""
+    raw = 0.6 * _randn(*batch, D, D, seed=seed)
+    diag = 0.5 + torch.rand(*batch, D, generator=_gen(seed + 100), dtype=F64)
+    return raw.tril(-1) + torch.diag_embed(diag)
+
+
+def _mvn(seed: int = 0) -> MultivariateNormal:
+    return MultivariateNormal(_randn(N, D, seed=seed), scale_tril=_factor(N, seed=seed + 1))
+
+
+def _flow() -> Distribution:
+    torch.manual_seed(0)
+    loss = NormalizingFlowLoss(create_flow_model(D, 4, "maf", n_transforms=2)).double()
+    with torch.no_grad():
+        for p in loss.parameters():
+            p.add_(0.1 * torch.randn_like(p))
+    return loss.distribution(_randn(N, 4))
+
+
+def _copula_spline() -> Distribution:
+    loss = GaussianCopulaSplineLoss(D, bins=4)
+    return loss.distribution(0.3 * _randn(N, loss.n_outputs))
+
+
+def _mixture_density(df: float) -> Distribution:
+    loss = MixtureDensityLoss(2, D, covariance_type="full", df=df)
+    return loss.distribution(0.5 * _randn(N, loss.n_outputs))
+
+
+def _binned() -> Distribution:
+    loss = JointBinnedDensityLoss([torch.linspace(-3, 3, 5, dtype=F64)] * D)
+    return loss.distribution(_randn(N, loss.n_outputs))
+
+
+def _sklar() -> Distribution:
+    scores = _randn(400, D, seed=5) @ torch.tensor(
+        [[1.0, 0.5, 0.3], [0.0, 0.8, 0.0], [0.0, 0.0, 0.6]], dtype=F64
     )
-    return mean, tril
+    levels = torch.linspace(0.02, 0.98, 25, dtype=F64)
+    quantiles = _randn(N, D, 1) + 1.3 * Normal(0.0, 1.0).icdf(levels)
+    marginals = QuantileDistribution(levels, quantiles)
+    return SklarJoint(marginals, GaussianCopula().fit(scores).predictive(N))
 
 
-class TestGaussianJoint:
-    def test_log_prob_matches_torch_in_both_layouts(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        ref = MultivariateNormal(mean, scale_tril=tril)
-        y = joint.sample((5,))
-        assert y.shape == (5, 6, 4)  # draws first, as torch
-        torch.testing.assert_close(joint.log_prob(y[0]), ref.log_prob(y[0]))
-        torch.testing.assert_close(joint.log_prob(y), ref.log_prob(y))
-        grid = joint.sample((2, 3))
-        assert grid.shape == (2, 3, 6, 4) and joint.log_prob(grid).shape == (2, 3, 6)
-        torch.testing.assert_close(joint.log_prob(grid), ref.log_prob(grid))
-        assert joint.has_density and joint.has_latent and joint.exact_marginals
-
-    def test_latent_is_the_whitened_residual(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        y = joint.sample((3,))
-        z = joint.to_latent(y)
-        torch.testing.assert_close(mean + torch.einsum("nij,snj->sni", tril, z), y)
-        torch.testing.assert_close(joint.to_latent(y[1]), z[1])
-        torch.testing.assert_close(joint.from_latent(z), y)
-        torch.testing.assert_close(joint.from_latent(z[1]), y[1])
-        logp = -0.5 * z.square().sum(-1) - tril.diagonal(dim1=-2, dim2=-1).log().sum(-1)
-        torch.testing.assert_close(joint.log_prob(y), logp - 2 * math.log(2 * math.pi))
-
-    def test_sample_moments(self) -> None:
-        torch.manual_seed(0)
-        mean, tril = _gaussian(n=2, d=3)
-        joint = GaussianJoint(mean, tril)
-        draws = joint.sample((200_000,))
-        torch.testing.assert_close(draws.mean(0), mean, atol=0.02, rtol=0)
-        emp = torch.stack([torch.cov(draws[:, i].T) for i in range(2)])
-        torch.testing.assert_close(emp, joint.covariance_matrix, atol=0.05, rtol=0)
-        torch.testing.assert_close(joint.mean, mean)
-        diag = joint.covariance_matrix.diagonal(dim1=-2, dim2=-1)
-        torch.testing.assert_close(joint.variance, diag)
-        torch.testing.assert_close(joint.stddev, diag.sqrt())
-
-    def test_marginal_is_the_sub_gaussian(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        sub = joint.marginal([2, 0])
-        cov = (tril @ tril.mT)[:, [2, 0]][:, :, [2, 0]]
-        ref = MultivariateNormal(mean[:, [2, 0]], covariance_matrix=cov)
-        y = sub.sample((4,))
-        torch.testing.assert_close(sub.log_prob(y), ref.log_prob(y))
-        assert isinstance(joint.marginal(1), GaussianJoint) and joint.marginal(1).event_dim == 1
-
-    def test_mask_integrates_out_missing_targets(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        y = joint.sample((3,))
-        mask = torch.tensor([[1, 0, 1, 1]] * 6, dtype=torch.bool)
-        mask[0] = False  # nothing observed
-        mask[1] = True  # everything observed
-        got = joint.log_prob(torch.where(mask, y, torch.nan), mask)  # one mask for every draw
-        assert got.shape == (3, 6)
-        assert bool((got[:, 0] == 0).all())
-        torch.testing.assert_close(got[:, 1], joint.log_prob(y)[:, 1])
-        torch.testing.assert_close(
-            got[:, 2:], joint.marginal([0, 2, 3]).log_prob(y[..., [0, 2, 3]])[:, 2:]
-        )
-        torch.testing.assert_close(joint.log_prob(y[0], mask), got[0])
-
-    def test_condition_factorises_the_joint(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        y = joint.sample()
-        assert y.shape == (6, 4)
-        cond = joint.condition([1, 3], y[:, [1, 3]])
-        assert cond.event_dim == 2
-        total = joint.marginal([1, 3]).log_prob(y[:, [1, 3]]) + cond.log_prob(y[:, [0, 2]])
-        torch.testing.assert_close(total, joint.log_prob(y))
-        with pytest.raises(ValueError, match="nothing to predict"):
-            joint.condition([0, 1, 2, 3], y)
-
-    def test_constructors_and_validation(self) -> None:
-        mean, tril = _gaussian()
-        cov = tril @ tril.mT
-        torch.testing.assert_close(GaussianJoint.from_covariance(mean, cov).scale_tril, tril)
-        factor, diag = torch.randn(6, 4, 2, dtype=F64), torch.rand(6, 4, dtype=F64) + 0.1
-        low = GaussianJoint.from_low_rank(mean, factor, diag)
-        want = factor @ factor.mT + torch.diag_embed(diag).to(dtype=F64)
-        torch.testing.assert_close(low.covariance_matrix, want)
-        shared = GaussianJoint(mean, tril[0])
-        assert shared.scale_tril.shape == (6, 4, 4)
-        assert GaussianJoint(mean, tril).select(torch.tensor([0, 2])).batch_size == 2
-        with pytest.raises(ValueError, match=r"\[n, d\]"):
-            GaussianJoint(mean[0], tril)
-        with pytest.raises(ValueError, match="y must be"):
-            GaussianJoint(mean, tril).log_prob(torch.zeros(6, 3, dtype=F64))
-        with pytest.raises(ValueError, match="candidate axes come first"):
-            GaussianJoint(mean, tril).log_prob(torch.zeros(6, 5, 4, dtype=F64))  # [n, S, d]
-        with pytest.raises(ValueError, match="mask must be boolean"):
-            GaussianJoint(mean, tril).log_prob(mean, torch.ones(6, 4))
-        with pytest.raises(ValueError, match="distinct"):
-            GaussianJoint(mean, tril).marginal([0, 0])
+def _recalibrated(calibrator: type) -> Distribution:
+    base = _mvn()
+    rows = MultivariateNormal(torch.zeros(300, D, dtype=F64), scale_tril=_factor(1)[0])
+    y = 1.4 * rows.sample() + 0.2
+    return calibrator().fit(rows, y)(base)
 
 
-class TestDistributionContract:
-    """A JointPredictive is a torch Distribution: batch [n], event [d], draws first."""
-
-    def test_shapes_and_the_integer_sample_shape(self) -> None:
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        assert isinstance(joint, torch.distributions.Distribution)
-        assert joint.batch_shape == (6,) and joint.event_shape == (4,)
-        assert joint.sample().shape == (6, 4) and joint.sample(torch.Size([7])).shape == (7, 6, 4)
-        with pytest.raises(TypeError, match=r"draws come first.*before 0.7"):
-            joint.sample(7)  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="draws come first"):
-            SampleJoint(torch.randn(5, 6, 4)).sample(5)  # type: ignore[arg-type]
-
-    def test_rsample_carries_gradients_and_sample_does_not(self) -> None:
-        mean, tril = _gaussian()
-        mean.requires_grad_(True)
-        joint = GaussianJoint(mean, tril)
-        assert joint.has_rsample
-        (grad,) = torch.autograd.grad(joint.rsample((3,)).sum(), mean)
-        torch.testing.assert_close(grad, torch.full_like(mean, 3.0))
-        assert not joint.sample((3,)).requires_grad
-        draws_only = ProjectedJoint(
-            DistributionJoint(MultivariateNormal(mean, scale_tril=tril)), [0]
-        )
-        assert draws_only.has_rsample  # MultivariateNormal has reparameterized draws
-
-    def test_metrics_and_operators_take_it(self) -> None:
-        from torchregress.distributions import Empirical, marginal, mixture
-        from torchregress.metrics import energy_score
-
-        torch.manual_seed(0)
-        mean, tril = _gaussian()
-        joint = GaussianJoint(mean, tril)
-        y = joint.sample()
-        torch.manual_seed(1)
-        direct = energy_score(joint, y, n_samples=300, reduction="none")
-        torch.manual_seed(1)
-        draws = Empirical(joint.sample((300,)), event_dims=1)
-        torch.testing.assert_close(direct, energy_score(draws, y, reduction="none"))
-        sub = marginal(joint, [2, 0])
-        assert isinstance(sub, GaussianJoint)
-        torch.testing.assert_close(sub.covariance_matrix, joint.marginal([2, 0]).covariance_matrix)
-        with pytest.raises(NotImplementedError, match="keeps its event axis"):
-            marginal(joint, 2)
-        both = mixture([joint, GaussianJoint(mean + 3.0, tril)])
-        assert isinstance(both, MixtureJoint)  # a list of joint predictives: their joint mixture
-        assert both.sample((5,)).shape == (5, 6, 4)
-        want = torch.logaddexp(joint.log_prob(y), both.members[1].log_prob(y)) - math.log(2)
-        torch.testing.assert_close(both.log_prob(y), want)
-        weighted = mixture([joint, both.members[1]], logits=torch.tensor([0.2, 0.8]).log())
-        torch.testing.assert_close(weighted.weights, torch.tensor([0.2, 0.8]))
-        with pytest.raises(ValueError, match="list of GaussianJoint"):
-            mixture(joint, dim=0)
-
-
-def test_hpd_levels_are_uniform_for_a_calibrated_predictive() -> None:
+def _flow_matching() -> Distribution:
     torch.manual_seed(1)
-    mean, tril = _gaussian(n=600, d=3, seed=4)
-    joint = GaussianJoint(mean, tril)
-    y = joint.sample()
-    levels = joint.hpd_level(y, n_samples=400)
-    assert levels.shape == (600,) and float(levels.min()) >= 0 and float(levels.max()) <= 1
-    assert kstest(levels.numpy(), "uniform").pvalue > 1e-3
-    # An over-confident predictive piles the levels up near one.
-    narrow = GaussianJoint(mean, 0.5 * tril)
-    assert float(narrow.hpd_level(y, n_samples=400).mean()) > 0.65
-    assert joint.hpd_level(joint.sample((7,)), n_samples=50).shape == (7, 600)
+    loss = FlowMatchingLoss(FlowMatchingMLP(D, 4, hidden_dims=(16,)), D, n_steps=4).double()
+    return loss.distribution(_randn(N, 4))
 
 
-class TestDistributionJoint:
-    def test_multivariate_normal(self) -> None:
-        mean, tril = _gaussian()
-        joint = DistributionJoint(MultivariateNormal(mean, scale_tril=tril))
-        ref = GaussianJoint(mean, tril)
-        y = joint.sample((7,))
-        assert y.shape == (7, 6, 4) and joint.has_density and not joint.has_latent
-        torch.testing.assert_close(joint.log_prob(y), ref.log_prob(y))
-        torch.testing.assert_close(joint.log_prob(y[0]), ref.log_prob(y[0]))
-        torch.testing.assert_close(joint.mean, mean)
-        torch.testing.assert_close(joint.covariance_matrix, ref.covariance_matrix)
+@dataclass(frozen=True)
+class Family:
+    make: Callable[[], Distribution]
+    density: bool = True
+    latent: bool = False
+    marginals: bool = True  # exact marginals
+    closed: bool = True  # closed-form mean and covariance
+
+
+FAMILIES = {
+    "gaussian": Family(_mvn, latent=True),
+    "gaussian_low_rank": Family(
+        lambda: LowRankMultivariateNormal(
+            _randn(N, D), 0.7 * _randn(N, D, 1, seed=3), 0.3 + _randn(N, D, seed=4).abs()
+        ),
+        latent=True,
+    ),
+    "independent_normal": Family(
+        lambda: Independent(Normal(_randn(N, D), 0.5 + _randn(N, D, seed=2).abs()), 1), latent=True
+    ),
+    "independent_student": Family(
+        lambda: Independent(StudentT(6.0, _randn(N, D), 0.5 + _randn(N, D, seed=2).abs()), 1),
+        latent=True,
+    ),
+    "independent_gamma": Family(
+        lambda: Independent(Gamma(2.0 + _randn(N, D).abs(), 1.5), 1), latent=True
+    ),
+    "evidential": Family(
+        lambda: Independent(EvidentialRegressionLoss().distribution(_randn(N, 4 * D) + 1.0), 1),
+        latent=True,
+    ),
+    "gaussian_mixture_head": Family(lambda: _mixture_density(math.inf)),
+    "student_mixture_head": Family(lambda: _mixture_density(8.0)),
+    "torch_mixture": Family(
+        lambda: MixtureSameFamily(
+            Categorical(logits=_randn(N, 2)),
+            MultivariateNormal(2 * _randn(N, 2, D, seed=3), scale_tril=_factor(N, 2)),
+        )
+    ),
+    "mixture": Family(
+        lambda: mixture([_mvn(0), _mvn(7)], logits=torch.tensor([0.3, 0.7], dtype=F64).log())
+    ),
+    "mixture_of_joints": Family(
+        lambda: mixture([as_joint(_mvn()), as_joint(_mixture_density(8.0))])
+    ),
+    "sklar": Family(_sklar, latent=True, closed=False),
+    "copula_spline": Family(_copula_spline, latent=True, closed=False),
+    "flow": Family(_flow, latent=True, marginals=False, closed=False),
+    "binned": Family(_binned),
+    "pit_recalibrated": Family(lambda: _recalibrated(PITCalibrator), latent=True, closed=False),
+    "latent_recalibrated": Family(
+        lambda: _recalibrated(LatentRecalibrator), latent=True, marginals=False, closed=False
+    ),
+    "change_of_units": Family(
+        lambda: TransformedDistribution(
+            _mvn(),
+            AffineTransform(
+                torch.tensor([10.0, 0.0, -3.0], dtype=F64), torch.tensor([2.0, 0.1, 5.0])
+            ),
+        ),
+        latent=True,
+    ),
+    "log_normal": Family(
+        lambda: TransformedDistribution(_mvn(), [AffineTransform(0.0, 0.3), ExpTransform()]),
+        latent=True,
+        closed=False,
+    ),
+    "flow_matching": Family(_flow_matching, density=False, marginals=False, closed=False),
+    "draws": Family(
+        lambda: Empirical(_mvn().sample((400,)), event_dims=1), density=False, marginals=False
+    ),
+}
+
+
+@pytest.fixture(params=list(FAMILIES))
+def case(request: pytest.FixtureRequest) -> tuple[Family, Distribution, JointPredictive]:
+    torch.manual_seed(0)
+    family = FAMILIES[request.param]
+    dist = family.make()
+    return family, dist, as_joint(dist)
+
+
+Case = tuple[Family, Distribution, JointPredictive]
+
+
+def test_layouts_and_flags(case: Case) -> None:
+    family, _, joint = case
+    assert isinstance(joint, Distribution)
+    assert joint.batch_shape == (N,) and joint.event_shape == (D,)
+    assert (joint.batch_size, joint.event_dim, joint.dtype) == (N, D, F64)
+    assert (joint.has_density, joint.has_latent) == (family.density, family.latent)
+    assert joint.exact_marginals == (family.density and family.marginals)
+    assert joint.sample().shape == (N, D)
+    assert joint.sample((2, 5)).shape == (2, 5, N, D) and not joint.sample().requires_grad
+    if joint.has_rsample:
+        assert joint.rsample((4,)).shape == (4, N, D)
+    with pytest.raises(TypeError):
+        joint.sample(7)  # type: ignore[arg-type]
+    assert as_joint(joint) is joint
+
+
+def test_density_masks_and_marginals(case: Case) -> None:
+    family, dist, joint = case
+    y = joint.sample((4,))
+    if not family.density:
+        with pytest.raises(NotImplementedError, match="density"):
+            joint.log_prob(y)
+        return
+    full = joint.log_prob(y)
+    assert full.shape == (4, N) and bool(torch.isfinite(full).all())
+    torch.testing.assert_close(full[1], dist.log_prob(y[1]))
+    torch.testing.assert_close(joint.log_prob(y.reshape(2, 2, N, D)), full.reshape(2, 2, N))
+    seen = torch.tensor([[True, False, True]] * N)
+    seen[0], seen[1] = False, True
+    if not family.marginals:
         with pytest.raises(NotImplementedError, match="missing targets"):
-            joint.log_prob(y[0], torch.ones(6, 4, dtype=torch.bool))
+            joint.log_prob(y, seen)
+        return
+    masked = joint.log_prob(torch.where(seen, y, math.nan), seen)
+    assert bool((masked[:, 0] == 0).all())  # nothing observed
+    torch.testing.assert_close(masked[:, 1], full[:, 1])
+    sub = joint.marginal([0, 2])
+    assert sub.has_density and sub.batch_shape == (N,) and sub.event_shape == (2,)
+    torch.testing.assert_close(masked[:, 2:], sub.log_prob(y[..., [0, 2]])[:, 2:])
+    torch.testing.assert_close(  # the same marginal with its targets in another order
+        joint.marginal([2, 0]).log_prob(y[..., [2, 0]]), sub.log_prob(y[..., [0, 2]])
+    )
+    loss = nll(joint, torch.where(seen, y[0], math.nan), mask=seen, reduction="none")
+    torch.testing.assert_close(loss.squeeze(-1), -masked[0])  # the metrics take the mask as well
+
+
+def test_the_density_of_a_marginal_integrates_to_one(case: Case) -> None:
+    family, _, joint = case
+    if not (family.density and family.marginals):
+        assert joint.marginal(1).sample((3,)).shape == (3, N, 1)
+        return
+    centre, spread = joint.mean[:, 1], joint.variance[:, 1].sqrt()
+    u = torch.linspace(-12.0, 12.0, 4001, dtype=F64)
+    grid = (centre + spread * u.unsqueeze(-1)).unsqueeze(-1)  # [G, N, 1]
+    density = torch.nan_to_num(joint.marginal(1).log_prob(grid), neginf=-1e3, nan=-1e3).exp()
+    mass = torch.trapezoid(density, dx=24.0 / 4000, dim=0) * spread
+    torch.testing.assert_close(mass, torch.ones(N, dtype=F64), atol=0.01, rtol=0)
+
+
+def test_latent_map(case: Case) -> None:
+    family, _, joint = case
+    y = joint.sample((3,))
+    if not family.latent:
         with pytest.raises(NotImplementedError, match="latent"):
             joint.to_latent(y)
-        with pytest.raises(ValueError, match="batch shape"):
-            DistributionJoint(MultivariateNormal(mean[0], scale_tril=tril[0]))
-
-    def test_mixture_supports_masks(self) -> None:
-        gen = torch.Generator().manual_seed(2)
-        logits = torch.randn(5, 3, generator=gen, dtype=F64)
-        loc = torch.randn(5, 3, 4, generator=gen, dtype=F64)
-        diag = torch.rand(5, 3, 4, generator=gen, dtype=F64) + 0.3
-        mix = StudentTMixture(logits, loc, scale_diag=diag, df=4.0)
-        joint = DistributionJoint(mix)
-        assert joint.exact_marginals
-        y = joint.sample((6,))
-        assert y.shape == (6, 5, 4)
-        mask = torch.tensor([[1, 1, 0, 1]] * 5, dtype=torch.bool)
-        got = joint.log_prob(y, mask)
-        assert got.shape == (6, 5)
-        for s in range(6):
-            torch.testing.assert_close(got[s], mix.log_prob(y[s], mask=mask))
-        torch.testing.assert_close(joint.log_prob(y[0], mask), got[0])
-
-    def test_flow_gives_a_latent_map(self) -> None:
-        torch.manual_seed(0)
-        flow = create_flow_model(n_features=3, context_dim=5, flow_type="maf", n_transforms=2)
-        loss = NormalizingFlowLoss(flow=flow)
-        context = torch.randn(4, 5)
-        joint = FlowJoint(loss, context)
-        assert joint.has_latent and joint.has_density
-        y = joint.sample((8,))
-        assert y.shape == (8, 4, 3) and joint.sample((1,)).shape == (1, 4, 3)
-        assert joint.sample().shape == (4, 3)
-        torch.testing.assert_close(joint.log_prob(y[0]), loss.log_prob(context, y[0]))
-        z = joint.to_latent(y)
-        assert z.shape == (8, 4, 3)
-        torch.testing.assert_close(joint.to_latent(y[2]), z[2], atol=1e-5, rtol=1e-5)
-        torch.testing.assert_close(joint.from_latent(z), y, atol=1e-4, rtol=1e-4)
-        torch.testing.assert_close(joint.from_latent(z[2]), y[2], atol=1e-4, rtol=1e-4)
-        dist = loss.distribution(context)
-        _, ladj = dist.transform.call_and_ladj(y[0])
-        base = -0.5 * z[0].square().sum(-1) - 1.5 * math.log(2 * math.pi)
-        torch.testing.assert_close(joint.log_prob(y[0]), base + ladj, atol=1e-4, rtol=1e-4)
+        return
+    z = joint.to_latent(y)
+    torch.testing.assert_close(joint.from_latent(z), y, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(joint.to_latent(y[2]), z[2])
+    # Standard normal: every coordinate, and the norm of the vector.
+    torch.manual_seed(1)
+    z = joint.to_latent(joint.sample((2000,))).reshape(-1, D)
+    torch.testing.assert_close(z.mean(0), torch.zeros(D, dtype=F64), atol=0.05, rtol=0)
+    torch.testing.assert_close(torch.cov(z.T), torch.eye(D, dtype=F64), atol=0.06, rtol=0)
+    origin = torch.zeros(N, D, dtype=F64)
+    torch.testing.assert_close(joint.center, joint.from_latent(origin))
 
 
-class TestWrappers:
-    def test_sample_and_projected_joints(self) -> None:
-        draws = torch.randn(10, 3, 4)  # 10 stored draws of 3 rows
-        joint = SampleJoint(draws)
-        assert not joint.has_density
-        torch.testing.assert_close(joint.sample((10,)), draws)
-        subset = joint.sample((4,))
-        assert subset.shape == (4, 3, 4)
-        hits = (subset.unsqueeze(1) == draws.unsqueeze(0)).all(-1)  # [4, 10, 3]
-        assert bool(hits.any(1).all()) and bool((hits.sum(0) <= 1).all())  # no repeats
-        more = joint.sample((25,))
-        assert more.shape == (25, 3, 4)
-        assert bool((more.unsqueeze(1) == draws.unsqueeze(0)).all(-1).any(1).all())
-        assert joint.sample((2, 5)).shape == (2, 5, 3, 4)
-        assert joint.marginal([3, 1]).samples.shape == (10, 3, 2)
-        assert joint.select(torch.tensor([True, False, True])).batch_size == 2
-        with pytest.raises(NotImplementedError, match="no density"):
-            joint.log_prob(draws[0])
-        with pytest.raises(ValueError, match=r"\[S, n, d\]"):
-            SampleJoint(torch.randn(3, 4))
-
-        mean, tril = _gaussian()
-        proj = DistributionJoint(MultivariateNormal(mean, scale_tril=tril)).marginal([0, 3])
-        assert isinstance(proj, ProjectedJoint) and proj.event_dim == 2
-        assert proj.sample((9,)).shape == (9, 6, 2) and not proj.has_density
-
-    def test_affine_changes_units_exactly(self) -> None:
-        mean, tril = _gaussian()
-        loc = torch.tensor([10.0, -3.0, 0.5, 100.0], dtype=F64)
-        scale = torch.tensor([2.0, 0.1, 5.0, 30.0], dtype=F64)
-        joint = AffineJoint(GaussianJoint(mean, tril), loc, scale)
-        ref = GaussianJoint(loc + scale * mean, scale[:, None] * tril)
-        y = ref.sample((5,))
-        torch.testing.assert_close(joint.log_prob(y), ref.log_prob(y))
-        torch.testing.assert_close(joint.log_prob(y[0]), ref.log_prob(y[0]))
-        torch.testing.assert_close(joint.to_latent(y), ref.to_latent(y))
-        torch.testing.assert_close(joint.from_latent(ref.to_latent(y)), y)
-        torch.testing.assert_close(joint.mean, ref.mean)
-        torch.testing.assert_close(joint.covariance_matrix, ref.covariance_matrix)
-        torch.testing.assert_close(joint.variance, ref.variance)
-        mask = torch.tensor([[0, 1, 1, 0]] * 6, dtype=torch.bool)
-        torch.testing.assert_close(joint.log_prob(y, mask), ref.log_prob(y, mask))
-        sub = joint.marginal([3, 1])
+def test_moments(case: Case) -> None:
+    family, dist, joint = case
+    torch.manual_seed(2)
+    with torch.no_grad(), moment_draws(20_000):  # the graph of a flow would take 3 GB
+        mean, cov = joint.mean, joint.covariance_matrix
+        diagonal = cov.diagonal(dim1=-2, dim2=-1)
         torch.testing.assert_close(
-            sub.log_prob(y[..., [3, 1]]), ref.marginal([3, 1]).log_prob(y[..., [3, 1]])
+            joint.variance / diagonal, torch.ones_like(mean), atol=0.05, rtol=0
         )
-        torch.manual_seed(0)
-        draws = joint.sample((100_000,))
-        torch.testing.assert_close(draws.mean(0), ref.mean, atol=0.5, rtol=0.02)
-        assert joint.has_density and joint.has_latent and joint.exact_marginals
-        with pytest.raises(ValueError, match="positive"):
-            AffineJoint(GaussianJoint(mean, tril), loc, -scale)
-
-    def test_mixture_of_joints(self) -> None:
-        mean, tril = _gaussian()
-        a, b = GaussianJoint(mean, tril), GaussianJoint(mean + 3.0, 0.5 * tril)
-        weights = torch.tensor([0.25, 0.75], dtype=F64)
-        mix = MixtureJoint([a, b], weights)
-        y = a.sample((4,))
-        want = torch.logsumexp(
-            torch.stack([a.log_prob(y) + math.log(0.25), b.log_prob(y) + math.log(0.75)], -1), -1
-        )
-        torch.testing.assert_close(mix.log_prob(y), want)
-        torch.testing.assert_close(mix.mean, 0.25 * a.mean + 0.75 * b.mean)
-        torch.manual_seed(0)
-        draws = mix.sample((40_000,))
-        assert draws.shape == (40_000, 6, 4)
-        torch.testing.assert_close(draws.mean(0), mix.mean, atol=0.06, rtol=0)
-        emp = torch.stack([torch.cov(draws[:, i].T) for i in range(6)])
-        torch.testing.assert_close(emp, mix.covariance_matrix, atol=0.25, rtol=0.05)
-        assert mix.exact_marginals
-        sub = mix.marginal([2, 0])
-        want_sub = torch.logsumexp(
-            torch.stack(
-                [
-                    a.marginal([2, 0]).log_prob(y[..., [2, 0]]) + math.log(0.25),
-                    b.marginal([2, 0]).log_prob(y[..., [2, 0]]) + math.log(0.75),
-                ],
-                -1,
-            ),
-            -1,
-        )
-        torch.testing.assert_close(sub.log_prob(y[..., [2, 0]]), want_sub)
-        uniform = MixtureJoint([a, b])
-        torch.testing.assert_close(uniform.weights, torch.tensor([0.5, 0.5]))
-        assert not MixtureJoint([a, SampleJoint(y)]).has_density
-        with pytest.raises(ValueError, match="sum to one"):
-            MixtureJoint([a, b], torch.tensor([0.5, 0.2]))
-        with pytest.raises(ValueError, match="agree"):
-            MixtureJoint([a, a.select(torch.tensor([0, 1]))])
+        torch.testing.assert_close(joint.marginal([2]).mean, mean[:, [2]], atol=0.1, rtol=0.05)
+    draws = dist.sample((40_000,))
+    sd = draws.std(0)
+    torch.testing.assert_close(mean / sd, draws.mean(0) / sd, atol=0.05, rtol=0)
+    empirical = torch.stack([torch.cov(draws[:, i].T) for i in range(N)])
+    unit = sd.unsqueeze(-1) * sd.unsqueeze(-2)
+    torch.testing.assert_close(cov / unit, empirical / unit, atol=0.12, rtol=0)
+    if family.closed:  # no draws behind them
+        torch.testing.assert_close(as_joint(dist).covariance_matrix, cov, rtol=1e-12, atol=0)
 
 
-def test_base_class_defaults() -> None:
-    class Draws(JointPredictive):
-        @property
-        def batch_size(self) -> int:
-            return 2
-
-        @property
-        def event_dim(self) -> int:
-            return 3
-
-        def sample(self, sample_shape: torch.Size = torch.Size()) -> torch.Tensor:
-            return torch.ones(self._extended_shape(sample_shape)) * torch.arange(3.0)
-
-    joint = Draws()
-    with moment_draws(8):
-        torch.testing.assert_close(joint.mean, torch.arange(3.0).expand(2, 3))
-        assert joint.covariance_matrix.shape == (2, 3, 3)
-    assert joint.batch_shape == (2,) and joint.event_shape == (3,)
-    assert isinstance(joint.marginal(2), ProjectedJoint)
-    assert repr(joint) == "Draws(n=2, d=3)"
-    with pytest.raises(NotImplementedError):
-        joint.to_latent(torch.zeros(2, 3))
-    with pytest.raises(NotImplementedError, match="no reparameterized draws"):
-        joint.rsample((4,))
-    with pytest.raises(ValueError, match="at least one"):
-        with moment_draws(0):
-            pass
+def test_per_target_marginals(case: Case) -> None:
+    family, _, joint = case
+    if not family.marginals and family.density:
+        with pytest.raises(NotImplementedError, match="closed-form marginals"):
+            interval(joint, 0.2)
+        return
+    if not family.density and not isinstance(joint, SampleJoint):
+        return
+    lower, upper = interval(joint, 0.2)
+    torch.manual_seed(3)
+    draws = joint.sample((8000,) if family.density else (400,))
+    inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
+    torch.testing.assert_close(inside, torch.full((N, D), 0.8, dtype=F64), atol=0.03, rtol=0)
 
 
-def test_mixture_marginals_keep_a_density() -> None:
-    gen = torch.Generator().manual_seed(3)
-    logits = torch.randn(5, 3, generator=gen, dtype=F64)
-    loc = torch.randn(5, 3, 4, generator=gen, dtype=F64)
-    diag = torch.rand(5, 3, 4, generator=gen, dtype=F64) + 0.3
-    joint = DistributionJoint(StudentTMixture(logits, loc, scale_diag=diag))
-    sub = joint.marginal([3, 1])
-    assert sub.has_density and sub.exact_marginals and sub.event_dim == 2
-    y = joint.sample((6,))
-    # A diagonal Gaussian mixture has the mixture of the sub-Gaussians as marginal.
-    comp = torch.distributions.Normal(loc[..., [3, 1]], diag[..., [3, 1]])  # [n, K, 2]
-    log_w = torch.log_softmax(logits, -1)
-    want = torch.logsumexp(log_w + comp.log_prob(y[:, :, None, [3, 1]]).sum(-1), -1)  # [S, n]
-    torch.testing.assert_close(sub.log_prob(y[..., [3, 1]]), want)
-    torch.testing.assert_close(sub.log_prob(y[0][:, [3, 1]]), want[0])
-    assert sub.sample((9,)).shape == (9, 5, 2)
-    again = sub.marginal(1)
-    assert again.dims == [1] and again.event_dim == 1
-    mask = torch.tensor([[True, False]] * 5)
-    only_three = torch.tensor([[False, False, False, True]] * 5)
-    torch.testing.assert_close(sub.log_prob(y[..., [3, 1]], mask), joint.log_prob(y, only_three))
-    torch.testing.assert_close(sub.mean, joint.mean[:, [3, 1]])
+def test_rows_devices_and_pickles(case: Case) -> None:
+    """Pytrees with the rows first: rows can be selected, and nothing is lost on the way."""
+    family, _, joint = case
+    idx = torch.tensor([4, 1])
+    part = tree_map(lambda t: t[idx], joint)
+    assert type(part) is type(joint) and part.batch_shape == (2,)
+    y = joint.sample()
+    clones = [tree_map(lambda t: t, joint), copy.deepcopy(joint), pickle.loads(pickle.dumps(joint))]
+    if family.density:
+        torch.testing.assert_close(part.log_prob(y[idx]), joint.log_prob(y)[idx])
+        for clone in clones:
+            torch.testing.assert_close(clone.log_prob(y), joint.log_prob(y))
+    else:
+        for clone in clones:
+            torch.manual_seed(5)
+            expected = joint.sample((3,))
+            torch.manual_seed(5)
+            torch.testing.assert_close(clone.sample((3,)), expected)
 
 
-def test_gaussian_affine_and_shared_weight_mixture_sampling() -> None:
-    mean, tril = _gaussian()
-    loc = torch.tensor([10.0, -3.0, 0.5, 100.0], dtype=F64)
-    scale = torch.tensor([2.0, 0.1, 5.0, 30.0], dtype=F64)
-    moved = GaussianJoint(mean, tril).affine(loc, scale)
-    ref = AffineJoint(GaussianJoint(mean, tril), loc, scale)
-    y = moved.sample((4,))
-    torch.testing.assert_close(moved.log_prob(y), ref.log_prob(y))
-    # Per-row weights take the gather path; both paths give mixture draws.
-    a, b = GaussianJoint(mean, tril), GaussianJoint(mean + 3.0, 0.5 * tril)
-    per_row = MixtureJoint([a, b], torch.tensor([[0.25, 0.75]] * 6, dtype=F64))
+# ═══════════════════════════════════════════════════════════════════════════════
+# Gaussians and draws
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def test_gaussians_have_every_operation_in_closed_form() -> None:
+    dist = _mvn()
+    joint = as_joint(dist)
+    assert isinstance(joint, GaussianJoint) and isinstance(joint, MultivariateNormal)
+    y = joint.sample((5,))
+    z = joint.to_latent(y)
+    torch.testing.assert_close(dist.loc + torch.einsum("nij,snj->sni", dist.scale_tril, z), y)
+    mean = _randn(N, D).requires_grad_(True)
+    draws = as_joint(MultivariateNormal(mean, scale_tril=dist.scale_tril)).rsample((3,))
+    torch.testing.assert_close(
+        torch.autograd.grad(draws.sum(), mean)[0], torch.full_like(mean, 3.0)
+    )
+    sub = joint.marginal([2, 0])
+    cov = dist.covariance_matrix[:, [2, 0]][:, :, [2, 0]]
+    torch.testing.assert_close(sub.covariance_matrix, cov)
+    # p(y) = p(y_1) p(y_0, y_2 | y_1)
+    given = joint.condition([1], y[0][:, [1]])
+    total = joint.marginal([1]).log_prob(y[0][:, [1]]) + given.log_prob(y[0][:, [0, 2]])
+    torch.testing.assert_close(total, joint.log_prob(y[0]))
+    with pytest.raises(ValueError, match="nothing to predict"):
+        joint.condition([0, 1, 2], y[0])
+    with pytest.raises(ValueError, match=r"values must be \[n, 1\]"):
+        joint.condition([1], y[0])
+
+
+def test_mask_gradients_are_those_of_the_observed_targets() -> None:
+    loc = _randn(N, D).requires_grad_(True)
+    factor = _factor(N).requires_grad_(True)
+    y = _randn(N, D, seed=9)
+    seen = torch.tensor([[True, False, True]] * N)
+    joint = as_joint(MultivariateNormal(loc, scale_tril=factor))
+    got = torch.autograd.grad(
+        joint.log_prob(torch.where(seen, y, math.nan), seen).sum(), (loc, factor)
+    )
+    cov = (factor @ factor.mT)[:, [0, 2]][:, :, [0, 2]]
+    sub = MultivariateNormal(loc[:, [0, 2]], covariance_matrix=cov)
+    want = torch.autograd.grad(sub.log_prob(y[:, [0, 2]]).sum(), (loc, factor))
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b)
+
+
+def test_draws_are_subsets_of_the_stored_ones() -> None:
+    draws = torch.randn(10, 3, 4)
+    joint = as_joint(Empirical(draws, event_dims=1))
+    some = joint.sample((4,))
+    hits = (some.unsqueeze(1) == draws.unsqueeze(0)).all(-1)  # [4, 10, 3]
+    assert bool(hits.any(1).all()) and bool((hits.sum(0) <= 1).all())  # no draw twice
+    everything = joint.sample((10,))
+    torch.testing.assert_close(everything.sort(0).values, draws.sort(0).values)
+    assert bool((joint.sample((25,)).unsqueeze(1) == draws.unsqueeze(0)).all(-1).any(1).all())
+    torch.testing.assert_close(joint.marginal([3, 1]).mean, draws.mean(0)[:, [3, 1]])
+
+
+def test_changes_of_units_do_not_nest() -> None:
+    loc, scale = _randn(D), 0.5 + _randn(D, seed=2).abs()
+    gaussian = rescale(rescale(as_joint(_mvn()), loc, scale), -loc, 2 * scale)
+    assert isinstance(gaussian, GaussianJoint)
+    flow = as_joint(_flow())
+    moved = rescale(rescale(flow, loc, scale), -loc, 2 * scale)
+    y = moved.sample((3,))
+    u = ((y + loc) / (2 * scale) - loc) / scale
+    torch.testing.assert_close(
+        moved.log_prob(y), flow.log_prob(u) - (2 * scale.square()).log().sum()
+    )
+    assert moved.base is flow  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="positive"):
+        rescale(flow, loc, -scale)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# mixtures
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def test_mixtures_draw_their_component_row_by_row() -> None:
+    """Rows must not share one random count per component: Monte Carlo scores rely on it."""
     torch.manual_seed(0)
-    draws = per_row.sample((40_000,))
-    torch.testing.assert_close(draws.mean(0), per_row.mean, atol=0.06, rtol=0)
-
-
-def test_mixture_draws_pick_members_independently_per_row() -> None:
-    """Rows must not share one random member count: Monte Carlo scores rely on it."""
-    torch.manual_seed(0)
-    mean = torch.zeros(400, 2, dtype=F64)
-    tril = torch.eye(2, dtype=F64).to(dtype=F64)
-    near, far = GaussianJoint(mean, tril), GaussianJoint(mean + 100.0, tril)
-    mix = MixtureJoint([near, far], torch.tensor([0.7, 0.3], dtype=F64))
-    draws = mix.sample((64,))
-    from_far = (draws[..., 0] > 50).sum(0).double()  # per-row count of the far member
+    near = MultivariateNormal(torch.zeros(400, 2), torch.eye(2))
+    far = MultivariateNormal(torch.full((400, 2), 100.0), torch.eye(2))
+    joint = as_joint(mixture([near, far], logits=torch.tensor([0.7, 0.3]).log()))
+    draws = joint.sample((64,))
+    from_far = (draws[..., 0] > 50).sum(0).double()
     # Binomial(64, 0.3): mean 19.2, standard deviation 3.67 across rows.
-    assert abs(float(from_far.mean()) - 19.2) < 4 * 3.67 / 20
-    assert 2.9 < float(from_far.std()) < 4.5
-    # Draws of the two members are interleaved at random within a row.
-    first_half = (draws[:32, :, 0] > 50).sum(0).double().mean()
+    assert abs(float(from_far.mean()) - 19.2) < 4 * 3.67 / 20 and 2.9 < float(from_far.std()) < 4.5
+    first_half = (draws[:32, :, 0] > 50).sum(0).double().mean()  # interleaved within a row
     assert abs(float(first_half) - 9.6) < 4 * 2.6 / 20
 
 
-class _CountingJoint(JointPredictive):
-    """Draws-only predictive that counts its ``sample`` calls."""
+class _Draws(JointPredictive):
+    """Only draws, and how many each call asked for."""
 
-    def __init__(self, base: GaussianJoint) -> None:
+    def __init__(self, base: Distribution) -> None:
         self.base = base
-        self.calls = 0
+        self.sizes: list[int] = []
+        super().__init__(base.batch_shape, base.event_shape)
 
-    @property
-    def batch_size(self) -> int:
-        return self.base.batch_size
-
-    @property
-    def event_dim(self) -> int:
-        return self.base.event_dim
-
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> torch.Tensor:
-        self.calls += 1
+    def sample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+        self.sizes.append(torch.Size(sample_shape).numel())
         return self.base.sample(sample_shape)
 
-    def log_prob(self, value: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        return self.base.log_prob(value, mask)
+
+def test_components_without_closed_forms_get_their_share_of_the_draws() -> None:
+    first, exact, last = _Draws(_mvn(0)), _mvn(1), _Draws(_mvn(2))
+    logits = torch.tensor([0.6, 0.37, 0.03], dtype=F64).log()
+    joint = as_joint(mixture([first, as_joint(exact), last], logits=logits))
+    assert not joint.has_density and not joint.exact_marginals
+    with moment_draws(1000):
+        cov, mean = joint.covariance_matrix, joint.mean
+    assert first.sizes == [600] and last.sizes == [32]  # once for both moments, at least 32
+    assert mean.shape == (N, D) and float(torch.linalg.eigvalsh(cov).min()) > 0
 
 
-class TestMonteCarloMoments:
-    def test_mean_and_covariance_share_one_set_of_draws(self) -> None:
-        torch.manual_seed(0)
-        mean, tril = _gaussian(n=3, d=4)
-        joint = _CountingJoint(GaussianJoint(mean, tril))
-        with moment_draws(4000):
-            cov = joint.covariance_matrix
-            first = joint.mean
-            assert joint.calls == 1  # the covariance's draws also gave the mean
-            torch.testing.assert_close(joint.mean, first, rtol=0, atol=0)
-            torch.testing.assert_close(joint.covariance_matrix, cov, rtol=0, atol=0)
-            torch.testing.assert_close(joint.variance, cov.diagonal(dim1=-2, dim2=-1))
-        assert joint.calls == 1  # reused, not redrawn
-        # the estimates are those of the draws: right to Monte Carlo error
-        truth = tril @ tril.mT
-        torch.testing.assert_close(first, mean, rtol=0, atol=0.25)
-        torch.testing.assert_close(cov, truth, rtol=0, atol=0.25 * float(truth.abs().max()))
-        assert float(torch.linalg.eigvalsh(cov).min()) > 0
-
-    def test_the_covariance_is_only_formed_when_asked_for(self) -> None:
-        joint = _CountingJoint(GaussianJoint(*_gaussian(n=3, d=4)))
+def test_stratified_moments_beat_as_many_draws_of_the_mixture() -> None:
+    components = [_mvn(0), _mvn(1), _mvn(2)]
+    logits = torch.tensor([0.6, 0.3, 0.1], dtype=F64).log()
+    exact = as_joint(mixture([as_joint(c) for c in components], logits=logits))
+    sd = exact.variance.sqrt()
+    stratified, plain = [], []
+    for seed in range(40):
+        torch.manual_seed(seed)
+        joint = as_joint(mixture([_Draws(c) for c in components], logits=logits))
         with moment_draws(256):
-            mean = joint.mean
-            kept = joint.__dict__["_moment_cache"][(256, None)]
-            assert kept["cov"] is None and joint.calls == 1
-            cov = joint.covariance_matrix
-            assert cov.shape == (3, 4, 4) and joint.calls == 2
-            # the mean returned before stays the mean, whatever the later draws were
-            torch.testing.assert_close(joint.mean, mean, rtol=0, atol=0)
-        assert joint.calls == 2
-
-    def test_the_default_is_512_draws(self) -> None:
-        joint = _CountingJoint(GaussianJoint(*_gaussian(n=3, d=4)))
-        default = joint.mean
-        assert set(joint.__dict__["_moment_cache"]) == {"token", (512, None)}
-        with moment_draws(512):
-            torch.testing.assert_close(joint.mean, default, rtol=0, atol=0)
-        assert joint.calls == 1
-
-    def test_moments_are_drawn_from_the_callers_generator_once_per_object(self) -> None:
-        mean, tril = _gaussian(n=3, d=4)
-        first, second = (_CountingJoint(GaussianJoint(mean, tril)) for _ in range(2))
-        torch.manual_seed(11)
-        a = first.mean
-        torch.manual_seed(11)
-        b = second.mean
-        torch.testing.assert_close(a, b, rtol=0, atol=0)  # reproducible through the seed
-        torch.manual_seed(12)
-        third = _CountingJoint(GaussianJoint(mean, tril))
-        assert not torch.equal(third.mean, a)  # and random otherwise: no shared noise
-        torch.manual_seed(13)
-        torch.testing.assert_close(first.mean, a, rtol=0, atol=0)  # kept on the object
-
-    def test_scale_recalibration_does_not_depend_on_earlier_moment_calls(self) -> None:
-        from torchregress.joint import ScaleRecalibrator
-
-        gen = torch.Generator().manual_seed(4)
-        store = torch.randn(300, 40, 3, generator=gen, dtype=F64)
-        y = 1.3 * torch.randn(40, 3, generator=gen, dtype=F64)
-        first = SampleJoint(store)
-        recal = ScaleRecalibrator(objective="variance", n_samples=128).fit(first, y)
-        second = SampleJoint(store)
-        torch.manual_seed(123)
-        with moment_draws(128):
-            _ = second.mean  # an earlier, differently seeded caller
-        again = ScaleRecalibrator(objective="variance", n_samples=128).fit(second, y)
-        torch.testing.assert_close(again.scale_, recal.scale_, rtol=0, atol=0)
-        # the transform itself (location and scale of the affine map), not a Monte Carlo
-        # summary of its output
-        moved, reference = recal(second), recal(first)
-        torch.testing.assert_close(moved.loc, reference.loc, rtol=0, atol=0)
-        torch.testing.assert_close(moved.scale, reference.scale, rtol=0, atol=0)
-
-    def test_another_sample_size_draws_again(self) -> None:
-        joint = _CountingJoint(GaussianJoint(*_gaussian(n=2, d=3)))
-        with moment_draws(64):
-            small = joint.mean
-        with moment_draws(256):
-            large = joint.mean
-        assert joint.calls == 2 and not torch.equal(small, large)
-
-    def test_returned_moments_are_copies(self) -> None:
-        joint = _CountingJoint(GaussianJoint(*_gaussian(n=2, d=3)))
-        with moment_draws(128):
-            cov = joint.covariance_matrix
-            reference = cov.clone()
-            cov.diagonal(dim1=-2, dim2=-1).add_(1.0)
-            joint.mean.zero_()
-            torch.testing.assert_close(joint.covariance_matrix, reference, rtol=0, atol=0)
-            assert float(joint.mean.abs().sum()) > 0
-
-    def test_differentiable_draws_keep_their_gradient_and_are_not_kept(self) -> None:
-        store = torch.randn(50, 4, 3, dtype=F64, requires_grad=True)
-        joint = SampleJoint(store)
-        with moment_draws(50):
-            mean = joint.mean
-            assert mean.requires_grad
-            # nothing kept (only the state token): no graph is retained
-            assert set(joint.__dict__["_moment_cache"]) == {"token"}
-            (grad,) = torch.autograd.grad(mean.sum(), store)
-            torch.testing.assert_close(grad, torch.full_like(store, 1 / 50))
-            assert joint.covariance_matrix.requires_grad
-
-    def test_replacing_or_editing_the_stored_draws_forgets_their_moments(self) -> None:
-        joint = SampleJoint(torch.randn(50, 4, 3, dtype=F64))
-        with moment_draws(50):
-            before = joint.mean
-            joint.samples = joint.samples + 10.0
-            torch.testing.assert_close(joint.mean, before + 10.0)
-            joint.samples.add_(1.0)
-            torch.testing.assert_close(joint.mean, before + 11.0)
-
-    def test_moments_checked_under_no_grad_are_checked_again_with_gradients(self) -> None:
-        store = torch.randn(50, 4, 3, dtype=F64, requires_grad=True)
-        joint = SampleJoint(store)
-        with moment_draws(50):
-            with torch.no_grad():
-                detached = joint.mean
-            assert not detached.requires_grad
-            assert joint.mean.requires_grad  # not the value kept under no_grad
-        fixed = _CountingJoint(GaussianJoint(*_gaussian(n=2, d=3)))
-        with moment_draws(64):
-            with torch.no_grad():
-                value = fixed.mean
-            again = fixed.mean  # draws once more to see that there is no gradient to keep
-            assert fixed.calls == 2 and torch.equal(again, value)
-            _ = fixed.mean
-        assert fixed.calls == 2
-
-    def test_copies_of_a_predictive_with_kept_moments_compute_their_own(self) -> None:
-        import copy
-        import pickle
-
-        torch.manual_seed(0)
-        joint = SampleJoint(torch.randn(50, 4, 3, dtype=F64))
-        with moment_draws(20):
-            _ = joint.mean  # a random subset of the stored draws, kept on the original
-        for clone in (pickle.loads(pickle.dumps(joint)), copy.deepcopy(joint)):
-            torch.testing.assert_close(clone.samples, joint.samples)
-            with moment_draws(50):
-                torch.testing.assert_close(clone.mean, joint.samples.mean(0))
-            with moment_draws(20):
-                assert torch.isfinite(clone.mean).all()
-                assert clone.covariance_matrix.shape == (4, 3, 3)
-                torch.testing.assert_close(clone.mean, clone.mean, rtol=0, atol=0)
-        legacy = SampleJoint.__new__(SampleJoint)  # an object pickled before the cache existed
-        legacy.__dict__["samples"] = joint.samples.clone()
-        with moment_draws(50):
-            torch.testing.assert_close(legacy.mean, joint.samples.mean(0))
-
-    def test_a_reused_tensor_id_does_not_bring_old_moments_back(self) -> None:
-        # Replace the draws twice without a moment call in between: the third tensor
-        # usually gets the first one's freed id, and both have version 0.
-        torch.manual_seed(0)
-        stale = 0
-        with moment_draws(20):
-            for _ in range(50):
-                joint = SampleJoint(torch.randn(20, 4, 2))
-                old = joint.mean
-                joint.samples = torch.randn(20, 4, 2)
-                joint.samples = torch.randn(20, 4, 2)
-                stale += int(torch.equal(joint.mean, old))
-                torch.testing.assert_close(joint.mean, joint.samples.mean(0))
-        assert stale == 0
-
-    def test_replacing_the_draws_drops_every_kept_entry(self) -> None:
-        joint = SampleJoint(torch.randn(30, 4, 2))
-        for n_samples, name in ((8, "mean"), (16, "covariance_matrix"), (30, "mean")):
-            with moment_draws(n_samples):
-                getattr(joint, name)
-        assert len(joint.__dict__["_moment_cache"]) == 4  # the token and three entries
-        joint.samples = torch.randn(30, 4, 2)
-        with moment_draws(30):
-            _ = joint.mean
-        assert len(joint.__dict__["_moment_cache"]) == 2
-
-    def test_a_no_grad_call_does_not_undo_the_gradient_check(self) -> None:
-        joint = _CountingJoint(GaussianJoint(*_gaussian(n=2, d=3)))
-        with moment_draws(64):
-            with torch.no_grad():
-                _ = joint.mean
-            _ = joint.mean  # checked once with gradients enabled
-            with torch.no_grad():
-                _ = joint.covariance_matrix  # adds the covariance
-            calls = joint.calls
-            _ = joint.mean, joint.covariance_matrix
-        assert joint.calls == calls
+            stratified.append(((joint.mean - exact.mean) / sd).square().mean())
+        plain.append(((exact.sample((256,)).mean(0) - exact.mean) / sd).square().mean())
+    assert float(torch.stack(stratified).mean() / torch.stack(plain).mean()) < 0.8
 
 
-class _SizedJoint(_CountingJoint):
-    """Records how many draws each ``sample`` call asked for."""
-
-    def __init__(self, base: GaussianJoint) -> None:
-        super().__init__(base)
-        self.sizes: list[int] = []
-
-    def sample(self, sample_shape: torch.Size = torch.Size()) -> torch.Tensor:
-        self.sizes.append(torch.Size(sample_shape).numel())
-        return super().sample(sample_shape)
+# ═══════════════════════════════════════════════════════════════════════════════
+# Monte Carlo moments and subclasses
+# ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _three_gaussians() -> list[GaussianJoint]:
-    mean, tril = _gaussian(n=5, d=3)
-    return [
-        GaussianJoint(mean, tril),
-        GaussianJoint(mean + 2.0, 0.5 * tril),
-        GaussianJoint(mean - 3.0, 1.5 * tril),
-    ]
+def test_moments_from_draws_are_kept_on_the_object() -> None:
+    joint = _Draws(_mvn())
+    torch.manual_seed(0)
+    mean = joint.mean
+    assert joint.sizes == [512]
+    cov = joint.covariance_matrix  # draws once more; the mean returned before stays the mean
+    assert joint.sizes == [512, 512]
+    cov.zero_()  # a copy
+    assert torch.equal(joint.mean, mean) and float(joint.covariance_matrix.abs().sum()) > 0
+    assert joint.sizes == [512, 512]
+    with moment_draws(64):
+        assert not torch.equal(joint.mean, mean)
+    assert joint.sizes == [512, 512, 64]
+    torch.manual_seed(0)
+    torch.testing.assert_close(_Draws(_mvn()).mean, mean)  # the caller's generator
+    with pytest.raises(ValueError, match="at least one"), moment_draws(0):
+        pass
 
 
-class TestMixtureMoments:
-    """A mixture asks a sampled member for its share of the draws, not for all of them."""
+def test_moments_that_carry_gradients_are_not_kept() -> None:
+    store = _randn(50, 4, 3).requires_grad_(True)
 
-    def test_sampled_members_draw_in_proportion_to_their_weight(self) -> None:
-        a, b, c = _three_gaussians()
-        first, last = _SizedJoint(a), _SizedJoint(c)
-        mix = MixtureJoint([first, b, last], torch.tensor([0.6, 0.3, 0.1], dtype=F64))
-        torch.manual_seed(0)
-        with moment_draws(1000):
-            _ = mix.covariance_matrix
-            _ = mix.mean
-        assert first.sizes == [600] and last.sizes == [100]  # once each, for both moments
-        # a floor for members with a small weight, and never more than was asked for
-        small = _SizedJoint(c)
-        with moment_draws(1000):
-            _ = MixtureJoint([a, small], torch.tensor([0.99, 0.01], dtype=F64)).mean
-        assert small.sizes == [32]
-        small = _SizedJoint(c)
-        with moment_draws(16):
-            _ = MixtureJoint([a, small], torch.tensor([0.99, 0.01], dtype=F64)).mean
-        assert small.sizes == [16]
-        # per-row weights: the largest weight of the member over the rows
-        rows = torch.tensor([[0.9, 0.1]] * 4 + [[0.5, 0.5]], dtype=F64)
-        small = _SizedJoint(c)
-        with moment_draws(1000):
-            _ = MixtureJoint([a, small], rows).mean
-        assert small.sizes == [500]
+    class Learned(JointPredictive):
+        has_rsample = True
 
-    def test_closed_form_members_are_exact_whatever_the_sample_size(self) -> None:
-        a, b, c = _three_gaussians()
-        mix = MixtureJoint([a, b, c], torch.tensor([0.6, 0.3, 0.1], dtype=F64))
-        with moment_draws(8):
-            small = mix.mean, mix.covariance_matrix
-        with moment_draws(4096):
-            large = mix.mean, mix.covariance_matrix
-        torch.testing.assert_close(small, large, rtol=0, atol=0)
+        def __init__(self) -> None:
+            self.store = store
+            super().__init__(store.shape[1:2], store.shape[2:])
 
-    def test_the_estimate_beats_the_same_number_of_draws_from_the_mixture(self) -> None:
-        # Truth from the closed forms; the sampled mixture hides them behind draws-only
-        # members.  Root mean square errors over 40 repetitions of S = 256.  The mean of
-        # 256 draws of the mixture also carries the spread of the member means.
-        a, b, c = _three_gaussians()
-        weights = torch.tensor([0.6, 0.3, 0.1], dtype=F64)
-        exact = MixtureJoint([a, b, c], weights)
-        true_mean, true_cov = exact.mean, exact.covariance_matrix
-        sd = true_cov.diagonal(dim1=-2, dim2=-1).sqrt()
-        err_strat, err_plain, cov_sum = [], [], torch.zeros_like(true_cov)
-        reps = 40
-        for rep in range(reps):
-            torch.manual_seed(rep)
-            mix = MixtureJoint([_CountingJoint(a), _CountingJoint(b), _CountingJoint(c)], weights)
-            with moment_draws(256):
-                cov_sum += mix.covariance_matrix
-                err_strat.append(((mix.mean - true_mean) / sd).square().mean())
-            plain = exact.sample((256,)).mean(0)
-            err_plain.append(((plain - true_mean) / sd).square().mean())
-        rmse_strat = float(torch.stack(err_strat).mean().sqrt())
-        rmse_plain = float(torch.stack(err_plain).mean().sqrt())
-        assert rmse_strat < 0.8 * rmse_plain, (rmse_strat, rmse_plain)
-        assert rmse_plain < 1.3 / 16  # 1 / sqrt(256) in standard deviations: the yardstick
-        # The covariance is right on average.  Variances: mean relative error within 3%
-        # (measured +0.0% to +0.9% over three sets of seeds; the noisy member means
-        # inflate it by about 0.7% here).  Every entry: within 10% of the row's largest.
-        average = cov_sum / reps
-        variances = average.diagonal(dim1=-2, dim2=-1) / true_cov.diagonal(dim1=-2, dim2=-1)
-        assert abs(float(variances.mean()) - 1.0) < 0.03, float(variances.mean())
-        scale = true_cov.abs().amax((-2, -1), keepdim=True)
-        assert float(((average - true_cov) / scale).abs().max()) < 0.1
+        def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:
+            return self.store.reshape(self._extended_shape(sample_shape))
+
+    joint = Learned()
+    with moment_draws(50):
+        with torch.no_grad():
+            assert not joint.mean.requires_grad
+        (grad,) = torch.autograd.grad(joint.mean.sum(), store)
+        torch.testing.assert_close(grad, torch.full_like(store, 1 / 50))
+        assert joint.covariance_matrix.requires_grad
 
 
-class TestSeededBlock:
-    def test_restores_the_cpu_generator(self) -> None:
-        from torchregress.joint._common import seeded
+def test_a_subclass_only_needs_draws() -> None:
+    joint = _Draws(_mvn())
+    assert repr(joint) == f"_Draws(n={N}, d={D})"
+    for call in (joint.log_prob, joint.to_latent, joint.from_latent):
+        with pytest.raises(NotImplementedError):
+            call(torch.zeros(N, D, dtype=F64))
+    with pytest.raises(NotImplementedError, match="no reparameterized draws"):
+        joint.rsample((4,))
+    torch.testing.assert_close(joint.center, joint.mean)
+    y = joint.sample()
+    torch.manual_seed(0)
+    direct = energy_score(joint, y, n_samples=200, reduction="none")
+    torch.manual_seed(0)
+    draws = Empirical(joint.sample((200,)), event_dims=1)
+    torch.testing.assert_close(direct, energy_score(draws, y, reduction="none"))
 
-        torch.manual_seed(5)
-        state = torch.random.get_rng_state()
-        with seeded(0):
-            inside = torch.randn(3)
-        assert torch.equal(torch.random.get_rng_state(), state)
-        with seeded(0):
-            torch.testing.assert_close(torch.randn(3), inside, rtol=0, atol=0)
 
-    @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")
-    def test_restores_the_mps_generator(self) -> None:
-        from torchregress.joint._common import seeded
+def test_operators_return_joints_for_joints() -> None:
+    joint = as_joint(_mvn())
+    assert isinstance(marginal(joint, [2, 0]), GaussianJoint)
+    assert marginal(joint, 1).batch_shape == (N,) and marginal(joint, 1).event_shape == ()
+    both = mixture([joint, as_joint(_mvn(3))])
+    assert isinstance(both, JointPredictive) and both.sample((5,)).shape == (5, N, D)
 
-        torch.manual_seed(5)
-        expected = torch.randn(4, device="mps").cpu()
-        torch.manual_seed(5)
-        with seeded(0):
-            torch.randn(4, device="mps")
-        torch.testing.assert_close(torch.randn(4, device="mps").cpu(), expected, rtol=0, atol=0)
-        # and through the recalibrator, the one place that fixes the seed of moments
-        from torchregress.joint import ScaleRecalibrator
 
-        store = torch.randn(100, 20, 2)  # [S, n, d]
-        recal = ScaleRecalibrator(objective="variance", n_samples=64)
-        recal.fit(SampleJoint(store), torch.randn(20, 2))
-        torch.manual_seed(5)
-        recal(SampleJoint(store))
-        torch.testing.assert_close(torch.randn(4, device="mps").cpu(), expected, rtol=0, atol=0)
+def test_hpd_levels_of_a_calibrated_prediction_are_uniform() -> None:
+    torch.manual_seed(1)
+    mean = torch.randn(600, 3)
+    dist = MultivariateNormal(mean, scale_tril=_factor(600).float())
+    joint, y = as_joint(tree_map(lambda t: t, dist)), dist.sample()
+    assert float(pit_ks(hpd_level(joint, y, n_samples=400))) < 0.07
+    narrow = MultivariateNormal(mean, scale_tril=0.5 * dist.scale_tril)
+    assert float(hpd_level(narrow, y, n_samples=400).mean()) > 0.65
+
+
+def test_seeded_blocks_leave_the_callers_generator_alone() -> None:
+    torch.manual_seed(5)
+    state = torch.random.get_rng_state()
+    with seeded(0):
+        inside = torch.randn(3)
+    assert torch.equal(torch.random.get_rng_state(), state)
+    with seeded(0):
+        assert torch.equal(torch.randn(3), inside)
+
+
+def test_draws_have_no_density_inside_a_mixture_or_a_transform() -> None:
+    draws = Empirical(torch.randn(20, 4, 2), event_dims=1)
+    gaussian = MultivariateNormal(torch.zeros(4, 2), torch.eye(2))
+    assert not as_joint(mixture([draws, draws])).has_density
+    assert not as_joint(mixture([draws, gaussian])).has_density
+    assert not as_joint(TransformedDistribution(draws, [ExpTransform()])).has_density
+    assert as_joint(TransformedDistribution(gaussian, [ExpTransform()])).has_density
+
+
+def test_errors_name_the_layout() -> None:
+    dist = _mvn()
+    joint = as_joint(dist)
+    with pytest.raises(TypeError, match="loss_fn.distribution"):
+        as_joint(torch.zeros(3, 2))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"batch shape \[n\]"):
+        as_joint(MultivariateNormal(dist.loc[0], scale_tril=dist.scale_tril[0]))
+    with pytest.raises(ValueError, match="Independent.*copula"):
+        as_joint(Normal(dist.loc, 1.0))
+    with pytest.raises(ValueError, match="y must be"):
+        joint.log_prob(torch.zeros(N, D + 1))
+    with pytest.raises(ValueError, match="y must be"):
+        joint.log_prob(torch.zeros(N, 5, D))  # candidates come first
+    with pytest.raises(ValueError, match="mask must be boolean"):
+        joint.log_prob(dist.loc, torch.ones(N, D))
+    with pytest.raises(ValueError, match="distinct"):
+        joint.marginal([0, 0])
+    with pytest.raises(ValueError, match="outside"):
+        joint.marginal(D)
+
+
+def test_a_gaussian_moves_to_another_precision() -> None:
+    single = tree_map(lambda t: t.float(), as_joint(_mvn()))
+    assert single.dtype == torch.float32 and single.sample().dtype == torch.float32
+    assert single.log_prob(torch.zeros(N, D, dtype=F64)).dtype == torch.float32

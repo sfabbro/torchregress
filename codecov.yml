@@ -23,7 +23,6 @@ coverage:
   round: down
   range: "60...90"
   ignore:
-    - "examples/**"
     - "tools/**"
     - "docs/**"
     - "scripts/**"

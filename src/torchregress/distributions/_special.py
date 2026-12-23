@@ -1,8 +1,8 @@
 """Special functions shared by the distributions and losses (private).
 
-Regularised incomplete beta by continued fraction and the Student-t log CDF
+Regularised incomplete beta by continued fraction and the Student-t log density and log CDF
 with tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
-quantiles by bisection on a CDF.
+quantiles by bisection on a CDF; the lower factor of a covariance given by a square root.
 """
 
 from __future__ import annotations
@@ -14,30 +14,37 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ..utils.numerics import work_dtype
+
 
 def _log1mexp(x: Tensor) -> Tensor:
     """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
-    log(1 - exp(-|a|))")."""
-    return torch.where(
-        x > -0.6931471805599453, torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x))
-    )
+    log(1 - exp(-|a|))"). Each formula sees its own values only, so the gradient is finite."""
+    near = x > -math.log(2.0)
+    small, large = torch.where(near, x, -1.0), torch.where(near, -1.0, x)
+    return torch.where(near, torch.log(-torch.expm1(small)), torch.log1p(-torch.exp(large)))
+
+
+def _lower_factor(root: Tensor) -> Tensor:
+    """Lower-triangular ``L [..., D, D]`` with ``L L^T = root root^T``, for ``root [..., D, K]``.
+
+    By QR, which never forms ``root root^T`` and so keeps its precision when that is close to
+    singular. The diagonal is positive.
+    """
+    r = torch.linalg.qr(root.mT).R
+    sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
+    return (r * sign.unsqueeze(-1)).mT
 
 
 def _icdf_by_bisection(
-    dist: Distribution,
-    q: Tensor,
-    n_iter: int = 80,
-    lo: Tensor | None = None,
-    hi: Tensor | None = None,
-    cdf: Callable[[Tensor], Tensor] | None = None,
+    dist: Distribution, q: Tensor, cdf: Callable[[Tensor], Tensor] | None = None
 ) -> Tensor:
     """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
 
-    Used for distributions without ``icdf`` (e.g. ``MixtureSameFamily``). The bracket
-    starts at ``lo`` and ``hi`` when given, else at ``mean +/- 10 stddev`` (0 and 1
-    where those are undefined or infinite, as for heavy tails), and doubles until it
-    holds ``q``. ``cdf`` replaces ``dist.cdf`` when given. With autograd on, the
-    result carries the implicit-function gradient (see :func:`_implicit_gradient`).
+    Used for distributions without ``icdf``. The bracket starts at ``mean +/- 10 stddev``
+    (0 and 1 where those are undefined or infinite, as for heavy tails), doubles until it holds
+    ``q`` and stays inside the support. ``cdf`` replaces ``dist.cdf`` when given. With autograd
+    on, the result carries the implicit-function gradient (see :func:`_implicit_gradient`).
     """
     if len(dist.event_shape) != 0:
         raise NotImplementedError(
@@ -45,28 +52,35 @@ def _icdf_by_bisection(
         )
     cdf = dist.cdf if cdf is None else cdf
     with torch.no_grad():
-        if lo is None or hi is None:
-            try:
-                mean, std = dist.mean, dist.stddev
-            except NotImplementedError:
-                mean, std = q.new_zeros(()), q.new_ones(())
-            mean = torch.where(torch.isfinite(mean), mean, 0.0)
-            std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
-            lo = mean - 10.0 * std if lo is None else lo
-            hi = mean + 10.0 * std if hi is None else hi
-        lo, hi = torch.broadcast_tensors(lo.to(q.dtype), hi.to(q.dtype), q)[:2]
-        # torch.compile cannot stop on a value: it doubles the bracket a fixed 24 times
-        # (2**24 initial widths), which changes nothing once the bracket holds q.
-        compiling = torch.compiler.is_compiling()
-        for _ in range(24 if compiling else 60):
+        try:
+            mean, std = dist.mean, dist.stddev
+        except NotImplementedError:
+            mean, std = q.new_zeros(()), q.new_ones(())
+        mean = torch.where(torch.isfinite(mean), mean, 0.0)
+        std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
+        try:
+            support = dist.support
+        except NotImplementedError:
+            support = None
+        first, last = (
+            torch.as_tensor(getattr(support, name, default)).to(q)
+            for name, default in (("lower_bound", -math.inf), ("upper_bound", math.inf))
+        )
+        lo = torch.maximum((mean - 10.0 * std).to(q.dtype), first)
+        hi = torch.minimum((mean + 10.0 * std).to(q.dtype), last)
+        lo, hi, _ = torch.broadcast_tensors(lo, hi, q)
+        # torch.compile and vmap cannot stop on a value: they double the bracket a fixed 24
+        # times (2**24 initial widths), which changes nothing once the bracket holds q.
+        fixed = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+        for _ in range(24 if fixed else 60):
             below = cdf(lo) > q
             above = cdf(hi) < q
-            if not compiling and not bool(below.any() or above.any()):
+            if not fixed and not bool(below.any() or above.any()):
                 break
             width = hi - lo
-            lo = torch.where(below, lo - width, lo)
-            hi = torch.where(above, hi + width, hi)
-        for _ in range(n_iter):
+            lo = torch.where(below, torch.maximum(lo - width, first), lo)
+            hi = torch.where(above, torch.minimum(hi + width, last), hi)
+        for _ in range(80 if q.dtype == torch.float64 else 48):  # down to the rounding of cdf
             mid = 0.5 * (lo + hi)
             left = cdf(mid) < q
             lo = torch.where(left, mid, lo)
@@ -101,6 +115,92 @@ def _implicit_gradient(
     safe = torch.where(positive, density, torch.ones_like(density))
     step = torch.where(positive, (q - level) / safe, torch.zeros_like(density))
     return x + (step - step.detach())
+
+
+#: Above ``x = nu/2`` of this size :func:`_lgamma_ratio` uses the difference of two
+#: Stirling series instead of ``lgamma(x + a) - lgamma(x)`` (which cancels to an
+#: absolute error of ``eps * x log x``). The series truncation error at 50 is below
+#: ``1e-15`` for any ``a >= 0``.
+_LGAMMA_SERIES_X = 50.0
+
+_LOG_2PI = math.log(2.0 * math.pi)
+
+
+def _lgamma_ratio(x: Tensor, a: Tensor) -> Tensor:
+    r"""``log Γ(x + a) − log Γ(x) − a log x`` for finite ``x > 0``, ``a ≥ 0``.
+
+    Tends to 0 as ``x → ∞`` (it is the ``nu``-dependent part of the Student-t
+    normaliser). Below ``_LGAMMA_SERIES_X`` it is the ``lgamma`` difference; above,
+    the difference of the Stirling series of both terms,
+
+    .. math::
+
+        (x + a - \tfrac12)\log(1 + a/x) - a + \sum_m \frac{B_{2m}}{2m(2m-1)}
+        \left[(x+a)^{1-2m} - x^{1-2m}\right],
+
+    which has no cancellation worse than ``eps * a``.
+    """
+    small = x < _LGAMMA_SERIES_X
+    xs = torch.where(small, x, torch.full_like(x, _LGAMMA_SERIES_X))
+    direct = torch.lgamma(xs + a) - torch.lgamma(xs) - a * torch.log(xs)
+    xl = torch.where(small, torch.full_like(x, _LGAMMA_SERIES_X), x)
+    inv = 1.0 / xl
+    inva = 1.0 / (xl + a)
+    inv2, inva2 = inv * inv, inva * inva
+    series = (
+        (xl + a - 0.5) * torch.log1p(a * inv)
+        - a
+        + (inva - inv) / 12.0
+        - (inva * inva2 - inv * inv2) / 360.0
+        + (inva * inva2 * inva2 - inv * inv2 * inv2) / 1260.0
+    )
+    return torch.where(small, direct, series)
+
+
+def _compact(t: Tensor) -> Tensor:
+    """View of ``t`` with every broadcast (stride-0) dimension reduced to size 1.
+
+    Functions of ``df`` alone (the ``lgamma`` normaliser) are then evaluated once
+    per distinct value instead of once per row and component; the result
+    broadcasts back (and autograd sums its gradient over the broadcast, exactly
+    as through the original ``expand``).
+    """
+    for i, (stride, size) in enumerate(zip(t.stride(), t.shape, strict=True)):
+        if stride == 0 and size > 1:
+            t = t.narrow(i, 0, 1)
+    return t
+
+
+def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) -> Tensor:
+    r"""Log density of a ``dim``-variate ``t_df`` from its Mahalanobis term.
+
+    .. math::
+
+        \log t_\nu = \log\Gamma(\tfrac{\nu+d}{2}) - \log\Gamma(\tfrac\nu2)
+        - \tfrac d2\log(\nu\pi) - \tfrac12\log|\Sigma|
+        - \tfrac{\nu+d}{2}\log\!\left(1 + \frac{q}{\nu}\right),
+
+    evaluated in float64 (it is ``O(rows x K)``) and returned in ``quad``'s dtype;
+    ``df = inf`` gives the Gaussian exactly, and the infinite branch never
+    receives a NaN gradient. ``dim = 0`` gives 0 (no observation).
+    """
+    out_dtype = torch.promote_types(quad.dtype, half_log_det.dtype)
+    work = work_dtype(quad.device)
+    q = quad.to(work)
+    # The normaliser depends on (df, dim) only: evaluate it on their compact views.
+    nu_c = _compact(df).to(work)
+    d_c = _compact(dim).to(work)
+    inf_c = torch.isinf(nu_c)
+    norm = _lgamma_ratio(0.5 * torch.where(inf_c, torch.ones_like(nu_c), nu_c), 0.5 * d_c)
+    nu = df.to(work)
+    d = dim.to(work)
+    inf = torch.isinf(nu)
+    nu_s = torch.where(inf, torch.ones_like(nu), nu)
+    half_d = 0.5 * d
+    finite = norm - 0.5 * (nu_s + d) * torch.log1p(q / nu_s)
+    gauss = -0.5 * q
+    core = torch.where(inf, gauss, finite) - half_d * _LOG_2PI
+    return core.to(out_dtype) - half_log_det.to(out_dtype)
 
 
 def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-14) -> Tensor:
@@ -142,7 +242,7 @@ def _betacf(a: Tensor, b: Tensor, x: Tensor, itmax: int = 300, eps: float = 3e-1
 # On the Student-t CDF branches (a or b = df/2 with df >= 1 and the argument on
 # the convergent side of the ``betai`` switch) the early-exit Lentz loop never
 # needs more than ~70 iterations to reach 3e-14 for df <= 1e10, and this depth
-# agrees with it to float64 rounding (tests/losses/test_skew_t_cdf_accuracy.py).
+# agrees with it to float64 rounding (tests/distributions/test_special.py).
 _CF_TERMS = 128
 # Elements per chunk of the [N/2, n] convergent stack (bounds the temporary
 # memory of large no-grad evaluations; shape-static, so sync-free).
@@ -246,14 +346,12 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     * tails: ``T(x) = 1/2 I_{df/(df+x^2)}(df/2, 1/2)`` for ``x < 0`` (and
       ``1 -`` that for ``x > 0``), evaluated in log space.
 
-    The previous single-branch form evaluated ``I_{df/(df+x^2)}(df/2, 1/2)``
-    with the argument clamped at ``1 - 1e-15``; ``d/dx [df/(df+x^2)] = 0`` at
-    ``x = 0`` and the clamp has a zero gradient, so ``d log T / dx`` was
-    exactly 0 at ``x = 0`` (the skew-t never learned ``alpha`` from 0).
+    The tail form alone would have a zero gradient at ``x = 0``, where
+    ``d/dx [df/(df+x^2)] = 0``, and a skew-t could not learn its ``alpha`` from 0.
     """
     dtype = x.dtype
     f64 = torch.float64
-    x64 = x.to(f64)
+    x64 = x.to(f64).clamp(-1e150, 1e150)  # finite squares, also at infinity
     df64 = df.to(f64)
     x2 = x64 * x64
     denom = df64 + x2
@@ -288,19 +386,23 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     )
     upper = torch.log1p(-torch.exp(torch.where(x64 > 0.0, half_log, torch.full_like(x64, -1.0))))
     log_tail = torch.where(x64 > 0.0, upper, half_log)
-    return torch.where(central, log_central, log_tail).to(dtype)
+    out = torch.where(central, log_central, log_tail).to(dtype)
+    return torch.where(x.isinf(), (x > 0.0).to(dtype).log(), out)
 
 
-def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
+def _reg_inc_beta(
+    a: Tensor, b: Tensor, x: Tensor, upper: bool = False, log: bool = False
+) -> Tensor:
     """Regularized incomplete beta I_x(a, b), elementwise, with the standard
     symmetry branch ``I_x(a, b) = 1 - I_{1-x}(b, a)`` for large x (the
-    continued fraction only converges well away from x = 1).
+    continued fraction only converges well away from x = 1). ``1 - I_x(a, b)``
+    if ``upper``, without a rounding error in either tail; ``log`` for its logarithm.
 
     Computed internally in float64: at fp32 the ``log1p(-x)``/``lgamma``
     backward passes overflow to inf for boundary inputs (x→1, large a/b),
     NaN-ing any net in a few steps (found via skew-t harness smoke).
-    The output is a probability — clamped to [0, 1] on return.
     """
+    a, b, x = torch.broadcast_tensors(a, b, x)
     dtype = x.dtype
     device = x.device
     a64 = a.to(torch.float64)
@@ -318,9 +420,34 @@ def _reg_inc_beta(a: Tensor, b: Tensor, x: Tensor) -> Tensor:
     xs = torch.where(sym, 1.0 - x64, x64)
     aa = torch.where(sym, b64, a64)
     bb = torch.where(sym, a64, b64)
-    cf = _betacf(aa, bb, xs)
+    cf = _betacf_fixed(aa, bb, xs) if _cf_fixed_depth(device) else _betacf(aa, bb, xs)
     # Numerical Recipes ``betai``: I_x(a, b) = bt * cf(a, b, x) / a, and under
     # symmetry 1 - bt * cf(b, a, 1 - x) / b. ``aa`` already holds b on the
     # symmetric branch, so both branches divide by ``aa``.
-    out = torch.where(sym, 1.0 - bt * cf / aa, bt * cf / aa)
-    return out.clamp(0.0, 1.0).to(device=device, dtype=dtype)
+    near = bt * cf / aa
+    return _tail(torch.where(sym == upper, near, 1.0 - near), log, dtype)
+
+
+def _reg_inc_gamma(
+    a: Tensor, x: Tensor, upper: bool = False, log: bool = False, *, shape_gradient: bool = False
+) -> Tensor:
+    r"""Regularized incomplete gamma ``P(a, x)``, or ``1 - P(a, x)`` if ``upper``, or its logarithm.
+
+    torch has no derivative in ``a``. With ``shape_gradient`` it is the one of a gamma draw at a
+    fixed level, :math:`\partial_a P = -p(x)\, \partial_a x`, to first order.
+    """
+    dtype = torch.promote_types(a.dtype, x.dtype)
+    a, x = a.to(torch.float64), x.to(torch.float64)
+    p = (torch.special.gammaincc if upper else torch.special.gammainc)(a.detach(), x)
+    if shape_gradient:
+        with torch.no_grad():
+            at, y = torch.broadcast_tensors(a, x.clamp_min(torch.finfo(torch.float64).tiny))
+            slope = torch._standard_gamma_grad(at, y)
+            slope = slope * ((at - 1.0) * y.log() - y - torch.lgamma(at)).exp()
+        p = p + (slope if upper else -slope) * (a - a.detach())
+    return _tail(p, log, dtype)
+
+
+def _tail(p: Tensor, log: bool, dtype: torch.dtype) -> Tensor:
+    p = p.clamp(0.0, 1.0)
+    return (p.clamp_min(torch.finfo(p.dtype).tiny).log() if log else p).to(dtype)

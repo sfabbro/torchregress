@@ -270,7 +270,7 @@ def test_unregistered_distributions() -> None:
             "scalar event",
         ),
         (
-            D.Poisson(torch.ones(2)),
+            D.VonMises(torch.zeros(2), torch.ones(2)),
             "quantiles",
             {"levels": [0.25, 0.5]},
             NotImplementedError,

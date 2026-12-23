@@ -15,7 +15,7 @@ messy real-world data. Library name is lowercase "torchregress".
 ## Capabilities
 
 - Distribution prediction: means, spreads, quantiles, or full predictive
-  distributions (`flows` extra for multi-target normalizing flows).
+  distributions, of one target or of several.
 - Uncertainty separation: irreducible data noise vs model uncertainty.
 - Robustness: missing values, sample weights, outliers, noisy inputs/labels,
   censored targets, imbalanced/rare outcomes — no ad hoc fixes.
@@ -46,7 +46,7 @@ messy real-world data. Library name is lowercase "torchregress".
 - `pixi run format`, `pixi run lint`, `pixi run typecheck`
 - Full local parity: `./scripts/ci_local.sh` or `pixi run ci`
   (pre-commit → lint, typecheck, test, docs, benchmark smoke)
-- Narrow: `pixi run pytest tests/losses/test_gaussian.py`
+- Narrow: `pixi run pytest tests/losses/test_robust.py`
 
 ## Statistics principles
 

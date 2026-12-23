@@ -21,17 +21,22 @@ from torch.func import vmap
 import torchregress.metrics as M
 from torchregress.distributions import (
     Empirical,
+    Histogram,
+    QuantileDistribution,
     SinhArcsinh,
     SkewNormal,
     StudentTMixture,
     censor,
+    contains,
     convolve,
-    crps_closed_form,
+    interval,
     marginal,
     mixture,
+    propagate,
     tree_map,
     truncate,
 )
+from torchregress.distributions._affine import AffineTransformed
 from torchregress.distributions.operators import Censored, Convolved, Mixture, Truncated
 
 F64 = torch.float64
@@ -131,10 +136,10 @@ def test_convolve_closed_forms_match_quadrature() -> None:
     d, e = D.Normal(_r(5), _pos(5)), D.Normal(0.1 * _r(5, seed=1), _pos(5, seed=1))
     exact = convolve(d, e)
     assert isinstance(exact, D.Normal)
-    generic = Convolved(d, e, n_points=48)
+    generic = Convolved(d, e)
     y = _r(5, seed=2)
-    torch.testing.assert_close(exact.log_prob(y), generic.log_prob(y), atol=1e-8, rtol=0)
-    torch.testing.assert_close(exact.cdf(y), generic.cdf(y), atol=1e-8, rtol=0)
+    torch.testing.assert_close(exact.log_prob(y), generic.log_prob(y), atol=1e-5, rtol=0)
+    torch.testing.assert_close(exact.cdf(y), generic.cdf(y), atol=1e-6, rtol=0)
 
 
 def test_convolve_gaussian_vectors() -> None:
@@ -162,6 +167,35 @@ def test_convolve_gaussian_vectors() -> None:
     )
     both = convolve(D.Independent(D.Normal(_r(4, 3), _pos(4, 3)), 1), diag)
     assert isinstance(both, D.Independent) and isinstance(both.base_dist, D.Normal)
+    shared = D.LowRankMultivariateNormal(_r(3), _r(3, 1, seed=5), _pos(3))  # for every row
+    for d, family in ((lowrank, D.LowRankMultivariateNormal), (mvn, D.MultivariateNormal)):
+        for out in (convolve(d, shared), convolve(shared, d)):
+            assert isinstance(out, family) and out.batch_shape == (4,)
+            torch.testing.assert_close(
+                out.covariance_matrix, d.covariance_matrix + shared.covariance_matrix
+            )
+
+
+@pytest.mark.parametrize("model", ["low_rank", "diagonal"])
+def test_known_noise_covariance_per_row_with_missing_targets(model: str) -> None:
+    """A model covariance plus a known one per row, scored on the observed targets."""
+    n, d = 6, 4
+    mean, y, noise = _r(n, d), _r(n, d, seed=1), _tril(n, p=d, seed=2)
+    if model == "low_rank":
+        pred = D.LowRankMultivariateNormal(mean, _r(n, d, 2, seed=3), _pos(n, d))
+        cov = pred.covariance_matrix
+    else:
+        pred = D.Independent(D.Normal(mean, _pos(n, d)), 1)
+        cov = torch.diag_embed(pred.variance)
+    observed = convolve(pred, D.MultivariateNormal(torch.zeros(d, dtype=F64), scale_tril=noise))
+    total, seen = (cov + noise @ noise.mT).numpy(), _r(n, d, seed=4) > -0.5
+    seen[0] = True
+    want = [
+        -stats.multivariate_normal(mean[i, m].numpy(), total[i][np.ix_(m, m)]).logpdf(y[i, m])
+        for i, m in enumerate(seen.numpy())
+    ]
+    got = M.nll(observed, torch.where(seen, y, math.nan), mask=seen, reduction="none")
+    np.testing.assert_allclose(got.numpy(), want, rtol=1e-10)
 
 
 def test_convolve_gaussian_mixture_per_row_noise() -> None:
@@ -174,8 +208,8 @@ def test_convolve_gaussian_mixture_per_row_noise() -> None:
         torch.sqrt(mix.component_distribution.scale.square() + sigma.unsqueeze(-1).square()),
     )
     y = _r(6, seed=8)
-    generic = Convolved(mix, D.Normal(torch.zeros(6, dtype=F64), sigma), n_points=48)
-    torch.testing.assert_close(out.log_prob(y), generic.log_prob(y), atol=1e-8, rtol=0)
+    generic = Convolved(mix, D.Normal(torch.zeros(6, dtype=F64), sigma))
+    torch.testing.assert_close(out.log_prob(y), generic.log_prob(y), atol=1e-5, rtol=0)
 
 
 def test_convolve_quadrature_against_monte_carlo() -> None:
@@ -195,8 +229,141 @@ def test_convolve_quadrature_against_monte_carlo() -> None:
     torch.testing.assert_close(mean, draws.mean(0), atol=1e-2, rtol=0)
 
 
-def test_convolve_monte_carlo_needs_n_samples() -> None:
-    base = D.Independent(SkewNormal(_r(2, 3), _pos(2, 3), _r(2, 3, seed=1)), 1)
+_WIDTHS = [0.01, 0.1, 0.5, 2.0, 10.0, 100.0]
+
+
+@pytest.mark.parametrize("sigma", _WIDTHS)
+def test_convolve_follows_the_narrower_law(sigma: float) -> None:
+    """Laws with jumps and heavy tails, with noise from much narrower to much wider."""
+    z = torch.tensor([-4.0, -2.0, -1.0, -0.3, 0.0, 0.4, 1.0, 2.5, 6.0, 30.0], dtype=F64)
+    noise = D.Normal(torch.zeros((), dtype=F64), sigma)
+    y = 1.0 + math.hypot(sigma, 1.0) * z
+    got = convolve(D.Exponential(torch.ones((), dtype=F64)), noise)
+    exact = stats.exponnorm(1.0 / sigma, scale=sigma)
+    seen = exact.logpdf(y.numpy()) > -50
+    np.testing.assert_allclose(got.log_prob(y)[seen], exact.logpdf(y.numpy())[seen], atol=5e-3)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), atol=2e-6)
+
+    edges, probs = torch.linspace(-2, 2, 9, dtype=F64), torch.arange(1.0, 9.0, dtype=F64) / 36
+    steps = stats.norm.cdf((y.numpy()[:, None] - edges.numpy()) / sigma)
+    want = ((steps[:, :-1] - steps[:, 1:]) * probs.numpy() / 0.5).sum(-1)
+    got = convolve(Histogram(edges, probs), noise)
+    np.testing.assert_allclose(got.log_prob(y).exp(), want, rtol=3e-3, atol=1e-12)
+
+    # Cauchy + Cauchy is a Cauchy: marks and tails of a noise that is not Gaussian.
+    base = D.StudentT(torch.ones((), dtype=F64), 1.0, 1.0)
+    got = convolve(base, D.StudentT(torch.ones((), dtype=F64), 0.0, sigma))
+    exact = stats.cauchy(1.0, 1.0 + sigma)
+    np.testing.assert_allclose(got.log_prob(y), exact.logpdf(y.numpy()), atol=2e-2)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), rtol=1e-3)
+
+
+def test_a_latent_measured_through_an_exponential() -> None:
+    """The recipe of the changelog and of the guide, against a sum over the latent."""
+    mean, std = _r(40), 0.1 + 0.5 * _pos(40, seed=1)
+    y = (mean + 1.5 * std * _r(40, seed=2)).exp() + 0.2 * _r(40, seed=3)
+    law = propagate(D.ExpTransform(), D.Normal(mean, std))
+    t = torch.linspace(-9, 9, 20_001, dtype=F64)[:, None]
+    inside = D.Normal((mean + std * t).exp(), 0.15).log_prob(y) - 0.5 * t.square()
+    want = inside.logsumexp(0) - (-0.5 * t.square()).logsumexp(0)
+    got = convolve(law, D.Normal(0.0, 0.15)).log_prob(y)
+    torch.testing.assert_close(got, want, atol=2e-3, rtol=0)
+
+
+def test_convolve_of_two_positive_laws() -> None:
+    rate, y = torch.ones((), dtype=F64), torch.tensor([-1.0, 0.0, 0.5, 4.0, 20.0], dtype=F64)
+    got = convolve(D.Gamma(2.0 * rate, rate), D.Gamma(3.0 * rate, rate))
+    exact = stats.gamma(5.0)
+    np.testing.assert_allclose(got.log_prob(y).exp(), exact.pdf(y.numpy()), atol=1e-6)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), atol=1e-6)
+
+
+@pytest.mark.parametrize("sigma", [0.05, 1.0, 20.0])
+def test_convolve_gradients(sigma: float) -> None:
+    """The derivatives of an exponential with Gaussian noise, by both parameters and the value."""
+    rate, scale, y = (torch.tensor(v, dtype=F64, requires_grad=True) for v in (1.3, sigma, 0.7))
+    convolve(D.Exponential(rate), D.Normal(torch.zeros((), dtype=F64), scale)).log_prob(
+        y
+    ).backward()
+
+    def exact(r: float, s: float, v: float) -> float:
+        return float(stats.exponnorm(1.0 / (r * s), scale=s).logpdf(v))
+
+    at = [1.3, sigma, 0.7]
+    for k, p in enumerate((rate, scale, y)):
+        h = 1e-5 * at[k]
+        up, down = [*at], [*at]
+        up[k], down[k] = at[k] + h, at[k] - h
+        slope = (exact(*up) - exact(*down)) / (2 * h)
+        np.testing.assert_allclose(p.grad, slope, rtol=2e-2, atol=1e-4)
+
+
+def test_convolve_gradients_where_the_density_jumps() -> None:
+    """The quantiles of a prediction move its jumps, and the gradient knows it."""
+    levels = torch.tensor([0.1, 0.4, 0.6, 0.9], dtype=F64)
+    values = torch.tensor([-1.0, -0.2, 0.4, 1.5], dtype=F64)
+
+    def loss(v: torch.Tensor) -> torch.Tensor:
+        noise = D.Normal(torch.zeros((), dtype=F64), 0.3)
+        return convolve(QuantileDistribution(levels, v), noise).log_prob(0.35 * values.new_ones(()))
+
+    assert torch.autograd.gradcheck(loss, values.requires_grad_(), eps=1e-5, atol=1e-3)
+
+
+def test_convolve_keeps_both_tails_of_the_result() -> None:
+    """A censored row far out has the log mass of the tail, not the rounding of 1 - F."""
+    wide = SkewNormal(torch.zeros(2), torch.full((2,), 0.1), torch.full((2,), 2.0))
+    law = convolve(wide, D.Normal(torch.zeros(2), 1.0))
+    limit = torch.tensor([-7.0, 7.0])
+    got = censor(law, low=limit[:1].expand(2), high=limit[1:].expand(2)).log_prob(limit)
+    mean = 0.1 * math.sqrt(2 / math.pi) * 2 / math.sqrt(5)  # its shape does not matter here
+    near = [stats.norm.logcdf(-7.0 - mean), stats.norm.logsf(7.0 - mean)]
+    np.testing.assert_allclose(got, near, atol=0.3)
+
+
+def test_convolve_draws_mixtures_and_a_second_noise() -> None:
+    torch.manual_seed(0)
+    noise, y = D.Normal(torch.zeros(4, dtype=F64), 0.3), _r(4, seed=9)
+    draws = Empirical(_r(50, 4))
+    got = convolve(draws, noise)
+    want = torch.logsumexp(noise.log_prob(y - draws.samples), 0) - math.log(50)
+    torch.testing.assert_close(got.log_prob(y), want)
+    joint = Empirical(_r(50, 4, 2), event_dims=1)
+    error = D.MultivariateNormal(torch.zeros(2, dtype=F64), scale_tril=_tril(p=2, seed=3))
+    want = torch.logsumexp(error.log_prob(_r(4, 2, seed=1) - joint.samples), 0) - math.log(50)
+    torch.testing.assert_close(convolve(joint, error).log_prob(_r(4, 2, seed=1)), want)
+
+    parts = [D.Normal(_r(4), 0.5), D.Laplace(_r(4, seed=1), 0.5)]
+    mixed = convolve(mixture(parts), noise)
+    want = torch.stack([convolve(p, noise).log_prob(y) for p in parts]).logsumexp(0) - math.log(2)
+    torch.testing.assert_close(mixed.log_prob(y), want)
+
+    twice = convolve(convolve(parts[1], noise), D.Normal(0.0, 0.4))
+    torch.testing.assert_close(
+        twice.log_prob(y), convolve(parts[1], D.Normal(0.0, 0.5)).log_prob(y)
+    )
+
+
+@pytest.mark.parametrize("law", [D.Poisson(3.0), censor(D.Normal(0.0, 1.0), low=0.0)])
+def test_convolve_refuses_point_masses(law: D.Distribution) -> None:
+    with pytest.raises(ValueError, match="point masses"):
+        convolve(law, D.Normal(0.0, 0.3))
+
+
+def test_counts_with_noise_are_a_mixture_over_the_counts() -> None:
+    """The recipe that the error of ``convolve`` gives."""
+    from torchregress.losses import PoissonGaussianLoss
+
+    rate, y = torch.tensor([0.5, 3.0]), torch.tensor([0.2, 4.4])
+    counts, k = D.Poisson(rate), torch.arange(40.0)
+    w = counts.log_prob(k[:, None]).T
+    observed = mixture(D.Normal(k, 0.3).expand(w.shape), w, dim=-1)
+    loss_fn = PoissonGaussianLoss(read_noise_variance=0.09, reduction="none")
+    torch.testing.assert_close(-observed.log_prob(y), loss_fn(rate, y), atol=1e-4, rtol=1e-4)
+
+
+def test_convolve_dependent_targets_need_n_samples() -> None:
+    base = D.MultivariateNormal(_r(2, 3), scale_tril=_tril(2))
     noise = D.Independent(D.Laplace(torch.zeros(2, 3, dtype=F64), _pos(2, 3)), 1)
     with pytest.raises(ValueError, match="n_samples"):
         convolve(base, noise)
@@ -265,8 +432,8 @@ def test_convolve_gaussian_mdn_head_is_exact() -> None:
     noise = D.Independent(D.Normal(torch.zeros(6, 1, dtype=F64), sigma[:, :1]), 1)
     torch.testing.assert_close(
         convolve(one, noise).log_prob(y[:, :1]),
-        Convolved(one, noise, n_points=64).log_prob(y[:, :1]),
-        atol=1e-8,
+        Convolved(one, noise).log_prob(y[:, :1]),
+        atol=1e-4,
         rtol=0,
     )
 
@@ -277,7 +444,7 @@ def test_convolve_student_t_mdn_head_needs_quadrature_or_draws() -> None:
     noise = D.Independent(D.Normal(torch.zeros(4, 2, dtype=F64), _pos(4, 2, seed=3)), 1)
     with pytest.raises(ValueError, match="n_samples"):
         convolve(heavy, noise)
-    # One target: Gauss-Hermite quadrature over the noise, no draws needed.
+    # One target: quadrature, no draws needed.
     one = StudentTMixture(logits, loc[..., :1], scale_diag=_pos(4, 2, 1, seed=2), df=5.0)
     noise = D.Independent(D.Normal(torch.zeros(4, 1, dtype=F64), _pos(4, 1, seed=3)), 1)
     conv = convolve(one, noise)
@@ -297,25 +464,25 @@ def test_convolve_one_element_event_matches_the_scalar_event() -> None:
         D.Independent(SinhArcsinh(*(t.unsqueeze(-1) for t in params)), 1),
         D.Independent(D.Normal(torch.zeros(3, 1, dtype=F64), sigma.unsqueeze(-1)), 1),
     )
-    assert isinstance(vector, Convolved)
+    assert isinstance(vector, D.Independent) and isinstance(vector.base_dist, Convolved)
     y = _r(4, 6, 3, seed=3)  # sample axes in front of the batch
     torch.testing.assert_close(vector.log_prob(y.unsqueeze(-1)), scalar.log_prob(y))
 
 
 def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
     """Known label noise on a normalizing-flow head, plus a wide component for wrong labels."""
-    from torchregress.losses import NormalizingFlowLoss, create_flow_model
+    from torchregress.losses import NormalizingFlowLoss
+    from torchregress.models import create_flow_model
 
     torch.manual_seed(1)
-    flow = create_flow_model(
-        n_features=1, context_dim=4, flow_type="nsf", n_transforms=2, hidden_features=[16, 16]
-    )
-    head = NormalizingFlowLoss(flow=flow)
+    head = NormalizingFlowLoss(create_flow_model(1, 4, n_transforms=2, hidden_dims=(16, 16)))
     context = torch.randn(12, 4, requires_grad=True)
     y = torch.randn(12, 1)
     pred = head.distribution(context)
-    zero = D.Independent(D.Normal(torch.zeros(12, 1), 0.0, validate_args=False), 1)
-    torch.testing.assert_close(convolve(pred, zero).log_prob(y), pred.log_prob(y))
+    tiny = D.Independent(D.Normal(torch.zeros(12, 1), 1e-6), 1)
+    torch.testing.assert_close(
+        convolve(pred, tiny).log_prob(y), pred.log_prob(y), atol=1e-4, rtol=1e-4
+    )
     sigma = 0.1
     observed = convolve(pred, D.Independent(D.Normal(torch.zeros(12, 1), sigma), 1))
     x, w = np.polynomial.hermite.hermgauss(32)
@@ -323,7 +490,7 @@ def test_convolve_flow_head_with_label_noise_and_gross_errors() -> None:
     reference = torch.logsumexp(
         shifted + torch.tensor(np.log(w) - 0.5 * math.log(math.pi), dtype=y.dtype)[:, None], 0
     )
-    torch.testing.assert_close(observed.log_prob(y), reference)
+    torch.testing.assert_close(observed.log_prob(y), reference, atol=1e-3, rtol=1e-3)
     bad = D.Independent(D.StudentT(3.0, torch.zeros(12, 1), 2.0), 1)
     contaminated = mixture([observed, bad], logits=torch.tensor([0.95, 0.05]).log())
     loss = M.nll(contaminated, y)
@@ -378,6 +545,93 @@ def test_censor_masses_against_monte_carlo() -> None:
     )
 
 
+FAR = {  # a limit far above the bulk of each law
+    "exponential": (D.Exponential(2.0), stats.expon(scale=0.5), 40.0),
+    "weibull": (D.Weibull(2.0, 1.5), stats.weibull_min(1.5, scale=2.0), 40.0),
+    "gamma": (D.Gamma(3.0, 1.0), stats.gamma(3.0), 70.0),
+    "chi2": (D.Chi2(torch.tensor(3.0)), stats.chi2(3.0), 90.0),
+    "gumbel": (D.Gumbel(1.0, 2.0), stats.gumbel_r(1.0, 2.0), 90.0),
+    "pareto": (D.Pareto(1.0, 2.0), stats.pareto(2.0), 1e6),
+    "beta": (D.Beta(2.0, 9.0), stats.beta(2.0, 9.0), 0.99),
+    "poisson": (D.Poisson(3.0), stats.poisson(3.0), 40.0),
+    "negative binomial": (
+        D.NegativeBinomial(torch.tensor(3.0), probs=torch.tensor(0.3)),
+        stats.nbinom(3.0, 0.7),
+        60.0,
+    ),
+    "binomial": (D.Binomial(30, torch.tensor(0.1)), stats.binom(30, 0.1), 25.0),
+}
+
+
+@pytest.mark.parametrize("name", FAR)
+def test_a_limit_far_in_the_tail_keeps_its_mass_and_gradient(name) -> None:
+    """In single precision, where ``1 - F`` is zero: at least ``limit`` has a finite log mass."""
+    law, ref, limit = FAR[name]
+    counts = name in ("poisson", "negative binomial", "binomial")
+    expected = ref.logsf(limit - 1.0 if counts else limit)
+    assert expected < -17.0  # below the rounding of 1 - F
+    parameters, spec = pytree.tree_flatten(law)
+    leaves = [leaf.detach().clone().requires_grad_(leaf.is_floating_point()) for leaf in parameters]
+    value = censor(pytree.tree_unflatten(leaves, spec), high=limit).log_prob(torch.tensor(limit))
+    assert value.item() == pytest.approx(expected, rel=2e-5)
+    grads = torch.autograd.grad(value, [v for v in leaves if v.requires_grad], allow_unused=True)
+    grads = [g for g in grads if g is not None]
+    assert (
+        grads and all(g.isfinite().all() for g in grads) and any(g.abs().max() > 0 for g in grads)
+    )
+
+
+def test_gamma_waiting_times_learn_their_shape() -> None:
+    """torch has no derivative of the incomplete gamma function in its first argument."""
+    shape = torch.tensor([0.4, 1.5, 30.0], dtype=F64, requires_grad=True)
+    y = torch.tensor([0.1, 4.0, 45.0], dtype=F64)
+    for bounds in ({"high": y}, {"low": y}):
+
+        def log_mass(a: torch.Tensor, bounds=bounds) -> torch.Tensor:
+            return censor(D.Gamma(a, 1.0), **bounds).log_prob(y)
+
+        got = torch.autograd.grad(log_mass(shape).sum(), shape)[0]
+        step = 1e-5
+        expected = (log_mass(shape + step) - log_mass(shape - step)) / (2 * step)
+        torch.testing.assert_close(got, expected, rtol=1e-3, atol=0)
+
+
+COUNTS = {
+    "poisson": (D.Poisson(torch.tensor(3.0, dtype=F64)), stats.poisson(3.0)),
+    "negative binomial": (
+        D.NegativeBinomial(torch.tensor(3.0, dtype=F64), logits=torch.tensor(-0.8, dtype=F64)),
+        stats.nbinom(3.0, 1.0 / (1.0 + math.exp(-0.8))),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", COUNTS)
+@pytest.mark.parametrize(("low", "high"), [(1.0, None), (None, 4.0), (2.0, 5.0)])
+def test_bounded_counts_match_scipy(name, low, high) -> None:
+    """A bound belongs to the counts beyond it: 4 stands for "4 or more"."""
+    law, ref = COUNTS[name]
+    k = np.arange(low or 0.0, (high or 16.0) + 1.0)
+    p, y = ref.pmf(k), torch.as_tensor(k)
+    mass = ref.cdf(high or math.inf) - ref.cdf((low or 0.0) - 1.0)
+    cut = truncate(law, low, high)
+    np.testing.assert_allclose(cut.log_prob(y).exp(), p / mass, atol=1e-12)
+    np.testing.assert_allclose(cut.cdf(y), p.cumsum() / mass, atol=1e-12)
+    np.testing.assert_array_equal(cut.icdf(torch.as_tensor(p.cumsum() - 0.5 * p) / mass), k)
+    assert cut.cdf(y[0] - 0.5) == 0 and cut.cdf(torch.tensor(1e3)) == 1
+    assert cut.support.is_discrete and not cut.has_rsample
+    seen = p.copy()
+    seen[0] = ref.cdf(low) if low else p[0]
+    seen[-1] = ref.sf(high - 1.0) if high else p[-1]
+    np.testing.assert_allclose(censor(law, low, high).log_prob(y).exp(), seen, atol=1e-12)
+
+
+def test_draws_of_a_count_that_is_not_zero() -> None:
+    torch.manual_seed(0)
+    draws = truncate(D.Poisson(torch.full((100_000,), 1.2)), low=1.0).sample()
+    assert draws.min() == 1.0
+    assert float(draws.mean()) == pytest.approx(1.2 / (1.0 - math.exp(-1.2)), abs=0.01)
+
+
 def test_censored_normal_crps_matches_scoringrules() -> None:
     loc, scale = _r(6), _pos(6)
     low = torch.tensor([-0.5, -math.inf, -1.0, 0.2, -2.0, -0.1], dtype=F64)
@@ -385,7 +639,9 @@ def test_censored_normal_crps_matches_scoringrules() -> None:
     y = torch.tensor([-0.5, 0.7, 0.3, 1.1, 2.5, 0.0], dtype=F64)
     d = censor(D.Normal(loc, scale), low, high)
     expected = sr.crps_cnormal(y.numpy(), loc.numpy(), scale.numpy(), low.numpy(), high.numpy())
-    np.testing.assert_allclose(crps_closed_form(d, y).numpy(), expected, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(
+        M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-9, atol=1e-12
+    )
     np.testing.assert_allclose(M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-9)
 
 
@@ -403,6 +659,31 @@ def test_censor_independent_is_per_component() -> None:
     assert isinstance(d, D.Independent) and isinstance(d.base_dist, Censored)
     y = torch.tensor([[0.0, 0.5, 2.0], [-1.0, 1.0, 0.1]], dtype=F64)
     assert d.log_prob(y).shape == (2,)
+
+
+def test_interval_censoring_is_the_log_mass_of_a_truncation() -> None:
+    """A target known only to lie in ``[low, high]``, far in either tail as well."""
+    mean = torch.zeros(3, dtype=F64, requires_grad=True)
+    low = torch.tensor([-1.0, 7.0, -12.0], dtype=F64)
+    high = torch.tensor([1.0, 8.0, -11.0], dtype=F64)
+    got = truncate(D.Normal(mean, 1.0), low=low, high=high).log_mass
+    want = [
+        stats.norm.cdf(1.0) - stats.norm.cdf(-1.0),
+        stats.norm.sf(7.0) - stats.norm.sf(8.0),
+        stats.norm.cdf(-11.0) - stats.norm.cdf(-12.0),
+    ]
+    np.testing.assert_allclose(got.detach().numpy(), np.log(want), rtol=1e-8)
+    got.sum().backward()
+    assert torch.isfinite(mean.grad).all()
+
+    y, width = _r(4), 2e-6  # a narrow interval is an exact observation
+    d = D.Normal(_r(4, seed=1), _pos(4))
+    torch.testing.assert_close(
+        truncate(d, y - width / 2, y + width / 2).log_mass - math.log(width),
+        d.log_prob(y),
+        atol=1e-6,
+        rtol=0,
+    )
 
 
 # -------------------------------------------------------------------- truncate
@@ -436,6 +717,39 @@ def test_truncate_far_tail_keeps_precision() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [(5.0, None), (30.0, None), (None, -30.0), (8.0, 8.2), (-8.2, -8.0), (0.1, 0.101), (-9.0, 9.0)],
+)
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_truncated_normal_in_the_tails(low, high, dtype) -> None:
+    ref = stats.truncnorm(-math.inf if low is None else low, math.inf if high is None else high)
+    d = truncate(D.Normal(torch.zeros((), dtype=dtype), 1.0), low, high)
+    spread, tol = ref.std(), 5e-3 if dtype == torch.float32 else 1e-6
+    u = torch.tensor([0.01, 0.3, 0.5, 0.9], dtype=dtype)
+    y = torch.as_tensor(ref.ppf(u.numpy()), dtype=dtype)
+    np.testing.assert_allclose((d.icdf(u) - y).numpy() / spread, 0.0, atol=tol)
+    np.testing.assert_allclose(d.cdf(y).numpy(), u.numpy(), atol=tol)
+    np.testing.assert_allclose((float(d.mean) - ref.mean()) / spread, 0.0, atol=tol)
+    # SciPy's variance cancels for the narrow interval.
+    np.testing.assert_allclose(float(d.stddev) / spread, 1.0, rtol=max(tol, 1e-5))
+    x, w = np.polynomial.legendre.leggauss(200)
+
+    def integral(fn, a, b):
+        return 0.5 * (b - a) * (w @ fn(a + 0.5 * (b - a) * (x + 1.0)))
+
+    first, last = ref.ppf(1e-13), ref.isf(1e-13)
+    crps = [
+        integral(lambda t: ref.cdf(t) ** 2, first, v) + integral(lambda t: ref.sf(t) ** 2, v, last)
+        for v in y.double().numpy()
+    ]
+    np.testing.assert_allclose(M.crps(d, y, reduction="none").numpy(), crps, rtol=tol)
+    torch.manual_seed(0)
+    draws = d.sample((20_000,)).double()
+    assert bool(draws.isfinite().all())
+    np.testing.assert_allclose((draws.mean() - ref.mean()) / spread, 0.0, atol=0.03)
+
+
 def test_truncate_samples_against_moments() -> None:
     d = truncate(
         D.Gamma(2.0 * _pos(3), _pos(3)), low=0.5, high=torch.tensor([2.0, 3.0, 4.0], dtype=F64)
@@ -458,7 +772,9 @@ def test_truncated_normal_crps_matches_scoringrules() -> None:
     y = torch.tensor([0.2, 0.4, -0.5, 4.0, -3.5], dtype=F64)
     d = truncate(D.Normal(loc, scale), low, high)
     expected = sr.crps_tnormal(y.numpy(), loc.numpy(), scale.numpy(), low.numpy(), high.numpy())
-    np.testing.assert_allclose(crps_closed_form(d, y).numpy(), expected, rtol=1e-8, atol=1e-12)
+    np.testing.assert_allclose(
+        M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-8, atol=1e-12
+    )
 
 
 def test_truncate_gradients_stay_finite_with_open_bounds() -> None:
@@ -479,6 +795,116 @@ def test_censored_and_truncated_are_pytrees() -> None:
         torch.testing.assert_close(rows.log_prob(y[1:3]), d.log_prob(y)[1:3])
         leaves, spec = pytree.tree_flatten(d)
         assert len(leaves) == 4  # loc, scale, low, high
+
+
+def test_operators_nest_when_one_part_has_more_batch_axes() -> None:
+    """The inner result is expanded, whichever operator made it."""
+    normal, family = D.Normal(_r(4), _pos(4)), SkewNormal(_r(4), _pos(4), _r(4))
+    inner = {
+        Mixture: mixture([normal, family]),
+        Convolved: convolve(family, normal),
+        Censored: censor(normal, low=-1.0),
+        Truncated: truncate(family, high=2.0),
+        AffineTransformed: propagate(D.AffineTransform(1.0, 2.0), D.Gamma(_pos(4), _pos(4))),
+    }
+    y, bound = 1.5 + _pos(4), torch.tensor([[-math.inf], [1.0]], dtype=F64)
+    for kind, d in inner.items():
+        assert type(d) is kind
+        both = truncate(d, low=bound)
+        assert both.batch_shape == (2, 4)
+        expected = torch.stack([d.log_prob(y), truncate(d, low=1.0).log_prob(y)])
+        torch.testing.assert_close(both.log_prob(y), expected)
+
+
+# ------------------------------------------------------ one target in any layout
+
+
+def _flat(family: str) -> D.Distribution:
+    """A prediction of one target with batch shape ``[N]``."""
+    loc, scale = _r(6), _pos(6, seed=1)
+    if family == "normal":
+        return D.Normal(loc, scale)
+    if family == "student":
+        return D.StudentT(5.0, loc, scale)
+    parts = D.Normal(_r(6, 2, seed=2), _pos(6, 2, seed=3))
+    return D.MixtureSameFamily(D.Categorical(logits=_r(6, 2, seed=4)), parts)
+
+
+def _in_layouts(family: str) -> dict[str, D.Distribution]:
+    """The same prediction with batch shape ``[N]``, with ``[N, 1]`` and with event shape ``[1]``."""
+    flat = _flat(family)
+    column = tree_map(lambda t: t.unsqueeze(1), flat)
+    vector: D.Distribution = D.Independent(column, 1)
+    if family == "mixture":  # what an MDN head returns
+        parts, weights = flat.component_distribution, flat.mixture_distribution.logits
+        loc, scale = parts.loc.unsqueeze(-1), parts.scale.unsqueeze(-1)
+        vector = StudentTMixture(weights, loc, scale_diag=scale, df=math.inf)
+    return {"[N]": flat, "[N, 1]": column, "event [1]": vector}
+
+
+_OPERATORS = {
+    "convolve": lambda d, r: convolve(d, D.Normal(0.0, r.exp())),
+    "censor": lambda d, r: censor(d, low=r),
+    "truncate": lambda d, r: truncate(d, low=r - 2.0, high=r + 2.0),
+    "propagate": lambda d, r: propagate(D.AffineTransform(r, r.exp()), d),
+    "mixture": lambda d, r: mixture([D.Laplace(r, 1.0), d]),
+    "weighted mixture": lambda d, r: mixture([d, D.Normal(0.0, 1.0)], torch.stack([r, -r], -1)),
+}
+
+
+@pytest.mark.parametrize("operator", list(_OPERATORS))
+@pytest.mark.parametrize("family", ["normal", "student", "mixture"])
+def test_rows_stay_rows_in_every_layout_of_one_target(family: str, operator: str) -> None:
+    """One value per row, ``[N]`` or ``[N, 1]``, meets its own row of any prediction."""
+    op, rows, y = _OPERATORS[operator], _r(6, seed=5), _r(6, seed=6)
+    y = torch.maximum(torch.minimum(y, rows + 2.0), rows - 2.0)
+    expected = M.nll(op(_flat(family), rows), y, reduction="none")
+    for layout, d in _in_layouts(family).items():
+        for value in (rows, rows.unsqueeze(1)):
+            out = op(d, value)
+            assert len(out.event_shape) == (layout == "event [1]")
+            assert out.batch_shape in ((6,), (6, 1))
+            if operator != "mixture":  # the layout of the prediction
+                assert out.batch_shape == d.batch_shape
+            got = M.nll(out, y, reduction="none")
+            torch.testing.assert_close(got.reshape(-1), expected)
+
+
+def test_flow_of_one_target_censored_and_mixed() -> None:
+    from torchregress.losses import NormalizingFlowLoss
+    from torchregress.models import create_flow_model
+
+    torch.manual_seed(0)
+    head = NormalizingFlowLoss(create_flow_model(1, 4, n_transforms=2, hidden_dims=(16, 16)))
+    flow = head.distribution(torch.randn(6, 4))
+    limit = torch.linspace(-1.0, 1.0, 6)
+    y = torch.where(torch.arange(6) % 2 == 0, limit, limit + 0.5)
+    log_f = flow.log_prob(y.unsqueeze(1))
+    below = marginal(flow, 0).cdf(limit).log()
+    censored = censor(flow, low=limit)
+    torch.testing.assert_close(
+        censored.log_prob(y.unsqueeze(1)), torch.where(y == limit, below, log_f)
+    )
+    normal = D.Normal(torch.zeros(6, 1), 1.0)
+    pool = mixture([flow, normal, D.Normal(0.0, 1.0)])
+    assert pool.batch_shape == (6,) and pool.event_shape == (1,)
+    each = torch.stack([log_f, *2 * [normal.log_prob(y.unsqueeze(1)).squeeze(1)]])
+    torch.testing.assert_close(pool.log_prob(y.unsqueeze(1)), each.logsumexp(0) - math.log(3.0))
+
+
+def test_operators_refuse_predictions_of_different_targets() -> None:
+    joint = D.MultivariateNormal(torch.zeros(6, 3), torch.eye(3))
+    each = D.Normal(torch.zeros(6, 3), 1.0)
+    for combine in (convolve, lambda d, e: mixture([d, e])):
+        for d, e in ((joint, each), (each, joint), (joint, D.Independent(each, 2))):
+            with pytest.raises(ValueError, match=r"same event shape.*Independent\(dist, 1\)"):
+                combine(d, e)
+        assert combine(joint, D.Independent(each, 1)).event_shape == (3,)
+    # Three predictions of one target against one of three targets.
+    with pytest.raises(ValueError, match="same event shape"):
+        mixture(
+            [D.Independent(D.Normal(torch.zeros(3, 1), 1.0), 1), D.Normal(torch.zeros(3, 3), 1.0)]
+        )
 
 
 # -------------------------------------------------------------------- marginal
@@ -553,10 +979,29 @@ def test_marginal_of_convolution_and_mixture_wrapper() -> None:
     assert isinstance(marginal(mix, [0, 1]), Mixture)
 
 
+def test_operators_name_what_is_not_a_distribution() -> None:
+    law, y = D.Normal(torch.zeros(3), 1.0), torch.zeros(3)
+    slips = {
+        "convolve(dist, noise)": lambda: convolve(law, 0.1),
+        "propagate(fn, dist)": lambda: propagate(law, D.AffineTransform(0.0, 2.0)),
+        "mixture(components)": lambda: mixture([y, y]),
+        "truncate(dist, low, high)": lambda: truncate(y, 0.0),
+        "marginal(dist, dims)": lambda: marginal(y, 0),
+        "interval(dist, alpha)": lambda: interval(y),
+        "contains(dist, y)": lambda: contains(interval(law), y),
+    }
+    for call, slip in slips.items():
+        with pytest.raises(TypeError) as error:
+            slip()
+        assert f"{call} needs a torch.distributions.Distribution, got " in str(error.value)
+    with pytest.raises(ValueError, match="pass a list of distributions"):
+        mixture(law, law)
+
+
 def test_marginal_rejects_what_it_cannot_do() -> None:
     with pytest.raises(ValueError, match="no event axis"):
         marginal(D.Normal(0.0, 1.0), 0)
     with pytest.raises(ValueError, match="out of range"):
         marginal(D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)), 2)
-    with pytest.raises(NotImplementedError, match="no marginal"):
+    with pytest.raises(NotImplementedError, match="no closed-form marginals"):
         marginal(D.Dirichlet(torch.ones(3)), 0)
