@@ -8,7 +8,7 @@ import pytest
 import torch
 from scipy import stats
 from torch.distributions import Independent, MultivariateNormal, Normal
-from torch.nn.functional import elu, softplus
+from torch.nn.functional import elu
 
 from torchregress.losses import (
     BetaNLLLoss,
@@ -111,14 +111,18 @@ def test_faithful_loss_with_huber_is_linear_for_outliers() -> None:
 
 
 def _dense(raw: torch.Tensor, d: int, min_std: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """The documented layout: means, then the rows of the Cholesky factor."""
-    factor = torch.zeros(len(raw), d, d, dtype=raw.dtype)
-    k = d
-    for i in range(d):
-        for j in range(i + 1):
-            factor[:, i, j] = softplus(raw[:, k]) + min_std if i == j else raw[:, k]
-            k += 1
-    return raw[:, :d], factor @ factor.mT
+    """The documented layout: means, then each regression's slopes and spread.
+
+    The covariance grows target by target: ``y_j`` is its regression plus ``std_j`` times noise.
+    """
+    cov, k = raw.new_zeros(len(raw), 0, 0), d
+    for j in range(d):
+        slopes, s = raw[:, None, k : k + j], raw[:, k + j]
+        k += j + 1
+        cross = slopes @ cov
+        own = cross @ slopes.mT + (_spread(s) + min_std).square()[:, None, None]
+        cov = torch.cat([torch.cat([cov, cross.mT], 2), torch.cat([cross, own], 2)], 1)
+    return raw[:, :d], cov
 
 
 @pytest.mark.parametrize("kind", ["full", "low rank"])
@@ -133,7 +137,7 @@ def test_missing_targets_are_integrated_out(kind) -> None:
         loss = LowRankGaussianLoss(d, 2, min_std=0.1, reduction="none")
         raw = torch.randn(8, loss.n_outputs, dtype=F64, requires_grad=True)
         mean, factor = raw[:, :d], raw[:, d : 3 * d].reshape(8, d, 2)
-        cov = factor @ factor.mT + torch.diag_embed((softplus(raw[:, 3 * d :]) + 0.1).square())
+        cov = factor @ factor.mT + torch.diag_embed((_spread(raw[:, 3 * d :]) + 0.1).square())
     mask = torch.rand(8, d) < 0.6
     mask[0], mask[1] = True, False
     want = torch.stack(
@@ -150,6 +154,22 @@ def test_missing_targets_are_integrated_out(kind) -> None:
     (grad,) = torch.autograd.grad(got.sum(), raw, retain_graph=True)
     (want_grad,) = torch.autograd.grad(want.sum(), raw)
     torch.testing.assert_close(grad, want_grad)
+
+
+def test_a_full_covariance_is_a_regression_on_the_targets_before() -> None:
+    torch.manual_seed(0)
+    loss, y = MultivariateGaussianLoss(4, min_std=0.1), torch.randn(5, 4, dtype=F64)
+    raw = torch.randn(5, loss.n_outputs, dtype=F64)
+    dist, (mean, cov) = loss.distribution(raw), _dense(raw, 4, 0.1)
+    torch.testing.assert_close(dist.covariance_matrix, cov)
+    torch.testing.assert_close(loss(raw, y), -MultivariateNormal(mean, cov).log_prob(y).mean())
+    # The inverse of 64 regressions has no correct digit in float32; the loss does without it.
+    loss = MultivariateGaussianLoss(64, reduction="none")
+    raw, y = torch.randn(4, loss.n_outputs), torch.randn(4, 64)
+    torch.testing.assert_close(
+        loss(raw, y), loss(raw.double(), y.double()).float(), rtol=1e-5, atol=0
+    )
+    assert (loss(loss.distribution(raw), y) / loss(raw, y) - 1).abs().max() > 0.1
 
 
 def test_nearly_singular_covariance_stays_finite() -> None:

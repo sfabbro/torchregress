@@ -36,14 +36,14 @@ from torch.distributions import (
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions._univariate import _quantile
 from torchregress.distributions.crps import crps_closed_form, ensemble_crps
-from torchregress.distributions.masking import masked_quadratic, observed_log_prob
+from torchregress.distributions.masking import masked_quadratic, match_target, observed_log_prob
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import pinball as pinball_loss
 from torchregress.utils.numerics import row_blocks, solve_root
 from torchregress.utils.reduction import effective_weights
 from torchregress.utils.validation import as_dist
 
-from ._common import as_target, draws_of, reduce_scores
+from ._common import draws_of, reduce_scores
 
 __all__ = [
     "cde_loss",
@@ -81,7 +81,7 @@ def nll(
         tensor(0.9189)
     """
     dist = as_dist(pred, "nll")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     row_weights = weights
     if mask is not None:
         mask = torch.as_tensor(mask, dtype=torch.bool, device=y.device)
@@ -139,7 +139,7 @@ def crps(
         dist = _per_target(dist)
     except NotImplementedError:  # no closed-form marginals: those of the draws
         dist = Empirical(draws_of(dist, n_samples))
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     if mask is not None:
         y = torch.where(effective_weights(y, mask) > 0, y, 0.0)
     score = crps_closed_form(dist, y)
@@ -201,7 +201,7 @@ def energy_score(
     dist = as_dist(pred, "energy_score")
     if len(dist.event_shape) > 1:
         raise ValueError("energy_score needs a scalar or a vector event (event_shape [D])")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     draws = draws_of(dist, n_samples)
     if not dist.event_shape:
         draws, y = draws.unsqueeze(-1), y.unsqueeze(-1)
@@ -274,7 +274,7 @@ def variogram_score(
     dist = as_dist(pred, "variogram_score")
     if len(dist.event_shape) != 1:
         raise ValueError("variogram_score needs a vector event (event_shape [D])")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     i, j = torch.triu_indices(y.shape[-1], y.shape[-1], 1, device=y.device)
 
     def gaps(t: Tensor) -> Tensor:  # one per pair of targets
@@ -313,7 +313,7 @@ def dawid_sebastiani(
         tensor(1.)
     """
     dist = as_dist(pred, "dawid_sebastiani")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     if len(dist.event_shape) == 0:
         var = dist.variance
         score = (y - dist.mean).square() / var + torch.log(var)
@@ -361,7 +361,7 @@ def reduced_chi2(
         (tensor(1.), tensor(3.9000))
     """
     dist = as_dist(pred, "reduced_chi2")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     if len(dist.event_shape) > 1:
         raise ValueError("reduced_chi2 needs a scalar or a vector event (event_shape [D])")
     if not dist.event_shape:
@@ -413,7 +413,7 @@ def pinball(
         tensor(0.0667)
     """
     dist = _per_target(as_dist(pred, "pinball"))
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     if levels is None:
         if not isinstance(dist, QuantileDistribution):
             raise ValueError("pinball needs levels= unless pred is a QuantileDistribution")
@@ -450,7 +450,7 @@ def cde_loss(
     dist = as_dist(pred, "cde_loss")
     if not isinstance(dist, Histogram):
         raise TypeError(f"cde_loss needs a Histogram, got {type(dist).__name__}")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     integral = (dist.probs.square() / dist.widths).sum(-1)
     score = integral - 2.0 * dist.log_prob(y).exp()
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
@@ -488,7 +488,7 @@ def task_agnostic_correlations(
     """
     dist = as_dist(pred, "task_agnostic_correlations")
     cov = _covariance_of(dist, "task_agnostic_correlations")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     ridge = 1e-6 * cov.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).abs()
     ridge = ridge.clamp_min(torch.finfo(cov.dtype).tiny).expand(cov.shape[:-1])
     precision = torch.linalg.inv(cov + torch.diag_embed(ridge))

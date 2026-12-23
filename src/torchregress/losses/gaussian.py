@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import (
+    Distribution,
     Independent,
     LowRankMultivariateNormal,
     MultivariateNormal,
@@ -18,8 +19,9 @@ from torch.distributions import (
 
 from ..distributions.crps import crps_closed_form
 from ..distributions.masking import fill_masked, match_target
+from ..utils.numerics import matvec
 from ..utils.reduction import effective_weights
-from ..utils.validation import validate_positive
+from ..utils.validation import match_shape, validate_positive
 from .base import DistributionLoss
 
 __all__ = [
@@ -41,6 +43,32 @@ def lower_triangular(raw: Tensor, size: int, min_diagonal: float) -> Tensor:
     out = raw.new_zeros(raw.shape[:-1] + (size, size))
     out[..., row, column] = torch.where(row == column, F.softplus(raw) + min_diagonal, raw)
     return out
+
+
+def spread(raw: Tensor) -> Tensor:
+    """Standard deviations from raw outputs ``s``: ``exp(s / 2)`` up to 1, then ``1 + s / 2``."""
+    half = 0.5 * raw
+    above = half > 0
+    return torch.where(above, 1.0 + half, half.masked_fill(above, 0.0).exp())
+
+
+def regressions(raw: Tensor, size: int, min_std: float) -> tuple[Tensor, Tensor]:
+    """Slopes ``[..., size, size]`` of each target on those before it, zero from the diagonal
+    on, and spreads ``[..., size]``, from raw outputs in the order of :func:`lower_triangular`.
+    """
+    row, column = torch.tril_indices(size, size, device=raw.device)
+    table = raw.new_zeros(raw.shape[:-1] + (size, size))
+    table[..., row, column] = raw
+    return table.tril(-1), spread(table.diagonal(dim1=-2, dim2=-1)) + min_std
+
+
+def regression_factor(raw: Tensor, size: int, min_std: float) -> Tensor:
+    r"""Cholesky factor :math:`(I - \Phi)^{-1} \operatorname{diag}(\sigma)` of the covariance of
+    those :func:`regressions`."""
+    slopes, std = regressions(raw, size, min_std)
+    return torch.linalg.solve_triangular(
+        -slopes, torch.diag_embed(std), upper=False, unitriangular=True
+    )
 
 
 class GaussianNLLLoss(DistributionLoss):
@@ -95,9 +123,8 @@ class GaussianNLLLoss(DistributionLoss):
                 )
             y_pred = y_pred.chunk(2, dim=-1)
         mean, raw = map(self._outputs, y_pred)
-        half = 0.5 * raw
-        std = torch.where(half > 0, 1.0 + half, half.masked_fill(half > 0, 0.0).exp())
-        return Normal(mean, std.clamp_min(math.sqrt(self.min_variance)), validate_args=False)
+        std = spread(raw).clamp_min(math.sqrt(self.min_variance))
+        return Normal(mean, std, validate_args=False)
 
     def _elementwise(
         self, y_pred: Any, target: Tensor, mask: Optional[Tensor]
@@ -272,22 +299,30 @@ class MultivariateGaussianLoss(DistributionLoss):
     .. math::
 
         \ell = \frac{1}{2} \left[ D \log 2\pi + \log\det\Sigma
-            + (y - \mu)^\top \Sigma^{-1} (y - \mu) \right], \qquad \Sigma = L L^\top .
+            + (y - \mu)^\top \Sigma^{-1} (y - \mu) \right] .
 
-    The network predicts the mean and the lower-triangular factor :math:`L`. A row with
-    missing targets is scored by the exact marginal of the others.
+    The network predicts the covariance as a regression of each target on those before it,
+    with any slopes :math:`\phi_{jk}` and spreads :math:`\sigma_j > 0`:
+
+    .. math::
+
+        y_j = \mu_j + \sum_{k < j} \phi_{jk} (y_k - \mu_k) + \sigma_j \varepsilon_j,
+        \qquad \Sigma = L L^\top, \quad L = (I - \Phi)^{-1} \operatorname{diag}(\sigma) .
+
+    A row with missing targets is scored by the exact marginal of the others.
 
     Args:
         n_targets: Number of targets ``D``.
-        min_std: Smallest diagonal entry of :math:`L`.
+        min_std: Smallest :math:`\sigma_j`.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Attributes:
         n_outputs: Size of the network output, ``D (D + 3) / 2``.
 
     Shapes:
-        ``y_pred`` is ``[..., n_outputs]``: the mean, then :math:`L` row by row, with its
-        diagonal before softplus; or a ``MultivariateNormal``. ``target`` is ``[..., D]``.
+        ``y_pred`` is ``[..., n_outputs]``: the mean, then the regressions one after the
+        other, each with its slopes and then its :math:`s` for a spread as in
+        :class:`GaussianNLLLoss`; or a ``MultivariateNormal``. ``target`` is ``[..., D]``.
 
     Example:
         >>> import torch
@@ -301,6 +336,10 @@ class MultivariateGaussianLoss(DistributionLoss):
         >>> dist = MultivariateNormal(torch.zeros(4, 2), cov)
         >>> MultivariateGaussianLoss(2)(dist, torch.zeros(4, 2))
         tensor(1.6147)
+
+    Reference:
+        Pourahmadi (1999), "Joint Mean-Covariance Models with Applications to Longitudinal
+        Data: Unconstrained Parameterisation", Biometrika 86, 677-690.
     """
 
     proper = True
@@ -312,11 +351,31 @@ class MultivariateGaussianLoss(DistributionLoss):
         self.n_outputs = self.n_targets * (self.n_targets + 3) // 2
         self.min_std = float(validate_positive(min_std, "min_std"))
 
-    def distribution(self, y_pred: Tensor) -> MultivariateNormal:
+    def _split(self, y_pred: Tensor) -> tuple[Tensor, Tensor]:
         y_pred = self._outputs(y_pred)
-        mean, raw = y_pred[..., : self.n_targets], y_pred[..., self.n_targets :]
-        factor = lower_triangular(raw, self.n_targets, self.min_std)
+        return y_pred[..., : self.n_targets], y_pred[..., self.n_targets :]
+
+    def distribution(self, y_pred: Tensor) -> MultivariateNormal:
+        mean, raw = self._split(y_pred)
+        factor = regression_factor(raw, self.n_targets, self.min_std)
         return MultivariateNormal(mean, scale_tril=factor, validate_args=False)
+
+    def forward(
+        self,
+        y_pred: Any,
+        target: Tensor,
+        mask: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+    ) -> Tensor:
+        if isinstance(y_pred, Distribution) or mask is not None:
+            return super().forward(y_pred, target, mask, weights)
+        # The regressions one by one: no matrix to invert, and no digit lost.
+        mean, raw = self._split(y_pred)
+        slopes, std = regressions(raw, self.n_targets, self.min_std)
+        resid = match_shape(target.to(mean), mean.shape) - mean
+        z = (resid - matvec(slopes, resid)) / std
+        loss = 0.5 * z.square() + std.log() + 0.5 * math.log(2.0 * math.pi)
+        return self._reduce_rows(loss.sum(-1), None, None, weights)
 
 
 class LowRankGaussianLoss(DistributionLoss):
@@ -341,8 +400,8 @@ class LowRankGaussianLoss(DistributionLoss):
 
     Shapes:
         ``y_pred`` is ``[..., n_outputs]``: the mean, :math:`V` row by row, then the
-        :math:`\sigma_d` before softplus; or a ``LowRankMultivariateNormal``. ``target`` is
-        ``[..., D]``.
+        :math:`s` of each :math:`\sigma_d`, as in :class:`GaussianNLLLoss`; or a
+        ``LowRankMultivariateNormal``. ``target`` is ``[..., D]``.
 
     Example:
         >>> import torch
@@ -369,7 +428,9 @@ class LowRankGaussianLoss(DistributionLoss):
         y_pred = self._outputs(y_pred)
         d, r = self.n_targets, self.rank
         mean, factor, raw = y_pred.split([d, d * r, d], dim=-1)
-        std = F.softplus(raw) + self.min_std
         return LowRankMultivariateNormal(
-            mean, factor.unflatten(-1, (d, r)), std.square(), validate_args=False
+            mean,
+            factor.unflatten(-1, (d, r)),
+            (spread(raw) + self.min_std).square(),
+            validate_args=False,
         )

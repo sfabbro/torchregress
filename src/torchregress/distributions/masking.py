@@ -30,20 +30,25 @@ from ._support import (
     support_point,
     within,
 )
+from .empirical import Empirical
 from .operators import Mixture
+from .pytree import _reference_tensor
 
 __all__ = ["match_target", "observed_log_prob"]
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
 
-def match_target(dist: Distribution, target: Tensor) -> Tensor:
-    """Return ``target`` shaped as ``dist.batch_shape + dist.event_shape``.
+def match_target(dist: Distribution, target: Any) -> Tensor:
+    """``target`` in the dtype, on the device and in the shape that ``dist`` scores.
 
-    A trailing singleton axis is added or dropped when that is the only
-    difference (see :func:`~torchregress.utils.validation.match_shape`), and a single
-    parameter set (batch of one) scores targets of any batch shape.
+    The shape is ``dist.batch_shape + dist.event_shape``. A trailing singleton axis is added
+    or dropped when that is the only difference (see
+    :func:`~torchregress.utils.validation.match_shape`), and a single parameter set (batch of
+    one) scores targets of any batch shape.
     """
+    ref = dist.samples if isinstance(dist, Empirical) else _reference_tensor(dist)
+    target = torch.as_tensor(target, device=ref.device, dtype=ref.dtype)
     try:
         return match_shape(target, dist.batch_shape + dist.event_shape)
     except ValueError:

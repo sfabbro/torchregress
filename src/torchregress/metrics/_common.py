@@ -9,8 +9,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical
-from torchregress.distributions.masking import match_target
-from torchregress.distributions.pytree import _draw, _reference_tensor
+from torchregress.distributions.pytree import _draw
 from torchregress.utils.reduction import effective_weights, reduce_values
 from torchregress.utils.validation import _values_checked, match_shape, to_tensor
 
@@ -37,12 +36,6 @@ def point_pair(y_pred: Any, y_true: Any, mask: Any = None) -> tuple[Tensor, Tens
             if not bool(torch.isfinite(t).all()):
                 raise ValueError(f"{name} contains NaN or infinite values; mask= leaves them out")
     return pred, true
-
-
-def as_target(dist: Distribution, y_true: Any) -> Tensor:
-    """``y_true`` in the dtype, on the device and in the shape that ``dist`` scores."""
-    ref = dist.samples if isinstance(dist, Empirical) else _reference_tensor(dist)
-    return match_target(dist, torch.as_tensor(y_true, device=ref.device, dtype=ref.dtype))
 
 
 def draws_of(dist: Distribution, n_samples: int) -> Tensor:

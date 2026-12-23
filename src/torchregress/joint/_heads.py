@@ -8,16 +8,17 @@ from typing import Optional
 
 import torch
 from torch import Tensor, nn
-from torch.distributions import Distribution, MultivariateNormal
+from torch.distributions import Distribution
 from torch.types import _size
 
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
 from ..distributions.pytree import _register
+from ..losses.gaussian import LowRankGaussianLoss, MultivariateGaussianLoss
 from ..losses.mdn import MixtureDensityLoss
 from ..metrics.distribution import energy_score
 from ..models.flows import create_flow_model
-from ..utils.numerics import inverse_softplus, row_blocks, safe_cholesky
+from ..utils.numerics import row_blocks
 from ._common import mlp
 from .predictive import JointPredictive, as_joint
 
@@ -47,44 +48,38 @@ class Head(nn.Module):
 
 
 class GaussianHead(Head):
-    r"""Mean and Cholesky factor of :math:`\mathcal N(\mu(x), L(x)L(x)^\top)`.
+    """One Gaussian: :class:`~torchregress.losses.MultivariateGaussianLoss`, or
+    :class:`~torchregress.losses.LowRankGaussianLoss` with ``rank``.
 
-    The output layer starts at zero, so training starts from the unit-variance
-    independent Gaussian of the standardised targets.  With ``rank`` set the
-    covariance is :math:`VV^\top + \mathrm{diag}(D)` with ``rank`` columns; the
-    rows of the output layer that produce :math:`V` start small but not at zero
-    (the gradient of :math:`VV^\top` is linear in :math:`V`, so a zero factor
-    would never move), and the factorisation adds diagonal jitter to rows that
-    are not numerically positive definite.
+    The output layer starts at zero, so training starts from independent targets of variance 1.
+    Its rows for the low-rank factor start small instead: the slope of ``V V^T`` is zero at 0.
     """
 
     supports_missing = True
 
     def __init__(self, in_dim: int, d: int, hidden: Sequence[int], rank: Optional[int]) -> None:
         super().__init__()
-        self.d, self.rank = d, rank
-        self._widths = [d, d, d * (d - 1) // 2 if rank is None else d * rank]
-        self.net = mlp(in_dim, hidden, sum(self._widths), zero_last=True)
+        self.nll = (
+            MultivariateGaussianLoss(d, min_std=1e-4)
+            if rank is None
+            else LowRankGaussianLoss(d, rank, min_std=1e-4)
+        )
+        self.net = mlp(in_dim, hidden, self.nll.n_outputs, zero_last=True)
         if rank is not None:
-            last = self.net[-1]
+            last, factor = self.net[-1], slice(d, d * (1 + rank))
             assert isinstance(last, nn.Linear)
-            with torch.no_grad():
-                last.weight[2 * d :].normal_(0.0, 1e-2 / math.sqrt(last.weight.shape[1]))
-                last.bias[2 * d :].normal_(0.0, 1e-2)
-        self._diag_shift = float(inverse_softplus(torch.tensor(1.0, dtype=torch.float64)))
+            nn.init.normal_(last.weight.data[factor], 0.0, 1e-2 / math.sqrt(last.in_features))
+            nn.init.normal_(last.bias.data[factor], 0.0, 1e-2)
 
-    def distribution(self, x: Tensor) -> MultivariateNormal:
-        d = self.d
-        mean, raw, rest = self.net(x).split(self._widths, dim=-1)
-        diag = nn.functional.softplus(raw + self._diag_shift) + 1e-4
-        if self.rank is None:
-            rows, cols = torch.tril_indices(d, d, offset=-1, device=x.device)
-            index = (torch.arange(len(x), device=x.device).unsqueeze(1), rows, cols)
-            tril = torch.diag_embed(diag).index_put(index, rest)
-        else:
-            factor = rest.reshape(-1, d, self.rank)
-            tril = safe_cholesky(factor @ factor.mT + torch.diag_embed(diag.square()))
-        return MultivariateNormal(mean, scale_tril=tril, validate_args=False)
+    def distribution(self, x: Tensor) -> Distribution:
+        return self.nll.distribution(self.net(x))
+
+    def loss(self, x: Tensor, y: Tensor, mask: Optional[Tensor]) -> Tensor:
+        # Without a D x D factor per row, the slowest step of many targets. Gaps in the rows of
+        # a full covariance need one, and this route has no read that would stall a GPU.
+        if mask is None or isinstance(self.nll, LowRankGaussianLoss):
+            return self.nll(self.net(x), y, mask)
+        return super().loss(x, y, mask)
 
 
 def bounded_means(

@@ -186,7 +186,7 @@ def test_the_low_rank_head_learns_a_strong_correlation() -> None:
     common = torch.randn(1500, 1, generator=gen)
     y = common + 0.1 * torch.randn(1500, 40, generator=gen)  # correlations of 0.99
     model = JointRegressor("gaussian", max_epochs=25, patience=5, device="cpu").fit(x, y)
-    assert model._stacks[0].heads["gaussian"][0].rank == 8  # beyond 32 targets
+    assert model._stacks[0].heads["gaussian"][0].nll.rank == 8  # beyond 32 targets
     cov = model.predict(x[:3]).covariance_matrix[0]
     sd = cov.diagonal().sqrt()
     off = (cov / sd.outer(sd))[~torch.eye(40, dtype=torch.bool)]

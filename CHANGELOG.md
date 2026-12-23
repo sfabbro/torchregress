@@ -36,7 +36,8 @@ one.
   `fullgraph=True`.
 - **Losses**: `DistributionNLLLoss(family)` for any family, `AdaptiveQuantileLoss` (Rudenko et al. 2026),
   `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, and a
-  `proper` flag on every loss.
+  `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
+  precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `coverage_by_group` and
   `conditional_coverage` show where intervals fail.
@@ -360,8 +361,8 @@ The names stay, but the numbers differ from 0.5.0.
   of a network as the log variance only up to a standard deviation of 1. Beyond, that is `1 + s / 2`: the exponential
   could multiply the CRPS of a test set by five, all of it on a few unusual rows. Standardize the targets. For a log
   variance of your own, `nll(Normal(mean, (s / 2).exp()), y)`.
-- `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network. Partly observed rows are
-  scored by the exact marginal of what was observed.
+- `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network, a full covariance as a regression
+  of each target on those before it. Partly observed rows are scored by the exact marginal of what was observed.
 - `StructuralSimilarity1dLoss` takes one weight per row, `[N]`. In 0.5.0 the weights of whole rows cancelled.
 - `iteratively_reweighted_fit` takes the MAD about zero, as statsmodels does.
 - `simex` extrapolates in the reliability of the inputs instead of fitting a parabola to the added noise.

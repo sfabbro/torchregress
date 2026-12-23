@@ -21,6 +21,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical
+from torchregress.distributions.masking import match_target
 from torchregress.joint.predictive import as_joint
 from torchregress.joint.regions import JointRegion
 from torchregress.metrics import (
@@ -35,7 +36,6 @@ from torchregress.metrics import (
     tarp_level,
     worst_slab_coverage,
 )
-from torchregress.metrics._common import as_target
 from torchregress.utils.numerics import seeded
 
 from ._common import ALERT, BAND, GREY, MAIN, PALETTE, as_numpy
@@ -366,7 +366,7 @@ def plot_joint_diagnostics(
         raise ValueError(f"names must have {d} entries, got {len(names)}")
     with seeded(seed), torch.no_grad():
         draws = Empirical(joint.sample(torch.Size([n_samples])), event_dims=1)
-    y = as_target(draws, y_true)
+    y = match_target(draws, y_true)
 
     # Statistics.
     curves = {"TARP": _tarp(draws.samples, y, seed + 3)}

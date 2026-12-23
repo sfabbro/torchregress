@@ -88,10 +88,20 @@ $$
 \tag{L5}
 $$
 
-The head predicts the entries of a Cholesky factor \(L\) with positive diagonal,
-\(\Sigma = L L^\top\); the loss then needs
-\(\log\det\Sigma = 2\sum_j \log L_{jj}\) and one triangular solve for the
-quadratic form. With many targets, a low-rank plus
+The head predicts \(\Sigma\) as a regression of each target on those before it
+([Pourahmadi 1999](https://doi.org/10.1093/biomet/86.3.677)). Any slopes
+\(\phi_{jk}\) and any spreads \(\sigma_j > 0\) give a covariance:
+
+$$
+y_j = \mu_j + \sum_{k < j} \phi_{jk} (y_k - \mu_k) + \sigma_j \varepsilon_j,
+\qquad
+\Sigma = L L^\top, \quad L = (I - \Phi)^{-1} \operatorname{diag}(\sigma_1, \dots, \sigma_d).
+$$
+
+The loss is then the sum of the \(d\) univariate losses (L2) of these
+regressions, without a matrix to factorise or to invert. The order of the
+targets changes the parameters of a given \(\Sigma\), not which \(\Sigma\) can
+be reached. With many targets, a low-rank plus
 diagonal covariance \(\Sigma = W W^\top + D\), \(W \in \R^{d \times k}\)
 ([`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]), costs
 \(O(d k^2)\) through the Woodbury identity and the matrix determinant lemma:

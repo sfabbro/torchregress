@@ -98,6 +98,11 @@ def test_dtypes(name: str) -> None:
     torch.manual_seed(7)
     out = case.make().double()(y_pred.double(), y64, **double)
     assert out.dtype == torch.float64 and bool(out.isfinite())
+    if name == "NeuralRatioLoss":  # its two inputs are both data
+        return
+    # The usual slip: targets from NumPy, in double precision, and a network in single.
+    got, want = (_call(case, y_pred, t, **extra) for t in (y64, y))
+    torch.testing.assert_close(got, want, check_dtype=False)
 
 
 @every

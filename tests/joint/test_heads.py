@@ -41,7 +41,7 @@ def _rows(n: int, seed: int = 0) -> tuple[Tensor, Tensor, Tensor]:
     return x, y, mask
 
 
-# The low-rank covariance is factorised with retries, which read the outcome: its steps are
+# The low-rank covariance needs torch.linalg.cholesky, which reads its outcome: its steps are
 # not captured.
 @pytest.mark.parametrize("name", ["gaussian", "mixture", "flow", "energy"])
 def test_a_training_step_can_be_captured(name: str, monkeypatch: pytest.MonkeyPatch) -> None:

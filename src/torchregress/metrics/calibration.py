@@ -40,12 +40,13 @@ from torch.distributions import (
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, _cdf_ends
+from torchregress.distributions.masking import match_target
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.distributions.pytree import _draw
 from torchregress.utils.numerics import row_blocks, solve_root, work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
 
-from ._common import as_float, as_target, draws_of, reduce_scores
+from ._common import as_float, draws_of, reduce_scores
 
 __all__ = [
     "calibration_error",
@@ -94,7 +95,7 @@ def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
         tensor([0.5000, 0.8413])
     """
     dist = _per_target(as_dist(pred, "pit"))
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     below, value = _cdf_ends(dist, y)
     if below is not value:
         u = _uniform(value.shape, _generator(seed)).to(value)
@@ -181,7 +182,7 @@ def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tenso
         tensor([0.0000, 0.6321, 0.9817])
     """
     dist = as_dist(pred, "hpd_level")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     level = _exact_hpd_level(dist, y)
     if level is not None:
         return level
@@ -233,7 +234,7 @@ def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: in
     dist = as_dist(pred, "tarp_level")
     if len(dist.event_shape) != 1:
         raise ValueError("tarp_level needs a vector event (event_shape [D])")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     draws = draws_of(dist, n_samples)
     ref = torch.as_tensor(reference, dtype=y.dtype, device=y.device)
     distance = torch.linalg.vector_norm(y - ref, dim=-1)
@@ -369,7 +370,7 @@ def marginal_calibration_error(
         raise ValueError(
             "marginal_calibration_error takes one target at a time: pass marginal(pred, j)"
         )
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     flat = torch.sort(y.reshape(-1)).values
     tau = _levels(torch.linspace(0.05, 0.95, 19) if levels is None else levels, y)
     at = flat[(tau * flat.numel()).ceil().long().clamp(1, flat.numel()) - 1]
@@ -467,7 +468,7 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: in
         tensor([2])
     """
     dist = as_dist(pred, "sbc_ranks")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     draws = draws_of(dist, n_samples)
     _refuse_nan(y, draws, "targets and draws")
     return _rank(y, draws, _generator(seed))
@@ -531,7 +532,7 @@ def multivariate_ranks(
     dist = as_dist(pred, "multivariate_ranks")
     if len(dist.event_shape) != 1 or dist.event_shape[0] < 2:
         raise ValueError("multivariate_ranks needs a vector of targets; use sbc_ranks for one")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     draws = draws_of(dist, n_samples)
     _refuse_nan(y, draws, "targets and draws")
     batch, d = y.shape[:-1], y.shape[-1]
@@ -638,7 +639,7 @@ def dependence_error(pred: Distribution, y_true: Any, *, n_samples: int = 256) -
     dist = as_dist(pred, "dependence_error")
     if len(dist.event_shape) != 1:
         raise ValueError("dependence_error needs a vector event (event_shape [D])")
-    y = as_target(dist, y_true)
+    y = match_target(dist, y_true)
     covariance = _covariance(dist)
     if covariance is None:
         dist = Empirical(draws_of(dist, n_samples), event_dims=1)
