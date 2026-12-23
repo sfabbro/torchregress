@@ -76,7 +76,7 @@ the claim is about the object, use a region.
 | have several modes | [`MixtureDensityLoss(n_targets=, covariance_type="full")`][torchregress.losses.MixtureDensityLoss] |
 | have outliers | the same with `df=5`: Student-t components, a [`StudentTMixture`][torchregress.distributions.StudentTMixture] |
 | are skewed, each in its way | [`GaussianCopulaSplineLoss`][torchregress.losses.GaussianCopulaSplineLoss] |
-| have any shape | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss]; for draws only, [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] on a [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] |
+| have any shape | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], or [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] on a [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] |
 | are two or three, with any shape | [`JointBinnedDensityLoss`][torchregress.losses.JointBinnedDensityLoss] |
 
 Their `distribution(net(x))` predicts whole vectors, and

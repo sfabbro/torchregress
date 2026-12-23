@@ -19,8 +19,7 @@ metric, interval and post-hoc step takes.
 | is skewed, heavy-tailed, positive, bounded or a count | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with a family |
 | has several modes | [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] |
 | has any shape, in one dimension | [`BinnedDensityLoss`][torchregress.losses.BinnedDensityLoss] |
-| has any shape, in several dimensions | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss] |
-| is needed as draws only | [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] |
+| has any shape, in several dimensions | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] |
 | is needed as one small 90% region only | [`SLSLoss`][torchregress.losses.SLSLoss] |
 | is itself a distribution | [`GaussianWassersteinBoundLoss`][torchregress.losses.GaussianWassersteinBoundLoss], [`DiscreteWasserstein1Loss`][torchregress.losses.DiscreteWasserstein1Loss] |
 

@@ -25,10 +25,10 @@ icon: lucide/waves
 | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] | Negative log likelihood \(\ell = -\log p(y)\) of any distribution. |
 | [`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss] | Student-t likelihood of a normal-inverse-gamma head, plus a penalty on evidence. |
 | [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] | Squared error for the mean, likelihood for the variance, with no gradient between them. |
-| [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] | Conditional flow-matching loss, for densities that are only sampled. |
+| [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] | Conditional flow-matching loss: a density over the targets, trained by least squares. |
 | [`GaussianCRPSLoss`][torchregress.losses.GaussianCRPSLoss] | Continuous ranked probability score of a Gaussian prediction. |
 | [`GaussianCopulaSplineLoss`][torchregress.losses.GaussianCopulaSplineLoss] | Negative log likelihood of a correlated Gaussian after one monotone spline per target. |
-| [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | Negative log likelihood of a Gaussian with predicted mean and variance. |
+| [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | Negative log likelihood of a Gaussian with predicted mean and spread. |
 | [`GaussianWassersteinBoundLoss`][torchregress.losses.GaussianWassersteinBoundLoss] | Distance between a predicted and a given Gaussian, for targets that are distributions. |
 | [`GroupDROLoss`][torchregress.losses.GroupDROLoss] | Group distributionally robust loss: train for the worst group instead of the average row. |
 | [`JointBinnedDensityLoss`][torchregress.losses.JointBinnedDensityLoss] | Cross-entropy over the cells of a joint histogram of a few targets. |

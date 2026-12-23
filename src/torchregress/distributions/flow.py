@@ -21,7 +21,7 @@ __all__ = ["FlowDistribution"]
 
 # Sets the size of a block: a spline flow holds dozens of numbers for each that goes through it.
 # Much of what its inverse builds is garbage that is only freed when a block ends, and on a CPU
-# larger blocks are slower too.
+# larger blocks are slower too. A flow may have a number of its own, ``held``.
 _HELD = 16
 
 
@@ -95,14 +95,18 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
         shape = torch.Size(batch_shape)
         return FlowDistribution(self.flow, self.context.expand(shape + self.context.shape[-1:]))
 
+    @property
+    def _held(self) -> int:
+        """About how many numbers the flow holds for each vector of targets."""
+        return int(getattr(self.flow, "held", _HELD * self.event_shape.numel()))
+
     def _in_blocks(self, n: int, fn: Callable[[FlowDistribution, slice, slice], Tensor]) -> Tensor:
         """``fn(law, draws, rows)`` for blocks of ``n`` draws and of rows, put together."""
         context = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
-        size = _HELD * self.event_shape.numel()
         parts = []
-        for rows in row_blocks(len(context), n * size):
+        for rows in row_blocks(len(context), n * self._held):
             out = []
-            for draws in row_blocks(n, size):
+            for draws in row_blocks(n, self._held):
                 with _collect_transform_cycles():
                     law = FlowDistribution(self.flow, context[rows])
                     out.append(fn(law, draws, rows))
@@ -113,7 +117,7 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
     def _through(self, fn: Callable[[NormalizingFlow, Tensor], Tensor], value: Tensor) -> Tensor:
         """``fn(self, value)``, in blocks if no gradient is recorded."""
         shape = torch.broadcast_shapes(value.shape[:-1], self.batch_shape)
-        blocks = row_blocks(shape.numel(), _HELD * self.event_shape.numel())
+        blocks = row_blocks(shape.numel(), self._held)
         if torch.is_grad_enabled() or len(blocks) < 2:
             return fn(self, value)
         value = value.expand(*shape, -1).reshape(-1, self.batch_shape.numel(), value.shape[-1])

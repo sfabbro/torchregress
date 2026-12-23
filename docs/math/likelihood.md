@@ -26,16 +26,22 @@ squared error, a fixed-scale Laplace the mean absolute error.
 
 ### Diagonal (heteroscedastic)
 
-The head predicts \(\mu(x)\) and \(\log \sigma^2(x)\) for each target
+The head predicts \(\mu(x)\) and \(s(x)\) for each target
 ([`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss];
 [Nix and Weigend 1994](https://doi.org/10.1109/icnn.1994.374138)):
 
 <a id="eq-gaussian-nll"></a>
 
 $$
-\ell(y; \mu, \sigma^2) = \tfrac{1}{2} \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{2\sigma^2}.
+\ell(y; \mu, \sigma^2) = \tfrac{1}{2} \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{2\sigma^2},
+\qquad
+\sigma = \begin{cases} e^{s/2} & s \le 0 \\ 1 + s/2 & s > 0. \end{cases}
 \tag{L2}
 $$
+
+For standardized targets \(s\) is the log variance almost everywhere. Above \(\sigma = 1\) the
+growth is linear, because the exponential of what a network extrapolates to on an unusual row
+can be astronomical.
 
 The constant \(\tfrac12\log 2\pi\) is kept, so values compare across losses
 and with `torch.distributions.Normal.log_prob`. With a constant variance, (L2) is the
@@ -215,8 +221,8 @@ strong point prediction and whose density is smoothed by \(\sigma\).
 
 ## Flow matching
 
-A density that is only sampled. A velocity field \(v_\theta\) learns to carry noise to the
-targets along straight lines
+A density trained by least squares, with a network of any form. A velocity field
+\(v_\theta\) learns to carry noise to the targets along straight lines
 ([`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss];
 [Lipman et al. 2023](https://arxiv.org/abs/2210.02747)):
 
@@ -230,7 +236,20 @@ $$
 $$
 
 A draw starts at \(y_0 \sim \N(0, I)\) and follows \(\dot y_t = v_\theta(y_t, t, x)\) from
-\(t = 0\) to 1.
+\(t = 0\) to 1. In the other direction the same path takes a target \(y\) to its noise
+\(y_0\), which gives its density
+([Chen et al. 2018](https://arxiv.org/abs/1806.07366)):
+
+<a id="eq-flow-matching-density"></a>
+
+$$
+\log p(y \mid x) = \log \N(y_0; 0, I) - \int_0^1 \nabla_y \cdot v_\theta(y_t, t, x)\, dt .
+\tag{L15}
+$$
+
+Both use the midpoint rule on \(n\) steps between the times \(t_k = 1 - (1 - k/n)^2\), which
+crowd towards \(t = 1\), where a narrow density takes shape. Each row takes the same steps
+whatever the other rows are, and the error falls as \(n^{-2}\).
 
 ## References
 
@@ -258,3 +277,5 @@ A draw starts at \(y_0 \sim \N(0, I)\) and follows \(\dot y_t = v_\theta(y_t, t,
   losses. *ICML*. [PMLR 80](https://proceedings.mlr.press/v80/imani18a.html)
 - Lipman, Y. et al. (2023). Flow matching for generative modeling. *ICLR*.
   [arXiv:2210.02747](https://arxiv.org/abs/2210.02747)
+- Chen, R. T. Q. et al. (2018). Neural ordinary differential equations. *NeurIPS*.
+  [arXiv:1806.07366](https://arxiv.org/abs/1806.07366)

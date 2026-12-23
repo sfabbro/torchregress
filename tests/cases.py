@@ -90,7 +90,7 @@ def _flow(**kwargs: Any) -> BaseLoss:
 
 def _matching(**kwargs: Any) -> BaseLoss:
     torch.manual_seed(1)
-    return losses.FlowMatchingLoss(FlowMatchingMLP(D, 3, hidden_dims=(8,)), D, **kwargs)
+    return losses.FlowMatchingLoss(FlowMatchingMLP(D, 3, hidden_dim=8, n_blocks=1), D, **kwargs)
 
 
 def _ratio(**kwargs: Any) -> BaseLoss:

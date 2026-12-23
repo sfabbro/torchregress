@@ -121,7 +121,7 @@ def _recalibrated(calibrator: type) -> Distribution:
 
 def _flow_matching() -> Distribution:
     torch.manual_seed(1)
-    loss = FlowMatchingLoss(FlowMatchingMLP(D, 4, hidden_dims=(16,)), D, n_steps=4).double()
+    loss = FlowMatchingLoss(FlowMatchingMLP(D, 4, hidden_dim=16, n_blocks=1), D, n_steps=8).double()
     return loss.distribution(_randn(N, 4))
 
 
@@ -132,6 +132,7 @@ class Family:
     latent: bool = False
     marginals: bool = True  # exact marginals
     closed: bool = True  # closed-form mean and covariance
+    round_trip: float = 1e-6  # error of the latent map and back
 
 
 FAMILIES = {
@@ -192,7 +193,9 @@ FAMILIES = {
         latent=True,
         closed=False,
     ),
-    "flow_matching": Family(_flow_matching, density=False, marginals=False, closed=False),
+    "flow_matching": Family(
+        _flow_matching, latent=True, marginals=False, closed=False, round_trip=2e-3
+    ),
     "draws": Family(
         lambda: Empirical(_mvn().sample((400,)), event_dims=1), density=False, marginals=False
     ),
@@ -277,7 +280,7 @@ def test_latent_map(case: Case) -> None:
             joint.to_latent(y)
         return
     z = joint.to_latent(y)
-    torch.testing.assert_close(joint.from_latent(z), y, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(joint.from_latent(z), y, atol=family.round_trip, rtol=1e-6)
     torch.testing.assert_close(joint.to_latent(y[2]), z[2])
     # Standard normal: every coordinate, and the norm of the vector.
     torch.manual_seed(1)
