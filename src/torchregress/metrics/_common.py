@@ -45,6 +45,12 @@ def as_target(dist: Distribution, y_true: Any) -> Tensor:
     return match_target(dist, torch.as_tensor(y_true, device=ref.device, dtype=ref.dtype))
 
 
+def blocks(t: Tensor, size: int) -> tuple[Tensor, ...]:
+    """``t`` cut along its first axis, for a temporary tensor of ``size`` numbers per entry: it
+    then holds about four million at once."""
+    return t.split(max(1, (1 << 22) // max(1, size)))
+
+
 def draws_of(dist: Distribution, n_samples: int) -> Tensor:
     """Draws ``[S, *batch, *event]`` of ``dist``: its own for ``Empirical``, else sampled."""
     if isinstance(dist, Empirical):

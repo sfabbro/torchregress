@@ -42,7 +42,7 @@ from torchregress.utils.numerics import pinball as pinball_loss
 from torchregress.utils.reduction import effective_weights
 from torchregress.utils.validation import as_dist
 
-from ._common import as_target, draws_of, reduce_scores
+from ._common import as_target, blocks, draws_of, reduce_scores
 
 __all__ = [
     "cde_loss",
@@ -154,13 +154,12 @@ def _energy(draws: Tensor, y: Tensor, beta: float) -> Tensor:
     term1 = (norms if beta == 1.0 else norms.pow(beta)).mean(dim=0)
     if s < 2:
         return term1
-    flat = draws.reshape(s, -1, draws.shape[-1]).transpose(0, 1)  # [B, S, D]
-    # Direct differences: the matmul path of cdist cancels in float32 for offset data.
-    pair = torch.cdist(flat, flat, p=2, compute_mode="donot_use_mm_for_euclid_dist")
-    if beta != 1.0:
-        pair = pair.pow(beta)
-    term2 = pair.sum(dim=(1, 2)) / (2.0 * s * (s - 1))
-    return term1 - term2.reshape(term1.shape)
+    spread = []
+    for rows in blocks(draws.reshape(s, -1, draws.shape[-1]).transpose(0, 1), s**2):  # [B, S, D]
+        # Direct differences: the matmul path of cdist cancels in float32 for offset data.
+        pair = torch.cdist(rows, rows, p=2, compute_mode="donot_use_mm_for_euclid_dist")
+        spread.append((pair if beta == 1.0 else pair.pow(beta)).sum(dim=(1, 2)))
+    return term1 - torch.cat(spread).reshape(term1.shape) / (2.0 * s * (s - 1))
 
 
 def energy_score(
@@ -275,12 +274,18 @@ def variogram_score(
     if len(dist.event_shape) != 1:
         raise ValueError("variogram_score needs a vector event (event_shape [D])")
     y = as_target(dist, y_true)
-    expected = _gaussian_variogram(dist, p)
-    if expected is None:
+    i, j = torch.triu_indices(y.shape[-1], y.shape[-1], 1, device=y.device)
+
+    def gaps(t: Tensor) -> Tensor:  # one per pair of targets
+        return (t[..., i] - t[..., j]).abs().pow(p)
+
+    observed, expected = gaps(y), _gaussian_variogram(dist, p)
+    if expected is not None:
+        expected = expected[..., i, j]
+    else:
         draws = draws_of(dist, n_samples)
-        expected = (draws.unsqueeze(-1) - draws.unsqueeze(-2)).abs().pow(p).mean(dim=0)
-    observed = (y.unsqueeze(-1) - y.unsqueeze(-2)).abs().pow(p)
-    score = torch.triu((observed - expected).square(), diagonal=1).sum(dim=(-1, -2))
+        expected = sum(gaps(some).sum(0) for some in blocks(draws, observed.numel())) / len(draws)
+    score = (observed - expected).square().sum(-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 

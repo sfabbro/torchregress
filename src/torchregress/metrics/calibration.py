@@ -44,7 +44,7 @@ from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
 
-from ._common import as_float, as_target, draws_of, reduce_scores
+from ._common import as_float, as_target, blocks, draws_of, reduce_scores
 
 __all__ = [
     "calibration_error",
@@ -476,7 +476,7 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: in
 def _mean_distance(pool: Tensor) -> Tensor:
     """Mean distance of each member of ``pool [M, N, D]`` to the others, ``[M, N]``."""
     m = len(pool)
-    rows = pool.movedim(0, 1).split(max(1, (1 << 22) // m**2))  # at most 4M pairs at once
+    rows = blocks(pool.movedim(0, 1), m**2)
     return torch.cat([torch.cdist(r, r).sum(-1) for r in rows]).mT / (m - 1)
 
 
