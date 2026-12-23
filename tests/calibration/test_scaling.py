@@ -46,6 +46,9 @@ def test_recovers_the_error_model_in_any_unit(unit):
     assert cal.temperature_ == pytest.approx(1.5, rel=0.1)
     assert cal.floor_ == pytest.approx(0.6 * unit, rel=0.15)
     assert cal.power_ == pytest.approx(-0.3, abs=0.06)
+    v = pred.variance  # the attributes are the whole fit
+    formula = cal.temperature_ * v * (v / cal.unit_) ** cal.power_ + cal.floor_
+    torch.testing.assert_close(cal(pred).variance, formula)
     # A temperature alone leaves the sharpest predictions too narrow.
     sharp = pred.variance < pred.variance.quantile(0.1)
     plain = VarianceTemperatureScaler().fit(pred, y)

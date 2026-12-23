@@ -45,8 +45,9 @@ class VarianceTemperatureScaler:
             freedom, for errors with heavier tails than a Gaussian.
 
     Attributes:
-        temperature_, floor_, power_, df_: The fitted :math:`T`, :math:`f` (in squared units of
-            the target), :math:`c` and degrees of freedom (``inf`` without ``student_t``).
+        temperature_, floor_, power_, unit_, df_: The fitted :math:`T`, :math:`f` (in squared
+            units of the target), :math:`c`, :math:`v_0` and degrees of freedom (``inf`` without
+            ``student_t``).
 
     Example:
         >>> import torch
@@ -77,7 +78,7 @@ class VarianceTemperatureScaler:
         self.floor_ = 0.0
         self.power_ = 0.0
         self.df_ = math.inf
-        self._unit = 1.0  # v0
+        self.unit_ = 1.0
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @records_fit
@@ -164,7 +165,7 @@ class VarianceTemperatureScaler:
         fitted = unpack(theta)
         self.temperature_ = float(fitted["log_t"].exp())
         self.floor_ = float(fitted["log_f"].exp()) * unit
-        self.power_, self._unit = float(fitted["c"]), unit
+        self.power_, self.unit_ = float(fitted["c"]), unit
         self.df_ = min(float(fitted["log_df"].exp()), 1e6) if self.student_t else math.inf
         self._rows = row_keys(pred, y, rows)
         return self
@@ -176,7 +177,7 @@ class VarianceTemperatureScaler:
         who = "VarianceTemperatureScaler"
         continuous(pred, who)
         mean, var = mean_and_variance(pred, who)
-        new = self.temperature_ * var * (var / self._unit) ** self.power_ + self.floor_
+        new = self.temperature_ * var * (var / self.unit_) ** self.power_ + self.floor_
         base = pred.base_dist if isinstance(pred, Independent) else pred
         if type(base) is not Normal and not self.student_t:
             ratio = (new / var.clamp_min(torch.finfo(var.dtype).tiny)).sqrt()

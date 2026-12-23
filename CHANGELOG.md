@@ -186,7 +186,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `VarianceTemperatureScaler().fit(mean, var, y)`; `scaler.transform(var)` | `VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y)`; `scaler(dist)` |
 | `VarianceTemperatureScaler().fit(..., fit_floor=True)` | `VarianceTemperatureScaler(floor=True)` |
 | `IsotonicMeanCalibrator().fit(mean, y)`; `.transform(mean)` | The same `fit`; `calibrator(mean)`, or `calibrator(dist)` to shift a distribution |
-| `PITCalibrator().fit(u)`; `.transform(u)`; `.inverse(levels)`; `PITCalibrator.pit_from_gaussian(mean, std, y)` | `PITCalibrator().fit(dist, y)`; `calibrator(dist).cdf(y)`; `calibrator(dist).icdf(levels)`; `pit(Normal(mean, std), y)` |
+| `PITCalibrator().fit(u)`; `.transform(u)`; `.inverse(levels)`; `PITCalibrator.pit_from_gaussian(mean, std, y)` | `PITCalibrator().fit(dist, y)`; `calibrator(dist).cdf(y)`; `calibrator(dist).icdf(levels)`; `pit(Normal(mean, std), y)`. With PIT values `u` alone, `dist = Uniform(0., 1.).expand(u.shape)` and `y = u` |
 | `BinnedPITCalibrator().fit(u, x)` | `BinnedPITCalibrator().fit(dist, y, x)`; `calibrator(dist, x)` |
 | `VarianceRestoringCalibrator(method="quantile")` | `Empirical(y_cal).icdf(Empirical(pred_cal).cdf(pred))` |
 | `calibration.CommonScaleSplineHead`, `calibration.ConditionBiasHead`, `calibration.RelativeSurveySplineHead`, `calibration.bspline_basis_with_derivative` | `torchregress.experimental.multisource` |

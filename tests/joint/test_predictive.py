@@ -291,7 +291,7 @@ def test_latent_map(case: Case) -> None:
 def test_moments(case: Case) -> None:
     family, dist, joint = case
     torch.manual_seed(2)
-    with moment_draws(20_000):
+    with torch.no_grad(), moment_draws(20_000):  # the graph of a flow would take 3 GB
         mean, cov = joint.mean, joint.covariance_matrix
         diagonal = cov.diagonal(dim1=-2, dim2=-1)
         torch.testing.assert_close(

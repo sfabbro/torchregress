@@ -12,6 +12,7 @@ from torch.distributions import (
     Normal,
     Poisson,
     StudentT,
+    Uniform,
 )
 
 from torchregress.calibration import BinnedPITCalibrator, PITCalibrator
@@ -62,6 +63,14 @@ def test_recalibrated_pit_is_uniform_on_held_out_rows() -> None:
     assert float(((yt >= lo) & (yt <= hi)).double().mean()) == pytest.approx(0.9, abs=0.01)
     torch.testing.assert_close(out.mean, test.mean, atol=0.1, rtol=0)
     assert float(out.variance.mean()) == pytest.approx(4.0, rel=0.08)
+
+
+def test_stored_pit_values_are_targets_of_the_uniform_law() -> None:
+    model, y = _overconfident(500, 0)
+    u = model.cdf(y)
+    flat = Uniform(torch.zeros_like(u), torch.ones_like(u))
+    calibrated = PITCalibrator().fit(flat, u)(flat).cdf(u)
+    torch.testing.assert_close(calibrated, PITCalibrator().fit(model, y)(model).cdf(y))
 
 
 def test_a_knot_at_every_rank_gives_the_finite_sample_property() -> None:

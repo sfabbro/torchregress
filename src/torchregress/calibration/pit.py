@@ -151,6 +151,8 @@ class PITCalibrator:
         v_j = F_j^{-1}\bigl(G_j(F_j(y_j))\bigr).
 
     The elements of a distribution with scalar events share one map, whatever its batch shape.
+    Stored PIT values are the targets of ``Uniform(0., 1.)``, and that law comes back with
+    :math:`G` as its CDF.
     A prediction whose marginals have no density in closed form (a normalizing flow, draws) is
     recalibrated through ``n_samples`` draws per row, or its own, and the result holds the
     moved draws.
