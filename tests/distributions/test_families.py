@@ -131,12 +131,12 @@ def test_both_tails_of_the_skewed_families_are_accurate(alpha, df) -> None:
             assert got == pytest.approx(want, rel=relative, abs=1e-9 if not relative else 0.0)
 
 
-def test_far_tails_of_the_maps_of_a_normal() -> None:
+@pytest.mark.parametrize("name", ["JohnsonSU", "SinhArcsinh", "SkewNormal", "SkewT"])
+def test_quantiles_far_in_both_tails(name: str) -> None:
     """The CDF rounds to 1 at a normal score of 9, the score itself does not."""
+    dist, _ = CONTINUOUS[name]
     z = torch.tensor([-20.0, -9.0, 9.0, 20.0], dtype=F64)
-    for name in ("JohnsonSU", "SinhArcsinh"):
-        dist, _ = CONTINUOUS[name]
-        torch.testing.assert_close(_normal_scores(dist, _from_normal_scores(dist, z)), z)
+    torch.testing.assert_close(_normal_scores(dist, _from_normal_scores(dist, z)), z)
 
 
 def test_limits_are_the_simpler_families() -> None:

@@ -1,9 +1,9 @@
 """``tree_map`` carries what a prediction carries.
 
-A conformal output carries its calibrated level, a level-set output its calibrated set,
-and every post-hoc output the record of the steps that made it. ``tree_map`` maps them
-as it maps the prediction: rows that are selected, cast or concatenated keep their
-calibration. torch's own pytree functions and the operators drop them.
+A conformal output carries its calibrated level and set, and every post-hoc output the record of
+the steps that made it. ``tree_map`` maps them as it maps the prediction: rows that are selected,
+cast or concatenated keep their calibration. A calibrated interval also follows a change of
+units and a choice of targets. torch's own pytree functions and the other operators drop them.
 """
 
 from __future__ import annotations
@@ -12,10 +12,28 @@ import pytest
 import torch
 import torch.utils._pytree as pytree
 from torch import Tensor
-from torch.distributions import Distribution, MultivariateNormal, Normal
+from torch.distributions import (
+    AffineTransform,
+    ComposeTransform,
+    Distribution,
+    ExpTransform,
+    Independent,
+    LogNormal,
+    MultivariateNormal,
+    Normal,
+    PowerTransform,
+)
 
 from torchregress.conformal import CTI, SplitConformal
-from torchregress.distributions import Histogram, contains, interval, mixture, tree_map
+from torchregress.distributions import (
+    Histogram,
+    contains,
+    interval,
+    marginal,
+    mixture,
+    propagate,
+    tree_map,
+)
 from torchregress.joint import JointConformal
 
 ALPHA = 0.2
@@ -60,10 +78,11 @@ def test_the_level_follows_rows_casts_and_concatenation():
             _twice(upper[IDX]),
         ),
     )
-    # a level the predictions do not share is dropped
+    # together they have no level
     other = SplitConformal(alpha=0.1).fit(_model(X_CAL), Y_CAL)(_model(X_TEST))
-    assert getattr(tree_map(lambda a, b: torch.cat([a, b]), out, other), CARRIED[0], None) is None
-    # as by torch's own pytree functions
+    with pytest.raises(TypeError, match="calibrated at different levels"):
+        tree_map(lambda a, b: torch.cat([a, b]), out, other)
+    # torch's own pytree functions drop it
     assert getattr(pytree.tree_map(lambda t: t[IDX], out), CARRIED[0], None) is None
 
 
@@ -112,7 +131,58 @@ def test_sets_that_cannot_follow_raise():
         tree_map(lambda t: t[IDX], cp(pair(X_TEST)))
 
 
-def test_operators_build_distributions_that_carry_nothing():
+def test_mixtures_carry_nothing():
     cti, _ = _cti()
     assert all(hasattr(cti, name) for name in CARRIED)
     assert not any(hasattr(mixture([cti, cti]), name) for name in CARRIED)
+
+
+# ── changes of units ──────────────────────────────────────────────────────────
+
+UNITS = AffineTransform(5.0, 3.0)
+
+
+def test_calibrated_intervals_follow_a_change_of_units():
+    out = SplitConformal(alpha=ALPHA).fit(_model(X_CAL), Y_CAL)(_model(X_TEST))
+    lower, upper = interval(out)
+    _close(interval(propagate(UNITS, out)), (5 + 3 * lower, 5 + 3 * upper))
+    assert contains(propagate(UNITS, out), 5 + 3 * Y_TEST).equal(contains(out, Y_TEST))
+    per_row = AffineTransform(X_TEST, 2.0)  # one origin per row, for a law with a target axis
+    column = tree_map(lambda t: t.unsqueeze(-1), out)
+    _close(
+        interval(propagate(per_row, column)),
+        ((X_TEST + 2 * lower)[:, None], (X_TEST + 2 * upper)[:, None]),
+    )
+    both = ComposeTransform([UNITS, ExpTransform()])
+    _close(interval(propagate(both, out)), ((5 + 3 * lower).exp(), (5 + 3 * upper).exp()))
+
+
+def test_a_bound_outside_the_domain_becomes_infinite():
+    positive = LogNormal(_model(X_CAL).loc, 1.0), Y_CAL.exp()
+    out = SplitConformal(alpha=ALPHA).fit(*positive)(LogNormal(_model(X_TEST).loc, 1.0))
+    lower, upper = interval(out)
+    assert bool((lower < 0).any()) and bool((upper > 0).all())
+    logs = propagate(ExpTransform().inv, out)
+    want = torch.where(lower > 0, lower.log(), -torch.inf)
+    _close(interval(logs), (want, upper.log()))
+    assert contains(logs, Y_TEST).equal(contains(out, Y_TEST.exp()))
+
+
+def test_the_marginal_of_calibrated_targets_keeps_its_interval():
+    def pair(x: Tensor) -> Independent:
+        return Independent(Normal(torch.stack([x, -x], -1), 0.3), 1)
+
+    cp = SplitConformal(alpha=ALPHA).fit(pair(X_CAL), torch.stack([Y_CAL, -Y_CAL], -1))
+    out = cp(pair(X_TEST))
+    lower, upper = interval(out)
+    _close(interval(marginal(out, 1)), (lower[:, 1], upper[:, 1]))
+    _close(interval(marginal(out, [1, 0])), (lower[:, [1, 0]], upper[:, [1, 0]]))
+
+
+def test_a_set_that_cannot_follow_a_transform_raises():
+    cti, _ = _cti()
+    with pytest.raises(TypeError, match="transform the predictions first"):
+        propagate(UNITS, cti)
+    split = SplitConformal(alpha=ALPHA).fit(_model(X_CAL).loc.exp(), Y_CAL.exp())
+    with pytest.raises(TypeError, match="transform the predictions first"):  # decreasing
+        propagate(PowerTransform(-1.0), split(_model(X_TEST).loc.exp()))

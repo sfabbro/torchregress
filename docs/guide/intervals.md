@@ -137,6 +137,8 @@ A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conf
 - **If nothing was fitted on the calibration rows.** The steps of torchregress remember their rows,
   and `fit` raises when it meets them again. It cannot know the rows of your own network.
 - **At the level of the fit.** `interval(out)` uses it by default; other levels carry no promise.
+- **In other units too.** An interval follows `propagate(units, out)` and `marginal(out, j)`. The
+  sets of `CTI` and the joint regions do not: change the units before you calibrate them.
 - **With at least \(1/\alpha - 1\) rows**, per group if there are groups: 9 at 90%, 99 at 99%. With
   fewer, `fit` raises.
 - **With `cv=`**, the proven bound is \(1 - 2\alpha\); in practice coverage is close to

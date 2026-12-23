@@ -272,12 +272,15 @@ def onto(
     """The law of ``T(Y)`` for ``Y ~ dist``, where ``T`` is the increasing affine map
     with ``T(source[0]) = target[0]`` and ``T(source[1]) = target[1]``.
 
-    ``source[1] - source[0]`` must be positive and ``target[1] - target[0]``
-    non-negative; all four broadcast against a value of ``Y``.
+    Neither interval may have a negative width; all four bounds broadcast against a value of
+    ``Y``. Where the source is a point, no map stretches it: ``T`` then shifts it to the
+    middle of the target.
     """
     (s0, s1), (t0, t1) = source, target
-    k = (t1 - t0) / (s1 - s0)
-    return _apply(dist, _Map(center=s0, k=k, delta=t0 - s0))
+    point = s1 == s0
+    k = torch.where(point, 1.0, (t1 - t0) / torch.where(point, 1.0, s1 - s0))
+    start = torch.where(point, 0.5 * (t0 + t1), t0)
+    return _apply(dist, _Map(center=s0, k=k, delta=start - s0))
 
 
 def _register_affine() -> None:

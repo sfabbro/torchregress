@@ -16,7 +16,8 @@ its calibrated set: an object with ``alphas``, ``contains(y, alpha)`` and
 A set can be unbounded on some rows (a test weight too large, too little weight near a row):
 those rows get an infinite interval and a warning, and the rest of the batch is calibrated as
 usual. An interval predictor then leaves their distributions as given and carries the exact
-bounds (:class:`BoundsSet`).
+bounds (:class:`BoundsSet`). Where the interval of the input is a point (trees that all predict
+no claim), it carries the exact bounds too, and the distribution moves to their middle.
 """
 
 from __future__ import annotations
@@ -37,7 +38,14 @@ from ..distributions._recalibrated import Recalibrated, _Spline, score_map
 from ..distributions._support import log_density
 from ..distributions.empirical import Histogram
 from ..distributions.intervals import _candidates, interval
-from ..distributions.pytree import _LEVEL, _SET, _reference_tensor, tree_map
+from ..distributions.pytree import (
+    _LEVEL,
+    _SET,
+    BoundsSet,
+    _reference_tensor,
+    _same_levels,
+    tree_map,
+)
 from ..utils.validation import _values_checked
 
 
@@ -80,6 +88,7 @@ class ResidualLaw:
 
 UNBOUNDED_HINT = "test weights too large; raise alpha or calibrate on more rows"
 LOCAL_HINT = "too few calibration rows near them; widen bandwidth= or calibrate on more rows"
+TAIL_HINT = "the threshold is beyond the tails that numbers can resolve; use CQR"
 
 
 # Warnings point at the first frame outside the package: the user's call.
@@ -131,41 +140,36 @@ def pin(
     hint: str = UNBOUNDED_HINT,
 ) -> Distribution:
     """``base`` mapped affinely so that its central ``1 - alpha`` interval is
-    ``[lower, upper]`` (value shape). Where a set is unbounded (an infinite bound),
-    ``base`` stays as it is, with a warning, and the output carries the exact bounds
-    (a :class:`BoundsSet`), which ``interval`` and ``contains`` then use."""
+    ``[lower, upper]`` (value shape), and carrying these bounds (:class:`BoundsSet`).
+
+    Where no such map exists, the distribution only comes close: it stays as it is where the
+    set is unbounded, with a warning, and it moves to the middle of the set where the interval
+    of ``base`` is a point."""
     q_lo, q_hi = interval(base, alpha)
     width = q_hi - q_lo
-    if _values_checked() and not bool((width > 0).all()):
-        raise ValueError(
-            f"{who}: the input distribution's central {1 - alpha:.0%} interval has zero "
-            "width on some rows, so it cannot be mapped onto the conformal set"
-        )
-    exact_lo = lower = lower.to(width.dtype)
-    exact_hi = upper = upper.to(width.dtype)
+    if _values_checked() and not bool((width >= 0).all()):
+        raise ValueError(f"{who}: some predicted {1 - alpha:.0%} intervals are NaN")
+    lower, upper = lower.to(width.dtype), upper.to(width.dtype)
+    # an empty set (possible with CQR) becomes its midpoint
+    empty, mid = upper < lower, 0.5 * (lower + upper)
+    lower, upper = torch.where(empty, mid, lower), torch.where(empty, mid, upper)
+    # Rounded outward: with many equal targets (claims of zero) the threshold is the score of
+    # all of them, and one unit in the last place would put all of them outside.
+    size = torch.stack([q_lo, q_hi, lower, upper]).abs()
+    ulps = 4 * torch.finfo(width.dtype).eps * size.masked_fill(size.isinf(), 0.0).sum(0)
+    carried = BoundsSet(lower - ulps, upper + ulps, alpha)
     unbounded = ~(torch.isfinite(lower) & torch.isfinite(upper))
-    some = warn_unbounded(
+    warn_unbounded(
         unbounded,
         alpha,
         who,
         hint,
         "their intervals are infinite and their distributions stay as given",
     )
-    if some:
-        lower = torch.where(unbounded, q_lo, lower)
-        upper = torch.where(unbounded, q_hi, upper)
-    mid = 0.5 * (lower + upper)
-    # An empty set (upper < lower, possible with CQR) becomes its midpoint, and a point
-    # set keeps a sliver of width so that the map stays invertible.
-    lower = torch.minimum(lower, mid)
-    upper = torch.maximum(torch.maximum(upper, mid), lower + torch.finfo(width.dtype).eps * width)
-    out = onto(base, (q_lo, q_hi), (lower, upper))
-    if not some:
-        return out
-    exact = BoundsSet(
-        torch.where(unbounded, exact_lo, lower), torch.where(unbounded, exact_hi, upper), alpha
-    )
-    return with_set(out, exact)
+    lower, upper = torch.where(unbounded, q_lo, lower), torch.where(unbounded, q_hi, upper)
+    # a sliver of width keeps the map invertible
+    upper = torch.maximum(upper, lower + torch.finfo(width.dtype).eps * width)
+    return with_set(onto(base, (q_lo, q_hi), (lower, upper)), carried)
 
 
 def set_level(out: Distribution, alpha: float) -> Distribution:
@@ -192,39 +196,10 @@ def with_set(dist: Distribution, carried: Any) -> Distribution:
     return out
 
 
-def _same_levels(sets: tuple[Any, ...]) -> None:
-    if any(s.alphas != sets[0].alphas for s in sets[1:]):
-        raise ValueError("these predictions carry sets calibrated at different levels")
-
-
 def _by_rows(t: Tensor, batch: tuple[int, ...], event: int = 0) -> Tensor:
     """``t`` with the batch shape first: a value shared by every row is expanded (no
     copy), so that a function of each leaf maps it as it maps the rows."""
     return t.expand(tuple(batch) + tuple(t.shape[t.dim() - event :]) if event else tuple(batch))
-
-
-class BoundsSet:
-    """The interval ``[lower, upper]`` of each row (value shape), carried by the output
-    of an interval predictor when some of its sets are unbounded: no affine map of the
-    input reaches an infinite bound, so the bounds are kept as they are."""
-
-    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
-        self.lower = lower
-        self.upper = upper
-        self.alphas = (float(alpha),)
-
-    def contains(self, y: Tensor, alpha: float) -> Tensor:
-        y = _candidates(y, self.lower.shape, self.lower)
-        return (self.lower <= y) & (y <= self.upper)
-
-    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
-        return self.lower, self.upper
-
-    def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
-        sets = (self, *others)
-        _same_levels(sets)
-        lower = fn(*(s.lower for s in sets))
-        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
 
 
 class DensitySet:

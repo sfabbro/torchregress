@@ -249,7 +249,8 @@ class _LinearCDF(Distribution):
         # 1 - c is a multiple of eps / 2: 0 only says that it is smaller.
         out = ((1.0 - c).clamp_min(info.eps / 2) if upper else c.clamp_min(info.tiny)).log()
         if self._tails is None:
-            return out
+            beyond = x >= self._x[..., -1] if upper else x <= self._x[..., 0]
+            return torch.where(beyond, -math.inf, out)
         x0, m0, b0, x1, m1, b1 = (t.squeeze(-1) for t in self._tail_terms())
         if upper:
             return torch.where(x > x1, m1.log() + (x1 - x) / b1, out)

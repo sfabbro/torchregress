@@ -47,6 +47,10 @@ set, the coverage over future test points follows a
 \(\operatorname{Beta}(k, n + 1 - k)\) distribution, so small calibration sets
 give noisy coverage.
 
+Ties leave the lower bound intact, but with many equal targets, such as claims of
+zero, coverage can be far above \(1 - \alpha\). Bounds are rounded outward by a
+few units in the last place, so that targets that tie with \(\hat q\) stay inside.
+
 ## Adaptive widths
 
 **Normalised scores.** Dividing the residual by a difficulty estimate

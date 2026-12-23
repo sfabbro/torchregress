@@ -11,6 +11,7 @@ from torch import Tensor
 from torch.distributions import Normal
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.distributions._univariate import _normal_scores
 
 F64 = torch.float64
 LEVELS = torch.arange(1, 32, dtype=F64) / 32
@@ -196,6 +197,13 @@ def test_a_histogram_is_that_of_scipy() -> None:
     draws = dist.sample((50_000,))[:, 0]
     assert bool(((draws <= 0.0) | (draws >= 1.0)).all())  # the empty bin stays empty
     torch.testing.assert_close(draws.mean(), dist.mean[0], atol=0.03, rtol=0)
+
+
+def test_normal_scores_are_infinite_outside_a_histogram() -> None:
+    dist = Histogram(torch.tensor([0.0, 1.0, 2.0]), torch.tensor([[0.5, 0.5]]).expand(5, -1))
+    y = torch.tensor([-1.0, 0.0, 1.0, 2.0, 3.0])
+    inf = math.inf
+    assert _normal_scores(dist, y).tolist() == [-inf, -inf, 0.0, inf, inf]
 
 
 def test_tails_replace_the_outer_bins_of_a_histogram() -> None:

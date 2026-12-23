@@ -34,13 +34,12 @@ __all__ = ["contains", "interval"]
 
 
 class _CarriedSet(Protocol):
-    """A calibrated prediction set carried by a distribution (one set per row)."""
+    """A calibrated prediction set carried by a distribution (one set per row). One that is
+    not an interval also has ``contains(y, alpha)``."""
 
     alphas: tuple[float, ...]
 
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]: ...
-
-    def contains(self, y: Tensor, alpha: float) -> Tensor: ...
 
     def map(self, fn: Any, *others: Any) -> "_CarriedSet":
         """The set of ``tree_map(fn, carrier, *others' carriers)``."""
@@ -171,7 +170,7 @@ def contains(dist: Distribution, y: Any, alpha: Optional[float] = None) -> Tenso
         tensor([ True,  True, False])
     """
     carried = _carried_set(dist, alpha)
-    if carried is not None:
+    if carried is not None and hasattr(carried[0], "contains"):
         found, level = carried
         return found.contains(torch.as_tensor(y), level)
     lower, upper = interval(as_dist(dist, "contains(dist, y)"), alpha)

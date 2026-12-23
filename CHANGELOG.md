@@ -362,6 +362,8 @@ Repeat the run if you used one of these in 0.5.0.
 - `MonteCarloConformal` with targets `[n, 1]` and `PrevalenceAdjustedCP` without groups gave intervals of the wrong width
   (94% and 97% coverage in our tests, for 90%), and `LocalConformal` had no coverage guarantee.
 - `robust_weights` ignored parameters that it did not know: `{"c": 1.0}` with `"huber"` used the default 1.345.
+- Rounding could put the targets that tie with a conformal threshold outside their intervals, all of them at once: with
+  many equal targets, such as claims of zero, the coverage could fall to 0. The bounds are now rounded outward.
 - The rank of a conformal threshold could be one too high through rounding, for example with 149 rows at `alpha=0.18`.
 - `CORALHead` could not give a probability above one half to `P(y > 0)` at zero features, and took thousands of steps to
   learn well-separated classes. A learned factor on its logits fixes the second.

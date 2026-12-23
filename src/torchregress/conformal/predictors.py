@@ -19,7 +19,7 @@ from ..distributions.empirical import Empirical
 from ..distributions.intervals import interval
 from ..distributions.operators import _per_target, mixture
 from ..distributions.pytree import _reference_tensor, tree_map
-from ..utils.validation import as_dist
+from ..utils.validation import _values_checked, as_dist
 from . import _crossfit
 from . import _outputs as _out
 from ._thresholds import Calibration, rank, rows_needed
@@ -398,14 +398,13 @@ class CQR(_IntervalPredictor):
 
     def _band(self, pred: Prediction) -> tuple[Tensor, Tensor, Union[Tensor, float]]:
         lower, upper = interval(cast(Distribution, pred), self.alpha)
-        if not self.normalize:
-            return lower, upper, 1.0
-        width = upper - lower
-        return lower, upper, width.clamp_min(torch.finfo(width.dtype).tiny)
+        return lower, upper, upper - lower if self.normalize else 1.0
 
     def _score(self, pred: Prediction, y: Tensor) -> Tensor:
         lower, upper, width = self._band(pred)
-        return torch.maximum(lower - y, y - upper) / width
+        excess = torch.maximum(lower - y, y - upper)
+        # an interval of zero width holds its point, and no factor makes it hold another
+        return torch.where(excess == 0, 0.0, excess / width)
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         lower, upper, width = self._band(pred)
@@ -471,7 +470,18 @@ class DistributionalConformal(_IntervalPredictor):
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)
         q = q.to(_reference_tensor(base).dtype)
-        return _from_normal_scores(base, -q), _from_normal_scores(base, q)
+        beyond = q + 128 * torch.finfo(q.dtype).eps * (1 + q)  # outward, as in _outputs.pin
+        lower, upper = (_from_normal_scores(base, z) for z in (-beyond, beyond))
+        # Values outside the interval must score more than q. Where the bound does not, the tail
+        # is too thin for a number, all values beyond it score the same, and the set holds them.
+        return (
+            torch.where(_normal_scores(base, lower) < -q, lower, -math.inf),
+            torch.where(_normal_scores(base, upper) > q, upper, math.inf),
+        )
+
+    def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:
+        finite = _values_checked() and bool(torch.isfinite(q).all())
+        return super()._output(pred, q, _out.TAIL_HINT if finite else hint)
 
 
 class CTI(_Predictor):

@@ -35,7 +35,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf, work_dtype
+from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
     _icdf_by_bisection,
     _implicit_gradient,
@@ -193,14 +193,17 @@ def _cdf_ends(d: Distribution, x: Tensor) -> tuple[Tensor, Tensor]:
     return _cdf(d, x - 1.0) if is_discrete(d) else upto, upto
 
 
-def _quantile(d: Distribution, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
+def _quantile(
+    d: Distribution, q: Tensor, upper: Optional[Tensor] = None, wide: Optional[Tensor] = None
+) -> Tensor:
     r"""``F^{-1}(q)`` of a univariate ``d``, and ``F^{-1}(1 - q)`` where ``upper`` is true;
-    for a discrete ``d`` the smallest value whose CDF reaches the level.
+    for a discrete ``d`` the smallest value whose CDF reaches the level. ``wide`` is ``q`` in
+    double precision, where a level underflows in the precision of ``d``.
 
     From ``d.icdf`` where it exists. Student-t's and mixtures of Normals or Student-t's are
-    solved by safeguarded Newton steps on the nearer tail, so extreme quantiles keep their
-    relative accuracy; the rest by bisection on the CDF. Solved quantiles carry the gradient
-    of the implicit function theorem.
+    solved by safeguarded Newton steps, the rest by bisection, both on the nearer tail when
+    ``upper`` is given, so extreme quantiles keep their relative accuracy. Solved quantiles
+    carry the gradient of the implicit function theorem.
     """
     maps = _normal_maps(d)
     if maps is not None:
@@ -215,16 +218,29 @@ def _quantile(d: Distribution, q: Tensor, upper: Optional[Tensor] = None) -> Ten
         return d._tail_quantile(q, upper)
     else:  # a level that rounds to 1 has an infinite quantile
         level = torch.where(upper, 1.0 - q, q).clamp(max=1.0 - torch.finfo(q.dtype).eps / 2)
-    solved = _solve_mixture(d, q, upper)
-    if solved is not None:
-        if torch.is_grad_enabled():
-            return _implicit_gradient(d, solved, level, lambda x: _cdf(d, x))
-        return solved
-    try:
-        return d.icdf(level)
-    except NotImplementedError:
-        x = _icdf_by_bisection(d, level, cdf=lambda x: _cdf(d, x))
-        return x.round() if is_discrete(d) else x  # onto the value where the CDF steps
+    solved = _solve_mixture(d, q if wide is None else wide, upper)
+    if solved is None:
+        try:
+            return d.icdf(level)
+        except NotImplementedError:
+            if is_discrete(d) or upper is None:
+                x = _icdf_by_bisection(d, level, cdf=lambda x: _cdf(d, x))
+                return x.round() if is_discrete(d) else x  # onto the value where the CDF steps
+        solved = _solve_tail(d, q, upper)
+    if torch.is_grad_enabled():
+        return _implicit_gradient(d, solved, level, lambda x: _cdf(d, x))
+    return solved
+
+
+@torch.no_grad()
+def _solve_tail(d: Distribution, q: Tensor, upper: Tensor) -> Tensor:
+    """The value with mass ``q`` below it, or above it where ``upper``, by bisection on the
+    logarithm of that mass: near 1 a level has too few digits left."""
+
+    def log_mass(x: Tensor) -> Tensor:  # increasing in x on both sides
+        return torch.where(upper, -_log_tail(d, x, upper=True), _log_tail(d, x, upper=False))
+
+    return _icdf_by_bisection(d, torch.where(upper, -q.log(), q.log()), cdf=log_mass)
 
 
 @torch.no_grad()
@@ -284,10 +300,14 @@ def _quantile_exp(d: Distribution, log_q: Tensor, upper: Tensor) -> Tensor:
     transforms of one."""
     maps = _normal_maps(d)
     if maps is None and type(d) is not Normal:
-        return _quantile(d, log_q.exp().clamp_min(torch.finfo(log_q.dtype).tiny), upper)
+        return _quantile(d, _level(log_q), upper, _level(log_q.to(work_dtype(log_q.device))))
     z = _ndtri_exp(log_q)
     z = torch.where(upper, -z, z)
     return d.loc + d.scale * z if maps is None else maps[1](z)
+
+
+def _level(log_q: Tensor) -> Tensor:
+    return log_q.exp().clamp_min(torch.finfo(log_q.dtype).tiny)
 
 
 def _normal_scores(d: Distribution, y: Tensor, eps: float = 0.0) -> Tensor:
@@ -313,8 +333,7 @@ def _from_normal_scores(d: Distribution, z: Tensor, eps: float = 0.0) -> Tensor:
     maps = _normal_maps(d)
     if maps is not None:
         return maps[1](z)
-    tail = normal_cdf(-z.abs())
-    return _quantile(d, tail.clamp_min(torch.finfo(tail.dtype).tiny), upper=z > 0)
+    return _quantile_exp(d, normal_log_cdf(-z.abs()), upper=z > 0)
 
 
 def _clip(z: Tensor, eps: float) -> Tensor:

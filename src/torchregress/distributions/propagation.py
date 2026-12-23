@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Union, cast
+from typing import Any, Union, cast
 
 import torch
 from torch import Tensor
@@ -27,6 +27,7 @@ from ..utils.validation import _values_checked, as_dist
 from ._affine import _apply, _Map
 from ._special import _lower_factor
 from .operators import _per_row
+from .pytree import _SET, BoundsSet, _carry_bounds
 
 __all__ = ["propagate"]
 
@@ -48,7 +49,8 @@ def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor
 
 
 def _through(transform: Transform, dist: Distribution) -> Distribution:
-    """The exact distribution of ``transform(Y)``, in a family that has moments if there is one."""
+    """The exact distribution of ``transform(Y)``, in a family that has moments if there is one,
+    with the image of the calibrated interval if ``dist`` has one."""
     if isinstance(transform, ComposeTransform):
         for part in transform.parts:
             dist = _through(part, dist)
@@ -64,7 +66,13 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
             _per_row(v, shape) if isinstance(v, Tensor) else v
             for v in (transform.loc, transform.scale)
         )
-        return _apply(dist, _Map(k=scale, delta=loc))
+        return _carry_bounds(
+            dist, _apply(dist, _Map(k=scale, delta=loc)), lambda bound: loc + scale * bound
+        )
+    return _carry_bounds(dist, _transformed(transform, dist), transform)
+
+
+def _transformed(transform: Transform, dist: Distribution) -> Distribution:
     if type(transform) is ExpTransform:
         if type(dist) is Independent:
             base = _through(transform, dist.base_dist)
@@ -72,6 +80,24 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
         if type(dist) is Normal:
             return LogNormal(dist.loc, dist.scale, validate_args=False)
     return TransformedDistribution(dist, transform, validate_args=False)
+
+
+def _follows(carried: Any, transform: Transform) -> bool:
+    """Whether the calibrated set of a prediction, if any, has an image under ``transform``: an
+    interval has, under an increasing function of each value."""
+    if carried is None:
+        return True
+    parts = transform.parts if isinstance(transform, ComposeTransform) else [transform]
+    return isinstance(carried, BoundsSet) and all(
+        type(part) is AffineTransform or _increasing(part) for part in parts
+    )
+
+
+def _increasing(transform: Transform) -> bool:
+    try:
+        return bool((torch.as_tensor(transform.sign) > 0).all())
+    except NotImplementedError:  # not a function of one value, or its author did not say
+        return False
 
 
 def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distribution) -> Distribution:
@@ -130,6 +156,11 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     """
     dist = as_dist(dist, "propagate(fn, dist)")
     if isinstance(fn, Transform):
+        if not _follows(getattr(dist, _SET, None), fn):
+            raise TypeError(
+                "propagate: the calibrated set that this prediction carries does not follow this "
+                "transform; transform the predictions first, then calibrate them"
+            )
         return _through(fn, dist)
     gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
     if not gaussian and dist.event_shape and not isinstance(dist, Independent):

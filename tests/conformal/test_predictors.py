@@ -22,8 +22,10 @@ from torchregress.conformal import CQR, CTI, CVPlus, DistributionalConformal, Sp
 from torchregress.distributions import (
     Empirical,
     QuantileDistribution,
+    SkewNormal,
     contains,
     interval,
+    mixture,
     tree_map,
 )
 
@@ -205,6 +207,88 @@ def test_a_new_row_with_most_of_the_weight_has_an_unbounded_set() -> None:
     # that row keeps its distribution, and the bounds follow a selection of rows
     torch.testing.assert_close(out.mean[0], pred.mean[1200])
     assert interval(_rows(out, slice(0, 3)))[1][0] == math.inf
+
+
+def test_intervals_that_are_points_are_calibrated_like_the_others() -> None:
+    """Claims that are mostly zero: on many rows every tree predicts 0."""
+    _, y, pred = _problem(2000, 8)
+    zero = torch.rand(2000, generator=torch.Generator().manual_seed(8)) < 0.4
+    y = torch.where(zero & (y < 2.0), 0.0, y)
+    low, high = (torch.where(zero, 0.0, q) for q in interval(pred, ALPHA))
+    law = Empirical(torch.stack([low] * 10 + [high] * 10))
+    cal, new = slice(0, 1000), slice(1000, None)
+    cp = CQR(alpha=ALPHA).fit(_rows(law, cal), y[cal])
+    score = torch.maximum(low - y, y - high)[cal].sort().values
+    q = score[math.ceil(1001 * (1 - ALPHA)) - 1]
+    assert q > 0
+    out = cp(_rows(law, new))
+    torch.testing.assert_close(interval(out), (low[new] - q, high[new] + q))
+    assert M.coverage(out, y[new]) == contains(out, y[new]).double().mean()
+    torch.testing.assert_close(out.mean[zero[new]], torch.zeros(int(zero[new].sum()), dtype=F64))
+    # scaled by its width, such an interval stays a point, and the others are those of the formula
+    scaled = CQR(alpha=ALPHA, normalize=True).fit(_rows(law, cal), torch.where(zero, 0.0, y)[cal])
+    width = high - low
+    lower, upper = interval(scaled(_rows(law, new)))
+    torch.testing.assert_close(lower, (low - scaled.threshold_ * width)[new])
+    torch.testing.assert_close(upper, (high + scaled.threshold_ * width)[new])
+    # members that agree on some rows, pooled by CV+
+    folds = torch.arange(1000) % 5
+    cv = CVPlus(CQR(alpha=ALPHA)).fit(_rows(law, cal), y[cal], folds=folds)
+    lower, upper = interval(cv([_rows(law, new)] * 5))
+    assert bool((upper > lower).all())
+    assert ((lower <= y[new]) & (y[new] <= upper)).double().mean() > 0.87
+    with pytest.raises(ValueError, match="NaN"):
+        cp(Empirical(torch.full((20, 3), math.nan, dtype=F64)))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("name", [*PREDICTORS, "cv+", "cv+cqr"])
+def test_targets_that_tie_with_the_threshold_are_inside(name: str, dtype: torch.dtype) -> None:
+    """Most claims are zero, and a tree has few leaves: the threshold is the score of all the
+    zeros of a leaf, and rounding must not put them outside."""
+    g = torch.Generator().manual_seed(9)
+    leaf = torch.randint(2, (600,), generator=g)
+    rare = torch.rand(600, generator=g) < 0.05
+    folds, cal, new = torch.arange(400) % 4, slice(0, 400), slice(400, None)
+    for origin in (-0.21, 0.0, 1.7, -31.8):  # what the claims are standardized to
+        y = torch.where(rare, origin + 9.0, torch.tensor(origin, dtype=dtype))
+        loc = (origin + torch.tensor([0.7, 1.1], dtype=dtype))[leaf]
+        scale = torch.tensor([0.4, 0.31], dtype=dtype)[leaf]
+        for law in (
+            Normal(loc, scale),
+            SkewNormal(loc, scale, torch.full_like(loc, 2.0)),
+            mixture(
+                Normal(torch.stack([loc, loc + scale]), torch.stack([scale, scale / 3])), dim=0
+            ),
+            QuantileDistribution(
+                [0.05, 0.4, 0.95], torch.stack([loc - scale, loc, loc + scale / 3], -1)
+            ),
+        ):
+            if name.startswith("cv"):
+                cv = CVPlus(CQR(ALPHA) if name == "cv+cqr" else SplitConformal(ALPHA))
+                cv.fit(_rows(law, cal), y[cal], folds=folds)
+                out = cv([_rows(law, new)] * 4)
+            else:
+                out = PREDICTORS[name][0](alpha=ALPHA).fit(_rows(law, cal), y[cal])(_rows(law, new))
+            assert contains(out, y[new])[~rare[new]].all(), (origin, type(law).__name__)
+
+
+def test_distributional_conformal_far_in_the_tails() -> None:
+    """A model with scales fifteen times too small: levels underflow in single precision."""
+    x, y, _ = _problem(1500, 10)
+    x, y = x.float(), y.float()
+    cal, new = slice(0, 1000), slice(1000, None)
+    law = mixture(Normal(torch.stack([x, x + 0.01]), 0.06), dim=0)
+    cp = DistributionalConformal(ALPHA).fit(_rows(law, cal), y[cal])
+    out = cp(_rows(law, new))
+    assert 13.0 < cp.threshold_ < 37.0
+    assert M.coverage(out, y[new]).item() == pytest.approx(0.9, abs=0.03)
+    assert M.interval_width(out).item() < 5.0
+    # beyond the smallest number no level tells two values apart, so the set holds all
+    law = SkewNormal(x, torch.full_like(x, 0.06), torch.ones_like(x))
+    with pytest.warns(UserWarning, match="beyond the tails that numbers can resolve"):
+        out = DistributionalConformal(ALPHA).fit(_rows(law, cal), y[cal])(_rows(law, new))
+    assert bool(contains(out, y[new]).all())
 
 
 def test_too_few_rows_raise_at_fit() -> None:

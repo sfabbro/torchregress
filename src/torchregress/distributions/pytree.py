@@ -32,6 +32,7 @@ alone.
 from __future__ import annotations
 
 import contextlib
+import copy
 from collections.abc import Callable, Generator, Sequence
 from typing import Any, TypeVar
 
@@ -103,13 +104,58 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
 
 def _map_params(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     """``tree_map`` that drops what the trees carry: for building new distributions out
-    of parts (operators, tables), which keep nothing of their inputs' calibration."""
+    of parts (operators, tables). What an operator keeps, ``_carry_bounds`` adds."""
     return _pytree.tree_map(fn, tree, *rests)
 
 
 # What a prediction carries (see ``tree_map``): the calibrated level and set of a
 # conformal output (``intervals``), and the provenance of its post-hoc steps (``_rows``).
 _LEVEL, _SET, _PROVENANCE = "_torchregress_alpha", "_torchregress_set", "_torchregress_provenance"
+
+
+class BoundsSet:
+    """The interval ``[lower, upper]`` of each value of a prediction, which the output of an
+    interval predictor carries. The quantiles of its distribution are these bounds up to
+    rounding, which matters where many targets sit on a bound (claims of zero), and an
+    unbounded interval has no quantiles at all."""
+
+    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
+        self.lower = lower
+        self.upper = upper
+        self.alphas = (float(alpha),)
+
+    def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
+        return self.lower, self.upper
+
+    def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
+        sets = (self, *others)
+        _same_levels(sets)
+        lower = fn(*(s.lower for s in sets))
+        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
+
+
+def _same_levels(sets: tuple[Any, ...]) -> None:
+    if any(s.alphas != sets[0].alphas for s in sets[1:]):
+        raise ValueError("these predictions carry sets calibrated at different levels")
+
+
+def _carry_bounds(
+    src: Distribution, dst: Distribution, image: Callable[[Tensor], Tensor]
+) -> Distribution:
+    """``dst``, whose values an operator made one by one from those of ``src``, with the
+    calibrated interval of ``src`` if it has one, its bounds mapped by the increasing ``image``.
+    A bound outside the domain of a transform (the logarithm of a negative one) is infinite."""
+    carried = getattr(src, _SET, None)
+    if not isinstance(carried, BoundsSet):
+        return dst
+    lower, upper = image(carried.lower), image(carried.upper)
+    if isinstance(image, T.Transform):
+        lower = torch.where(image.domain.check(carried.lower), lower, -torch.inf)
+        upper = torch.where(image.domain.check(carried.upper), upper, torch.inf)
+    dst, alpha = copy.copy(dst), carried.alphas[0]
+    _attach(dst, _SET, BoundsSet(lower, upper, alpha))
+    _attach(dst, _LEVEL, alpha)
+    return dst
 
 
 def _is_prediction(x: Any) -> bool:

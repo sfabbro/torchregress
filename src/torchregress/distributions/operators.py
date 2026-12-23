@@ -70,7 +70,7 @@ from ._univariate import (
 from .crps import register_crps
 from .empirical import Empirical, _LinearCDF
 from .families import SkewNormal, SkewT
-from .pytree import _expand_transform, _map_params, _reference_tensor, _register
+from .pytree import _carry_bounds, _expand_transform, _map_params, _reference_tensor, _register
 from .student_t_mixture import StudentTMixture
 
 __all__ = [
@@ -852,8 +852,8 @@ class Censored(_Bounded):
             inside = None if inside is None else inside | at
         if self.high is not None:
             at = value >= self.high
-            beyond = _log_sf(self.base, torch.where(at, self._before(self.high), value))
-            lp = torch.where(at, beyond, lp)
+            last = cast(Tensor, self._before(self.high))
+            lp = torch.where(at, _log_sf(self.base, torch.where(at, last, value)), lp)
             inside = None if inside is None else inside | at
         return lp, inside
 
@@ -1191,7 +1191,8 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
         fn = next((f for base, f in _MARGINAL_BASES.items() if isinstance(dist, base)), None)
     if fn is None:
         raise _no_marginals(dist)
-    return fn(dist, idx, squeeze)
+    at = idx[0] if squeeze else idx
+    return _carry_bounds(dist, fn(dist, idx, squeeze), lambda bound: bound[..., at])
 
 
 def _no_marginals(dist: Distribution) -> NotImplementedError:
