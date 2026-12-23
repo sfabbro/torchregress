@@ -291,6 +291,28 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `utils.ipw_weights(propensity)`, `utils.set_all_seeds(seed)` | `1 / propensity`, `torch.manual_seed(seed)` |
 | `utils.EnsemblePerturbationAugmenter` | `x + sigma * torch.randn(n, *x.shape)` |
 
+#### Labels from several sources
+
+`experimental.latent` takes distributions as predictions and as labels. For normal distributions and mixtures of them
+its likelihood is exact.
+
+| 0.5.0 | 0.7.0 |
+|:--|:--|
+| `LatentLabelNLL(measurement, selection)` | `LatentLabelLoss({name: LabelSource(...)})`, called as `loss(pred, {name: Normal(value, error)})` |
+| `GaussianMeasurement`, `OutlierMixtureMeasurement`, `MeasurementHead` | `LabelSource(bias=..., slope=..., scatter=..., outliers=Uniform(low, high))` |
+| `StudentTMeasurement` | `LabelSource(outliers=...)`: labels with heavy tails are labels that are sometimes wrong |
+| `ReportedMeasurement`, `ReportedDistribution`, `report_from_gaussian`, `report_from_mixture`, `report_from_samples`, `report_from_grid`, `report_from_quantiles` | The distribution itself as label: `Normal`, a mixture, `Empirical`, `Histogram` or `QuantileDistribution` |
+| `divide_gaussian_prior(report, m, s)` | `LabelSource(interim_prior=Normal(m, s))` |
+| `ForwardModelMeasurement(simulator)` | The fit of the simulator as label: `MultivariateNormal(theta, precision_matrix=J.mT @ W @ J)` |
+| `SelectionHead`, `LogisticSelection`, `KnownSelection` | `LabelSource(selection=logit)`, with a module or a function of the true label |
+| `ConstantSelection`, `LogisticSelection(depends_on_latent=False)` | Nothing: such a choice does not change the fit |
+| `LatentNodes`, `gaussian_nodes`, `mixture_nodes`, `grid_nodes`, `sample_nodes`, `focused_nodes`, `concat_nodes`, `gaussian_log_prob` | The prediction itself: `Normal`, a mixture, `Histogram` or `Empirical` |
+| `LatentPosterior` | `loss.posterior(pred, labels)`, a distribution, and `loss.outlier_probability(pred, labels)` |
+| `label_scores`, `source_holdout_scores`, `gaussian_mixture_crps` | Any metric on `source(pred, noise_std=error)`, the distribution of the labels of a source |
+| `leave_one_source_out`, `LeaveOneSourceOutResult` | A loop over the sources |
+| `node_moments`, `mixture_moments`, `stacked_moments`, `distribution_distances` | `dist.mean`, `dist.stddev`; the distances are gone |
+| `experimental.ppi_selection.latent_selection_probability(head, y)` | `torch.sigmoid(selection(y))` |
+
 #### Plots
 
 | 0.5.0 | 0.7.0 |

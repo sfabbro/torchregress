@@ -5,8 +5,8 @@ too little evidence for the other modules.
 
 Submodules (imported lazily):
 
-- :mod:`~torchregress.experimental.latent`: latent-label likelihood, measurement
-  and selection heads, physics model with an orthogonal residual, LOSO evaluation.
+- :mod:`~torchregress.experimental.latent`: the likelihood of several noisy, biased and
+  incomplete sources of labels; a simulator with an orthogonal residual.
 - :mod:`~torchregress.experimental.semi_supervised`: SAGE-Reg teacher-student
   training, agreement weighting, doubly robust pseudo-label loss.
 - :mod:`~torchregress.experimental.ppi_selection`: PPI bounds when gold labels

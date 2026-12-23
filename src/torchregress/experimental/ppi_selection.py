@@ -15,8 +15,8 @@ This module covers that case.
   row's own label, :math:`\pi(x_i, y_i)`, into gold weights :math:`b_i = a_i /
   \pi(x_i, y_i)`.  With the right :math:`\pi` the Hájek gold term estimates the
   parent-sample average, so the rectified estimate is again unbiased for any
-  predictor.  :func:`latent_selection_probability` evaluates a selection head of
-  :mod:`torchregress.experimental.latent` at the gold labels.
+  predictor.  The ``selection`` that a :class:`~torchregress.experimental.latent.LabelSource`
+  has learned gives it as ``torch.sigmoid(selection(y))``.
 * :math:`\pi` is never known exactly.  Under the marginal sensitivity model (Tan 2006)
   the true probability has odds within a factor :math:`\Gamma \ge 1` of a nominal
   one, so each gold weight lies in a box (:func:`gold_weight_box`).
@@ -71,16 +71,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor
 
 from torchregress.experimental.drift.budget import selection_weight_box
 from torchregress.inference.ppi_distribution import DistributionEstimate, DistributionPPI
-
-if TYPE_CHECKING:
-    from torchregress.experimental.latent import SelectionHead
 
 _DTYPE = torch.float64
 _CHUNK_ELEMENTS = 2**22
@@ -89,7 +85,6 @@ __all__ = [
     "SelectionSensitivity",
     "gold_weight_box",
     "hajek_bounds",
-    "latent_selection_probability",
     "ppi_selection_bounds",
     "selection_gold_weights",
 ]
@@ -139,43 +134,6 @@ def selection_gold_weights(
             raise ValueError("min_probability must lie in (0, 1]")
         pi = pi.clamp_min(float(min_probability))
     return _analysis(analysis_weights, pi.numel(), pi) / pi
-
-
-def latent_selection_probability(
-    head: SelectionHead,
-    labels: Tensor,
-    context: Tensor | None = None,
-) -> Tensor:
-    """Evaluate a :mod:`torchregress.experimental.latent` selection head at the gold labels.
-
-    The head models ``pi(x, y)`` as a function of the *true* label.  Gold labels are
-    used in its place, which is accurate when they are precise compared with the
-    scale on which ``pi`` changes.
-
-    Args:
-        head: A fitted :class:`~torchregress.experimental.latent.SelectionHead`.
-        labels: Gold labels ``[n]`` or ``[n, D]``.
-        context: The head's context ``[n, C]`` (or ``None``).
-
-    Returns:
-        ``[n]`` float64 probabilities, detached.
-    """
-    y = torch.as_tensor(labels)
-    if y.dim() == 1:
-        y = y.unsqueeze(-1)
-    if y.dim() != 2:
-        raise ValueError("labels must be [n] or [n, D]")
-    param = next(iter(head.parameters()), None)
-    if param is not None:
-        dtype = param.dtype
-    else:  # a parameter-free head (KnownSelection) keeps the labels' precision
-        dtype = y.dtype if y.is_floating_point() else torch.get_default_dtype()
-    device = param.device if param is not None else y.device
-    latent = y.to(device=device, dtype=dtype).unsqueeze(1)
-    ctx = None if context is None else torch.as_tensor(context).to(device=device, dtype=dtype)
-    with torch.no_grad():
-        log_pi, _ = head.log_probs(latent, ctx)
-    return log_pi.squeeze(1).exp().to(_DTYPE)
 
 
 def gold_weight_box(

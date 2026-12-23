@@ -51,17 +51,14 @@ weights, when the inputs move as well.
 
 ## Several sources for one label
 
-Each source reports the same true label with its own noise, offset and gaps. One of them is the
+Each source reports the same true label with its own errors, offset and gaps. One of them is the
 anchor, without an offset. The likelihood averages over the true label, and learns the offsets, the
 extra scatter and the wrong labels together with the network:
 
 ```python
 import math
-from torchregress.experimental.latent import (
-    GaussianMeasurement,
-    LatentLabelNLL,
-    OutlierMixtureMeasurement,
-)
+from torch.distributions import Normal, Uniform
+from torchregress.experimental.latent import LabelSource, LatentLabelLoss
 
 x = 4 * torch.rand(2000, 1) - 2
 y = torch.sin(1.5 * x[:, 0]) + 0.25 * torch.randn(2000)
@@ -70,28 +67,28 @@ precise = torch.where(torch.rand(2000) < 0.2, y + 0.05 * torch.randn(2000), nan)
 precise = torch.where(torch.rand(2000) < 0.05, 6 * torch.rand(2000) - 3, precise)  # wrong labels
 cheap = y + 0.4 + 0.3 * torch.randn(2000)                 # for every row, with an offset
 
-labels = {"precise": precise, "cheap": cheap}
-errors = {"precise": torch.full((2000,), 0.05), "cheap": torch.full((2000,), 0.3)}
-loss_fn = LatentLabelNLL(
-    {
-        "precise": OutlierMixtureMeasurement(
-            GaussianMeasurement(1, learn_bias=False), low=-3.0, high=3.0
-        ),
-        "cheap": GaussianMeasurement(1),
-    }
+labels = {"precise": Normal(precise, 0.05), "cheap": Normal(cheap, 0.3)}  # NaN: no label
+loss_fn = LatentLabelLoss(
+    {"precise": LabelSource(bias=False, outliers=Uniform(-3.0, 3.0)), "cheap": LabelSource()}
 )
 net = torch.nn.Sequential(torch.nn.Linear(1, 32), torch.nn.SiLU(), torch.nn.Linear(32, 2))
 opt = torch.optim.Adam([*net.parameters(), *loss_fn.parameters()], lr=1e-2)
 for _ in range(200):
-    out = net(x)
-    mean, std = out[:, 0], torch.nn.functional.softplus(out[:, 1]) + 1e-3
-    nodes = loss_fn.adaptive_nodes(mean, std, labels, noise_std=errors, order=8)
+    mean, raw = net(x).unbind(-1)
+    pred = Normal(mean, torch.nn.functional.softplus(raw) + 1e-3)
     opt.zero_grad()
-    loss_fn(nodes, labels, noise_std=errors).backward()
+    loss_fn(pred, labels).backward()
     opt.step()
 
 print((mean - torch.sin(1.5 * x[:, 0])).square().mean().sqrt())  # against the true curve
-print(loss_fn.measurement["cheap"].bias)                  # the offset was 0.4
+print(loss_fn.sources["cheap"].bias)                      # the offset was 0.4
+denoised = loss_fn.posterior(pred, labels).mean           # the true label given all sources
+wrong = loss_fn.outlier_probability(pred, labels)["precise"]
 ```
+
+A label can be any distribution: a mixture, a `Histogram`, quantiles or posterior draws
+(`Empirical`) in place of the `Normal`. A source that labels some values more often than others takes
+a model of its choice, `LabelSource(selection=torch.nn.Linear(1, 1))`, and needs the rows without
+labels too.
 
 API: [experimental](../api/experimental.md).
