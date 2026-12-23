@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
@@ -10,6 +11,8 @@ from torch import Tensor
 from torch.distributions import Independent, Normal
 
 __all__ = ["IVON"]
+
+_WINDOW = 1000  # steps that the average of the curvature spans at least
 
 
 class IVON(torch.optim.Optimizer):
@@ -30,29 +33,36 @@ class IVON(torch.optim.Optimizer):
 
     .. math::
         \hat h &= \hat g \, (\theta - m) / \sigma^2 \\
-        g &\leftarrow \beta_1 g + (1 - \beta_1) \hat g \\
-        h &\leftarrow h + (1 - \beta_2) (\hat h - h)
-             + \tfrac12 (1 - \beta_2)^2 (\hat h - h)^2 / (h + \delta) \\
-        m &\leftarrow m - \alpha \, (h_0 + \delta)
-             \frac{g / (1 - \beta_1^t) + \delta m}{h + \delta} \\
+        g &\leftarrow \beta g + (1 - \beta) \hat g \\
+        h &\leftarrow h + \rho (\hat h - h)
+             + \tfrac12 \rho^2 (\hat h - h)^2 / (h + \delta) \\
+        m &\leftarrow m - \alpha \cos^2\!\Bigl(\frac{\pi t}{2 T}\Bigr) (h_0 + \delta)
+             \frac{g / (1 - \beta^{t + 1}) + \delta m}{h + \delta} \\
         \sigma^2 &= 1 / \bigl(N (h + \delta)\bigr)
 
-    The quadratic term keeps :math:`h + \delta` positive. Between steps the parameters hold the
-    mean :math:`m`.
+    at the steps :math:`t = 0, \dots, T - 1`. The quadratic term keeps :math:`h + \delta`
+    positive. The estimates :math:`\hat h` are noisy, so their average spans a third of the
+    training, or 1,000 steps if that is more: :math:`\rho = 1 / \max(T / 3, 1000)`. A shorter
+    average lets the variances run away. Between steps the parameters hold the mean :math:`m`.
+
+    The gradients of a Gaussian likelihood with a learned variance have no bound: clip them
+    inside the closure (``torch.nn.utils.clip_grad_norm_``), at a norm that few batches reach,
+    because clipped gradients understate the curvature.
 
     Args:
         params: Parameters, or parameter groups, as for any torch optimizer.
-        lr: Learning rate :math:`\alpha`, on the scale of the learning rates of SGD.
+        lr: Learning rate :math:`\alpha`. It falls to zero over the training, with no scheduler,
+            so that the mean comes to rest. As with SGD, the steps follow the scale of the loss:
+            standardize the targets.
         n_data: Number of training rows :math:`N`.
-        betas: Decay rates of the averages of the gradient and of the curvature. The second
-            average should span ten epochs or more, since the curvature is noisy (its relative
-            variance is about :math:`(1 - \beta_2) / 2` times the number of steps per epoch),
-            but only a part of the training: 0.999 suits a few thousand steps, 0.99999 suits
-            :math:`10^5`.
+        n_steps: Number of steps of the training :math:`T`: epochs times batches per epoch. After
+            them the mean stays.
+        momentum: Decay rate :math:`\beta` of the average of the gradient.
         weight_decay: :math:`\delta`; the prior on each weight has the precision
             :math:`N \delta`.
-        hess_init: Initial curvature :math:`h_0`. A larger value starts from a narrower
-            posterior.
+        hess_init: Initial curvature :math:`h_0`. The average starts from it, and 5% of it is
+            left at the end, or more after a training of less than 3,000 steps. This bounds the
+            variance of the weights on which the data say nothing.
         n_samples: Draws of the weights, and so gradients, per step.
 
     Example:
@@ -64,7 +74,7 @@ class IVON(torch.optim.Optimizer):
         >>> x = torch.randn(200, 3)
         >>> y = x.sum(1, keepdim=True) + 0.3 * torch.randn(200, 1)
         >>> net, loss_fn = nn.Linear(3, 2), GaussianNLLLoss()
-        >>> optimizer = IVON(net.parameters(), lr=0.1, n_data=len(x))
+        >>> optimizer = IVON(net.parameters(), n_data=len(x), n_steps=300)
         >>> def closure():  # called once per draw of the weights
         ...     optimizer.zero_grad()
         ...     loss = loss_fn(net(x), y)
@@ -90,19 +100,26 @@ class IVON(torch.optim.Optimizer):
     def __init__(
         self,
         params: Any,
-        lr: float = 0.1,
+        lr: float = 0.2,
         *,
         n_data: int,
-        betas: tuple[float, float] = (0.9, 0.999),
+        n_steps: int,
+        momentum: float = 0.9,
         weight_decay: float = 1e-4,
         hess_init: float = 1.0,
         n_samples: int = 1,
     ) -> None:
-        for name, value in (("n_data", n_data), ("hess_init", hess_init), ("n_samples", n_samples)):
+        positive = {
+            "n_data": n_data,
+            "n_steps": n_steps,
+            "hess_init": hess_init,
+            "n_samples": n_samples,
+        }
+        for name, value in positive.items():
             if not value > 0:
                 raise ValueError(f"{name} must be positive, got {value}")
-        if not (0 <= betas[0] < 1 and 0 <= betas[1] < 1):
-            raise ValueError(f"betas must be in [0, 1), got {betas}")
+        if not 0 <= momentum < 1:
+            raise ValueError(f"momentum must be in [0, 1), got {momentum}")
         if not weight_decay > 0:
             raise ValueError(
                 f"weight_decay must be positive, since it is the prior, got {weight_decay}"
@@ -111,7 +128,8 @@ class IVON(torch.optim.Optimizer):
         defaults = {
             "lr": lr,
             "n_data": n_data,
-            "betas": betas,
+            "n_steps": n_steps,
+            "momentum": momentum,
             "weight_decay": weight_decay,
             "hess_init": hess_init,
         }
@@ -153,14 +171,15 @@ class IVON(torch.optim.Optimizer):
                     gradient.add_(p.grad, alpha=1.0 / self.n_samples)
                     curvature.add_(p.grad * (p - mean) * precision, alpha=1.0 / self.n_samples)
         for group, p, mean, _, gradient, curvature in slots:
-            state, (beta1, beta2) = self.state[p], group["betas"]
-            delta, hess = group["weight_decay"], state["hess"]
+            state, hess = self.state[p], self.state[p]["hess"]
+            beta, delta, n_steps = group["momentum"], group["weight_decay"], group["n_steps"]
+            decay = math.cos(0.5 * math.pi * min(state["step"] / n_steps, 1.0)) ** 2
             state["step"] += 1
-            state["momentum"].lerp_(gradient, 1.0 - beta1)
-            change = (1.0 - beta2) * (curvature - hess)
+            state["momentum"].lerp_(gradient, 1.0 - beta)
+            change = (curvature - hess) / max(n_steps / 3, _WINDOW)
             hess.add_(change + 0.5 * change.square() / (hess + delta))
-            slope = state["momentum"] / (1.0 - beta1 ** state["step"]) + delta * mean
-            rate = group["lr"] * (group["hess_init"] + delta)
+            slope = state["momentum"] / (1.0 - beta ** state["step"]) + delta * mean
+            rate = group["lr"] * decay * (group["hess_init"] + delta)
             p.copy_(mean - rate * slope / (hess + delta))
         return total
 
