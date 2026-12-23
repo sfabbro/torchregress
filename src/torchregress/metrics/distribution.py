@@ -70,6 +70,7 @@ def nll(
     A partially masked row of a vector event is scored by the exact marginal of
     its observed entries (independent dimensions, Gaussians, Gaussian mixtures,
     :class:`~torchregress.distributions.StudentTMixture`), as in the losses.
+    A target outside the support has an infinite score.
 
     Example:
         >>> import torch
@@ -84,7 +85,7 @@ def nll(
     if mask is not None:
         mask = torch.as_tensor(mask, dtype=torch.bool, device=y.device)
         y = torch.where(mask, y, torch.zeros_like(y)) if mask.shape == y.shape else y
-    log_prob, row_mask = observed_log_prob(dist, y, mask)
+    log_prob, row_mask = observed_log_prob(dist, y, mask, strict=False)
     if (
         weights is not None
         and mask is not None

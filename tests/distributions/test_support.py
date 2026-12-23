@@ -20,6 +20,7 @@ from torchregress.calibration import PITCalibrator
 from torchregress.distributions import censor, contains, convolve, interval, mixture, truncate
 from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, _log_cdf, _log_sf
+from torchregress.losses import DistributionNLLLoss
 
 F64 = torch.float64
 
@@ -156,15 +157,20 @@ def test_gradients_stay_finite_beside_rows_outside_the_support(name: str) -> Non
         assert bool(torch.isfinite(grad).all())
 
 
-def test_nll_names_the_rows_it_cannot_score() -> None:
+def test_a_loss_names_the_rows_it_cannot_score_and_the_metric_is_infinite() -> None:
     y = torch.tensor([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=F64)
     _, _, dists = _rows()
+    loss = DistributionNLLLoss(D.LogNormal)
     for name in ("lognormal", "positive_mixture", "truncation"):
         with pytest.raises(ValueError, match="1 of 6 rows have a target outside the support"):
-            M.nll(dists[name], y)
-    assert bool(torch.isfinite(M.nll(dists["mixture"], y)))  # the Normal covers every value
+            loss(dists[name], y)
+        assert torch.isinf(M.nll(dists[name], y, reduction="none")).tolist() == [True] + [False] * 5
+        assert float(M.nll(dists[name], y)) == math.inf
+        assert math.isfinite(float(M.nll(dists[name], y, mask=y > 0)))
+        assert math.isfinite(float(M.nll(dists[name], y, weights=(y > 0).double())))
+    assert bool(torch.isfinite(loss(dists["mixture"], y)))  # the Normal covers every value
     # under torch.compile, which cannot stop on a value, such a row costs infinity
-    fn = torch.compile(lambda d, y: M.nll(d, y), fullgraph=True, backend="eager")
+    fn = torch.compile(lambda d, y: loss(d, y), fullgraph=True, backend="eager")
     assert float(fn(D.LogNormal(torch.zeros(6), 1.0), y.float())) == math.inf
 
 
@@ -172,8 +178,10 @@ def test_nll_names_the_rows_it_cannot_score() -> None:
 def test_a_gamma_or_beta_target_at_the_end_of_the_support_is_refused(a: float) -> None:
     """The density there is infinite (a < 1) or zero, so the loss would be infinite."""
     for pred, end in ((D.Gamma(a, 1.0), 0.0), (D.Beta(a, a), 0.0), (D.Beta(a, a), 1.0)):
+        y = torch.tensor([0.5, end, 0.5])
         with pytest.raises(ValueError, match="outside the support"):
-            M.nll(pred.expand([3]), torch.tensor([0.5, end, 0.5]))
+            DistributionNLLLoss(type(pred))(pred.expand([3]), y)
+        assert float(M.nll(pred.expand([3]), y)) == math.inf
         assert float(_cdf(pred.expand([1]), torch.tensor([end]))) == end
 
 
@@ -183,8 +191,10 @@ def test_masked_entries_may_lie_anywhere() -> None:
     mask = torch.tensor([[True, False], [True, True], [False, True]])
     one = -float(stats.lognorm(1.0).logpdf(1.0))
     assert float(M.nll(pred, y, mask=mask)) == pytest.approx((one + 2 * one + one) / 3)
+    mask = torch.tensor([[True, True], [True, True], [False, True]])
     with pytest.raises(ValueError, match="1 of 3 rows"):
-        M.nll(pred, y, mask=torch.tensor([[True, True], [True, True], [False, True]]))
+        DistributionNLLLoss(D.LogNormal)(pred, y, mask=mask)
+    assert torch.isinf(M.nll(pred, y, mask=mask, reduction="none")).tolist() == [True, False, False]
 
 
 def test_a_recalibrated_positive_prediction_stays_positive() -> None:

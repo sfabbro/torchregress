@@ -108,8 +108,8 @@ bulk of the distribution; the likelihood sees the tails.
 | positive, or between 0 and 1 | `LogNormal`, `Gamma`, `Weibull`; `Beta` |
 | counts | `Poisson`, `NegativeBinomial`, [`ZeroInflatedPoisson`][torchregress.distributions.ZeroInflatedPoisson] |
 
-A target outside the support raises an error: its density is zero, and no training step can
-repair that.
+In a loss, a target outside the support raises an error: its density is zero, and no training
+step can repair that. The metric [`nll`][torchregress.metrics.nll] is infinite there.
 
 ## Predictions you already have
 

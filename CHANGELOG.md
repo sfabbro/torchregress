@@ -334,6 +334,7 @@ The names stay, but the numbers differ from 0.5.0.
 - `StructuralSimilarity1dLoss` takes one weight per row, `[N]`. In 0.5.0 the weights of whole rows cancelled.
 - `iteratively_reweighted_fit` takes the MAD about zero, as statsmodels does.
 - `simex` extrapolates in the reliability of the inputs instead of fitting a parabola to the added noise.
+- `metrics.nll` is infinite for a target outside the support of its law, where it raised an error. The losses raise it.
 - `VarianceTemperatureScaler` refuses rows that are not finite; pass a `mask`.
 - `BayesianLinearHead` measures the precision of its prior relative to the noise and does not shrink the intercept.
 - `JointRegressor` raises an error when there are too few calibration rows for `alpha`, where it returned an unbounded

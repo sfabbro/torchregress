@@ -106,7 +106,7 @@ def masked_quadratic(resid: Tensor, covariance: Tensor, mask: Tensor) -> tuple[T
 
 
 def observed_log_prob(
-    dist: Distribution, target: Tensor, mask: Optional[Tensor] = None
+    dist: Distribution, target: Tensor, mask: Optional[Tensor] = None, *, strict: bool = True
 ) -> tuple[Tensor, Optional[Tensor]]:
     """Log density of the observed entries of ``target``.
 
@@ -116,6 +116,8 @@ def observed_log_prob(
         target: Observations.
         mask: Optional boolean mask of the shape of ``target`` (``True`` =
             observed), or of ``dist.batch_shape``.
+        strict: Raise ``ValueError`` for a target outside the support, as a loss must;
+            otherwise its log density is minus infinity.
 
     Returns:
         ``(log_prob, mask)``: ``log_prob`` has shape ``dist.batch_shape``. For a
@@ -125,19 +127,18 @@ def observed_log_prob(
         mixtures of those, :class:`StudentTMixture`, joint predictives with
         ``exact_marginals``, and any of these after transforms of one target at a
         time) and the returned mask marks rows with at least one observed entry.
-        Other vector-event types raise ``ValueError`` on a partially observed row, and so
-        does a target outside the support.
+        Other vector-event types raise ``ValueError`` on a partially observed row.
     """
     target = match_target(dist, target)
     if mask is None:
-        return _checked(dist, density(dist, target)), None
+        return _checked(dist, density(dist, target), strict), None
     mask = mask.to(dtype=torch.bool, device=target.device)
     n_event = len(dist.event_shape)
     if n_event == 0:
         mask = match_shape(mask, target.shape) if mask.dim() >= target.dim() else mask
     if n_event == 0 or mask.dim() == len(dist.batch_shape):
         entries = mask.reshape(mask.shape + (1,) * (target.dim() - mask.dim()))
-        return _checked(dist, density(dist, fill_masked(dist, target, entries))), mask
+        return _checked(dist, density(dist, fill_masked(dist, target, entries)), strict), mask
     if mask.shape != target.shape:
         raise ValueError(
             f"mask shape {tuple(mask.shape)} must match target {tuple(target.shape)} "
@@ -148,16 +149,16 @@ def observed_log_prob(
     row = mask.any(-1)
     target = fill_masked(dist, target, mask)
     if bool((row == mask.all(-1)).all()):  # only whole rows are missing
-        return _checked(dist, density(dist, target)), row
-    return _checked(dist, _observed(dist, target, mask)), row
+        return _checked(dist, density(dist, target), strict), row
+    return _checked(dist, _observed(dist, target, mask), strict), row
 
 
-def _checked(dist: Distribution, found: Density) -> Tensor:
-    """The log density, if every target lies in the support."""
+def _checked(dist: Distribution, found: Density, strict: bool) -> Tensor:
+    """The log density, with every target in the support if ``strict``."""
     lp, inside = found
     if inside is None:
         return lp
-    if _values_checked() and not bool(inside.all()):
+    if strict and _values_checked() and not bool(inside.all()):
         while isinstance(dist, Independent):
             dist = dist.base_dist
         raise ValueError(
