@@ -77,7 +77,7 @@ all = ["torchregress[test,docs,viz]"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = ["ignore:.torch.jit.script. is deprecated:FutureWarning"] # in torch.func
+filterwarnings = ["ignore:.torch.jit.script"] # torch.func compiles its rules with it
 
 [tool.ruff]
 line-length = 100

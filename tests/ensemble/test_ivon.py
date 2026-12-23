@@ -71,7 +71,7 @@ def test_updates_by_hand():
             optimizer.zero_grad()
             loss = (p.exp() - target).square().sum()  # noqa: B023
             loss.backward()
-            seen.append((p.detach().clone(), p.grad.clone(), float(loss)))  # noqa: B023
+            seen.append((p.detach().clone(), p.grad.clone(), loss.item()))  # noqa: B023
             return loss
 
         returned = optimizer.step(closure)

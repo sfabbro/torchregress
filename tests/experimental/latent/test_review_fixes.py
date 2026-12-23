@@ -67,7 +67,7 @@ def test_two_precise_disagreeing_sources_with_outliers_are_integrated_exactly(si
     nodes = loss.adaptive_nodes(m, s, obs, noise_std=sig, order=12)
     assert nodes.branch_sources == ("a", "b")
     got = loss(nodes, obs, noise_std=sig)
-    assert abs(float(got) - exact) < 1e-6
+    assert abs(got.item() - exact) < 1e-6
 
 
 def test_branch_nodes_give_exact_outlier_posterior_and_skip_unlabelled_patterns():
@@ -84,7 +84,7 @@ def test_branch_nodes_give_exact_outlier_posterior_and_skip_unlabelled_patterns(
     )
     # the unlabelled row: no double counting of the failure pattern
     nll = LatentLabelNLL(loss.measurement, reduction="none")(nodes, obs, noise_std=sig)
-    assert abs(float(nll[2])) < 1e-6
+    assert abs(nll[2].item()) < 1e-6
 
 
 def test_uniform_outlier_range_violation_raises():

@@ -20,6 +20,9 @@ from torchregress.distributions import (
     tree_map,
 )
 
+# torch says this of every first draw of a Wishart
+pytestmark = pytest.mark.filterwarnings("ignore:Singular sample")
+
 
 def _masked_assignment_vmaps() -> bool:
     """Whether vmap batches ``x[mask] = 0``: torch 2.14 cannot, torch 2.16 can."""
@@ -121,6 +124,7 @@ def test_expand_adds_batch_axes(case: tuple[str, D.Distribution]) -> None:
     torch.testing.assert_close(_score(grown, y), torch.stack([_score(d, y)] * 2))
 
 
+@pytest.mark.filterwarnings("ignore:.*performance")  # operations that vmap takes row by row
 def test_vmap_returns_distribution(case: tuple[str, D.Distribution]) -> None:
     name, d = case
     shift = torch.zeros(3, dtype=torch.float64)
@@ -153,6 +157,7 @@ _EXPORT_CASES = [
 ]
 
 
+@pytest.mark.filterwarnings("ignore:No complete tensor found")  # buffers that share memory
 @pytest.mark.parametrize("name", _EXPORT_CASES)
 def test_export_returns_distribution(name: str, tmp_path: pytest.TempPathFactory) -> None:
     d = CASES[name]()

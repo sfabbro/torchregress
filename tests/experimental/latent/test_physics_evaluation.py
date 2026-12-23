@@ -237,8 +237,8 @@ def test_fit_recovers_the_truth_behind_a_selected_and_a_biased_source():
 
     mean, std, error = fit(latent, loss_fn.parameters())
     assert error < 0.5 * fit(ignored)[2]
-    assert abs(float(loss_fn.measurement["cheap"].bias) - 0.4) < 0.08
-    assert float(loss_fn.selection["anchor"].net.weight[0, 0]) < -0.5
+    assert abs(loss_fn.measurement["cheap"].bias.item() - 0.4) < 0.08
+    assert loss_fn.selection["anchor"].net.weight[0, 0].item() < -0.5
     with torch.no_grad():
         nodes = loss_fn.adaptive_nodes(mean, std, obs, noise_std=sigma, order=12)
         found = loss_fn.posterior(nodes, obs, noise_std=sigma).outlier_probability["anchor"]

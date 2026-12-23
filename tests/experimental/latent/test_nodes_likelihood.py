@@ -198,7 +198,7 @@ def test_student_t_head_is_normalised():
     lp = head.log_prob(
         y[:, None], torch.zeros(len(y), 1, 1), mask=torch.ones(len(y), 1, dtype=torch.bool)
     )
-    assert abs(float(torch.trapezoid(lp[:, 0].exp(), y)) - 1.0) < 2e-3
+    assert abs(torch.trapezoid(lp[:, 0].exp(), y).item() - 1.0) < 2e-3
 
 
 def test_mnar_selection_unlabelled_term_matches_numerical_integral():

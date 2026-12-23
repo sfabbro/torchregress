@@ -74,7 +74,7 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
     torch.testing.assert_close(law.cdf(law.icdf(q)), q.expand(3, 5), rtol=0, atol=1e-5)
     low, high = interval(dist, 0.2)
     torch.testing.assert_close(low[:, 0], law.icdf(torch.tensor(0.1)))
-    grid = torch.linspace(-20, float(high[0]), 40001)
+    grid = torch.linspace(-20, high[0].item(), 40001)
     mass = torch.trapezoid(law.expand((5,)).log_prob(grid[:, None].expand(-1, 5)).exp()[:, 0], grid)
     assert mass.item() == pytest.approx(0.9, abs=1e-3)
 

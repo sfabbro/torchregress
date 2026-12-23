@@ -101,6 +101,7 @@ def test_the_interval_of_the_output_is_the_conformal_set(name: str) -> None:
 
 
 # 60 splits of 200 calibration and 2,000 new rows: a standard error of 0.003 on the mean
+@pytest.mark.filterwarnings("ignore:.*unbounded")
 @pytest.mark.parametrize("option", ["plain", "groups", "weights", "x"])
 @pytest.mark.parametrize("name", [*PREDICTORS, "cti"])
 def test_coverage_of_new_rows(name: str, option: str) -> None:

@@ -97,7 +97,7 @@ def test_the_gaussian_head_starts_at_the_standard_normal() -> None:
     # The low-rank factor starts small but not at zero, where its gradient would vanish.
     low_rank = HEADS["low-rank gaussian"]().distribution(_rows(5)[0]).covariance_matrix
     off = low_rank - torch.diag_embed(low_rank.diagonal(dim1=-2, dim2=-1))
-    assert 0 < float(off.abs().max()) < 0.01
+    assert 0 < off.abs().max().item() < 0.01
 
 
 def test_a_flow_head_without_hidden_layers_conditions_on_the_features() -> None:

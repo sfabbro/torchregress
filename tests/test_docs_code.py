@@ -6,6 +6,7 @@ from pathlib import Path
 
 import matplotlib
 import pytest
+
 from tools import render_figures as figures
 
 matplotlib.use("Agg", force=True)
@@ -19,6 +20,7 @@ PAGES = sorted(
 )
 
 
+@pytest.mark.filterwarnings("ignore:.*unbounded")  # the page about covariate shift explains it
 @pytest.mark.parametrize("name", ["../README", *PAGES])
 def test_page_runs(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import matplotlib.pyplot as plt
