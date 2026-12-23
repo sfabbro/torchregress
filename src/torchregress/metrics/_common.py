@@ -10,7 +10,7 @@ from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical
 from torchregress.distributions.masking import match_target
-from torchregress.distributions.pytree import _reference_tensor
+from torchregress.distributions.pytree import _draw, _reference_tensor
 from torchregress.utils.reduction import effective_weights, reduce_values
 from torchregress.utils.validation import _values_checked, match_shape, to_tensor
 
@@ -47,10 +47,7 @@ def as_target(dist: Distribution, y_true: Any) -> Tensor:
 
 def draws_of(dist: Distribution, n_samples: int) -> Tensor:
     """Draws ``[S, *batch, *event]`` of ``dist``: its own for ``Empirical``, else sampled."""
-    if isinstance(dist, Empirical):
-        return dist.samples
-    sample = dist.rsample if dist.has_rsample else dist.sample
-    return sample(torch.Size([n_samples]))
+    return dist.samples if isinstance(dist, Empirical) else _draw(dist, n_samples)
 
 
 def _check_weights(weights: Any) -> None:

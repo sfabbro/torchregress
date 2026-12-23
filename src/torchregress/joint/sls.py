@@ -13,6 +13,7 @@ from torch.types import _size
 
 from ..distributions.pytree import _register
 from ..losses.sls import SLSLoss
+from ..utils.numerics import solve_root
 from ..utils.validation import to_tensor
 from .predictive import JointPredictive
 from .regions import ConformalScore, JointConformal, JointRegion, _State
@@ -89,8 +90,7 @@ class _FrontierRegion(JointRegion):
         assert isinstance(self.predictive, _Contexts) and isinstance(self.score, _FrontierScore)
         context, component = self.predictive.context, self.score.loss.components[k]
         centre, factor = component.ellipsoid(context)  # type: ignore[operator]
-        z = torch.linalg.solve_triangular(factor.mT, points.unsqueeze(-1), upper=True)
-        z = centre + radius.sqrt().unsqueeze(-1) * z.squeeze(-1)
+        z = centre + radius.sqrt().unsqueeze(-1) * solve_root(factor.mT, points, upper=True)
         return component.pull(z, context)  # type: ignore[operator, no-any-return]
 
     def _draw_union(self, n_draws: int, level: int) -> tuple[Tensor, Tensor, Tensor]:

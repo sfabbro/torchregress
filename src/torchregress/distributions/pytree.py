@@ -33,8 +33,9 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import math
 from collections.abc import Callable, Generator, Sequence
-from typing import Any, TypeVar
+from typing import Any, Optional, TypeVar
 
 import torch
 import torch.distributions as D
@@ -42,8 +43,10 @@ import torch.distributions.transforms as T
 import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Distribution
+from torch.types import _size
 from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
+from ..utils.numerics import matvec, row_blocks
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -690,6 +693,44 @@ def _reference_tensor(d: Distribution) -> Tensor:
             return _reference_tensor(inner)
         with torch.no_grad():
             return d.sample()
+
+
+class _Normal(D.MultivariateNormal):
+    """Draws by one product per row, where torch copies the factor of a row for each draw."""
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = self._extended_shape(sample_shape)
+        eps = torch.randn(shape, dtype=self.loc.dtype, device=self.loc.device)
+        return self.loc + matvec(self.scale_tril, eps)
+
+
+def _lean(d: Distribution) -> Distribution:
+    """``d``, with a ``_Normal`` for a ``MultivariateNormal`` of torch in it."""
+    if type(d) is D.MultivariateNormal:
+        return _Normal(d.loc, scale_tril=d.scale_tril, validate_args=False)
+    for name in ("base_dist", "_component_distribution"):
+        inner = vars(d).get(name)
+        if isinstance(inner, Distribution) and (lean := _lean(inner)) is not inner:
+            d = copy.copy(d)
+            setattr(d, name, lean)
+    return d
+
+
+def _draw_blocks(d: Distribution, n: int) -> list[slice]:
+    """``n`` draws of ``d`` in blocks: a draw holds about 16 numbers for each of its own."""
+    return row_blocks(n, 16 * math.prod((*d.batch_shape, *d.event_shape)))
+
+
+def _draw(d: Distribution, n: int, fn: Optional[Callable[[Tensor], Any]] = None) -> Any:
+    """``n`` draws ``[n, *batch, *event]`` of ``d``, with gradients where it has them, or the
+    tensors that ``fn`` makes of them, in blocks."""
+    d = _lean(d)
+    sample = d.rsample if d.has_rsample and torch.is_grad_enabled() else d.sample
+    parts = []
+    for b in _draw_blocks(d, n):
+        draws = sample(torch.Size((b.stop - b.start,)))
+        parts.append(draws if fn is None else fn(draws))
+    return parts[0] if len(parts) == 1 else _map_params(lambda *t: torch.cat(t), *parts)
 
 
 _register_torch_families()

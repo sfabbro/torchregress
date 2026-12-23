@@ -67,13 +67,19 @@ from ..distributions.operators import (
     _register_mixture,
     mixture,
 )
-from ..distributions.pytree import _PROVENANCE, _map_params, _reference_tensor, _register
-from ..utils.numerics import safe_cholesky, seeded
+from ..distributions.pytree import (
+    _PROVENANCE,
+    _draw,
+    _map_params,
+    _Normal,
+    _reference_tensor,
+    _register,
+)
+from ..utils.numerics import matvec, safe_cholesky, seeded, solve_root
 from ..utils.validation import _values_checked, to_tensor
 from ._common import (
     MOMENT_DRAWS,
     MOMENT_SEED,
-    flat_draws,
     moment_draws,
     sample_shape_of,
     target_index,
@@ -330,7 +336,8 @@ def as_joint(dist: Distribution) -> JointPredictive:
     An increasing ``AffineTransform`` (a change of units) and
     :class:`~torchregress.calibration.PITCalibrator` keep all of that but the closed-form
     covariance, which the second loses. A mixture of several has what all of them have, except
-    a latent map.
+    a latent map. ``sample`` needs ``d`` times less memory than that of a ``MultivariateNormal``
+    of torch, which copies the covariance factor for each draw.
 
     Args:
         dist: Distribution with batch shape ``[n]`` and event shape ``[d]``.
@@ -405,7 +412,7 @@ def _affine_map(dist: TransformedDistribution) -> Optional[tuple[Tensor, Tensor]
     return loc.expand(shape), scale.expand(shape)
 
 
-class GaussianJoint(MultivariateNormal, JointPredictive):
+class GaussianJoint(_Normal, JointPredictive):
     r"""Multivariate normal predictive :math:`\mathcal N(\mu_i, L_i L_i^\top)`.
 
     Marginals, conditionals, missing targets and the latent map
@@ -414,16 +421,6 @@ class GaussianJoint(MultivariateNormal, JointPredictive):
 
     has_density = has_latent = exact_marginals = True
 
-    def _apply_factor(self, z: Tensor) -> Tensor:
-        """``L z`` for ``z [*S, n, d]``, as one batched product per row."""
-        flat = flat_draws(z).permute(1, 2, 0)  # [n, d, S]
-        return (self.scale_tril @ flat).permute(2, 0, 1).reshape(z.shape)
-
-    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
-        shape = self._extended_shape(sample_shape)
-        eps = torch.randn(shape, device=self.loc.device, dtype=self.loc.dtype)
-        return self.loc + self._apply_factor(eps)
-
     def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         y = self._check(value)
         if mask is None:
@@ -431,13 +428,10 @@ class GaussianJoint(MultivariateNormal, JointPredictive):
         return _decoupled_gaussian(self, y, self._check_mask(y, mask))
 
     def to_latent(self, y: Tensor) -> Tensor:
-        y = self._check(y)
-        resid = flat_draws(y - self.loc).permute(1, 2, 0)  # [n, d, S]
-        z = torch.linalg.solve_triangular(self.scale_tril, resid, upper=False)
-        return z.permute(2, 0, 1).reshape(y.shape)
+        return solve_root(self.scale_tril, self._check(y) - self.loc)
 
     def from_latent(self, z: Tensor) -> Tensor:
-        return self.loc + self._apply_factor(self._check(z))
+        return self.loc + matvec(self.scale_tril, self._check(z))
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> GaussianJoint:
         idx = target_index(dims, self.event_dim)
@@ -539,8 +533,9 @@ class DistributionJoint(JointPredictive):
         self.has_latent = _latent_maps(distribution) is not None
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = sample_shape_of(sample_shape)
         with torch.no_grad():
-            return self.distribution.sample(sample_shape_of(sample_shape))
+            return _draw(self.distribution, shape.numel()).reshape(self._extended_shape(shape))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         if not self.has_rsample:
@@ -562,15 +557,13 @@ class DistributionJoint(JointPredictive):
         maps = _latent_maps(self.distribution)
         if maps is None:
             return super().to_latent(y)
-        y = self._check(y)
-        return maps[0](flat_draws(y)).reshape(y.shape)
+        return maps[0](self._check(y))
 
     def from_latent(self, z: Tensor) -> Tensor:
         maps = _latent_maps(self.distribution)
         if maps is None:
             return super().from_latent(z)
-        z = self._check(z)
-        return maps[1](flat_draws(z)).reshape(z.shape)
+        return maps[1](self._check(z))
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> JointPredictive:
         idx = target_index(dims, self.event_dim)

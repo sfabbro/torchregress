@@ -40,8 +40,8 @@ one.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `coverage_by_group` and
   `conditional_coverage` show where intervals fail.
-- **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows. Scores that compare
-  pairs, and flows with many draws, work in blocks.
+- **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
+  with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used.

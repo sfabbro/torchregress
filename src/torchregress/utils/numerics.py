@@ -6,6 +6,7 @@ import functools
 import math
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Optional, TypeVar, Union, cast
 
 import torch
@@ -29,9 +30,29 @@ _BLOCK = 1 << 22
 
 def row_blocks(n: int, size: int) -> list[slice]:
     """Slices of ``n`` rows, for work that holds ``size`` numbers for each row: about four million
-    in one block."""
+    in one block, and one empty block for no rows."""
     step = max(1, _BLOCK // max(1, size))
-    return [slice(i, min(i + step, n)) for i in range(0, n, step)]
+    return [slice(i, min(i + step, n)) for i in range(0, max(n, 1), step)]
+
+
+def _by_row(fn: Callable[[Tensor, Tensor], Tensor], a: Tensor, x: Tensor) -> Tensor:
+    """``fn(a, x)`` for ``a [*B, D, D]`` and ``x [*S, *B, D]``, the draws ``S`` of a row as the
+    columns of one matrix. Draw by draw, ``a @ x.unsqueeze(-1)`` copies ``a`` for each of them."""
+    shape = torch.broadcast_shapes(a.shape[:-1], x.shape)
+    split = len(shape) - a.dim() + 1
+    rows = shape[split:]  # [*B, D]
+    columns = x.expand(shape).reshape(math.prod(shape[:split]), *rows).movedim(0, -1)
+    return fn(a.expand(*rows, rows[-1]), columns).movedim(-1, 0).reshape(shape)
+
+
+def matvec(a: Tensor, x: Tensor) -> Tensor:
+    """``a x`` for matrices ``a [*B, D, D]`` and draws ``x [*S, *B, D]``."""
+    return _by_row(torch.matmul, a, x)
+
+
+def solve_root(root: Tensor, x: Tensor, *, upper: bool = False) -> Tensor:
+    """``root^-1 x`` for triangles ``root [*B, D, D]`` and draws ``x [*S, *B, D]``."""
+    return _by_row(partial(torch.linalg.solve_triangular, upper=upper), root, x)
 
 
 def nearest_rows(x: Tensor, among: Tensor, k: int, *, skip_self: bool = False) -> Tensor:

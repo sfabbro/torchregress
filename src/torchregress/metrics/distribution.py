@@ -39,7 +39,7 @@ from torchregress.distributions.crps import crps_closed_form, ensemble_crps
 from torchregress.distributions.masking import masked_quadratic, observed_log_prob
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import pinball as pinball_loss
-from torchregress.utils.numerics import row_blocks
+from torchregress.utils.numerics import row_blocks, solve_root
 from torchregress.utils.reduction import effective_weights
 from torchregress.utils.validation import as_dist
 
@@ -319,9 +319,8 @@ def dawid_sebastiani(
         score = (y - dist.mean).square() / var + torch.log(var)
     else:
         chol = torch.linalg.cholesky(_covariance_of(dist, "dawid_sebastiani"))
-        r = torch.linalg.solve_triangular(chol, (y - dist.mean).unsqueeze(-1), upper=False)
         logdet = 2.0 * torch.log(torch.diagonal(chol, dim1=-2, dim2=-1)).sum(-1)
-        score = logdet + r.squeeze(-1).square().sum(-1)
+        score = logdet + solve_root(chol, y - dist.mean).square().sum(-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
