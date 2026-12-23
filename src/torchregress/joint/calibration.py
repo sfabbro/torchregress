@@ -31,8 +31,8 @@ from torch.types import _size
 from .._rows import mark, not_fitted, records_fit, row_keys
 from ..distributions._recalibrated import _Spline
 from ..distributions.pytree import _register
-from ..utils.numerics import lbfgs, to_f64
-from ._common import fixed_moment_seed, moment_draws, seeded
+from ..utils.numerics import lbfgs, seeded, to_f64
+from ._common import fixed_moment_seed, moment_draws
 from .predictive import JointPredictive, as_joint, rescale
 
 __all__ = ["LatentRecalibrator", "ScaleRecalibrator", "latent_calibration_error"]

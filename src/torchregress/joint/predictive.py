@@ -67,7 +67,7 @@ from ..distributions.operators import (
     mixture,
 )
 from ..distributions.pytree import _PROVENANCE, _map_params, _reference_tensor, _register
-from ..utils.numerics import safe_cholesky
+from ..utils.numerics import safe_cholesky, seeded
 from ..utils.validation import _values_checked, to_tensor
 from ._common import (
     MOMENT_DRAWS,
@@ -75,7 +75,6 @@ from ._common import (
     flat_draws,
     moment_draws,
     sample_shape_of,
-    seeded,
     target_index,
 )
 

@@ -12,10 +12,10 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Categorical, Distribution
 
-from .._predictions import continuous, scalar_base, seeded_draw
+from .._predictions import continuous, scalar_base
 from .._rows import mark, not_fitted
 from ..distributions import mixture, truncate
-from ..utils.numerics import to_f64
+from ..utils.numerics import seeded, to_f64
 
 __all__ = ["LabelShift"]
 
@@ -113,8 +113,11 @@ class LabelShift:
         if not _is_classes(source):
             continuous(source, "LabelShift.fit")
             continuous(target, "LabelShift.fit")
-            labels = torch.cat([to_f64(seeded_draw(p).reshape(-1)) for p in (source, target)])
-            self.edges_, kernel = self._bins(labels)  # from one draw per row
+            labels = []
+            for pred in (source, target):
+                with seeded(0):
+                    labels.append(to_f64(pred.sample().reshape(-1)))  # one draw per row
+            self.edges_, kernel = self._bins(torch.cat(labels))
         log_source = to_f64(self._log_mass(source, "LabelShift.fit"))
         log_target = to_f64(self._log_mass(target, "LabelShift.fit"))
         k = log_source.shape[-1]

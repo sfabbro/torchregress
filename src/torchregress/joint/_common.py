@@ -263,28 +263,6 @@ def train(
     return result
 
 
-@contextmanager
-def seeded(seed: int) -> Generator[None]:
-    """Run a block with the torch RNGs seeded by ``seed``, restoring the caller's state after.
-
-    ``torch.manual_seed`` seeds the CPU, CUDA and MPS generators; ``fork_rng`` saves and
-    restores the first two, the MPS state is saved and restored here. ``torch.compile``
-    cannot fork the random state: there the block draws from the caller's generators.
-    """
-    if torch.compiler.is_compiling():
-        yield
-        return
-    devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
-    mps_state = torch.mps.get_rng_state() if torch.backends.mps.is_available() else None
-    try:
-        with torch.random.fork_rng(devices=devices):
-            torch.manual_seed(seed)
-            yield
-    finally:
-        if mps_state is not None:
-            torch.mps.set_rng_state(mps_state)
-
-
 #: Seed of Monte Carlo predictive moments inside :func:`fixed_moment_seed`; ``None`` (the
 #: default) draws them from the caller's generators.
 MOMENT_SEED: ContextVar[Optional[int]] = ContextVar("torchregress_joint_moment_seed", default=None)

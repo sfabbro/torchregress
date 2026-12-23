@@ -9,7 +9,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 from torch.utils import _pytree as pytree
 
-from ..utils.numerics import to_f64
+from ..utils.numerics import seeded, to_f64
 from ._noisy_inputs import noisy_rows
 
 __all__ = ["simex"]
@@ -112,7 +112,6 @@ def simex(
     weights = _extrapolation_weights(grid, extrapolant, x)
 
     w = x.mean
-    rng_devices = [w.device] if w.device.type == "cuda" else []
     totals: list[list[Tensor]] = [[] for _ in grid]
     counts = [0] * len(grid)
     values: list[Tensor] = []
@@ -123,7 +122,7 @@ def simex(
             for i, level in enumerate(grid.tolist()):
                 if level == 0.0 and sign < 0:
                     continue  # nothing to add: the inputs are those of +noise
-                with torch.random.fork_rng(rng_devices):
+                with seeded(None):
                     result = estimator(w + sign * level**0.5 * noise)
                 leaves, structure = pytree.tree_flatten(result)
                 values = [torch.as_tensor(leaf).detach() for leaf in leaves]

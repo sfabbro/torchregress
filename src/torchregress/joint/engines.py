@@ -16,8 +16,8 @@ from torch.distributions import Distribution
 
 from ..distributions import QuantileDistribution, marginal
 from ..losses.mdn import MixtureDensityLoss
-from ..utils.numerics import inverse_softplus, pinball
-from ._common import mlp, seeded, train
+from ..utils.numerics import inverse_softplus, pinball, seeded
+from ._common import mlp, train
 from ._heads import bounded_means
 
 __all__ = ["MarginalEngine", "MixtureNetworkEngine", "QuantileNetworkEngine"]

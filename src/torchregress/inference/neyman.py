@@ -35,8 +35,8 @@ from torch import Tensor, nn
 
 from .._rows import not_fitted
 from ..conformal._thresholds import rank
-from ..joint._common import mlp, seeded, train
-from ..utils.numerics import inverse_softplus, pinball, to_f64
+from ..joint._common import mlp, train
+from ..utils.numerics import inverse_softplus, pinball, seeded, to_f64
 from ..utils.validation import alpha_levels
 
 # Elements of the distance matrix and evaluations of the statistic per block.

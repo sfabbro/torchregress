@@ -119,12 +119,3 @@ def quantile_at(dist: Distribution, level: Tensor) -> Tensor:
     ref = _reference_tensor(base)
     q = _quantile(base, level.to(ref.dtype).reshape(base.batch_shape))
     return q.reshape(dist.batch_shape + dist.event_shape)
-
-
-def seeded_draw(dist: Distribution) -> Tensor:
-    """One draw per row under a fixed seed; the caller's random state is kept."""
-    ref = _reference_tensor(dist)
-    devices = [ref.device] if ref.device.type == "cuda" else []
-    with torch.no_grad(), torch.random.fork_rng(devices=devices):
-        torch.manual_seed(0)
-        return dist.sample()

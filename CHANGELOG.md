@@ -343,6 +343,8 @@ The names stay, but the numbers differ from 0.5.0.
   region.
 - `frozen_readout_metrics` and `representation_geometry_report` use lower-case keys, and their NMAD is centred on the
   median.
+- `EstimatingEquationPPI` draws the resamples of its bootstrap on the CPU, so that a seed gives the same region on every
+  device.
 
 ### Fixed
 
@@ -378,6 +380,8 @@ Repeat the run if you used one of these in 0.5.0.
   data.
 - On an Apple GPU, which has no double precision, the PPI functions, the stacking weights, `recommended_tail_bound` and
   the metrics of representations raised an error. They now take their sums on the CPU.
+- Neural copulas, `fit_tabular_ensemble`, `ForwardInversionRegressor`, `GroupDROTrainer` and `VIRRegressor` left the
+  generator of the GPU at their own seed, so that what a script drew there next did not depend on the seed of the script.
 
 ### Licence
 

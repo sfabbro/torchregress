@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import Any, Optional, TypeVar, Union, cast
 
 import torch
@@ -67,6 +68,27 @@ def to_f64(x: Any) -> Tensor:
     if not isinstance(x, Tensor):
         return torch.as_tensor(x, dtype=torch.float64)
     return (x.cpu() if x.device.type == "mps" else x).to(torch.float64)
+
+
+# ---------------------------------------------------------------------------
+# Random numbers
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def seeded(seed: Optional[int]) -> Generator[None]:
+    """Run a block with the generators of every device seeded by ``seed`` (``None``: as they are),
+    and give the caller's random state back after.
+
+    ``torch.compile`` cannot save that state: there the block draws from the caller's generators.
+    """
+    if torch.compiler.is_compiling():
+        yield
+        return
+    with torch.random.fork_rng(range(torch.accelerator.device_count())):
+        if seed is not None:
+            torch.manual_seed(seed)
+        yield
 
 
 # ---------------------------------------------------------------------------

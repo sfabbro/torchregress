@@ -38,6 +38,8 @@ import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import Distribution
 
+from .utils.numerics import seeded
+
 __all__ = [
     "FitRecord",
     "Provenance",
@@ -185,8 +187,7 @@ def _summaries(pred: Distribution) -> list[Tensor]:
     """The ``center`` of a joint predictive, else the mean and variance. Any Monte
     Carlo draws they cost come from a fixed seed (the caller's RNG state is restored),
     so that two predictions of the same rows get the same keys."""
-    with torch.random.fork_rng():
-        torch.manual_seed(0)
+    with seeded(0):
         if hasattr(type(pred), "center"):
             return [cast(Any, pred).center]
         out = [pred.mean]

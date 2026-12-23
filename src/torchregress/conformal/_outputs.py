@@ -46,7 +46,7 @@ from ..distributions.pytree import (
     _same_levels,
     tree_map,
 )
-from ..utils.numerics import to_f64
+from ..utils.numerics import seeded, to_f64
 from ..utils.validation import _values_checked
 
 
@@ -259,9 +259,7 @@ def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
         return lo.reshape(batch), hi.reshape(batch)
     except (TypeError, NotImplementedError):
         pass
-    devices = [ref.device] if ref.device.type == "cuda" else []
-    with torch.random.fork_rng(devices=devices):
-        torch.manual_seed(0)
+    with seeded(0):
         draws = dist.sample((_HULL_DRAWS,)).reshape((_HULL_DRAWS,) + tuple(batch))
     return draws.amin(0).to(ref.dtype), draws.amax(0).to(ref.dtype)
 

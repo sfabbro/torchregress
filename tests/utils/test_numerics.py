@@ -10,6 +10,7 @@ import torch
 from scipy import special
 from torch.distributions import Normal
 
+from tests.accelerator import DEVICE
 from torchregress.utils.numerics import (
     MAD_TO_SIGMA,
     full_precision,
@@ -23,6 +24,7 @@ from torchregress.utils.numerics import (
     normal_log_cdf,
     pinball,
     safe_cholesky,
+    seeded,
 )
 
 F64 = torch.float64
@@ -41,6 +43,24 @@ def test_full_precision(half: torch.dtype) -> None:
         assert torch.equal(gram(law, x=x), want)
         assert (x.mT @ x).dtype == torch.bfloat16  # autocast is on again
     assert gram(Normal(loc.to("meta"), 1.0), x=x.to("meta")).is_meta
+
+
+@pytest.mark.parametrize("device", ["cpu", DEVICE])
+def test_a_seeded_block_gives_the_random_state_back(device: str) -> None:
+    def draw() -> list[float]:
+        return torch.randn(3, device=device).tolist()
+
+    torch.manual_seed(5)
+    first, second = draw(), draw()
+    torch.manual_seed(5)
+    assert draw() == first
+    with seeded(0):
+        inside = draw()
+    with seeded(None):  # from the caller's state
+        assert draw() == second
+    assert draw() == second
+    with seeded(0):
+        assert draw() == inside
 
 
 @pytest.mark.parametrize(

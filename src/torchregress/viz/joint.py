@@ -21,7 +21,6 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical
-from torchregress.joint._common import seeded
 from torchregress.joint.predictive import as_joint
 from torchregress.joint.regions import JointRegion
 from torchregress.metrics import (
@@ -37,6 +36,7 @@ from torchregress.metrics import (
     worst_slab_coverage,
 )
 from torchregress.metrics._common import as_target
+from torchregress.utils.numerics import seeded
 
 from ._common import ALERT, BAND, GREY, MAIN, PALETTE, as_numpy
 

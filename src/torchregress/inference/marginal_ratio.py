@@ -11,10 +11,11 @@ import torch
 from torch import Tensor, nn
 from torch.types import _size
 
-from ..joint._common import TrainResult, flat_draws, mlp, seeded, train
+from ..joint._common import TrainResult, flat_draws, mlp, train
 from ..joint.predictive import JointPredictive
 from ..losses.nre import NeuralRatioLoss, in_batch_negative_index
 from ..models.ratio import RatioClassifier
+from ..utils.numerics import seeded
 
 __all__ = ["MarginalRatioEstimator", "RatioPosterior"]
 

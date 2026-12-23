@@ -78,7 +78,7 @@ from ..distributions.flow import FlowDistribution
 from ..distributions.pytree import _map_params, _register
 from ..losses.mdn import MixtureDensityLoss
 from ..models.flows import create_flow_model
-from ..utils.numerics import normal_icdf, safe_cholesky
+from ..utils.numerics import normal_icdf, safe_cholesky, seeded
 from ._common import mlp, moment_draws, target_index, train
 from .predictive import GaussianJoint, JointPredictive, as_joint
 
@@ -581,8 +581,7 @@ class _NetworkDependence(Dependence):
         self.conditional = x is not None
         self._units = None if x is None else _standardiser(x.to(device=z.device, dtype=z.dtype))
         n_rows, d = z.shape
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(self.seed)
+        with seeded(self.seed):
             net = self._network(d, 0 if x is None else int(x.shape[1]))
         self.net_ = net.to(device=z.device, dtype=z.dtype)
         context = self._context(n_rows, x)

@@ -53,9 +53,9 @@ from ..distributions.student_t_mixture import StudentTMixture
 from ..ensemble.stacking import _em_mixture_weights
 from ..metrics.distribution import energy_score
 from ..models.flows import recommended_tail_bound
-from ..utils.numerics import median
+from ..utils.numerics import median, seeded
 from ..utils.validation import alpha_levels, to_tensor
-from ._common import mlp, seeded, target_index, train
+from ._common import mlp, target_index, train
 from ._heads import VALIDATION_DRAWS, EnergyHead, FlowHead, GaussianHead, Head, MixtureHead
 from .calibration import ScaleRecalibrator
 from .dependence import (
