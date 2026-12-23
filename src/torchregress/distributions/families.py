@@ -29,6 +29,7 @@ from torch.distributions import Distribution, constraints
 from torch.distributions.utils import broadcast_all
 from torch.types import _size
 
+from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 
 __all__ = [
@@ -177,14 +178,14 @@ class SkewNormal(_Skewed):
             - _HALF_LOG_2PI
             - torch.log(self.scale)
             - 0.5 * z * z
-            + torch.special.log_ndtr(self.alpha * z)
+            + normal_log_cdf(self.alpha * z)
         )
 
     def _log_survival(self, r2: Tensor) -> Tensor:
         return -0.5 * r2
 
     def _symmetric_cdf(self, z: Tensor) -> Tensor:
-        return torch.special.ndtr(z)
+        return normal_cdf(z)
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
@@ -289,10 +290,10 @@ class _NormalMap(_Family):
         raise NotImplementedError
 
     def cdf(self, value: Tensor) -> Tensor:
-        return torch.special.ndtr(self._to_normal(value))
+        return normal_cdf(self._to_normal(value))
 
     def icdf(self, value: Tensor) -> Tensor:
-        return self._from_normal(torch.special.ndtri(value))
+        return self._from_normal(normal_icdf(value))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         ref = getattr(self, next(iter(self.arg_constraints)))

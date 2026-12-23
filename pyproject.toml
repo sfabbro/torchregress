@@ -84,7 +84,14 @@ line-length = 100
 extend-exclude = ["*.md"] # the code of the docs keeps its aligned comments
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "TID251"]
+
+[tool.ruff.lint.per-file-ignores]
+"{src/torchregress/utils/numerics.py,tests/**}" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api] # torch lacks them on Apple GPUs
+"torch.special.log_ndtr".msg = "Use normal_log_cdf of torchregress.utils.numerics."
+"torch.special.ndtri".msg = "Use normal_icdf of torchregress.utils.numerics."
 
 [tool.ty.environment]
 python = ".pixi/envs/default"

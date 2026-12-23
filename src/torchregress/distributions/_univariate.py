@@ -53,7 +53,7 @@ _SYMMETRIC = (Normal, StudentT, Laplace)
 def _log_cdf_standard(d: Distribution, z: Tensor) -> Tensor:
     """``log F`` at standardized ``z`` for Normal, Student-t and Laplace."""
     if type(d) is Normal:
-        return torch.special.log_ndtr(z)
+        return normal_log_cdf(z)
     if type(d) is StudentT:
         df, zb = torch.broadcast_tensors(d.df, z)
         return _student_t_log_cdf_vec(zb, df).to(z.dtype)

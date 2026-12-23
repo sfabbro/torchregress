@@ -131,34 +131,25 @@ def normal_cdf(z: Tensor) -> Tensor:
     return 0.5 * torch.erfc(-z * _INV_SQRT2)
 
 
-def normal_icdf(u: Tensor) -> Tensor:
-    """Standard normal quantile ``Phi^{-1}(u)`` (:func:`torch.special.ndtri`).
+def _on_cpu_for_mps(fn: Callable[[Tensor], Tensor], x: Tensor) -> Tensor:
+    """``fn(x)`` for an operator that torch lacks on Apple GPUs. Gradients pass the moves."""
+    return fn(x.cpu()).to(x.device) if x.device.type == "mps" else fn(x)
 
-    MPS does not implement the operator; a tensor on that device is evaluated on the CPU
-    and moved back (gradients pass through the moves).
-    """
-    if u.device.type == "mps":
-        return torch.special.ndtri(u.cpu()).to(u.device)
-    return torch.special.ndtri(u)
+
+def normal_icdf(u: Tensor) -> Tensor:
+    """Standard normal quantile ``Phi^{-1}(u)``, on every device."""
+    return _on_cpu_for_mps(torch.special.ndtri, u)
 
 
 def normal_log_cdf(z: Tensor) -> Tensor:
-    """``log Phi(z)`` (:func:`torch.special.log_ndtr`), on the CPU for MPS tensors.
-
-    MPS does not implement the operator; gradients pass through the moves.
-    """
-    if z.device.type == "mps":
-        return torch.special.log_ndtr(z.cpu()).to(z.device)
-    return torch.special.log_ndtr(z)
+    """``log Phi(z)``, on every device."""
+    return _on_cpu_for_mps(torch.special.log_ndtr, z)
 
 
 def mills_ratio(z: Tensor) -> Tensor:
     r"""``Phi(z) / phi(z)`` as :math:`\sqrt{\pi/2}\, \mathrm{erfcx}(-z / \sqrt 2)`, which
-    neither underflows nor cancels for ``z < 0``; on the CPU for MPS tensors."""
-    x = -z * _INV_SQRT2
-    on_mps = x.device.type == "mps"
-    ratio = torch.special.erfcx(x.cpu() if on_mps else x)
-    return math.sqrt(math.pi / 2.0) * (ratio.to(z.device) if on_mps else ratio)
+    neither underflows nor cancels for ``z < 0``."""
+    return math.sqrt(math.pi / 2.0) * torch.special.erfcx(-z * _INV_SQRT2)
 
 
 # ---------------------------------------------------------------------------

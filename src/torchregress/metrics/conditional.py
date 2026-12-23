@@ -16,6 +16,7 @@ None can prove that the coverage holds at every ``x``: they find the violations 
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import Any
 
 import torch
@@ -114,18 +115,18 @@ def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> 
             f"{tuple(hits.shape)} and {tuple(labels.shape)}"
         )
     groups, index, count = torch.unique(labels, dim=0, return_inverse=True, return_counts=True)
-    dtype = torch.get_default_dtype()
-    n = count.to(dtype)
-    p = torch.zeros_like(n).index_add_(0, index, hits.to(n.device, dtype)) / n
-    z = -float(torch.special.ndtri(torch.tensor((1.0 - confidence) / (2.0 * len(groups)))))
+    n = count.to(work_dtype(count.device))
+    p = torch.zeros_like(n).index_add_(0, index, hits.to(n)) / n
+    z = -NormalDist().inv_cdf((1.0 - confidence) / (2.0 * len(groups)))
     centre = (p + z * z / (2.0 * n)) / (1.0 + z * z / n)
     half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / (1.0 + z * z / n)
+    dtype = torch.get_default_dtype()
     return {
         "group": groups,
         "count": count,
-        "coverage": p,
-        "lower": (centre - half).clamp_min(0.0),
-        "upper": (centre + half).clamp_max(1.0),
+        "coverage": p.to(dtype),
+        "lower": (centre - half).clamp_min(0.0).to(dtype),
+        "upper": (centre + half).clamp_max(1.0).to(dtype),
     }
 
 
