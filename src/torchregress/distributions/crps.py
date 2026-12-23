@@ -134,15 +134,16 @@ def _crps_laplace(d: Distribution, y: Tensor) -> Tensor:
 @register_crps(StudentT)
 def _crps_student_t(d: Distribution, y: Tensor) -> Tensor:
     nu, z = torch.broadcast_tensors(d.df, (y - d.loc) / d.scale)
+    square = z.square().clamp_max(torch.finfo(z.dtype).max)  # not inf, for the product below
     cdf = _student_t_log_cdf_vec(z, nu).exp()
-    pdf = _t_log_density(z.square(), torch.zeros_like(z), nu, torch.ones_like(nu)).exp()
+    pdf = _t_log_density(square, torch.zeros_like(z), nu, torch.ones_like(nu)).exp()
     # 2 sqrt(nu) B(1/2, nu - 1/2) / B(1/2, nu / 2)^2, by differences of lgamma that keep their
     # precision for large nu
     wide = nu.clamp_min(1.0).to(work_dtype(nu.device))
     half = torch.full_like(wide, 0.5)
     ratio = 2.0 * _lgamma_ratio(0.5 * wide, half) - _lgamma_ratio(wide - 0.5, half)
     const = ((wide**3 / (wide - 0.5) / math.pi).sqrt() * ratio.exp()).to(z)
-    out = d.scale * (z * (2.0 * cdf - 1.0) + (2.0 * pdf * (nu + z.square()) - const) / (nu - 1.0))
+    out = d.scale * (z * (2.0 * cdf - 1.0) + (2.0 * pdf * (nu + square) - const) / (nu - 1.0))
     return torch.where(nu > 1.0, out, math.inf)
 
 

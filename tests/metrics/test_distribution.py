@@ -124,6 +124,8 @@ def test_student_t_scores_in_single_precision(df):
     ]
     for score, want in ((M.nll, -st.t.logpdf(y, df)), (M.crps, crps)):
         np.testing.assert_allclose(score(pred, target, reduction="none"), want, rtol=1e-6)
+    far = torch.tensor([-1e20, 1e10, 1e20])  # the square of 1e20 overflows
+    torch.testing.assert_close(M.crps(pred, far, reduction="none"), far.abs())
 
 
 def _crps_by_quadrature(knots, cdf, y):
