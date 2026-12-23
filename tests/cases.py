@@ -17,6 +17,7 @@ from torch.distributions import (
     AffineTransform,
     Binomial,
     Categorical,
+    Distribution,
     Gamma,
     Laplace,
     MixtureSameFamily,
@@ -301,6 +302,13 @@ def _pair(y: Tensor) -> Tensor:
     return torch.stack([y, 0.3 * y + 0.1], -1)
 
 
+def _splines(t: Tensor) -> Distribution:
+    """A law whose transforms hold tensors."""
+    loss = losses.GaussianCopulaSplineLoss(D, bins=4)
+    steps = torch.linspace(-1.0, 1.0, loss.n_outputs, dtype=t.dtype, device=t.device)
+    return loss.distribution(t[:, None] * steps)
+
+
 # Name -> f(loc, y); what depends on random draws is left out, as those differ by device.
 METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     **{
@@ -314,6 +322,7 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     ).to(t),
     "nll": lambda t, y: metrics.nll(Normal(t, 1.0), y),
     "nll[vector]": lambda t, y: metrics.nll(_plane(t), _pair(y)),
+    "nll[masked rows]": lambda t, y: metrics.nll(_splines(t), _pair(y), mask=y > 0.0),
     "crps[draws]": lambda t, y: metrics.crps(_draws(t), y),
     "crps[quantiles]": lambda t, y: metrics.crps(_quantiles(t), y),
     "crps[histogram]": lambda t, y: metrics.crps(_histogram(t), y),

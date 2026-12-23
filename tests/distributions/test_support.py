@@ -23,6 +23,7 @@ from torchregress.distributions._univariate import _cdf, _log_cdf, _log_sf
 from torchregress.losses import DistributionNLLLoss
 
 F64 = torch.float64
+_TEN_TIMES = D.AffineTransform(0.0, 10.0)
 
 
 def _p(*values: float) -> list[Tensor]:
@@ -195,6 +196,14 @@ def test_masked_entries_may_lie_anywhere() -> None:
     with pytest.raises(ValueError, match="1 of 3 rows"):
         DistributionNLLLoss(D.LogNormal)(pred, y, mask=mask)
     assert torch.isinf(M.nll(pred, y, mask=mask, reduction="none")).tolist() == [True, False, False]
+
+
+@pytest.mark.parametrize("squash", [D.SigmoidTransform(), D.SoftplusTransform()])
+def test_a_masked_row_of_a_transformed_prediction(squash: D.Transform) -> None:
+    pred = D.TransformedDistribution(D.Normal(torch.zeros(3), 1.0), [squash, _TEN_TIMES])
+    y, mask = torch.tensor([2.0, float("nan"), 7.0]), torch.tensor([True, False, True])
+    want = -pred.log_prob(y.nan_to_num(1.0))[mask].mean()
+    torch.testing.assert_close(M.nll(pred, y, mask=mask), want)
 
 
 def test_a_recalibrated_positive_prediction_stays_positive() -> None:

@@ -93,25 +93,27 @@ def elementwise(dist: TransformedDistribution) -> Optional[list[Transform]]:
     return out
 
 
-def support_point(dist: Distribution) -> Any:
-    """A value inside the support of ``dist`` (a number, or a tensor of per-row values)."""
+def support_point(dist: Distribution, like: Tensor) -> Tensor:
+    """A value inside the support of ``dist``, one for all rows or one for each, with the dtype
+    and the device of ``like``."""
     if isinstance(dist, MixtureSameFamily):  # of its first component, if they differ
-        point, k = support_point(dist.component_distribution), -1 - len(dist.event_shape)
-        return point.select(k, 0) if isinstance(point, Tensor) and point.dim() >= -k else point
+        point = support_point(dist.component_distribution, like)
+        k = -1 - len(dist.event_shape)
+        return point.select(k, 0) if point.dim() >= -k else point
     support = _constraint(dist)
     while hasattr(support, "base_constraint"):
         support = support.base_constraint
-    if support is constraints.simplex:
-        return 1.0 / dist.event_shape[-1]
     low, high = _bounds(support)
-    if low is not None or high is not None:
-        return _between(low, high, support.is_discrete)
-    if isinstance(dist, TransformedDistribution) and (maps := elementwise(dist)) is not None:
-        point = torch.as_tensor(support_point(dist.base_dist))
+    value: Any = 1
+    if support is constraints.simplex:
+        value = 1.0 / dist.event_shape[-1]
+    elif low is not None or high is not None:
+        value = _between(low, high, support.is_discrete)
+    elif isinstance(dist, TransformedDistribution) and (maps := elementwise(dist)) is not None:
+        value = support_point(dist.base_dist, like)
         for t in maps:
-            point = t(point)
-        return point
-    return 1
+            value = t(value)
+    return torch.as_tensor(value, dtype=like.dtype, device=like.device)
 
 
 def _sum(t: Tensor, n: int) -> Tensor:
