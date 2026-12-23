@@ -5,6 +5,8 @@ An affine transform of every family is checked in ``test_affine.py``.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 import torch.distributions as D
@@ -130,6 +132,15 @@ def test_shape_of_the_output(outputs):
     assert out.log_prob(out.mean).isfinite().all()  # 4 outputs of 2 inputs: still invertible
 
 
+@pytest.mark.parametrize("shape", [(), (6,), (6, 1)])
+def test_one_number_per_row(shape):
+    loc = torch.linspace(-0.5, 1.0, math.prod(shape), dtype=F64).reshape(shape)
+    out = propagate(torch.sin, D.Normal(loc, 0.1))
+    assert type(out) is D.Normal
+    torch.testing.assert_close(out.loc, loc.sin())
+    torch.testing.assert_close(out.scale, 0.1 * loc.cos())
+
+
 def test_gradient_reaches_the_function_and_the_input():
     net = torch.nn.Linear(2, 1)
     noise = torch.tensor(0.2, requires_grad=True)
@@ -142,7 +153,5 @@ def test_gradient_reaches_the_function_and_the_input():
 def test_inputs_it_cannot_read():
     with pytest.raises(TypeError, match="covariance of a Dirichlet"):
         propagate(torch.sin, D.Dirichlet(torch.ones(4, 3)))
-    with pytest.raises(ValueError, match="axis of features"):
-        propagate(torch.sin, D.Normal(0.0, 1.0))
     with pytest.raises(ValueError, match="must map rows"):
         propagate(lambda t: t.sum(), D.Normal(torch.zeros(4, 3), 1.0))
