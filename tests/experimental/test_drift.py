@@ -19,6 +19,7 @@ import torch
 from scipy.optimize import brentq
 from scipy.stats import norm
 
+from tests.accelerator import DEVICE
 from torchregress.conformal import finite_sample_quantile
 from torchregress.experimental.drift import (
     DriftBudget,
@@ -787,12 +788,9 @@ def test_weight_diagnostics_and_input_validation() -> None:
 # Devices
 # ---------------------------------------------------------------------------
 
-_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
-
-@pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=["f32", "f64"])
-def test_device_and_dtype_agree_with_cpu_float64(device: str, dtype: torch.dtype) -> None:
+def test_device_and_dtype_agree_with_cpu_float64(dtype: torch.dtype) -> None:
     g = _gen(9)
     s64 = torch.rand(200, generator=g, dtype=torch.float64)
     w64 = torch.exp(torch.randn(200, generator=g, dtype=torch.float64))
@@ -807,14 +805,14 @@ def test_device_and_dtype_agree_with_cpu_float64(device: str, dtype: torch.dtype
 
             def move(v):
                 if isinstance(v, tuple):
-                    return tuple(t.to(device=device, dtype=dtype) for t in v)
-                return v.to(device=device, dtype=dtype)
+                    return tuple(t.to(DEVICE, dtype) for t in v)
+                return v.to(DEVICE, dtype)
 
             cp = DriftRobustConformal(ALPHA, budget).fit(
-                s64.to(device=device, dtype=dtype), **{k: move(v) for k, v in kw.items()}
+                s64.to(DEVICE, dtype), **{k: move(v) for k, v in kw.items()}
             )
             out = cp.thresholds(**{k: move(v) for k, v in tkw.items()})
-            assert out.device.type == device and out.dtype == dtype
+            assert out.device.type == DEVICE and out.dtype == dtype
             tol = 1e-12 if dtype == torch.float64 else 1e-6
             torch.testing.assert_close(out.cpu().to(torch.float64), ref, rtol=tol, atol=tol)
 

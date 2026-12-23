@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import math
-import os
 
 import pytest
 import torch
 from scipy.optimize import brentq
 from scipy.stats import chi2, norm
 
+from tests.accelerator import DEVICE
 from torchregress.inference import (
     ProfileInterval,
     ScoreMaximum,
@@ -372,13 +372,10 @@ def test_non_finite_region_is_avoided() -> None:
     assert not bool(lo_flag.any() or hi_flag.any())
 
 
-@pytest.mark.cuda
 def test_accelerator_matches_cpu() -> None:
-    """Same estimates on the accelerator (``TORCHREGRESS_PARITY_DEVICE``, default cuda)."""
-    device = torch.device(os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda"))
     box = torch.tensor(BOX3)
     results = []
-    for target in (torch.device("cpu"), device):
+    for target in (torch.device("cpu"), torch.device(DEVICE)):
         score, x, _, _ = _gaussian_linear(torch.float32, n_rows=16, device=target)
         best = maximize_score(score, x, box.to(target), generator=torch.Generator().manual_seed(0))
         iv = profile_interval(score, x, best.theta, best.score, 1, box.to(target))
