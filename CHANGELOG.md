@@ -327,6 +327,7 @@ These have no replacement.
 
 The names stay, but the numbers differ from 0.5.0.
 
+- Under `torch.autocast` the losses are computed in single precision, not in the half precision of the network.
 - `MultiExpectileLoss` is half and `TweedieLoss` twice what it was, to match the usual definitions. `BetaNLLLoss` averages
   over the targets instead of adding them.
 - `BinnedDensityLoss` and `DiscreteWasserstein1Loss` put a target that lies on an edge in the upper bin.

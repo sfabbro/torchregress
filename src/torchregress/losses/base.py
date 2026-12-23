@@ -10,6 +10,7 @@ Every loss is a module called as ``loss(y_pred, target, mask=None, weights=None)
 - ``weights`` and ``mask`` align on the leading axes, so ``[N]`` applies to ``[N, D]``.
 - ``reduction="mean"`` returns :math:`\sum_i w_i \ell_i / \sum_i w_i`, ``"sum"`` returns
   :math:`\sum_i w_i \ell_i` and ``"none"`` the :math:`w_i \ell_i`.
+- Under ``torch.autocast`` the loss is still computed in single precision.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, constraints, transform_to
 
 from ..distributions.masking import observed_log_prob
+from ..distributions.pytree import _reference_tensor
 from ..utils.reduction import effective_weights, reduce_values
 from ..utils.validation import (
     match_shape,
@@ -79,6 +81,12 @@ class BaseLoss(nn.Module):
     def elementwise(self, y_pred: Tensor, target: Tensor) -> Tensor:
         """Loss of each entry, in the shape of ``target``."""
         raise NotImplementedError(f"{type(self).__name__} must define elementwise or forward")
+
+    def __call__(self, y_pred: Any, *args: Any, **kwargs: Any) -> Any:
+        # In half precision, a matrix product loses digits and an indexed assignment can fail.
+        where = y_pred if isinstance(y_pred, Tensor) else _reference_tensor(y_pred)
+        with torch.autocast(where.device.type, enabled=False):
+            return super().__call__(y_pred, *args, **kwargs)
 
     def _outputs(self, y_pred: Tensor) -> Tensor:
         """``y_pred`` with its width checked, and in float32 where autocast gave less."""

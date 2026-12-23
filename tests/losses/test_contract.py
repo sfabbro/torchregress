@@ -101,6 +101,19 @@ def test_dtypes(name: str) -> None:
 
 
 @every
+def test_autocast_leaves_the_loss_in_single_precision(name: str) -> None:
+    case, y_pred, y, extra = _inputs(name)
+    y_pred = y_pred.bfloat16()  # as a network gives it
+    values = []
+    for on in (False, True):
+        torch.manual_seed(7)
+        loss = case.make()
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=on):
+            values.append(loss(y_pred, y, **extra))
+    assert values[1].dtype == torch.float32 and torch.equal(*values)
+
+
+@every
 def test_a_wrong_width_names_the_loss_and_the_width(name: str) -> None:
     case, y_pred, y, extra = _inputs(name)
     loss = case.make()

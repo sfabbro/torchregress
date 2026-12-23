@@ -498,19 +498,18 @@ class MarginalizedNuisanceGaussianNLLLoss(BaseLoss):
         if mask is not None and mask.dim() < y_pred.dim():
             mask = align(mask, y_pred, "mask")
         # Only the NLL: no posterior covariance, fitted nuisance or residual.
-        with torch.autocast(device_type=y_pred.device.type, enabled=False):
-            nll, _ = _marginalize(
-                y_pred,
-                target,
-                precision,
-                basis,
-                prior_precision=prior_precision,
-                prior_covariance=prior_covariance,
-                mask=mask,
-                need_extras=False,
-            )
-            row_mask = None
-            if mask is not None:
-                full = (*nll.shape, basis.shape[-2])
-                row_mask = torch.broadcast_to(mask.to(nll.device), full).any(-1)
-            return self._reduce(nll, row_mask, weights)
+        nll, _ = _marginalize(
+            y_pred,
+            target,
+            precision,
+            basis,
+            prior_precision=prior_precision,
+            prior_covariance=prior_covariance,
+            mask=mask,
+            need_extras=False,
+        )
+        row_mask = None
+        if mask is not None:
+            full = (*nll.shape, basis.shape[-2])
+            row_mask = torch.broadcast_to(mask.to(nll.device), full).any(-1)
+        return self._reduce(nll, row_mask, weights)
