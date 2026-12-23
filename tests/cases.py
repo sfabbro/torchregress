@@ -50,6 +50,7 @@ from torchregress.distributions import (
     tree_map,
     truncate,
 )
+from torchregress.ensemble import stacking_weights
 from torchregress.joint import JointConformal, ScaleRecalibrator
 from torchregress.losses import BaseLoss
 from torchregress.models import FlowMatchingMLP, RatioClassifier, create_flow_model
@@ -357,8 +358,13 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
         Normal(torch.stack([t, y]), 1.0), dim=0
     ),
     "risk_coverage_curve": lambda t, y: metrics.risk_coverage_curve(y.abs(), t.exp(), n_points=5),
+    "neighbour_target_gap": lambda t, y: metrics.neighbour_target_gap(_pair(t), y, k=2).to(t),
     "mahalanobis_distance": lambda t, y: metrics.mahalanobis_distance(
         _pair(t), _pair(y), _plane(t).covariance_matrix[0]
+    ),
+    "stacking_weights": lambda t, y: stacking_weights([Normal(t, 1.0), Laplace(-t, 0.5)], y),
+    "stacking_weights[crps]": lambda t, y: stacking_weights(
+        [Normal(t, 1.0), Normal(-t, 0.5)], y, score="crps"
     ),
     "report": lambda t, y: metrics.report(_quantiles(t), y),
 }

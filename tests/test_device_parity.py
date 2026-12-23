@@ -32,7 +32,8 @@ pytestmark = pytest.mark.cuda
 DEVICE = os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda")
 RANDOM = {"FlowMatchingLoss", "LabelShift"}  # they draw on the device
 F64 = torch.float64
-every_dtype = pytest.mark.parametrize("dtype", [F64, torch.float32], ids=["f64", "f32"])
+DTYPES = {"f32": torch.float32} | ({"f64": F64} if DEVICE != "mps" else {})  # MPS has no float64
+every_dtype = pytest.mark.parametrize("dtype", DTYPES.values(), ids=DTYPES)
 
 
 def _tensors(obj: Any) -> list[Tensor]:

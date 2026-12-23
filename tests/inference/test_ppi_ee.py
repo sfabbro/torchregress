@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import pytest
 import torch
@@ -45,6 +46,21 @@ def test_mean_matches_ppi_pp():
     assert est.se.item() == pytest.approx(float(ref.scale), rel=1e-2)
     assert 0.0 < est.lam <= 1.0
     assert est.variance_ratio.item() < 1.0
+
+
+@pytest.mark.cuda
+def test_accelerator_matches_cpu():
+    """In double precision on every device: the sums of an Apple GPU, which has none, are taken on
+    the CPU."""
+    data = [t.float() for t in _mean_data(d=2)]
+    device = os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda")
+    want, got = (
+        EstimatingEquationPPI(mean_score, *(t.to(where) for t in data)).fit([0.0, 0.0])
+        for where in ("cpu", device)
+    )
+    assert got.theta.dtype == DT and (got.theta.device.type == device or device == "mps")
+    torch.testing.assert_close(got.theta.cpu(), want.theta)
+    torch.testing.assert_close(got.cov.cpu(), want.cov)
 
 
 def test_gold_only_is_weighted_mean():

@@ -14,7 +14,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import to_f64, work_dtype
 
 
 def _log1mexp(x: Tensor) -> Tensor:
@@ -311,8 +311,8 @@ def _reg_inc_gamma(
     torch has no derivative in ``a``. With ``shape_gradient`` it is the one of a gamma draw at a
     fixed level, :math:`\partial_a P = -p(x)\, \partial_a x`, to first order.
     """
-    dtype = torch.promote_types(a.dtype, x.dtype)
-    a, x = a.to(torch.float64), x.to(torch.float64)
+    dtype, device = torch.promote_types(a.dtype, x.dtype), x.device
+    a, x = to_f64(a), to_f64(x)
     p = (torch.special.gammaincc if upper else torch.special.gammainc)(a.detach(), x)
     if shape_gradient:
         with torch.no_grad():
@@ -320,7 +320,7 @@ def _reg_inc_gamma(
             slope = torch._standard_gamma_grad(at, y)
             slope = slope * ((at - 1.0) * y.log() - y - torch.lgamma(at)).exp()
         p = p + (slope if upper else -slope) * (a - a.detach())
-    return _tail(p, log, dtype)
+    return _tail(p, log, dtype).to(device)
 
 
 def _tail(p: Tensor, log: bool, dtype: torch.dtype) -> Tensor:

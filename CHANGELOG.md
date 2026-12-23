@@ -375,6 +375,8 @@ Repeat the run if you used one of these in 0.5.0.
   checkpoint did not hold its step counter.
 - `RecursiveBayesianHead` forgot once per call, so its answer depended on the batch size, and `auto_noise=True` ignored the
   data.
+- On an Apple GPU, which has no double precision, the PPI functions, the stacking weights, `recommended_tail_bound` and
+  the metrics of representations raised an error. They now take their sums on the CPU.
 
 ### Licence
 

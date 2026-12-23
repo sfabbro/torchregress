@@ -36,7 +36,7 @@ from torch import Tensor, nn
 from .._rows import not_fitted
 from ..conformal._thresholds import rank
 from ..joint._common import mlp, seeded, train
-from ..utils.numerics import inverse_softplus, pinball
+from ..utils.numerics import inverse_softplus, pinball, to_f64
 from ..utils.validation import alpha_levels
 
 # Elements of the distance matrix and evaluations of the statistic per block.
@@ -213,7 +213,7 @@ class CriticalValueRegressor:
             shuffled = torch.randperm(n, generator=generator).to(z.device)
             n_val = max(2, round(self.val_fraction * n))
             val, rows = shuffled[:n_val], shuffled[n_val:]
-            start = torch.quantile(target[rows].double(), levels.double()).to(target)
+            start = torch.quantile(to_f64(target[rows]), to_f64(levels)).to(target)
             net = _QuantileNetwork(z.shape[1], self.hidden_dims, start).to(z)
 
             def loss(idx: Tensor) -> Tensor:

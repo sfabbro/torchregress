@@ -11,6 +11,7 @@ import torch
 from torch import Tensor
 
 from ..test_time.density_ratio import DensityRatio
+from ..utils.numerics import to_f64
 from .ppi_ee import EstimatingEquationPPI, Lam, PPIEstimate, PPIRegion
 from .projections import project_monotone_cdf, project_simplex
 
@@ -26,11 +27,8 @@ Features = Union[_FeatureMap, Callable[[Tensor], Tensor]]
 
 def _apply(features: Features, y: Tensor) -> Tensor:
     fn = features.evaluate if hasattr(features, "evaluate") else features
-    out = fn(y)  # type: ignore[operator]
-    out = torch.as_tensor(out)
-    if out.dim() == y.dim():
-        out = out.unsqueeze(-1)
-    return out.to(_DTYPE)
+    out = to_f64(fn(y))  # type: ignore[operator]
+    return out.unsqueeze(-1) if out.dim() == y.dim() else out
 
 
 # ---------------------------------------------------------------------------
@@ -66,8 +64,8 @@ def cross_fit_density_ratio(
         >>> r.shape, bool((r > 0).all())
         (torch.Size([200]), True)
     """
-    xg = torch.as_tensor(x_gold, dtype=_DTYPE)
-    xt = torch.as_tensor(x_target, dtype=_DTYPE, device=xg.device)
+    xg = to_f64(x_gold)
+    xt = to_f64(x_target).to(xg.device)
     fg, wg = _per_row(gold_folds, gold_weights, xg, "gold")
     ft, wt = _per_row(target_folds, target_weights, xt, "target")
     ratio = xg.new_empty(len(xg))
@@ -85,7 +83,7 @@ def _per_row(folds: Tensor, weights: Tensor | None, x: Tensor, name: str) -> tup
     f = torch.as_tensor(folds, device=x.device).reshape(-1)
     w = torch.ones(len(x), dtype=_DTYPE, device=x.device)
     if weights is not None:
-        w = torch.as_tensor(weights, dtype=_DTYPE, device=x.device).reshape(-1)
+        w = to_f64(weights).to(x.device).reshape(-1)
     if len(f) != len(x) or len(w) != len(x):
         raise ValueError(f"{name} needs one fold label and one weight per row")
     return f, w
@@ -251,11 +249,11 @@ class DistributionPPI:
         atol: float = 1e-6,
     ) -> None:
         labels = torch.as_tensor(labels)
-        h_gold = labels.to(_DTYPE) if features is None else _apply(features, labels.reshape(-1))
+        h_gold = to_f64(labels) if features is None else _apply(features, labels.reshape(-1))
         if h_gold.dim() == 1:
             h_gold = h_gold.unsqueeze(-1)
-        pred_g = torch.as_tensor(labeled_pred, dtype=_DTYPE, device=h_gold.device)
-        pred_u = torch.as_tensor(unlabeled_pred, dtype=_DTYPE, device=h_gold.device)
+        pred_g = to_f64(labeled_pred).to(h_gold.device)
+        pred_u = to_f64(unlabeled_pred).to(h_gold.device)
         if pred_g.dim() == 1:
             pred_g = pred_g.unsqueeze(-1)
         if pred_u.dim() == 1:

@@ -106,7 +106,7 @@ def simex(
         )
     if n_replicates < 2 or n_replicates % 2:
         raise ValueError(f"n_replicates must be an even number from 2 up, got {n_replicates}")
-    grid = torch.as_tensor(levels, dtype=torch.float64)
+    grid = to_f64(levels)
     if grid.dim() != 1 or not (grid >= 0.0).all() or len(grid.unique()) < len(grid):
         raise ValueError(f"levels must be distinct numbers from 0 up, got {tuple(levels)}")
     weights = _extrapolation_weights(grid, extrapolant, x)

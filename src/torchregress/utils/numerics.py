@@ -25,13 +25,15 @@ def work_dtype(device: torch.device) -> torch.dtype:
     return torch.float32 if device.type == "mps" else torch.float64
 
 
-def to_f64(t: Tensor) -> Tensor:
-    """Float64 copy of ``t``, on the CPU for an MPS tensor.
+def to_f64(x: Any) -> Tensor:
+    """``x``, a tensor or an array-like, in float64: on its device, or on the CPU for MPS.
 
     Moved first, then cast: a single ``.to(device="cpu", dtype=torch.float64)`` of a
     strided MPS view returns wrong values (zeros for ``diagonal()``) on torch 2.14.
     """
-    return (t.cpu() if t.device.type == "mps" else t).to(torch.float64)
+    if not isinstance(x, Tensor):
+        return torch.as_tensor(x, dtype=torch.float64)
+    return (x.cpu() if x.device.type == "mps" else x).to(torch.float64)
 
 
 # ---------------------------------------------------------------------------

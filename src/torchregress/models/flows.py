@@ -8,6 +8,7 @@ from typing import Any, Optional
 import torch
 from torch import nn
 
+from ..utils.numerics import to_f64
 from ._flow_layers import BernsteinFlow, SplineFlow, StableMAF, StableRealNVP, use_grouped_inverse
 from ._tarflow import TransformerFlow
 
@@ -45,7 +46,7 @@ def recommended_tail_bound(
         raise ValueError("margin must be at least 1")
     if not 0.0 < minimum <= maximum:
         raise ValueError("require 0 < minimum <= maximum")
-    values = torch.as_tensor(y).detach().to(torch.float64)
+    values = to_f64(y).detach()
     values = values[torch.isfinite(values)]
     largest = float(values.abs().max()) if values.numel() else 0.0
     return min(max(margin * largest, minimum), maximum)

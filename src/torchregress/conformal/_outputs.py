@@ -46,6 +46,7 @@ from ..distributions.pytree import (
     _same_levels,
     tree_map,
 )
+from ..utils.numerics import to_f64
 from ..utils.validation import _values_checked
 
 
@@ -63,7 +64,7 @@ class ResidualLaw:
 
     @classmethod
     def fit(cls, point: Tensor, target: Tensor) -> ResidualLaw:
-        r = (target.detach() - point.detach()).reshape(point.shape[0], -1).double()
+        r = to_f64((target.detach() - point.detach()).reshape(point.shape[0], -1))
         scale = r.square().mean(0).sqrt()
         scale = torch.where(scale > 0, scale, torch.ones_like(scale))
         z = torch.cat([r, -r]) / scale

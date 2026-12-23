@@ -8,17 +8,12 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.numerics import median
+from ..utils.numerics import median, to_f64
 from .point import mae, nmad, rmse
 
 # Distance rows are computed in chunks of about this many (row, column) cells, so
 # peak memory is O(chunk * N) rather than O(N^2) (2**24 float64 cells = 128 MiB).
 _DISTANCE_CHUNK_CELLS = 1 << 24
-
-
-def _as_float64(x: Any) -> Tensor:
-    """Float64 tensor on the input's device (CPU for NumPy/array-like input)."""
-    return torch.as_tensor(x, dtype=torch.float64).detach()
 
 
 def _row_chunk(n_columns: int) -> int:
@@ -71,8 +66,8 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
         >>> bool(smooth < noise)  # neighbours share targets when features predict them
         True
     """
-    f = _as_float64(features)
-    y = _as_float64(target).reshape(-1).to(f.device)
+    f = to_f64(features).detach()
+    y = to_f64(target).detach().reshape(-1).to(f.device)
     if f.dim() != 2 or f.shape[0] != y.numel():
         raise ValueError("features must be [N, D] with N matching target")
     if k < 1 or k >= f.shape[0]:
@@ -104,8 +99,8 @@ def target_ordering(
     """
     from scipy.stats import spearmanr
 
-    f = _as_float64(features)
-    y = _as_float64(target).reshape(-1).to(f.device)
+    f = to_f64(features).detach()
+    y = to_f64(target).detach().reshape(-1).to(f.device)
     if f.dim() != 2 or f.shape[0] != y.numel():
         raise ValueError("features must be [N, D] with N matching target")
     f = _standardize(f)
@@ -164,8 +159,8 @@ def frozen_readout_metrics(
         >>> sorted(frozen_readout_metrics(features, target, k=10))
         ['knn_mae', 'knn_nmad', 'knn_rmse', 'ols_mae', 'ols_nmad', 'ols_rmse']
     """
-    f = _as_float64(features)
-    y = _as_float64(target).reshape(-1).to(f.device)
+    f = to_f64(features).detach()
+    y = to_f64(target).detach().reshape(-1).to(f.device)
     n = f.shape[0]
     if n < 10:
         raise ValueError("need at least 10 samples for a readout split")
