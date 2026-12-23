@@ -119,6 +119,19 @@ def test_mixture_of_vector_events() -> None:
     torch.testing.assert_close(mix.mean, draws.mean(0), atol=3e-2, rtol=0)
 
 
+@pytest.mark.parametrize("law", [D.Normal, D.Laplace])
+@pytest.mark.parametrize("operator", [convolve, lambda d, e: mixture([d, e])])
+def test_a_law_of_plain_numbers_takes_the_dtype_of_the_other(operator, law) -> None:
+    """``Normal(0.0, 0.5)`` is in single precision, in which 1e4 + 1e-4 is 1e4."""
+    x = D.Laplace(1e4 + _r(20, seed=8), 1.0)
+    y = x.loc + _r(20, seed=9)
+    exact = law(torch.zeros((), dtype=F64), torch.full((), 0.5, dtype=F64))
+    got, want = operator(x, law(0.0, 0.5)), operator(x, exact)
+    for f in ("log_prob", "cdf"):
+        torch.testing.assert_close(getattr(got, f)(y), getattr(want, f)(y), rtol=0.0, atol=0.0)
+    assert operator(law(0.0, 0.5), D.Laplace(0.0, 1.0)).mean.dtype == torch.float32
+
+
 def test_mixture_wrapper_is_a_pytree() -> None:
     mix = mixture([D.Normal(_r(4), _pos(4)), D.StudentT(5.0 + _pos(4), _r(4), _pos(4))])
     y = _r(4, seed=3)

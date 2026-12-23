@@ -23,6 +23,7 @@ References:
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union, cast
@@ -93,6 +94,28 @@ _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 _ref = _reference_tensor
 
 
+def _together(dists: Sequence[Distribution]) -> list[Distribution]:
+    """``dists`` in one dtype, and those of plain numbers on the device of the others.
+
+    ``Normal(0.0, 0.5)`` holds two scalars, in single precision and on the CPU. Next to a tensor,
+    torch gives a scalar the dtype and the device of the tensor; so do the operators, which stack
+    and expand the parameters of several distributions."""
+    leaves = [t for d in dists for t in _pytree.tree_leaves(d) if isinstance(t, Tensor)]
+    leaves = [t for t in leaves if t.is_floating_point()]
+    if len({(t.dtype, t.device) for t in leaves}) < 2:
+        return list(dists)
+    sized = [t for t in leaves if t.dim()] or leaves
+    device = next((t for t in sized if t.device.type != "cpu"), sized[0]).device
+    dtype = functools.reduce(torch.promote_types, (t.dtype for t in sized))
+
+    def move(t: Any) -> Any:
+        if not isinstance(t, Tensor):  # a distribution that is not a pytree
+            return t
+        return t.to(t.device if t.dim() else device, dtype if t.is_floating_point() else t.dtype)
+
+    return [_map_params(move, d) for d in dists]
+
+
 def _event_axis(d: Distribution) -> int:
     """Axis of a component stack inside ``[*batch, K, *event]`` values."""
     return -1 - len(d.event_shape)
@@ -147,6 +170,7 @@ def _alike(dists: Sequence[Distribution]) -> list[Distribution]:
     axis if any of them has it, else the layout with the most batch axes."""
     if not dists:
         return []
+    dists = _together(dists)
     like = max(dists, key=lambda d: (len(d.event_shape), len(d.batch_shape)))
     dists = [_in_layout(d, like) for d in dists]
     batch = torch.broadcast_shapes(*(d.batch_shape for d in dists))
@@ -573,7 +597,7 @@ def convolve(
         >>> convolve(Normal(0.0, 3.0), Normal(0.0, 4.0)).scale
         tensor(5.)
     """
-    dist, noise = (as_dist(d, "convolve(dist, noise)") for d in (dist, noise))
+    dist, noise = _together([as_dist(d, "convolve(dist, noise)") for d in (dist, noise)])
     noise = _in_layout(noise, dist)
     exact = _closed_convolution(dist, noise)
     return exact if exact is not None else Convolved(dist, noise, n_samples=n_samples)
@@ -639,11 +663,11 @@ class Convolved(Distribution):
         parts = (self.base, self.noise)
         return parts if not self.event_shape else tuple(marginal(d, 0) for d in parts)
 
-    def _rule(self, base: Distribution, noise: Distribution, y: Tensor) -> tuple[Tensor, ...]:
-        """For ``y [*S, *batch]``: the marks of both laws as sorted values of the noise, then the
-        nodes ``[J, *S, *batch]`` between them and their log weights."""
+    def _rule(self, marks: tuple[Tensor, Tensor], y: Tensor) -> tuple[Tensor, ...]:
+        """For ``y [*S, *batch]``: the marks of the base and of the noise as sorted values of the
+        noise, then the nodes ``[J, *S, *batch]`` between them and their log weights."""
         extra = (1,) * (y.dim() - len(self.batch_shape))
-        x, e = (m.reshape(m.shape[:1] + extra + m.shape[1:]) for m in map(_marks, (base, noise)))
+        x, e = (m.reshape(m.shape[:1] + extra + m.shape[1:]) for m in marks)
         cuts = torch.cat([y - x, e.expand(-1, *y.shape)]).sort(0).values
         half = (0.5 * cuts.diff(dim=0)).clamp_min(torch.finfo(cuts.dtype).tiny)
         nodes = torch.cat([cuts[:-1] + half * (1.0 + t) for t, _ in _NODES])
@@ -663,7 +687,7 @@ class Convolved(Distribution):
             lp, inside = density(self.base, value - e.reshape(e.shape[:1] + extra + e.shape[1:]))
             return pooled(lp - math.log(self.n_samples), inside, 0)
         y, (base, noise) = self._value(value), self._univariate()
-        _, e, log_w = self._rule(base, noise, y)
+        _, e, log_w = self._rule((_marks(base), _marks(noise)), y)
         lp, inside = stacked([density(base, y - e), density(noise, e)])
         inside = None if inside is None else inside.all(-1)
         return pooled(lp.sum(-1) + log_w, inside, 0)
@@ -671,12 +695,14 @@ class Convolved(Distribution):
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
+    def _log_tail(
+        self, value: Tensor, upper: bool, marks: Optional[tuple[Tensor, Tensor]] = None
+    ) -> Tensor:
         """``log F(value)``, or ``log(1 - F(value))`` if ``upper``."""
         if self.event_shape:
             raise NotImplementedError("cdf is defined for a scalar event only")
         y = self._value(value)
-        cuts, e, log_w = self._rule(self.base, self.noise, y)
+        cuts, e, log_w = self._rule(marks or (_marks(self.base), _marks(self.noise)), y)
         mass = log_density(self.base, y - e) + log_w
 
         def tail(up: bool) -> Tensor:  # beyond the marks of the base, its own tail is enough
@@ -692,7 +718,9 @@ class Convolved(Distribution):
     def icdf(self, value: Tensor) -> Tensor:
         ref = _ref(self.base)
         q = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-        return _icdf_by_bisection(self, q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
+        q = q.expand(torch.broadcast_shapes(q.shape, self.batch_shape))
+        marks = _marks(self.base), _marks(self.noise)  # once for every step of the search
+        return _icdf_by_bisection(self, q, lambda y: self._log_tail(y, False, marks).exp())
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self.base.rsample(sample_shape) + self.noise.rsample(sample_shape)

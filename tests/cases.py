@@ -15,6 +15,7 @@ import torch
 from torch import Tensor
 from torch.distributions import (
     AffineTransform,
+    Binomial,
     Categorical,
     Gamma,
     Laplace,
@@ -236,27 +237,31 @@ def _plane(t: Tensor) -> MultivariateNormal:
     return MultivariateNormal(torch.stack([t, 0.5 * t], -1), cov)
 
 
+def _two_bumps(t: Tensor) -> MixtureSameFamily:
+    equal = Categorical(torch.ones_like(t)[:, None].expand(-1, 2))
+    return MixtureSameFamily(equal, Normal(torch.stack([t, t + 1.0], -1), 1.0))
+
+
 _crps = partial(metrics.crps, reduction="none")
 
 # Name -> f(loc, y), one Gaussian-like prediction per row.
 OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "mixture": lambda t, y: mixture([Normal(t, 1.0), Laplace(-t, 0.5)]).log_prob(y),
     "mixture[dim]": lambda t, y: mixture(Normal(torch.stack([t, -t], -1), 1.0), dim=-1).cdf(y),
+    "mixture[numbers]": lambda t, y: mixture([Normal(t, 1.0), Normal(0.0, 9.0)]).log_prob(y),
     "convolve[closed form]": lambda t, y: convolve(Normal(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
+    "convolve[mixture]": lambda t, y: convolve(_two_bumps(t), Normal(0.0, 0.5)).log_prob(y),
     "convolve[quadrature]": lambda t, y: convolve(Laplace(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
     "propagate[function]": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
     "propagate[units]": lambda t, y: propagate(UNITS, Laplace(t, 0.1)).log_prob(y),
     "censor": lambda t, y: censor(Normal(t, 1.0), -0.5, 1.0).log_prob(y.clamp(-0.5, 1.0)),
+    "censor[counts]": lambda t, y: censor(Binomial(40, t.sigmoid()), 20.0).log_prob(
+        (20.0 + 5.0 * y).round().clamp(min=20.0)
+    ),
     "truncate": lambda t, y: truncate(Normal(t, 1.0), -2.0, 3.0).log_prob(y),
     "marginal": lambda t, y: marginal(_plane(t), 0).log_prob(y),
     "interval[closed form]": lambda t, y: interval(Normal(t, 1.0), 0.2),
-    "interval[bisection]": lambda t, y: interval(
-        MixtureSameFamily(
-            Categorical(torch.ones_like(t)[:, None].expand(-1, 2)),
-            Normal(torch.stack([t, t + 1.0], -1), 1.0),
-        ),
-        0.2,
-    ),
+    "interval[bisection]": lambda t, y: interval(_two_bumps(t), 0.2),
     "contains": lambda t, y: contains(Normal(t, 1.0), y, 0.2),
     "crps": lambda t, y: _crps(Normal(t, 1.0), y),
     "crps[StudentT]": lambda t, y: _crps(StudentT(5.0, t, 1.0), y),
