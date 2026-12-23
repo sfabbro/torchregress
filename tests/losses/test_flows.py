@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import torch
 from scipy import stats
+from torch import Tensor
 from torch.distributions import MultivariateNormal
 
 from torchregress.distributions import flow as flow_module
@@ -87,6 +88,32 @@ def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws
     assert y.shape == (draws, rows, 2) and bool(y.isfinite().all())
     z = dist.transform(y)  # standard normal, if every draw kept its row
     assert stats.kstest(z.detach().flatten().numpy(), "norm").pvalue > 1e-3
+
+
+@pytest.mark.parametrize(
+    "batch, value",
+    [
+        ((40,), (40,)),
+        ((10,), (2, 3, 10)),
+        ((3,), (50, 3)),
+        ((), (30,)),
+        ((10,), ()),
+        ((9,), (4, 1)),
+    ],
+)
+def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value) -> None:
+    dist = _flow_loss(2).distribution(torch.randn(*batch, 4))
+    y = torch.randn(*value, 2)
+
+    def results() -> list[Tensor]:
+        return [dist.log_prob(y), dist._to_base(y), dist._from_base(y)]
+
+    want = results()  # with gradients there are no blocks
+    assert all(t.requires_grad for t in want)
+    monkeypatch.setattr(flow_module, "_BLOCK", 7)
+    with torch.no_grad():
+        for a, b in zip(results(), want, strict=True):
+            torch.testing.assert_close(a, b.detach())
 
 
 def _stranded_bytes(fn: Callable[[], Any]) -> int:
