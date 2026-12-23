@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from typing import Optional, Union
+from collections.abc import Callable
+from typing import Any, Optional, Union
 
 import torch
 from torch import Tensor
@@ -68,9 +69,43 @@ def normal_log_cdf(z: Tensor) -> Tensor:
     return torch.special.log_ndtr(z)
 
 
+def mills_ratio(z: Tensor) -> Tensor:
+    r"""``Phi(z) / phi(z)`` as :math:`\sqrt{\pi/2}\, \mathrm{erfcx}(-z / \sqrt 2)`, which
+    neither underflows nor cancels for ``z < 0``; on the CPU for MPS tensors."""
+    x = -z * _INV_SQRT2
+    on_mps = x.device.type == "mps"
+    ratio = torch.special.erfcx(x.cpu() if on_mps else x)
+    return math.sqrt(math.pi / 2.0) * (ratio.to(z.device) if on_mps else ratio)
+
+
 # ---------------------------------------------------------------------------
 # Scalars and samples
 # ---------------------------------------------------------------------------
+
+
+def lbfgs(loss: Callable[[Tensor], Tensor], start: Tensor, **options: Any) -> Tensor:
+    """The minimum of ``loss`` that :class:`torch.optim.LBFGS` reaches from ``start``.
+
+    A point where the loss or its slope is not finite counts as very high, so that the line
+    search turns back there. By itself it only makes such a step longer, until it overflows.
+    """
+    theta = start.detach().clone().requires_grad_(True)
+    optimizer = torch.optim.LBFGS([theta], line_search_fn="strong_wolfe", **options)
+    high = []
+
+    def closure() -> Tensor:
+        value = loss(theta)
+        (slope,) = torch.autograd.grad(value, [theta])
+        value = value.detach()
+        if not high:
+            high.append(1e6 * (1.0 + value.abs()))
+        fine = value.isfinite() & slope.isfinite().all()
+        theta.grad = torch.where(fine, slope, 0.0)
+        return torch.where(fine, value, high[0])
+
+    with torch.enable_grad():
+        optimizer.step(closure)  # type: ignore[no-untyped-call]
+    return theta.detach()
 
 
 def inverse_softplus(x: Tensor) -> Tensor:

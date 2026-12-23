@@ -13,7 +13,9 @@ from torchregress.utils.numerics import (
     MAD_TO_SIGMA,
     interp,
     inverse_softplus,
+    lbfgs,
     median,
+    mills_ratio,
     normal_cdf,
     normal_icdf,
     normal_log_cdf,
@@ -38,6 +40,28 @@ def test_normal_functions_match_scipy(ours, reference, grid: np.ndarray) -> None
     np.testing.assert_allclose(out.detach().numpy(), reference(grid), rtol=1e-12)
     assert torch.isfinite(torch.autograd.grad(out.sum(), x)[0]).all()
     assert ours(x.detach().float()).dtype == torch.float32
+
+
+def test_mills_ratio_neither_underflows_nor_cancels() -> None:
+    z = torch.tensor([3.0, 0.0, -5.0, -40.0, -1e4, -1e9], dtype=F64)
+    want = [special.ndtr(v) * math.sqrt(2 * math.pi) * math.exp(v * v / 2) for v in (3.0, 0, -5.0)]
+    want += [(1 - 1 / 1600 + 3 / 1600**2 - 15 / 1600**3) / 40, (1 - 1e-8) * 1e-4, 1e-9]
+    np.testing.assert_allclose(mills_ratio(z), want, rtol=1e-10)
+    np.testing.assert_allclose(mills_ratio(z.float()), want, rtol=1e-6)
+
+
+def test_lbfgs_turns_back_where_the_loss_is_not_finite() -> None:
+    """The loss falls up to an edge at 3. torch's line search lengthens a step whose loss is nan
+    until it overflows."""
+
+    def edge(t: torch.Tensor) -> torch.Tensor:
+        return torch.where(t < 3.0, -t, math.nan).sum() + 0.1 * (t - 2.0).square().sum()
+
+    out = lbfgs(edge, torch.zeros(1), max_iter=50)
+    assert 2.9 < float(out) < 3.0
+    smooth = lbfgs(lambda t: (t - torch.tensor([1.0, -2.0])).cosh().sum(), torch.zeros(2))
+    torch.testing.assert_close(smooth, torch.tensor([1.0, -2.0]), atol=1e-3, rtol=0)
+    torch.testing.assert_close(lbfgs(lambda t: t.log().sum(), -torch.ones(1)), -torch.ones(1))
 
 
 def test_inverse_softplus_round_trip() -> None:

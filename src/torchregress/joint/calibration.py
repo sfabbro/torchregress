@@ -31,7 +31,7 @@ from torch.types import _size
 from .._rows import mark, not_fitted, records_fit, row_keys
 from ..distributions._recalibrated import _Spline
 from ..distributions.pytree import _register
-from ..utils.numerics import to_f64
+from ..utils.numerics import lbfgs, to_f64
 from ._common import fixed_moment_seed, moment_draws, seeded
 from .predictive import JointPredictive, as_joint, rescale
 
@@ -173,15 +173,7 @@ class ScaleRecalibrator:
 
     def _minimise(self, loss: Any, start: Tensor, free: Tensor) -> Tensor:
         """``log s`` with the lowest ``loss``, zero where not ``free``."""
-        log_s = start.clone().requires_grad_(True)
-        lbfgs = torch.optim.LBFGS([log_s], max_iter=self.max_iter, line_search_fn="strong_wolfe")
-
-        def closure() -> Tensor:
-            value = loss(torch.where(free, log_s, 0.0))
-            (log_s.grad,) = torch.autograd.grad(value, [log_s])
-            return value.detach()
-
-        lbfgs.step(closure)  # type: ignore[no-untyped-call]
+        fitted = lbfgs(lambda s: loss(torch.where(free, s, 0.0)), start, max_iter=self.max_iter)
 
         def value(candidate: Tensor) -> float:
             with torch.no_grad():
@@ -191,7 +183,7 @@ class ScaleRecalibrator:
         # A piecewise-constant density (quantiles, bins) has zero slope almost everywhere, so
         # L-BFGS sees only the Jacobian. Compare candidates by value, refine the best one by a
         # pattern search, and never return factors worse than none.
-        found = torch.where(free, log_s.detach(), 0.0)
+        found = torch.where(free, fitted, 0.0)
         best_value, best = min(
             ((value(c), c) for c in (found, start, torch.zeros_like(start))), key=lambda p: p[0]
         )

@@ -12,7 +12,7 @@ from torch.distributions import Distribution, Independent, Normal, StudentT
 from .._predictions import continuous, mean_and_variance, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from ..distributions._affine import scale_about
-from ..utils.numerics import median, to_f64
+from ..utils.numerics import lbfgs, median, to_f64
 
 __all__ = ["VarianceTemperatureScaler"]
 
@@ -158,7 +158,7 @@ class VarianceTemperatureScaler:
         first = {"log_t": float(start.clamp_min(1e-6).log()), "log_f": -1.0, "c": 0.0}
         theta = r.new_tensor([first.get(name, math.log(10.0)) for name in names])
         if names != ["log_t"] or target_var is not None or prior is not None:
-            theta = _minimize(loss, theta)
+            theta = lbfgs(loss, theta, max_iter=500, tolerance_grad=1e-9, tolerance_change=1e-14)
         elif float(start) > 0:
             theta = start.log().reshape(1)
         fitted = unpack(theta)
@@ -188,23 +188,3 @@ class VarianceTemperatureScaler:
         if pred.event_shape:
             out = Independent(out, len(pred.event_shape), validate_args=False)
         return mark(out, pred, self)
-
-
-def _minimize(loss, start: Tensor) -> Tensor:  # type: ignore[no-untyped-def]
-    theta = start.clone().requires_grad_(True)
-    optimizer = torch.optim.LBFGS(
-        [theta],
-        max_iter=500,
-        tolerance_grad=1e-9,
-        tolerance_change=1e-14,
-        line_search_fn="strong_wolfe",
-    )
-
-    def closure() -> Tensor:
-        value = loss(theta)
-        (theta.grad,) = torch.autograd.grad(value, [theta])
-        return value.detach()
-
-    with torch.enable_grad():
-        optimizer.step(closure)  # type: ignore[no-untyped-call]
-    return theta.detach()

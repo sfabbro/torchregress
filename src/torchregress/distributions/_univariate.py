@@ -35,7 +35,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
+from ..utils.numerics import mills_ratio, normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
     _icdf_by_bisection,
     _implicit_gradient,
@@ -49,7 +49,6 @@ from .student_t_mixture import _mixture_tail_quantile
 
 _SYMMETRIC = (Normal, StudentT, Laplace)
 _SOLVER_BLOCK = 1 << 20  # elements (points times components) in one block of the solver
-_HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
 
 def _log_cdf_standard(d: Distribution, z: Tensor) -> Tensor:
@@ -283,15 +282,19 @@ def _solve_mixture(d: Distribution, q: Tensor, upper: Optional[Tensor]) -> Optio
 def _ndtri_exp(log_p: Tensor) -> Tensor:
     r""":math:`\Phi^{-1}(e^{\ell})` for :math:`\ell \le \log \tfrac12`, also where
     :math:`e^{\ell}` underflows: there by Newton steps on :math:`\log \Phi`."""
-    none = log_p == -math.inf
+    info = torch.finfo(log_p.dtype)
+    none = log_p < -info.max / 32  # -inf, or so far that the square of the score overflows
     log_p = torch.where(none, -1.0, log_p)
-    floor = math.log(torch.finfo(log_p.dtype).tiny)
+    floor = math.log(info.tiny)
     near = normal_icdf(log_p.clamp_min(floor).exp())
-    t = (-2.0 * log_p).clamp_min(-floor)
+    fixed = log_p.detach()
+    t = (-2.0 * fixed).clamp_min(-floor)
     z = -(t - (2.0 * math.pi * t).log()).sqrt()  # from the tail expansion of Phi
     for _ in range(3):
-        log_cdf = normal_log_cdf(z)
-        z = z - (log_cdf - log_p) * (log_cdf + 0.5 * z.square() + _HALF_LOG_2PI).exp()
+        z = z - (normal_log_cdf(z) - fixed) * mills_ratio(z)
+    # The slope is the ratio Phi / phi, and that of the ratio is 1 + z times it.
+    slope, step = mills_ratio(z), log_p - fixed
+    z = z + slope * step * (1.0 + 0.5 * step * (1.0 + z * slope))
     return torch.where(none, -math.inf, torch.where(log_p < floor, z, near))
 
 

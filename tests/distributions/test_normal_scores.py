@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import pytest
 import torch
+from scipy.special import erfcx, ndtri_exp
 from scipy.stats import kstest
 from torch.distributions import Categorical, MixtureSameFamily, Normal
 
+from torchregress.distributions import QuantileDistribution
 from torchregress.distributions._univariate import (
     _from_normal_scores,
     _log_cdf,
     _log_sf,
+    _ndtri_exp,
     _normal_scores,
     _quantile,
 )
@@ -63,6 +66,30 @@ def test_upper_scores_in_float32_come_from_the_survival_function() -> None:
     assert (_normal_scores(single, y).double() - want).abs().max() < 1e-5
     through_cdf = torch.special.ndtri(single.cdf(y).double())
     assert (through_cdf - want).abs().max() > 1e-4
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_scores_of_levels_that_underflow(dtype: torch.dtype) -> None:
+    """Values, slopes and the slopes of these, for levels as small as exp(-1e30)."""
+    log_p = -torch.logspace(0, 30, 61, dtype=dtype)
+    z = _ndtri_exp(log_p.requires_grad_())
+    (slope,) = torch.autograd.grad(z.sum(), log_p, create_graph=True)
+    tol = 2e-7 if dtype == torch.float32 else 1e-12
+    want = torch.as_tensor(ndtri_exp(log_p.detach().numpy().astype(float)))
+    torch.testing.assert_close(z.detach().double(), want, rtol=tol, atol=0)
+    ratio = (torch.pi / 2) ** 0.5 * torch.as_tensor(erfcx(-want.numpy() / 2**0.5))
+    torch.testing.assert_close(slope.detach().double(), ratio, rtol=100 * tol, atol=0)
+    if dtype == F64:
+        few = -torch.tensor([2.0, 100.0, 3000.0], dtype=dtype)
+        assert torch.autograd.gradgradcheck(_ndtri_exp, (few.requires_grad_(),), eps=1e-4)
+
+
+def test_scores_of_targets_far_in_an_exponential_tail() -> None:
+    law = QuantileDistribution(torch.tensor([0.1, 0.5, 0.9]), torch.tensor([-1.0, 0.0, 1.0]))
+    y = torch.tensor([-1e20, -1e9, -1e5, 1e5, 1e9, 1e20])
+    z = _normal_scores(law, y)
+    torch.testing.assert_close(z, -z.flip(0))
+    torch.testing.assert_close(z[-2:], (-2 * law.log_prob(y[-2:])).sqrt(), rtol=1e-4, atol=0)
 
 
 def test_scores_beyond_the_range_of_the_cdf() -> None:
