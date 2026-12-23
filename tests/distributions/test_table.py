@@ -24,6 +24,8 @@ from torchregress.distributions import (
     tree_map,
     truncate,
 )
+from torchregress.losses import NormalizingFlowLoss
+from torchregress.models import create_flow_model
 
 WRAPPERS = {
     "censor": lambda: censor(D.Normal(torch.zeros(4), torch.ones(4)), low=torch.tensor(-1.0)),
@@ -281,6 +283,14 @@ def test_unregistered_distributions() -> None:
 def test_errors(dist, kind: str, kw: dict, error: type, match: str) -> None:
     with pytest.raises(error, match=match):
         to_table(dist, kind, **kw)
+
+
+def test_a_law_that_holds_a_network() -> None:
+    loss = NormalizingFlowLoss(create_flow_model(1, 3, n_transforms=1, hidden_dims=(8,)))
+    dist = loss.distribution(torch.randn(4, 3))
+    with pytest.raises(TypeError, match="FlowDistribution: .*; use kind='samples'"):
+        to_table(dist)
+    assert to_table(dist, "samples", n_samples=8)[0]["samples"].shape == (4, 8)
 
 
 def test_from_table_errors() -> None:

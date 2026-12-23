@@ -212,7 +212,13 @@ def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
             "kind='quantiles', 'samples' or 'histogram'"
         )
     pairs, spec = _pytree.tree_flatten_with_path(dist)
-    info["tree"] = json.loads(_pytree.treespec_dumps(spec))
+    try:
+        info["tree"] = json.loads(_pytree.treespec_dumps(spec))
+    except TypeError as error:  # the law holds more than tensors and numbers, such as a network
+        raise TypeError(
+            f"kind='params' cannot store this {type(dist).__name__}: {error}; use kind='samples', "
+            "'quantiles' or 'histogram'"
+        ) from None
     return {_pytree.keystr(path).lstrip("."): leaf for path, leaf in pairs}
 
 

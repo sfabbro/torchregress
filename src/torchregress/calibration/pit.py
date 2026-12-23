@@ -152,7 +152,8 @@ class PITCalibrator:
 
     The elements of a distribution with scalar events share one map, whatever its batch shape.
     Stored PIT values are the targets of ``Uniform(0., 1.)``, and that law comes back with
-    :math:`G` as its CDF.
+    :math:`G` as its CDF. Store them in double precision: a ``float32`` CDF rounds the tails to 0
+    and 1.
     A prediction whose marginals have no density in closed form (a normalizing flow, draws) is
     recalibrated through ``n_samples`` draws per row, or its own, and the result holds the
     moved draws.

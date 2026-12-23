@@ -43,6 +43,13 @@ def test_incomplete_beta_matches_scipy(a, b, device) -> None:
         torch.testing.assert_close(log[seen], want[seen].log(), rtol=5e-9, atol=5e-9)
 
 
+def test_incomplete_beta_at_the_ends(device) -> None:
+    a, b = torch.cartesian_prod(*[torch.tensor([1e-3, 0.5, 1e8, 1e17], dtype=F64)] * 2).to(device).T
+    zero, one = torch.zeros_like(a), torch.ones_like(a)
+    assert _special._reg_inc_beta(a, b, zero, one).eq(0.0).all()
+    assert _special._reg_inc_beta(a, b, one, zero).eq(1.0).all()
+
+
 def test_incomplete_beta_gradients(device) -> None:
     a = torch.tensor([0.3, 2.0, 40.0, 40.0, 7.0], dtype=F64, device=device, requires_grad=True)
     b = torch.tensor([0.5, 0.7, 3.0, 90.0, 60.0], dtype=F64, device=device, requires_grad=True)

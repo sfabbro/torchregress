@@ -280,7 +280,7 @@ def _reg_inc_beta(
     a, b, x, y = torch.broadcast_tensors(a, b, x, y)
     dtype, work = x.dtype, work_dtype(x.device)
     a, b, x, y = (t.to(work) for t in (a, b, x, y))
-    far = x > (a + 1.0) / (a + b + 2.0)
+    far = y < (b + 1.0) / (a + b + 2.0)  # x > (a + 1) / (a + b + 2), which rounds to 1 for large a
     a, b = torch.where(far, b, a), torch.where(far, a, b)
     x, y = torch.where(far, y, x), torch.where(far, x, y)
     empty, x = x <= 0.0, x.clamp_min(torch.finfo(work).tiny)
