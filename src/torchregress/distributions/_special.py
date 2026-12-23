@@ -436,7 +436,7 @@ def _reg_inc_gamma(
     torch has no derivative in ``a``. With ``shape_gradient`` it is the one of a gamma draw at a
     fixed level, :math:`\partial_a P = -p(x)\, \partial_a x`, to first order.
     """
-    dtype = torch.result_type(a, x)
+    dtype = torch.promote_types(a.dtype, x.dtype)
     a, x = a.to(torch.float64), x.to(torch.float64)
     p = (torch.special.gammaincc if upper else torch.special.gammainc)(a.detach(), x)
     if shape_gradient:
