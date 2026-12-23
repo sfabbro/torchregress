@@ -5,7 +5,7 @@ icon: lucide/package-check
 # Releasing
 
 Pushing a tag publishes the package. `vX.Y.Z` goes to PyPI; a candidate, `vX.Y.ZrcN`, goes to TestPyPI. GitHub
-Actions builds the package, installs the wheel on Linux and macOS with Python 3.12 to 3.14, and publishes it with
+Actions builds the package, installs the wheel on Linux and macOS with Python 3.12 to 3.15, and publishes it with
 [Trusted Publishing](https://docs.pypi.org/trusted-publishers/): there is no token to keep.
 
 ## Release
