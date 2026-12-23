@@ -54,7 +54,7 @@ for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items(
     print(f"{name:18} {score:.3f}")
 ```
 
-The intervals cover 0.896 of the test targets with a mean width of 107. Every loss and metric takes
+The intervals cover 0.890 of the test targets with a mean width of 105. Every loss and metric takes
 `mask` (true where the target was observed; the other values may be NaN) and `weights`.
 
 Any `torch.nn.Module` can take the place of the small network. For tables with many columns there is a

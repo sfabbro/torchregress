@@ -203,7 +203,7 @@ def laplace(
         >>> from torchregress.ensemble import laplace, posterior_predictive
         >>> from torchregress.losses import GaussianNLLLoss
         >>> body = nn.Sequential(nn.Linear(3, 16), nn.Tanh())
-        >>> last = nn.Linear(16, 2)  # mean and log variance; train nn.Sequential(body, last)
+        >>> last = nn.Linear(16, 2)  # mean and spread; train nn.Sequential(body, last)
         >>> head = GaussianNLLLoss().distribution
         >>> x_train, x_test = torch.randn(200, 3), torch.randn(5, 3)
         >>> with torch.no_grad():

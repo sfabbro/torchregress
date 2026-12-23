@@ -40,7 +40,7 @@ low, high = interval(out)  # at the calibrated level
 print(coverage(interval(pred, alpha=0.1), y[test]), coverage((low, high), y[test]))
 ```
 
-The network alone covers 88.0% of the test rows, the calibrated intervals 91.5%.
+The network alone covers 88.2% of the test rows, the calibrated intervals 91.5%.
 
 ## Which predictor
 
@@ -80,12 +80,12 @@ for name, c in calibrated.items():
 
 | | All rows | Quiet | Noisy | Width |
 |:--|--:|--:|--:|--:|
-| points | 0.923 | 0.961 | 0.802 | 1.61 |
-| points, local | 0.925 | 0.925 | 0.924 | 1.50 |
-| `normalize=True` | 0.915 | 0.911 | 0.928 | 1.42 |
-| `CQR` | 0.916 | 0.916 | 0.918 | 1.39 |
-| `DistributionalConformal` | 0.915 | 0.911 | 0.928 | 1.42 |
-| `CTI` | 0.922 | 0.933 | 0.886 | 1.38 |
+| points | 0.923 | 0.963 | 0.799 | 1.61 |
+| points, local | 0.922 | 0.921 | 0.924 | 1.50 |
+| `normalize=True` | 0.915 | 0.913 | 0.921 | 1.40 |
+| `CQR` | 0.922 | 0.926 | 0.909 | 1.42 |
+| `DistributionalConformal` | 0.915 | 0.913 | 0.921 | 1.40 |
+| `CTI` | 0.924 | 0.936 | 0.885 | 1.38 |
 
 With points alone, the noisy inputs pay for the quiet ones. A model of the noise repairs this, and
 gives narrower intervals.

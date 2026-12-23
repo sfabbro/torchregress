@@ -76,10 +76,10 @@ for name, p in steps.items():
 
 | | NLL | Calibration error | Coverage at 90% |
 |:--|--:|--:|--:|
-| network | 0.896 | 0.070 | 0.868 |
-| one number | 0.717 | 0.085 | 0.923 |
-| one map | 0.455 | 0.011 | 0.934 |
-| one map per bin of `x` | 0.384 | 0.008 | 0.906 |
+| network | 0.880 | 0.073 | 0.872 |
+| one number | 0.709 | 0.085 | 0.923 |
+| one map | 0.450 | 0.010 | 0.933 |
+| one map per bin of `x` | 0.384 | 0.009 | 0.909 |
 
 The noise is skewed and the head is Gaussian, so a wider Gaussian is not enough here: the map also
 changes the shape.

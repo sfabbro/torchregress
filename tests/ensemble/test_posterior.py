@@ -15,7 +15,7 @@ from torch.distributions import (
     Normal,
     kl_divergence,
 )
-from torch.func import functional_call, jacrev
+from torch.func import functional_call, grad_and_value, jacrev, vmap
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
 from torchregress.distributions import mixture
@@ -133,11 +133,11 @@ def test_networks_with_several_outputs_and_joint_heads():
     class Pair(nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.body, self.mean, self.log_var = nn.Dropout(0.5), nn.Linear(3, 1), nn.Linear(3, 1)
+            self.body, self.mean, self.spread = nn.Dropout(0.5), nn.Linear(3, 1), nn.Linear(3, 1)
 
         def forward(self, x):
             h = self.body(x)
-            return self.mean(h), self.log_var(h)
+            return self.mean(h), self.spread(h)
 
     x = torch.randn(6, 3)
     assert posterior_predictive(Pair(), x, gaussian, n_samples=3).batch_shape == (6, 1)
@@ -219,8 +219,8 @@ def test_laplace_of_a_whole_network_is_the_gauss_newton_matrix():
         return functional_call(net, theta, (x,))
 
     jacobian = jacrev(f)(parameters_to_vector(net.parameters()).detach())  # [N, Q, P]
-    log_var = net(x)[:, 1].detach()
-    fisher = torch.diag_embed(torch.stack([torch.exp(-log_var), torch.full((40,), 0.5)], 1))
+    std, slope = vmap(grad_and_value(lambda s: F.elu(s / 2) + 1))(net(x)[:, 1].detach())[::-1]
+    fisher = torch.diag_embed(torch.stack([std**-2, 2 * (slope / std) ** 2], 1))
     want = torch.einsum("nap,nab,nbq->pq", jacobian, fisher.to(F64), jacobian)
     torch.testing.assert_close(q.precision_matrix, want + 0.5 * torch.eye(32, dtype=F64))
     dist = posterior_predictive(

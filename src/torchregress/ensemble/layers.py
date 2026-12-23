@@ -41,7 +41,7 @@ class BatchEnsembleLinear(nn.Module):
         >>> net = nn.Sequential(BatchEnsembleLinear(3, 32), nn.ReLU(), BatchEnsembleLinear(32, 2))
         >>> loss_fn = GaussianNLLLoss()
         >>> x, y = torch.randn(8, 3), torch.randn(8, 1)
-        >>> out = net(x)  # [rows, members, mean and log variance]
+        >>> out = net(x)  # [rows, members, mean and spread]
         >>> loss = loss_fn(out, y.unsqueeze(1).expand(-1, 4, -1))  # every member fits y
         >>> mixture(loss_fn.distribution(out), dim=1).batch_shape
         torch.Size([8, 1])

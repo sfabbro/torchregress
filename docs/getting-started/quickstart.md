@@ -25,7 +25,7 @@ train, cal, test = torch.randperm(len(X)).split([250, 100, 92])
 
 net = torch.nn.Sequential(
     torch.nn.Linear(10, 64), torch.nn.SiLU(),
-    torch.nn.Linear(64, 2),  # a mean and a log-variance per row
+    torch.nn.Linear(64, 2),  # a mean and a spread per row
 )
 loss_fn = tr.GaussianNLLLoss()
 opt = torch.optim.Adam(net.parameters(), lr=1e-2, weight_decay=1e-3)
@@ -55,7 +55,7 @@ print("CRPS", tr.crps(pred, y[test]), "coverage", tr.coverage(pred, y[test], alp
 A prediction is a [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html)
 object. It knows its mean, its quantiles and how to draw samples, and every metric takes it as it is.
 
-The 90% intervals of this one contain only 71% of the new patients: a network trained on 250 rows is
+The 90% intervals of this one contain only 60% of the new patients: a network trained on 250 rows is
 too sure of itself.
 
 ## Guarantee
@@ -83,7 +83,7 @@ plot_intervals(safe, y[test], ax=axes[1])
 ![90% intervals of the test patients, from the network and after conformal prediction](../assets/images/plots/quickstart.png)
 
 They are wider where the network was unsure, which `normalize=True` keeps, and they miss 9% of the
-patients instead of 29%.
+patients instead of 40%.
 
 ## Next
 

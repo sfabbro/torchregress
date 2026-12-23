@@ -44,11 +44,16 @@ def lower_triangular(raw: Tensor, size: int, min_diagonal: float) -> Tensor:
 
 
 class GaussianNLLLoss(DistributionLoss):
-    r"""Negative log likelihood of a Gaussian with predicted mean and variance.
+    r"""Negative log likelihood of a Gaussian with predicted mean and spread.
 
     .. math::
 
-        \ell = \frac{1}{2} \left[ \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{\sigma^2} \right]
+        \ell = \frac{1}{2} \left[ \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{\sigma^2} \right],
+        \qquad \sigma = \begin{cases} e^{s / 2} & s \le 0 \\ 1 + s / 2 & s > 0 \end{cases}
+
+    The network outputs :math:`\mu` and :math:`s`, which is the log variance as long as
+    :math:`\sigma \le 1`. Beyond, :math:`\sigma` grows linearly: the exponential of what a
+    network extrapolates to on an unusual row can be astronomical. Standardize the targets.
 
     Args:
         min_variance: Smallest variance, which keeps the loss finite when the network fits
@@ -56,8 +61,8 @@ class GaussianNLLLoss(DistributionLoss):
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Shapes:
-        ``y_pred`` is ``[..., 2 D]``, the ``D`` means and then the ``D`` log variances, for
-        a ``target`` of ``[..., D]``; or a pair ``(mean, log_variance)``; or a ``Normal``.
+        ``y_pred`` is ``[..., 2 D]``, the ``D`` means and then the ``D`` values of :math:`s`,
+        for a ``target`` of ``[..., D]``; or a pair ``(mean, s)``; or a ``Normal``.
         With ``Independent(Normal, 1)`` the loss is one joint value per row.
 
     Example:
@@ -65,7 +70,7 @@ class GaussianNLLLoss(DistributionLoss):
         >>> from torch.distributions import Normal
         >>> from torchregress.losses import GaussianNLLLoss
         >>> loss_fn = GaussianNLLLoss()
-        >>> output, y = torch.zeros(4, 2), torch.zeros(4)  # mean 0, log variance 0
+        >>> output, y = torch.zeros(4, 2), torch.zeros(4)  # mean 0, variance 1
         >>> loss_fn(output, y)  # log(2 pi) / 2
         tensor(0.9189)
         >>> loss_fn(Normal(torch.zeros(4), 2.0), y)  # any Normal
@@ -85,14 +90,14 @@ class GaussianNLLLoss(DistributionLoss):
         if isinstance(y_pred, Tensor):
             if y_pred.shape[-1] % 2:
                 raise ValueError(
-                    "y_pred needs a mean and a log variance per target on its last axis, got "
+                    "y_pred needs a mean and a spread per target on its last axis, got "
                     f"{tuple(y_pred.shape)}"
                 )
             y_pred = y_pred.chunk(2, dim=-1)
-        mean, log_var = map(self._outputs, y_pred)
-        # The bounds keep exp from overflowing, and the variance from vanishing.
-        log_var = log_var.clamp(math.log(self.min_variance), 30.0)
-        return Normal(mean, (0.5 * log_var).exp(), validate_args=False)
+        mean, raw = map(self._outputs, y_pred)
+        half = 0.5 * raw
+        std = torch.where(half > 0, 1.0 + half, half.masked_fill(half > 0, 0.0).exp())
+        return Normal(mean, std.clamp_min(math.sqrt(self.min_variance)), validate_args=False)
 
     def _elementwise(
         self, y_pred: Any, target: Tensor, mask: Optional[Tensor]
@@ -167,9 +172,9 @@ class BetaNLLLoss(GaussianNLLLoss):
     Example:
         >>> import torch
         >>> from torchregress.losses import BetaNLLLoss
-        >>> output = torch.tensor([[0.0, 0.0], [0.0, 2.0]])  # variances 1 and e^2
+        >>> output = torch.tensor([[0.0, 0.0], [0.0, 2.0]])  # standard deviations 1 and 2
         >>> BetaNLLLoss(beta=0.5, reduction="none")(output, torch.zeros(2)).squeeze(-1)
-        tensor([0.9189, 5.2162])
+        tensor([0.9189, 3.2242])
 
     Reference:
         Seitzer et al. (2022), "On the Pitfalls of Heteroscedastic Uncertainty Estimation

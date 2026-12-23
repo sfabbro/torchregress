@@ -285,6 +285,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `ParameterEMA(decay)`, `utils.update_ema_teacher_` | `torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=get_ema_multi_avg_fn(decay))` |
 | `models.GaussianCopulaSplineHead(context_dim, d)` | `losses.GaussianCopulaSplineLoss(n_targets)` on a network of your own |
 | `models.cfm_loss(velocity, context, y)`, `models.sample_cfm(velocity, context)` | `losses.FlowMatchingLoss(velocity, n_targets)`; `.distribution(context)`, which draws and now has a density |
+| `FlowMatchingMLP(d, c, hidden=(128, 128))` | `FlowMatchingMLP(d, c, hidden_dim=64, n_blocks=3)`: a residual network, much closer to narrow and separate peaks |
 | `models.MarginalContrastiveDensity` | A flow for the marginal and `NeuralRatioLoss` for the ratio, combined by `inference.RatioPosterior` |
 | `prediction.PredictiveBatch`, `prediction.quantiles_to_density_grid`, `prediction.bars_to_density_grid`, `prediction.samples_to_density_grid` | `QuantileDistribution`, `Histogram`, `Empirical`: `dist.log_prob`, `dist.cdf`; `to_table` to store them |
 | `experimental.semi_supervised.build_consensus_predictive_batch(views)`, `experimental.drift.BudgetFamily` | `mixture(views)`, a plain string |
@@ -355,6 +356,10 @@ The names stay, but the numbers differ from 0.5.0.
 - `MultiExpectileLoss` is half and `TweedieLoss` twice what it was, to match the usual definitions. `BetaNLLLoss` averages
   over the targets instead of adding them.
 - `BinnedDensityLoss` and `DiscreteWasserstein1Loss` put a target that lies on an edge in the upper bin.
+- `GaussianNLLLoss`, `BetaNLLLoss`, `GaussianCRPSLoss` and `FaithfulGaussianLoss` read the last half `s` of the outputs
+  of a network as the log variance only up to a standard deviation of 1. Beyond, that is `1 + s / 2`: the exponential
+  could multiply the CRPS of a test set by five, all of it on a few unusual rows. Standardize the targets. For a log
+  variance of your own, `nll(Normal(mean, (s / 2).exp()), y)`.
 - `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network. Partly observed rows are
   scored by the exact marginal of what was observed.
 - `StructuralSimilarity1dLoss` takes one weight per row, `[N]`. In 0.5.0 the weights of whole rows cancelled.
@@ -408,6 +413,11 @@ Repeat the run if you used one of these in 0.5.0.
   generator of the GPU at their own seed, so that what a script drew there next did not depend on the seed of the script.
 - `energy_score` and `variogram_score` held every pair of draws, or of targets, at once: 5 GB for 20,000 rows of three
   targets with 256 draws. They now work in blocks, within 0.1 GB.
+- `sample_cfm` took Euler steps, so that its draws were too narrow: by 4% for a standard normal, and by a third for a
+  density a thirtieth as wide. Midpoint steps bring the error below 0.4%, at the same cost.
+- Far below its centre, PyTorch's logarithm of the normal CDF has the wrong gradient: by 4% at 1,000 standard deviations
+  in single precision, and zero at 100,000. Censored and truncated likelihoods now have the exact one. The gradient of
+  a histogram with an empty bin and known noise is finite.
 
 ### Licence
 

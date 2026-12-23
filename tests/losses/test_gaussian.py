@@ -8,7 +8,7 @@ import pytest
 import torch
 from scipy import stats
 from torch.distributions import Independent, MultivariateNormal, Normal
-from torch.nn.functional import softplus
+from torch.nn.functional import elu, softplus
 
 from torchregress.losses import (
     BetaNLLLoss,
@@ -27,24 +27,37 @@ F64 = torch.float64
 @pytest.fixture
 def data() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch.manual_seed(0)
-    mean, log_var = torch.randn(2, 6, 3, dtype=F64)
-    return mean, log_var, torch.randn(6, 3, dtype=F64)
+    mean, raw = torch.randn(2, 6, 3, dtype=F64)
+    return mean, raw, torch.randn(6, 3, dtype=F64)
+
+
+def _spread(raw: torch.Tensor) -> torch.Tensor:
+    return elu(0.5 * raw) + 1
 
 
 def test_nll_and_crps_are_the_closed_forms(data) -> None:
-    mean, log_var, y = data
-    sd = (0.5 * log_var).exp()
+    mean, raw, y = data
+    sd = _spread(raw)
     z = (y - mean) / sd
-    nll = 0.5 * (math.log(2 * math.pi) + log_var + z.square())
+    nll = 0.5 * (math.log(2 * math.pi) + 2 * sd.log() + z.square())
     phi, cdf = torch.tensor(stats.norm.pdf(z)), torch.tensor(stats.norm.cdf(z))
     crps = sd * (z * (2 * cdf - 1) + 2 * phi - 1 / math.sqrt(math.pi))
-    packed = torch.cat([mean, log_var], -1)
+    packed = torch.cat([mean, raw], -1)
     for loss, want in ((GaussianNLLLoss, nll), (GaussianCRPSLoss, crps)):
-        for y_pred in (packed, (mean, log_var), Normal(mean, sd)):
+        for y_pred in (packed, (mean, raw), Normal(mean, sd)):
             torch.testing.assert_close(loss()(y_pred, y), want.mean())
         torch.testing.assert_close(loss(reduction="none")(packed, y), want)
     joint = GaussianNLLLoss(reduction="none")(Independent(Normal(mean, sd), 1), y)
     torch.testing.assert_close(joint, nll.sum(-1))
+
+
+def test_the_spread_is_exponential_up_to_one_and_linear_beyond() -> None:
+    raw = torch.tensor([-1e3, -8.0, 0.0, 6.0, 1e3], dtype=F64, requires_grad=True)
+    std = GaussianNLLLoss(min_variance=1e-4).distribution((raw, raw)).stddev
+    want = torch.tensor([0.01, math.exp(-4), 1.0, 4.0, 501.0], dtype=F64)
+    torch.testing.assert_close(std, want)
+    (slope,) = torch.autograd.grad(std.sum(), raw)  # 1/2 at 0, where a new network starts
+    torch.testing.assert_close(slope, torch.tensor([0, math.exp(-4) / 2, 0.5, 0.5, 0.5], dtype=F64))
 
 
 @pytest.mark.parametrize("loss", [GaussianNLLLoss, GaussianCRPSLoss, BetaNLLLoss])
@@ -62,11 +75,11 @@ def test_crps_gradients_hold_far_in_the_tails() -> None:
 
 
 def test_beta_scales_the_gradient_by_a_power_of_the_variance(data) -> None:
-    mean, log_var, y = data
-    raw = torch.cat([mean, log_var], -1).requires_grad_()
+    mean, spread, y = data
+    raw = torch.cat([mean, spread], -1).requires_grad_()
     (nll_grad,) = torch.autograd.grad(GaussianNLLLoss(reduction="sum")(raw, y), raw)
     (beta_grad,) = torch.autograd.grad(BetaNLLLoss(0.7, reduction="sum")(raw, y), raw)
-    scale = (0.7 * log_var).exp()
+    scale = _spread(spread) ** 1.4
     torch.testing.assert_close(beta_grad, nll_grad * torch.cat([scale, scale], -1))
     torch.testing.assert_close(BetaNLLLoss(0.0)(raw, y), GaussianNLLLoss()(raw, y))
     with pytest.raises(ValueError, match="beta"):
@@ -74,14 +87,14 @@ def test_beta_scales_the_gradient_by_a_power_of_the_variance(data) -> None:
 
 
 def test_faithful_loss_trains_the_mean_as_squared_error_does(data) -> None:
-    mean, log_var, y = data
-    mean, log_var = mean.requires_grad_(), log_var.requires_grad_()
+    mean, raw, y = data
+    mean, raw = mean.requires_grad_(), raw.requires_grad_()
     weight = torch.tensor([1.0, 0.0, 2.0])
     loss = FaithfulGaussianLoss(weight, reduction="sum")
-    got = torch.autograd.grad(loss((mean, log_var), y), (mean, log_var))
+    got = torch.autograd.grad(loss((mean, raw), y), (mean, raw))
     (by_mse,) = torch.autograd.grad((weight * (mean - y).square()).sum(), mean)
-    nll = GaussianNLLLoss(reduction="sum")((mean.detach(), log_var), y)
-    (by_nll,) = torch.autograd.grad(nll, log_var)
+    nll = GaussianNLLLoss(reduction="sum")((mean.detach(), raw), y)
+    (by_nll,) = torch.autograd.grad(nll, raw)
     torch.testing.assert_close(got[0], by_mse)
     torch.testing.assert_close(got[1], by_nll)
 
