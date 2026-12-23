@@ -181,14 +181,20 @@ def stacked(parts: Sequence[Density]) -> Density:
     return lp, torch.stack([(yes if i is None else i).expand(shape) for _, i in parts], dim=-1)
 
 
+def log_sum(parts: Tensor, dim: int) -> Tensor:
+    """``logsumexp`` whose gradient is 0, and not NaN, where every part is ``-inf``."""
+    none = (parts == -math.inf).all(dim, keepdim=True)
+    total = torch.logsumexp(torch.where(none, 0.0, parts), dim=dim)
+    return torch.where(none.squeeze(dim), -math.inf, total)
+
+
 def pooled(parts: Tensor, inside: Optional[Tensor], dim: int) -> Density:
     """The density of a mixture from the weighted ones of its components on axis ``dim``, of
     which only those whose support holds the value count."""
     if inside is None:
-        return torch.logsumexp(parts, dim=dim), None
+        return log_sum(parts, dim), None
     some = inside.any(dim, keepdim=True)
-    parts = torch.where(inside | ~some, parts, -math.inf)
-    return torch.logsumexp(parts, dim=dim), some.squeeze(dim)
+    return log_sum(torch.where(inside | ~some, parts, -math.inf), dim), some.squeeze(dim)
 
 
 def within(lp: Tensor, inside: Optional[Tensor]) -> Tensor:

@@ -81,6 +81,16 @@ def test_normal_functions_match_scipy(ours, reference, grid: np.ndarray) -> None
     assert ours(x.detach().float()).dtype == torch.float32
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_the_slope_of_the_normal_tail(dtype: torch.dtype) -> None:
+    """phi / Phi, which is close to -z: that of torch.special.log_ndtr cancels, and in single
+    precision ends at 0."""
+    z = torch.tensor([-1e7, -1e4, -1000.0, -30.0, -1.0, 0.0, 2.0, 30.0], dtype=dtype)
+    (slope,) = torch.autograd.grad(normal_log_cdf(z.requires_grad_()).sum(), z)
+    want = math.sqrt(2 / math.pi) / special.erfcx(-z.detach().double().numpy() / math.sqrt(2))
+    np.testing.assert_allclose(slope, want, rtol=8 * torch.finfo(dtype).eps, atol=1e-30)
+
+
 def test_mills_ratio_neither_underflows_nor_cancels() -> None:
     z = torch.tensor([3.0, 0.0, -5.0, -40.0, -1e4, -1e9], dtype=F64)
     want = [special.ndtr(v) * math.sqrt(2 * math.pi) * math.exp(v * v / 2) for v in (3.0, 0, -5.0)]

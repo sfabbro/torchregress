@@ -163,8 +163,16 @@ def normal_icdf(u: Tensor) -> Tensor:
 
 
 def normal_log_cdf(z: Tensor) -> Tensor:
-    """``log Phi(z)``, on every device."""
-    return _on_cpu_for_mps(torch.special.log_ndtr, z)
+    r""":math:`\log \Phi(z)`, on every device, with a slope that is exact in the lower tail.
+
+    That of ``torch.special.log_ndtr`` cancels there: in single precision it is wrong by 4 % at
+    ``z = -1000``, by a factor of 6 at ``-10_000``, and 0 beyond. Here both formulas see their
+    own values only.
+    """
+    below = z < 0
+    low, high = torch.where(below, z, -1.0), torch.where(below, 1.0, z)
+    left = torch.log(0.5 * torch.special.erfcx(-low * _INV_SQRT2)) - 0.5 * low.square()
+    return torch.where(below, left, torch.log1p(-0.5 * torch.erfc(high * _INV_SQRT2)))
 
 
 def mills_ratio(z: Tensor) -> Tensor:

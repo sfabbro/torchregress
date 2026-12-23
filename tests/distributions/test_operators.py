@@ -37,6 +37,7 @@ from torchregress.distributions import (
     truncate,
 )
 from torchregress.distributions._affine import AffineTransformed
+from torchregress.distributions._support import log_density
 from torchregress.distributions.operators import Censored, Convolved, Mixture, Truncated
 
 F64 = torch.float64
@@ -321,6 +322,34 @@ def test_convolve_gradients_where_the_density_jumps() -> None:
         return convolve(QuantileDistribution(levels, v), noise).log_prob(0.35 * values.new_ones(()))
 
     assert torch.autograd.gradcheck(loss, values.requires_grad_(), eps=1e-5, atol=1e-3)
+
+
+def test_convolve_gradients_where_a_density_is_zero() -> None:
+    """A bin whose probability underflows, or the end of a support, is no NaN."""
+    logits = torch.tensor([0.0, -2000.0, 1.0, 0.5], dtype=F64, requires_grad=True)
+    noise = D.Normal(torch.zeros((), dtype=F64), 0.3)
+    y = torch.tensor([-3.0, 0.5, 1.5, 9.0], dtype=F64)
+
+    def of_bins(raw: torch.Tensor) -> torch.Tensor:
+        bins = Histogram(torch.arange(5.0, dtype=F64), raw.softmax(-1))
+        return convolve(bins, noise).log_prob(y)
+
+    kept = torch.tensor([True, False, True, True])
+    (slope,) = torch.autograd.grad(of_bins(logits).sum(), logits)
+    moved = torch.where(kept, logits, -40.0).detach().requires_grad_()  # as empty, but no 0
+    (other,) = torch.autograd.grad(of_bins(moved).sum(), moved)
+    torch.testing.assert_close(slope[kept], other[kept])
+    assert slope[1] == 0
+
+    def of_waits(log_rate: torch.Tensor) -> torch.Tensor:
+        return convolve(D.Exponential(log_rate.exp()), noise).cdf(y)
+
+    assert torch.autograd.gradcheck(of_waits, torch.zeros((), dtype=F64, requires_grad=True))
+
+    several = mixture([Histogram(torch.arange(5.0, dtype=F64), logits.softmax(-1))] * 2)
+    lp = log_density(several, y)
+    assert lp[0] == lp[2] == lp[3] == -math.inf
+    assert torch.autograd.grad(lp.exp().sum(), logits)[0].isfinite().all()
 
 
 def test_convolve_keeps_both_tails_of_the_result() -> None:

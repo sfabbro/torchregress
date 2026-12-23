@@ -271,7 +271,11 @@ class _LinearCDF(Distribution):
         k = d._search(d._x, y, right=True) - (y == d._x[..., -1:]).long()  # both ends are inside
         seg = (k - 1).clamp(0, d._mass.shape[-1] - 1)
         width = d._take(d._x, seg + 1) - d._take(d._x, seg)
-        inside = (d._take(d._mass, seg) / width).log()
+        density = d._take(d._mass, seg) / width
+        # A bin whose probability underflows to 0 passes no gradient: 1 / 0 would become NaN
+        # as soon as the density is averaged with others.
+        empty = density == 0
+        inside = density.masked_fill(empty, 1.0).log().masked_fill(empty, -math.inf)
         if d._tails is None:
             outside = torch.full_like(inside, -math.inf)
             return self._join(k, inside, outside, outside, shape)

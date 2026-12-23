@@ -55,6 +55,7 @@ from ._support import (
     density,
     elementwise,
     log_density,
+    log_sum,
     pooled,
     stacked,
 )
@@ -715,7 +716,7 @@ class Convolved(Distribution):
 
         def tail(up: bool) -> Tensor:  # beyond the marks of the base, its own tail is enough
             beyond = _log_tail(self.base, y - cuts[0 if up else -1], up)
-            return torch.logaddexp((mass + _log_tail(self.noise, e, up)).logsumexp(0), beyond)
+            return torch.logaddexp(log_sum(mass + _log_tail(self.noise, e, up), 0), beyond)
 
         low, high = tail(False), tail(True)
         return (high if upper else low) - torch.logaddexp(low, high)

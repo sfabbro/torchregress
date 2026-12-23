@@ -18,11 +18,12 @@ from ..utils.numerics import to_f64, work_dtype
 
 
 def _log1mexp(x: Tensor) -> Tensor:
-    """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
+    """``log(1 - exp(x))`` for ``x <= 0`` (Maechler 2012, "Accurately computing
     log(1 - exp(-|a|))"). Each formula sees its own values only, so the gradient is finite."""
-    near = x > -math.log(2.0)
-    small, large = torch.where(near, x, -1.0), torch.where(near, -1.0, x)
-    return torch.where(near, torch.log(-torch.expm1(small)), torch.log1p(-torch.exp(large)))
+    near, none = x > -math.log(2.0), x >= 0
+    small, large = torch.where(near & ~none, x, -1.0), torch.where(near, -1.0, x)
+    out = torch.where(near, torch.log(-torch.expm1(small)), torch.log1p(-torch.exp(large)))
+    return torch.where(none, -math.inf, out)
 
 
 def _lower_factor(root: Tensor) -> Tensor:
