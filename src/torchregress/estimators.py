@@ -167,7 +167,9 @@ class ConformalRegressor:
             part.fit(_take(X, idx), y[idx])
         return model
 
+    @torch.no_grad()
     def _predict(self, model: Any, X: Any) -> Union[Tensor, Distribution]:
+        """The predictions of rows ``X``, on the CPU as the rows are."""
         if self.predict_fn is not None:
             pred = self.predict_fn(model, X)
         elif isinstance(model, (list, tuple)):
@@ -177,7 +179,7 @@ class ConformalRegressor:
         else:
             pred = model.predict(X)
         if isinstance(pred, (Distribution, Tensor)):
-            return pred
+            return tree_map(lambda t: t.cpu() if isinstance(t, Tensor) else t, pred)
         return torch.as_tensor(np.asarray(pred, dtype=np.float64))
 
 

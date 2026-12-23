@@ -116,6 +116,21 @@ def test_cv_equals_cv_plus_by_hand(split, predict):
     assert len(cr.models_) == 5
 
 
+@pytest.mark.parametrize("cv", [None, 4])
+def test_a_torch_network_needs_no_detach(cv):
+    class Network(torch.nn.Linear):
+        def fit(self, X, y):
+            return self
+
+    def predict(network, X):
+        return Normal(network(torch.as_tensor(X)).squeeze(-1), 1.0)
+
+    X, y = _data(100, 4)
+    network = Network(3, 1, dtype=torch.float64)
+    cr = ConformalRegressor(network, SplitConformal(0.2), predict=predict, cv=cv).fit(X, y)
+    assert all(np.isfinite(v).all() for v in (*cr.predict_interval(X), cr.predict(X)))
+
+
 # -- the split -----------------------------------------------------------------
 
 
