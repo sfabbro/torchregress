@@ -39,10 +39,11 @@ from torchregress.distributions.crps import crps_closed_form, ensemble_crps
 from torchregress.distributions.masking import masked_quadratic, observed_log_prob
 from torchregress.distributions.operators import _covariance, _per_target
 from torchregress.utils.numerics import pinball as pinball_loss
+from torchregress.utils.numerics import row_blocks
 from torchregress.utils.reduction import effective_weights
 from torchregress.utils.validation import as_dist
 
-from ._common import as_target, blocks, draws_of, reduce_scores
+from ._common import as_target, draws_of, reduce_scores
 
 __all__ = [
     "cde_loss",
@@ -154,10 +155,10 @@ def _energy(draws: Tensor, y: Tensor, beta: float) -> Tensor:
     term1 = (norms if beta == 1.0 else norms.pow(beta)).mean(dim=0)
     if s < 2:
         return term1
-    spread = []
-    for rows in blocks(draws.reshape(s, -1, draws.shape[-1]).transpose(0, 1), s**2):  # [B, S, D]
+    by_row, spread = draws.reshape(s, -1, draws.shape[-1]).transpose(0, 1), []  # [N, S, D]
+    for b in row_blocks(len(by_row), s**2):
         # Direct differences: the matmul path of cdist cancels in float32 for offset data.
-        pair = torch.cdist(rows, rows, p=2, compute_mode="donot_use_mm_for_euclid_dist")
+        pair = torch.cdist(by_row[b], by_row[b], compute_mode="donot_use_mm_for_euclid_dist")
         spread.append((pair if beta == 1.0 else pair.pow(beta)).sum(dim=(1, 2)))
     return term1 - torch.cat(spread).reshape(term1.shape) / (2.0 * s * (s - 1))
 
@@ -284,7 +285,8 @@ def variogram_score(
         expected = expected[..., i, j]
     else:
         draws = draws_of(dist, n_samples)
-        expected = sum(gaps(some).sum(0) for some in blocks(draws, observed.numel())) / len(draws)
+        blocks = row_blocks(len(draws), observed.numel())
+        expected = sum(gaps(draws[b]).sum(0) for b in blocks) / len(draws)
     score = (observed - expected).square().sum(-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 

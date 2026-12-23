@@ -32,7 +32,7 @@ from .._rows import check_fresh, mark, not_fitted, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal._thresholds import Calibration, rank
 from ..distributions.masking import masked_quadratic
-from ..utils.numerics import safe_cholesky
+from ..utils.numerics import row_blocks, safe_cholesky
 from ..utils.validation import alpha_levels, to_tensor
 from ._common import flat_draws, sample_shape_of
 from .predictive import GaussianJoint, JointPredictive, as_joint
@@ -53,8 +53,6 @@ __all__ = [
 _State = dict[str, Tensor]
 # Latent scales of the defensive importance-sampling proposal for volumes.
 _IS_LATENT_SCALES = (1.0, 2.0, 4.0)
-# Elements per chunk for O(n * S * K) intermediate tensors.
-_CHUNK_ELEMS = 1 << 22
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -581,9 +579,8 @@ class SampleBallScore(ConformalScore):
     ) -> Tensor:
         draws = state["draws"].to(y)
         y3 = flat_draws(y).movedim(0, 1)  # [n, S, d]
-        n, s, _ = y3.shape
-        chunk = max(1, _CHUNK_ELEMS // max(1, n * draws.shape[1]))
-        parts = [torch.cdist(y3[:, i : i + chunk], draws).amin(dim=-1) for i in range(0, s, chunk)]
+        blocks = row_blocks(y3.shape[1], draws.shape[:2].numel())
+        parts = [torch.cdist(y3[:, b], draws).amin(dim=-1) for b in blocks]
         return _like_input(torch.cat(parts, dim=1), y)
 
     def __repr__(self) -> str:

@@ -15,12 +15,9 @@ from ..joint._common import TrainResult, flat_draws, mlp, train
 from ..joint.predictive import JointPredictive
 from ..losses.nre import NeuralRatioLoss, in_batch_negative_index
 from ..models.ratio import RatioClassifier
-from ..utils.numerics import seeded
+from ..utils.numerics import row_blocks, seeded
 
 __all__ = ["MarginalRatioEstimator", "RatioPosterior"]
-
-#: Largest number of input elements (pairs x head input width) scored in one chunk.
-_PAIR_ELEMENTS = 1 << 23
 
 #: ``log_ratio(theta [n, S, d], x [n, ...]) -> [n, S]``.
 LogRatioFn = Callable[[Tensor, Tensor], Tensor]
@@ -224,12 +221,8 @@ class MarginalRatioEstimator(nn.Module):
         emb = self.embed(x)
         candidates = theta if theta.dim() == 3 else theta.unsqueeze(1)
         candidates = self._standard_theta(candidates.to(emb), key)
-        rows = max(1, _PAIR_ELEMENTS // max(1, candidates.shape[1] * (d + self.embedding_dim)))
-        blocks = [
-            self._head(i)(theta_block, emb_block.unsqueeze(1))
-            for theta_block, emb_block in zip(candidates.split(rows), emb.split(rows))
-        ]
-        out = torch.cat(blocks)
+        blocks = row_blocks(len(emb), candidates.shape[1] * (d + self.embedding_dim))
+        out = torch.cat([self._head(i)(candidates[b], emb[b].unsqueeze(1)) for b in blocks])
         return out if theta.dim() == 3 else out.squeeze(1)
 
     # -------------------------------------------------------------- training

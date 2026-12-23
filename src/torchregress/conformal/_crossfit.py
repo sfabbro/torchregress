@@ -28,11 +28,10 @@ from torch.distributions import Distribution
 
 from .._rows import _FIT, Provenance, Step, provenance
 from ..distributions.pytree import tree_map
+from ..utils.numerics import row_blocks
 from ._thresholds import rank
 
 Prediction = Union[Distribution, Tensor]
-# Values of one block of CV+ candidates ([calibration rows, test rows, components]).
-_BLOCK_VALUES = 1 << 22
 
 
 def n_rows(pred: Any) -> int:
@@ -315,23 +314,24 @@ def cv_plus(
     the model of its fold and its own score), the upper bound the ``ceil((1-alpha)(n+1))``-th
     smallest (Barber et al. 2021, eq. 6).
     """
-    n = sum(len(q) for q in by_fold)
+    n, m = sum(len(q) for q in by_fold), int(shape[0])
     tail = n + 1 - rank(n, alpha)
-    m = int(shape[0])
-    values = n * max(1, math.prod(shape[1:]))
-    block = max(1, _BLOCK_VALUES // max(1, values)) if splittable else m
-    lowers, uppers = [], []
-    for start in range(0, m, max(1, block)):
-        idx = None if block >= m else torch.arange(start, min(m, start + block))
-        rows = m if idx is None else idx.numel()
+    blocks = row_blocks(m, n * math.prod(shape[1:])) if splittable else [slice(0, m)]
+
+    def of_block(rows: slice) -> tuple[Tensor, Tensor]:
+        idx = None if len(blocks) == 1 else torch.arange(rows.start, rows.stop)
         parts = [
-            bounds(fold_pred(k, idx), q.unsqueeze(1).expand(-1, rows, -1))
+            bounds(fold_pred(k, idx), q.unsqueeze(1).expand(-1, rows.stop - rows.start, -1))
             for k, q in enumerate(by_fold)
             if len(q)
         ]
         below, above = (torch.cat(side) for side in zip(*parts))
-        lowers.append(below.topk(tail, dim=0, largest=False, sorted=False).values.amax(0))
-        uppers.append(above.topk(tail, dim=0, sorted=False).values.amin(0))
+        return (
+            below.topk(tail, dim=0, largest=False, sorted=False).values.amax(0),
+            above.topk(tail, dim=0, sorted=False).values.amin(0),
+        )
+
+    lowers, uppers = zip(*(of_block(rows) for rows in blocks))
     return torch.cat(lowers), torch.cat(uppers)
 
 

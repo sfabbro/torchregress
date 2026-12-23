@@ -534,16 +534,14 @@ def test_cuda_matches_cpu() -> None:
     assert torch.equal(gpu.status.cpu(), cpu.status)
 
 
-def test_result_evaluated_in_row_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
-    import torchregress.algorithms.irls_batched as module
-
+def test_result_evaluated_in_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     design, target, precision, _ = _data(batch=7, seed=18)
     config = BatchedIRLSFitConfig(weight_params={"nu": 3.0}, eta=0.03)
     whole = _fit(design, target, precision, config=config)
-    monkeypatch.setattr(module, "_RESULT_CHUNK", 3)
-    chunked = _fit(design, target, precision, config=config)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 3 * target.shape[1])
+    in_blocks = _fit(design, target, precision, config=config)
     for name in ("theta", "model", "weights", "effective_precision", "objective"):
-        torch.testing.assert_close(getattr(chunked, name), getattr(whole, name), rtol=0, atol=0)
+        torch.testing.assert_close(getattr(in_blocks, name), getattr(whole, name), rtol=0, atol=0)
 
 
 def test_exact_fixed_weight_solve_is_taken_even_from_an_infeasible_start() -> None:

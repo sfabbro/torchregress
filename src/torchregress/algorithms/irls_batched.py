@@ -14,7 +14,7 @@ from torch.distributions import Distribution
 
 from ..distributions.operators import _covariance
 from ..losses.student_t import effective_precision, student_t_nll
-from ..utils.numerics import full_precision
+from ..utils.numerics import full_precision, row_blocks
 from .irls import RobustWeightName, WeightFunction, _parameters, _robust_rho, robust_weights
 from .normal_equations import solve_normal_equations
 
@@ -498,7 +498,7 @@ def batched_iteratively_reweighted_fit(
     # The controller keeps working copies of the rows still running only (target,
     # precision, unused entries and weights): about 3.1 [b, N] buffers, plus up
     # to 2 temporaries in the weight refresh. The result is re-derived from the
-    # caller's tensors in row chunks.
+    # caller's tensors in blocks of rows.
     theta = initial_theta.detach().clone()
     use, bad = _likelihood(target, precision, mask)
     invalid = bad.any(-1) | ~torch.isfinite(theta).all(-1)
@@ -845,11 +845,6 @@ def _accept_or_damp(
     return new, stuck, sub_tol, lam
 
 
-#: Rows evaluated at a time by the final result: bounds its temporaries to
-#: ``O(_RESULT_CHUNK · N)`` whatever the batch size.
-_RESULT_CHUNK = 2048
-
-
 def _result(
     problem: BatchedIRLSProblem,
     family: _Family,
@@ -863,7 +858,7 @@ def _result(
     n_obs: Tensor,
     ridge_used: Tensor,
 ) -> BatchedIRLSFitResult:
-    """Evaluate every row at its final parameters, in row chunks of the inputs."""
+    """Evaluate every row at its final parameters, in blocks of rows."""
     batch = theta.shape[0]
     dtype, device = target.dtype, target.device
     fitted = (status != IRLSRowStatus.FAILED) & (status != IRLSRowStatus.EMPTY)
@@ -874,29 +869,29 @@ def _result(
     objective = torch.empty(batch, dtype=dtype, device=device)
     penalty = torch.empty_like(objective)
     model_ok = torch.empty(batch, dtype=torch.bool, device=device)
-    for lo in range(0, batch, _RESULT_CHUNK):
-        hi = min(lo + _RESULT_CHUNK, batch)
-        rows = None if (lo == 0 and hi == batch) else torch.arange(lo, hi, device=device)
-        target_c, precision_c = target[lo:hi], precision[lo:hi]
-        use_c, _ = _likelihood(target_c, precision_c, None if mask is None else mask[lo:hi])
+    blocks = row_blocks(batch, target.shape[1])
+    for b in blocks:
+        rows = None if len(blocks) == 1 else torch.arange(b.start, b.stop, device=device)
+        target_c, precision_c = target[b], precision[b]
+        use_c, _ = _likelihood(target_c, precision_c, None if mask is None else mask[b])
         unused_c = ~use_c
         y_c = torch.where(use_c, target_c, 0.0).detach()
         prec_c = torch.where(use_c, precision_c, 0.0).detach()
-        model_c = problem.predict(theta_safe[lo:hi], rows).detach()
+        model_c = problem.predict(theta_safe[b], rows).detach()
         _check_model(model_c, y_c)
-        model[lo:hi] = model_c
+        model[b] = model_c
         # Only the model on the likelihood is checked: values off it (masked or
         # zero-precision entries) are never used, so they may be non-finite.
-        model_ok[lo:hi] = torch.isfinite(model_c.masked_fill(unused_c, 0.0).sum(-1))
+        model_ok[b] = torch.isfinite(model_c.masked_fill(unused_c, 0.0).sum(-1))
         residual = y_c - model_c
         prec_eff = effective_precision(prec_c, model_c, family.eta)
         if prec_eff is not prec_c:  # η > 0
             prec_eff.masked_fill_(unused_c, 0.0)
-        prec_out[lo:hi] = prec_eff
-        pen = _penalty(problem, theta_safe[lo:hi], rows)
-        penalty[lo:hi] = pen
-        objective[lo:hi] = family.objective(residual, prec_eff, use_c) + pen
-        family.weights_at(residual, prec_eff, unused_c, out=weights[lo:hi])
+        prec_out[b] = prec_eff
+        pen = _penalty(problem, theta_safe[b], rows)
+        penalty[b] = pen
+        objective[b] = family.objective(residual, prec_eff, use_c) + pen
+        family.weights_at(residual, prec_eff, unused_c, out=weights[b])
         del model_c, residual, prec_eff, prec_c, y_c, use_c, unused_c
     finite = (
         torch.isfinite(objective)

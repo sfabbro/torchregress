@@ -77,9 +77,9 @@ from torch import Tensor
 
 from torchregress.experimental.drift.budget import selection_weight_box
 from torchregress.inference.ppi_distribution import DistributionEstimate, DistributionPPI
+from torchregress.utils.numerics import row_blocks
 
 _DTYPE = torch.float64
-_CHUNK_ELEMENTS = 2**22
 
 __all__ = [
     "SelectionSensitivity",
@@ -309,12 +309,8 @@ def ppi_selection_bounds(
         const_cols = torch.cat([const_cols, -const_cols.sum(1, keepdim=True)], 1)
     q = resid.shape[1]
 
-    def const(mult: Tensor | None) -> Tensor:
-        w = a if mult is None else a * mult
-        return (w[:, None] * const_cols).sum(0) / w.sum()
-
     lo_ratio, hi_ratio = hajek_bounds(resid, lower, upper)
-    c0 = const(None)
+    c0 = (a @ const_cols) / a.sum()
     b = ee.b.to(dev)
     nominal = c0 + (b[:, None] * resid).sum(0) / b.sum()
     lo_pt, hi_pt = c0 + lo_ratio, c0 + hi_ratio
@@ -329,20 +325,19 @@ def ppi_selection_bounds(
         order_dn = torch.argsort(-resid.T, dim=-1, descending=True)
         r_up = torch.gather(resid.T, -1, order_up)
         r_dn = torch.gather(-resid.T, -1, order_dn)
-        chunk = max(1, _CHUNK_ELEMENTS // max(ee.n + 1, 1))
+        # Sums of the unlabelled rows of each block: [K, q] and [K].
+        const_sum = a.new_zeros(k, q).index_add_(0, u_block, a[:, None] * const_cols)
+        a_sum = a.new_zeros(k).index_add_(0, u_block, a)
         los, his = [], []
-        done = 0
-        while done < n_boot:
-            m = min(chunk, n_boot - done)
+        for block in row_blocks(n_boot, k + ee.n):
+            m = block.stop - block.start
             draws = torch.randint(0, k, (m, k), generator=gen)
             counts = torch.zeros(m, k, dtype=_DTYPE).scatter_add_(
                 1, draws, torch.ones(m, k, dtype=_DTYPE)
             )
             counts = counts.to(dev)
             mult_g = counts[:, g_block]  # [m, n]
-            mult_u = counts[:, u_block]  # [m, N]
-            wu = a * mult_u
-            c_b = (wu @ const_cols) / wu.sum(1, keepdim=True).clamp_min(1e-300)  # [m, q]
+            c_b = (counts @ const_sum) / (counts @ a_sum).clamp_min(1e-300)[:, None]  # [m, q]
             lo_b = torch.empty(m, q, dtype=_DTYPE, device=dev)
             hi_b = torch.empty(m, q, dtype=_DTYPE, device=dev)
             for c in range(q):
@@ -356,7 +351,6 @@ def ppi_selection_bounds(
                 )
             los.append(c_b + lo_b)
             his.append(c_b + hi_b)
-            done += m
         lo_all, hi_all = torch.cat(los), torch.cat(his)
         bad = torch.isnan(lo_all).any(1) | torch.isnan(hi_all).any(1)
         n_bad = int(bad.sum())

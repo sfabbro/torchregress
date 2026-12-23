@@ -150,7 +150,8 @@ def test_draws_come_in_blocks_and_follow_the_rows(monkeypatch: pytest.MonkeyPatc
     assert not pred.has_density
     with pytest.raises(NotImplementedError, match="no density"):
         pred.log_prob(torch.zeros(9, D))
-    monkeypatch.setattr(EnergyHead, "_CHUNK_ELEMS", 9 * head._width * 100)  # 100 draws at once
+    numbers = 9 * head._width * 100  # of 100 draws
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", numbers)
     torch.manual_seed(1)
     draws = pred.sample((250,))
     assert draws.shape == (250, 9, D)

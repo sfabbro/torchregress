@@ -20,7 +20,6 @@ from torch.distributions import (
     Normal,
 )
 
-import torchregress.conformal._outputs as outputs
 import torchregress.metrics as M
 from torchregress.conformal import CTI, SplitConformal
 from torchregress.distributions import Histogram, contains, interval, tree_map
@@ -158,9 +157,9 @@ def test_a_density_without_a_cdf_matches_the_closed_form(monkeypatch) -> None:
     assert lower.shape == (200, 1)
     want = tuple(t[:, None] for t in _normal_level_set(new, cp.threshold_))
     torch.testing.assert_close((lower, upper), want, atol=1e-6, rtol=0)
-    monkeypatch.setattr(outputs, "_PAIRS", 7 * 200)  # bounded memory: the grid in slices
-    sliced = interval(cp(_NoCdf(new.loc, new.scale)))
-    assert torch.equal(sliced[0], lower) and torch.equal(sliced[1], upper)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 50_000)
+    in_blocks = interval(cp(_NoCdf(new.loc, new.scale)))
+    assert torch.equal(in_blocks[0], lower) and torch.equal(in_blocks[1], upper)
 
 
 def test_a_flow_with_groups() -> None:

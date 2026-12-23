@@ -13,7 +13,7 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
-from torchregress.utils.numerics import MAD_TO_SIGMA, median
+from torchregress.utils.numerics import MAD_TO_SIGMA, median, row_blocks
 
 from ._common import as_float, entry_weights, point_pair, reduce_scores
 
@@ -232,7 +232,8 @@ def concordance_index(y_pred: Any, y_true: Any, *, censoring: Any = None) -> Ten
     least ``y_true``), ``-1`` left-censored (at most ``y_true``). A pair counts when the
     data fix its order: row ``i`` observed, and either ``j`` observed with
     :math:`y_i < y_j` or ``j`` right-censored with :math:`y_i \le y_j`. Tied predictions
-    count one half. NaN when no pair is comparable.
+    count one half. NaN when no pair is comparable. It looks at every pair, which takes about
+    a minute for 100,000 rows on a CPU.
 
     Example:
         >>> import torch
@@ -247,11 +248,14 @@ def concordance_index(y_pred: Any, y_true: Any, *, censoring: Any = None) -> Ten
     if c.shape != true.shape:
         raise ValueError("censoring needs one code per row")
     seen = c == 0
-    first, p_first = true[seen].unsqueeze(1), pred[seen].unsqueeze(1)
-    comparable = ((c == 0) & (first < true)) | ((c == 1) & (first <= true))
-    right = (comparable & (p_first < pred)).sum().to(pred.dtype)
-    tied = (comparable & (p_first == pred)).sum().to(pred.dtype)
-    return (right + 0.5 * tied) / comparable.sum()
+    firsts, p_firsts = true[seen].unsqueeze(1), pred[seen].unsqueeze(1)
+    counts = torch.zeros(3, dtype=torch.long, device=true.device)  # pairs right, tied and in all
+    for b in row_blocks(len(firsts), len(true)):
+        pairs = (seen & (firsts[b] < true)) | ((c == 1) & (firsts[b] <= true))
+        right, tied = pairs & (p_firsts[b] < pred), pairs & (p_firsts[b] == pred)
+        counts += torch.stack([right.sum(), tied.sum(), pairs.sum()])
+    right, tied, total = counts.to(pred.dtype)
+    return (right + 0.5 * tied) / total
 
 
 def quadratic_weighted_kappa(

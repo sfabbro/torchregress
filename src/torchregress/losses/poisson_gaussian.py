@@ -39,7 +39,7 @@ class PoissonGaussianLoss(BaseLoss):
     the law tends to :math:`\mathcal N(g\lambda + b,\, g^2\lambda + \sigma^2)`.
 
     The sum runs over the counts within ``tail_sigma`` standard deviations of both the
-    Poisson law and the posterior of the count given ``y``, in chunks of bounded memory.
+    Poisson law and the posterior of the count given ``y``, in blocks of bounded memory.
     First derivatives are exact posterior moments.
 
     Args:

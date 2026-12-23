@@ -21,13 +21,10 @@ from torch.distributions import Distribution, Independent, Normal
 from torchregress.distributions._support import log_density
 from torchregress.distributions.operators import _alike, _per_row
 from torchregress.distributions.pytree import _map_params, _reference_tensor
-from torchregress.utils.numerics import to_f64
+from torchregress.utils.numerics import row_blocks, to_f64
 from torchregress.utils.quadratic import simplex_program
 
 __all__ = ["stacking_weights"]
-
-# Elements of one [rows, K, K, S] block in the pairwise CRPS terms of draws.
-_BLOCK = 1 << 22
 
 
 def stacking_weights(
@@ -208,9 +205,7 @@ def _crps_terms_draws(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
     prefix = torch.cat([v.new_zeros(n_rows, k, 1), v.cumsum(-1)], -1)  # [N, K, S + 1]
     total = prefix[..., -1]  # [N, K]
     pair_sum = x.new_zeros(k, k)
-    step = max(1, _BLOCK // (k * k * s))
-    for start in range(0, n_rows, step):
-        sl = slice(start, start + step)
+    for sl in row_blocks(n_rows, k * k * s):
         m = v[sl].shape[0]
         u = x[sl].unsqueeze(2).expand(m, k, k, s).contiguous()  # draws of member k
         seq = v[sl].unsqueeze(1).expand(m, k, k, s).contiguous()  # sorted draws of l

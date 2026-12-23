@@ -14,7 +14,7 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import row_blocks, work_dtype
 from ..utils.validation import _values_checked, to_tensor
 
 __all__ = ["Calibration", "finite_sample_quantile", "rank", "rows_needed"]
@@ -22,7 +22,6 @@ __all__ = ["Calibration", "finite_sample_quantile", "rank", "rows_needed"]
 # Relative tolerance of a rank: (n + 1)(1 - alpha) = 18 must not round up to 19.
 _ROUND_OFF = 1e-12
 _ROUND_OFF_32 = 1e-6  # of a cumulative weight, on devices without float64
-_BLOCK = 1 << 24  # weights in one block of new rows
 
 
 def rank(n: int, alpha: float) -> int:
@@ -278,7 +277,8 @@ class Calibration:
         out = self.scores.new_empty((n,) + self.table.shape[1:])
         for g, rows in enumerate(self._members()):
             new = torch.arange(n, device=out.device) if index is None else (index == g).nonzero()
-            for part in new.reshape(-1).split(max(1, _BLOCK // self.scores.shape[0])):
+            for block in row_blocks(new.numel(), len(self.scores)):
+                part = new.reshape(-1)[block]
                 near = own.new_ones(self.scores.shape[0])
                 weight = own[part]
                 if self.local is not None:

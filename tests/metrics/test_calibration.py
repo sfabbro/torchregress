@@ -203,6 +203,8 @@ def test_calibration_error_is_the_mean_gap_of_quantile_coverage():
     # A quantile set is checked at its own levels.
     q = QuantileDistribution(levels, t(st.norm.ppf(levels, mu[:, None], sd[:, None])))
     assert float(M.calibration_error(q, t(y))) == pytest.approx(gap(levels))
+    vector = Independent(QuantileDistribution(levels, q.values[:, None]), 1)
+    assert float(M.calibration_error(vector, t(y))) == pytest.approx(gap(levels))
 
 
 def test_marginal_calibration_error_compares_the_stacked_cdf():

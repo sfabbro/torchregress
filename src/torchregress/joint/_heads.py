@@ -17,7 +17,7 @@ from ..distributions.pytree import _register
 from ..losses.mdn import MixtureDensityLoss
 from ..metrics.distribution import energy_score
 from ..models.flows import create_flow_model
-from ..utils.numerics import inverse_softplus, safe_cholesky
+from ..utils.numerics import inverse_softplus, row_blocks, safe_cholesky
 from ._common import mlp
 from .predictive import JointPredictive, as_joint
 
@@ -167,7 +167,6 @@ class EnergyHead(Head):
     """
 
     supports_missing = True
-    _CHUNK_ELEMS = 1 << 24  # elements of one forward block in ``draw``
 
     def __init__(
         self, in_dim: int, d: int, hidden: Sequence[int], noise_dim: int, n_draws: int
@@ -175,7 +174,7 @@ class EnergyHead(Head):
         super().__init__()
         self.d, self.noise_dim, self.n_draws = d, int(noise_dim), int(n_draws)
         self.net = mlp(in_dim + self.noise_dim, hidden, d)
-        # Widest activation of one draw (input, hidden layers, output): sets the chunk.
+        # Widest activation of one draw (input, hidden layers, output).
         self._width = in_dim + self.noise_dim + max([d, *(int(h) for h in hidden)])
 
     def generate(self, x: Tensor, eps: Tensor) -> Tensor:
@@ -192,12 +191,9 @@ class EnergyHead(Head):
 
     def draw(self, x: Tensor, n_draws: int) -> Tensor:
         """Draws ``[n, S, d]`` without gradients, in blocks of bounded memory."""
-        chunk = max(1, self._CHUNK_ELEMS // max(1, len(x) * self._width))
+        blocks = row_blocks(n_draws, len(x) * self._width)
         with torch.no_grad():
-            parts = [
-                self.generate(x, self._noise(x, min(chunk, n_draws - start)))
-                for start in range(0, n_draws, chunk)
-            ]
+            parts = [self.generate(x, self._noise(x, b.stop - b.start)) for b in blocks]
         return torch.cat(parts, dim=1)
 
     def predictive(self, x: Tensor) -> JointPredictive:

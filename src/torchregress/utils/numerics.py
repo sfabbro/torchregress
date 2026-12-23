@@ -21,6 +21,32 @@ _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 
 
 # ---------------------------------------------------------------------------
+# Memory
+# ---------------------------------------------------------------------------
+
+_BLOCK = 1 << 22
+
+
+def row_blocks(n: int, size: int) -> list[slice]:
+    """Slices of ``n`` rows, for work that holds ``size`` numbers for each row: about four million
+    in one block."""
+    step = max(1, _BLOCK // max(1, size))
+    return [slice(i, min(i + step, n)) for i in range(0, n, step)]
+
+
+def nearest_rows(x: Tensor, among: Tensor, k: int, *, skip_self: bool = False) -> Tensor:
+    """Indices ``[n, k]`` of the ``k`` rows of ``among`` nearest to each row of ``x``. With
+    ``skip_self``, ``x`` is ``among``, and no row is its own neighbour."""
+    parts = []
+    for rows in row_blocks(len(x), len(among)):
+        distance = torch.cdist(x[rows], among)
+        if skip_self:
+            distance.diagonal(rows.start).fill_(torch.inf)
+        parts.append(distance.topk(k, dim=1, largest=False).indices)
+    return torch.cat(parts)
+
+
+# ---------------------------------------------------------------------------
 # Precision
 # ---------------------------------------------------------------------------
 

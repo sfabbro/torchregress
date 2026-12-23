@@ -12,17 +12,17 @@ from torch import Tensor, nn
 from torch.distributions import Distribution, Independent, constraints
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
-from ..utils.numerics import normal_cdf, normal_icdf
+from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
 from ._univariate import _from_normal_scores, _normal_scores
 from .operators import _no_marginals, _register_marginal
 from .pytree import _register
 
 __all__ = ["FlowDistribution"]
 
-# Numbers (draws x rows x targets) that go through a flow at once without gradients. A spline flow
-# holds hundreds of bytes for each, and much of what its inverse builds is garbage that is only
-# freed when a block ends. On a CPU, larger blocks are slower too.
-_BLOCK = 1 << 18
+# Sets the size of a block: a spline flow holds dozens of numbers for each that goes through it.
+# Much of what its inverse builds is garbage that is only freed when a block ends, and on a CPU
+# larger blocks are slower too.
+_HELD = 16
 
 
 @contextmanager
@@ -98,23 +98,23 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
     def _in_blocks(self, n: int, fn: Callable[[FlowDistribution, slice, slice], Tensor]) -> Tensor:
         """``fn(law, draws, rows)`` for blocks of ``n`` draws and of rows, put together."""
         context = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
-        most = max(1, _BLOCK // self.event_shape.numel())
-        size = max(1, most // max(n, 1))
+        size = _HELD * self.event_shape.numel()
         parts = []
-        for row in range(0, len(context), size):
-            rows, draws = slice(row, row + size), []
-            for start in range(0, n, most):
+        for rows in row_blocks(len(context), n * size):
+            out = []
+            for draws in row_blocks(n, size):
                 with _collect_transform_cycles():
                     law = FlowDistribution(self.flow, context[rows])
-                    draws.append(fn(law, slice(start, min(start + most, n)), rows))
+                    out.append(fn(law, draws, rows))
                     del law
-            parts.append(torch.cat(draws))
+            parts.append(torch.cat(out))
         return torch.cat(parts, dim=1)
 
     def _through(self, fn: Callable[[NormalizingFlow, Tensor], Tensor], value: Tensor) -> Tensor:
         """``fn(self, value)``, in blocks if no gradient is recorded."""
         shape = torch.broadcast_shapes(value.shape[:-1], self.batch_shape)
-        if torch.is_grad_enabled() or shape.numel() * self.event_shape.numel() <= _BLOCK:
+        blocks = row_blocks(shape.numel(), _HELD * self.event_shape.numel())
+        if torch.is_grad_enabled() or len(blocks) < 2:
             return fn(self, value)
         value = value.expand(*shape, -1).reshape(-1, self.batch_shape.numel(), value.shape[-1])
         out = self._in_blocks(len(value), lambda law, draws, rows: fn(law, value[draws, rows]))

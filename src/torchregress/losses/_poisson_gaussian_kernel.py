@@ -21,10 +21,9 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
+from ..utils.numerics import row_blocks
 from ..utils.validation import _values_checked
 
-# Pixel x count terms per chunk; peak memory is independent of batch size.
-_CHUNK_TERMS = 1 << 22
 # Bisection brackets the posterior mode to within this many counts. The support
 # is taken from the bracket ends, so the window bound stays rigorous.
 _MODE_TOLERANCE = 0.25
@@ -238,13 +237,12 @@ def _rows_autograd(
     return -torch.logsumexp(lw + _gaussian_log(obs, var, gain, offset, counts), dim=-1)
 
 
-def _chunk_size(rate: Tensor, tail_sigma: float) -> int:
-    """Rows per chunk from the widest prior window (merged-window slack included)."""
+def _blocks(rate: Tensor, tail_sigma: float) -> list[slice]:
+    """Blocks of rows for the widest prior window of counts (merged-window slack included)."""
     if rate.numel() == 0:
-        return 1
+        return []
     radius = float(tail_sigma) * math.sqrt(float(rate.detach().max()) + 1.0)
-    terms = 3.0 * (radius + float(tail_sigma) ** 2) + 2.0
-    return max(1, int(_CHUNK_TERMS // terms))
+    return row_blocks(rate.numel(), math.ceil(3.0 * (radius + float(tail_sigma) ** 2) + 2.0))
 
 
 def _forward_moments(
@@ -254,12 +252,10 @@ def _forward_moments(
     count = obs.numel()
     out = obs.new_empty(count)
     grads: list[Optional[Tensor]] = [obs.new_empty(count) if n else None for n in need]
-    chunk = _chunk_size(flat[1], tail_sigma)
-    for start in range(0, count, chunk):
-        stop = min(start + chunk, count)
-        part = tuple(t[start:stop] for t in flat)
+    for rows in _blocks(flat[1], tail_sigma):
+        part = tuple(t[rows] for t in flat)
         lower, upper, far = _support_window(*part, tail_sigma=tail_sigma)
-        size = stop - start
+        size = rows.stop - rows.start
         c_out = obs.new_empty(size)
         c_grads = [obs.new_empty(size) for _ in range(5)]
         for mask, is_far in ((~far, False), (far, True)):
@@ -282,22 +278,20 @@ def _forward_moments(
                     "available without rate gradients"
                 )
             c_grads[1] = torch.where(zero, score, c_grads[1])
-        out[start:stop] = c_out
+        out[rows] = c_out
         for dst, src in zip(grads, c_grads):
             if dst is not None:
-                dst[start:stop] = src
+                dst[rows] = src
     return out, grads
 
 
 def _forward_autograd(flat: tuple[Tensor, ...], tail_sigma: float, max_terms: int) -> Tensor:
-    obs = flat[0]
-    chunk = _chunk_size(flat[1], tail_sigma)
     pieces = []
-    for start in range(0, obs.numel(), chunk):
-        part = tuple(t[start : start + chunk] for t in flat)
+    for rows in _blocks(flat[1], tail_sigma):
+        part = tuple(t[rows] for t in flat)
         lower, upper, far = _support_window(*part, tail_sigma=tail_sigma)
         pieces.append(_rows_autograd(*part, lower, upper, far, max_terms=max_terms))
-    return torch.cat(pieces) if pieces else obs.new_empty(0)
+    return torch.cat(pieces) if pieces else flat[0].new_empty(0)
 
 
 class _PoissonGaussianNLL(torch.autograd.Function):
@@ -351,7 +345,7 @@ def poisson_gaussian_nll(
     Port of torchsky's ``poisson_gaussian_nll``: same support window
     (prior plus observation-conditioned window, far-outlier rows scored with
     the exact unrenormalised pmf), explicit renormalisation of near rows,
-    chunking over ``2**22`` count terms, and analytic streaming first
+    blocks of rows of bounded memory, and analytic streaming first
     derivatives from posterior moments. Dropped here: the modal-polynomial
     double-backward path (replaced by a plain log-sum-exp, which is less
     accurate for curvature at tiny rates in float32), the zero-rate second-order

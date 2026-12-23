@@ -13,7 +13,6 @@ from scipy import stats
 from torch import Tensor
 from torch.distributions import MultivariateNormal
 
-from torchregress.distributions import flow as flow_module
 from torchregress.distributions import interval, marginal
 from torchregress.distributions.flow import _collect_transform_cycles
 from torchregress.losses import FlowMatchingLoss, GaussianCopulaSplineLoss, NormalizingFlowLoss
@@ -83,7 +82,7 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
 @pytest.mark.parametrize("rows, draws", [(10, 5), (40, 10), (3, 150)])
 def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws) -> None:
     dist = _flow_loss(2).distribution(torch.randn(rows, 4))
-    monkeypatch.setattr(flow_module, "_BLOCK", 64)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 1000)
     y = dist.sample((draws,))
     assert y.shape == (draws, rows, 2) and bool(y.isfinite().all())
     z = dist.transform(y)  # standard normal, if every draw kept its row
@@ -110,7 +109,7 @@ def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value)
 
     want = results()  # with gradients there are no blocks
     assert all(t.requires_grad for t in want)
-    monkeypatch.setattr(flow_module, "_BLOCK", 7)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 100)
     with torch.no_grad():
         for a, b in zip(results(), want, strict=True):
             torch.testing.assert_close(a, b.detach())

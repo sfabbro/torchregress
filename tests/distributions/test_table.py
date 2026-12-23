@@ -180,22 +180,7 @@ def test_mixture_kind() -> None:
     torch.testing.assert_close(from_table(columns, meta).log_prob(d.loc), d.log_prob(d.loc))
 
 
-@pytest.mark.parametrize(
-    ("kind", "kw"),
-    [
-        ("quantiles", {"levels": [0.1, 0.5, 0.9]}),
-        ("histogram", {"edges": torch.linspace(-4, 4, 5, dtype=torch.float64)}),
-    ],
-)
-def test_chunks_give_the_same_table(kind: str, kw: dict) -> None:
-    gmm = _gmm(n=7)
-    whole, _ = to_table(gmm, kind, **kw)
-    chunked, _ = to_table(gmm, kind, chunk_size=3, **kw)
-    for name in whole:
-        torch.testing.assert_close(chunked[name], whole[name])
-
-
-def test_tables_written_in_chunks_read_back_whole() -> None:
+def test_tables_written_in_parts_read_back_whole() -> None:
     gmm = _gmm(n=6)
     a, meta = to_table(tree_map(lambda t: t[:4], gmm))
     b, _ = to_table(tree_map(lambda t: t[4:], gmm))
@@ -233,8 +218,6 @@ def test_unregistered_distributions() -> None:
     columns, meta = to_table(d, "quantiles", levels=[0.25, 0.5])
     assert columns["q0.5"].shape == (6,)
     assert from_table(columns, meta).batch_shape == (2, 3)
-    with pytest.raises(TypeError, match="chunk_size"):
-        to_table(d, "quantiles", levels=[0.25, 0.5], chunk_size=1)
 
 
 @pytest.mark.parametrize(

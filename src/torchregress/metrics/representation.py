@@ -8,42 +8,14 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.numerics import median, to_f64
+from ..utils.numerics import median, nearest_rows, row_blocks, to_f64
 from .point import mae, nmad, rmse
-
-# Distance rows are computed in chunks of about this many (row, column) cells, so
-# peak memory is O(chunk * N) rather than O(N^2) (2**24 float64 cells = 128 MiB).
-_DISTANCE_CHUNK_CELLS = 1 << 24
-
-
-def _row_chunk(n_columns: int) -> int:
-    return max(1, _DISTANCE_CHUNK_CELLS // max(1, n_columns))
 
 
 def _standardize(features: Tensor) -> Tensor:
     mu = features.mean(dim=0, keepdim=True)
     sd = features.std(dim=0, keepdim=True).clamp_min(1e-12)
     return (features - mu) / sd
-
-
-def _knn_indices(queries: Tensor, reference: Tensor, k: int, *, exclude_self: bool) -> Tensor:
-    """Indices of the ``k`` nearest ``reference`` rows for each query row.
-
-    Row chunks of :func:`torch.cdist` keep memory at O(chunk * N_ref).  With
-    ``exclude_self`` the queries are ``reference`` itself and each row's own
-    index is excluded.
-    """
-    n = queries.shape[0]
-    chunk = _row_chunk(reference.shape[0])
-    out = []
-    for start in range(0, n, chunk):
-        stop = min(start + chunk, n)
-        d = torch.cdist(queries[start:stop], reference)
-        if exclude_self:
-            rows = torch.arange(stop - start, device=d.device)
-            d[rows, rows + start] = float("inf")
-        out.append(torch.topk(d, k, dim=1, largest=False).indices)
-    return torch.cat(out)
 
 
 def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
@@ -54,7 +26,7 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
         \frac1k \sum_{j \in N_k(i)} |y_i - y_j|
 
     with :math:`N_k(i)` the ``k`` nearest rows in the standardized features (Euclidean). Lower
-    means that nearby features have nearby targets. Memory grows as the chunk size times ``N``.
+    means that nearby features have nearby targets.
 
     Examples:
         >>> import torch
@@ -73,7 +45,7 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     if k < 1 or k >= f.shape[0]:
         raise ValueError("k must be in [1, N-1]")
     f = _standardize(f)
-    idx = _knn_indices(f, f, k, exclude_self=True)
+    idx = nearest_rows(f, f, k, skip_self=True)
     gaps = (y[idx] - y[:, None]).abs().mean(dim=1)
     return median(gaps) / y.std().clamp_min(1e-12)
 
@@ -105,35 +77,18 @@ def target_ordering(
         raise ValueError("features must be [N, D] with N matching target")
     f = _standardize(f)
     n = f.shape[0]
-    fd_parts: list[Tensor] = []
-    td_parts: list[Tensor] = []
     if n * (n - 1) // 2 <= max_pairs:
-        chunk = _row_chunk(n)
-        for start in range(0, n, chunk):
-            stop = min(start + chunk, n)
-            d = torch.cdist(f[start:stop], f)
-            dy = (y[start:stop, None] - y[None, :]).abs()
-            rows = torch.arange(start, stop, device=f.device)
-            upper = rows[:, None] < torch.arange(n, device=f.device)[None, :]
-            fd_parts.append(d[upper])
-            td_parts.append(dy[upper])
+        fd, td = torch.pdist(f), torch.pdist(y[:, None])
     else:
-        rng = np.random.default_rng(seed)
-        i_np = rng.integers(0, n, size=max_pairs)
-        j_np = rng.integers(0, n, size=max_pairs)
-        keep = i_np != j_np
-        i = torch.as_tensor(i_np[keep], device=f.device)
-        j = torch.as_tensor(j_np[keep], device=f.device)
-        chunk = _row_chunk(f.shape[1])
-        for start in range(0, i.numel(), chunk):
-            ii, jj = i[start : start + chunk], j[start : start + chunk]
-            fd_parts.append(torch.linalg.vector_norm(f[ii] - f[jj], dim=1))
-            td_parts.append((y[ii] - y[jj]).abs())
-    fd = torch.cat(fd_parts).cpu().numpy() if fd_parts else np.empty(0)
-    td = torch.cat(td_parts).cpu().numpy() if td_parts else np.empty(0)
+        i, j = np.random.default_rng(seed).integers(0, n, size=(2, max_pairs))
+        i, j = (torch.as_tensor(t[i != j], device=f.device) for t in (i, j))
+        blocks = row_blocks(len(i), f.shape[1])
+        fd = torch.cat([torch.linalg.vector_norm(f[i[b]] - f[j[b]], dim=1) for b in blocks])
+        td = (y[i] - y[j]).abs()
     if len(fd) < 2:
         return torch.tensor(float("nan"), dtype=torch.float64)
-    return torch.tensor(float(spearmanr(fd, td).statistic), dtype=torch.float64)
+    rho = spearmanr(fd.cpu().numpy(), td.cpu().numpy()).statistic
+    return torch.tensor(float(rho), dtype=torch.float64)
 
 
 def frozen_readout_metrics(
@@ -148,7 +103,7 @@ def frozen_readout_metrics(
 
     Both are fitted on a random ``1 - test_fraction`` of the rows and scored on the others with
     :func:`rmse`, :func:`mae` and :func:`nmad`. A quick check, not a benchmark: for that, tune
-    the readouts on validation rows. The neighbour search runs in chunks of test rows.
+    the readouts on validation rows.
 
     Examples:
         >>> import torch
@@ -179,7 +134,7 @@ def frozen_readout_metrics(
     coef = torch.linalg.lstsq(design, yt.unsqueeze(-1)).solution
     design_e = torch.cat([torch.ones(fe.shape[0], 1, dtype=fe.dtype, device=fe.device), fe], dim=1)
     ols_pred = (design_e @ coef).reshape(-1)
-    idx = _knn_indices(fe, ft, min(k, ft.shape[0]), exclude_self=False)
+    idx = nearest_rows(fe, ft, min(k, ft.shape[0]))
     knn_pred = yt[idx].mean(dim=1)
     out: dict[str, float] = {}
     for name, pred in (("ols", ols_pred), ("knn", knn_pred)):

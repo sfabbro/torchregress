@@ -17,7 +17,7 @@ from scipy.stats import chi2
 from torch import Tensor
 
 from ..conformal._thresholds import rank
-from ..utils.numerics import to_f64
+from ..utils.numerics import row_blocks, to_f64
 from ..utils.quadratic import box_program
 
 Batch = Union[Tensor, Mapping[str, Tensor]]
@@ -29,7 +29,6 @@ ScoreFn = Callable[[Tensor, Any], Tensor]
 _DTYPE = torch.float64
 # Above this many blocks the exact bootstrap is refused (it materialises [B, K] counts).
 _MAX_BOOTSTRAP_BLOCKS = 200_000
-_COUNT_CHUNK_ELEMENTS = 2**22
 
 
 # ---------------------------------------------------------------------------
@@ -636,9 +635,9 @@ class EstimatingEquationPPI:
             )
         generator = torch.Generator().manual_seed(seed)
         counts = torch.zeros(n_boot, k, dtype=_DTYPE)
-        for rows in counts.split(max(1, _COUNT_CHUNK_ELEMENTS // k)):
-            drawn = torch.randint(k, rows.shape, generator=generator)
-            rows.scatter_add_(1, drawn, torch.ones_like(rows))
+        for b in row_blocks(n_boot, k):
+            drawn = torch.randint(k, counts[b].shape, generator=generator)
+            counts[b].scatter_add_(1, drawn, torch.ones_like(counts[b]))
         return counts.to(self.device)
 
     @staticmethod
