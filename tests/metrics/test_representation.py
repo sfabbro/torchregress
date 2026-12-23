@@ -56,9 +56,7 @@ def test_neighbour_target_gap_uses_numpy_median_for_even_counts() -> None:
     assert neighbour_target_gap(f, y, k=5) == pytest.approx(_brute_force_gap(f, y, 5), rel=1e-12)
 
 
-def test_chunked_distances_match_single_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    from torchregress.metrics import representation
-
+def test_distances_in_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     f, y = _blobs(n=401, seed=2)
 
     def values() -> list[float]:
@@ -67,7 +65,7 @@ def test_chunked_distances_match_single_block(monkeypatch: pytest.MonkeyPatch) -
         return [float(v) for v in (neighbour_target_gap(f, y, k=7), *orders, *readout.values())]
 
     full = values()
-    monkeypatch.setattr(representation, "_DISTANCE_CHUNK_CELLS", 997)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 997)
     assert values() == pytest.approx(full, rel=1e-12)
 
 

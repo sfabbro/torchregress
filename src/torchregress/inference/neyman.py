@@ -35,13 +35,16 @@ from torch import Tensor, nn
 
 from .._rows import not_fitted
 from ..conformal._thresholds import rank
-from ..joint._common import mlp, seeded, train
-from ..utils.numerics import inverse_softplus, pinball, to_f64
+from ..joint._common import mlp, train
+from ..utils.numerics import (
+    inverse_softplus,
+    nearest_rows,
+    pinball,
+    row_blocks,
+    seeded,
+    to_f64,
+)
 from ..utils.validation import alpha_levels
-
-# Elements of the distance matrix and evaluations of the statistic per block.
-_DISTANCES = 1 << 22
-_EVALUATIONS = 1 << 18
 
 
 class _QuantileNetwork(nn.Module):
@@ -252,28 +255,30 @@ class CriticalValueRegressor:
         else:  # P(Binomial(k, 1 - a) < rank) >= confidence
             ranks = [int(binom.ppf(self.confidence, k, 1.0 - a)) + 1 for a in self._levels]
         at = torch.tensor(ranks, device=z.device) - 1
-        block = max(1, _DISTANCES // n)
-        if self.statistic_fn is not None:
-            block = max(1, min(block, _EVALUATIONS // k))
 
         def predict(points: Tensor) -> Tensor:
-            out = []
-            for part in points.split(block):
-                distance = torch.cdist((part - self._loc) / self._scale, z)
-                near = distance.topk(k, dim=1, largest=False).indices
-                if self.statistic_fn is None or x is None:
-                    values = statistic[near]
-                else:
-                    asked = part.unsqueeze(1).expand(-1, k, -1).reshape(-1, 1, n_params)
-                    values = self.statistic_fn(asked.to(x.device), x[near.reshape(-1).to(x.device)])
-                    if values.shape != (len(asked), 1):
-                        raise ValueError(
-                            f"statistic_fn must return {(len(asked), 1)}, got {tuple(values.shape)}"
-                        )
-                    values = values.reshape(near.shape).to(statistic)
-                values = values.sort(dim=1).values[:, at.clamp_max(k - 1)]
-                out.append(torch.where(at < k, values, torch.inf))
-            return torch.cat(out) if out else points.new_empty(0, len(self._levels))
+            if not len(points):
+                return points.new_empty(0, len(self._levels))
+            near = nearest_rows((points - self._loc) / self._scale, z, k)
+            if self.statistic_fn is None or x is None:
+                values = statistic[near]
+            else:
+                values = torch.cat(
+                    [evaluate(points[b], near[b]) for b in row_blocks(len(near), 16 * k)]
+                )
+            values = values.sort(dim=1).values[:, at.clamp_max(k - 1)]
+            return torch.where(at < k, values, torch.inf)
+
+        def evaluate(points: Tensor, near: Tensor) -> Tensor:
+            """The statistic of the data of the neighbours ``near [M, k]``, at the points."""
+            assert self.statistic_fn is not None and x is not None
+            asked = points.unsqueeze(1).expand(-1, k, -1).reshape(-1, 1, n_params)
+            values = self.statistic_fn(asked.to(x.device), x[near.reshape(-1).to(x.device)])
+            if values.shape != (len(asked), 1):
+                raise ValueError(
+                    f"statistic_fn must return {(len(asked), 1)}, got {tuple(values.shape)}"
+                )
+            return values.reshape(near.shape).to(statistic)
 
         return predict
 

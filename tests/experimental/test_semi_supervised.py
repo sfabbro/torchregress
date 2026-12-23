@@ -619,8 +619,8 @@ def test_doubly_robust_pseudo_loss_is_unbiased_under_a_wrong_teacher() -> None:
             opt.step()
         pooled = teacher_u if pool == "unlabeled" else torch.cat([teacher_u, teacher_l])
         expect = pooled.mean() - teacher_l.mean() + y_l.mean()
-        assert float(theta) == pytest.approx(float(expect), abs=1e-4)
-        assert abs(float(theta) - float(y_u.mean())) < 0.1  # offset of 1 removed
+        assert theta.item() == pytest.approx(expect.item(), abs=1e-4)
+        assert abs(theta.item() - y_u.mean().item()) < 0.1  # offset of 1 removed
     plain = torch.cat([y_l, teacher_u]).mean()  # plain pseudo-labelling optimum
     assert float(plain) > float(y_u.mean()) + 0.8
 

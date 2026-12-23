@@ -40,6 +40,8 @@ one.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `coverage_by_group` and
   `conditional_coverage` show where intervals fail.
+- **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows. Scores that compare
+  pairs, and flows with many draws, work in blocks.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used.
@@ -291,6 +293,28 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `utils.ipw_weights(propensity)`, `utils.set_all_seeds(seed)` | `1 / propensity`, `torch.manual_seed(seed)` |
 | `utils.EnsemblePerturbationAugmenter` | `x + sigma * torch.randn(n, *x.shape)` |
 
+#### Labels from several sources
+
+`experimental.latent` takes distributions as predictions and as labels. For normal distributions and mixtures of them
+its likelihood is exact.
+
+| 0.5.0 | 0.7.0 |
+|:--|:--|
+| `LatentLabelNLL(measurement, selection)` | `LatentLabelLoss({name: LabelSource(...)})`, called as `loss(pred, {name: Normal(value, error)})` |
+| `GaussianMeasurement`, `OutlierMixtureMeasurement`, `MeasurementHead` | `LabelSource(bias=..., slope=..., scatter=..., outliers=Uniform(low, high))` |
+| `StudentTMeasurement` | `LabelSource(outliers=...)`: labels with heavy tails are labels that are sometimes wrong |
+| `ReportedMeasurement`, `ReportedDistribution`, `report_from_gaussian`, `report_from_mixture`, `report_from_samples`, `report_from_grid`, `report_from_quantiles` | The distribution itself as label: `Normal`, a mixture, `Empirical`, `Histogram` or `QuantileDistribution` |
+| `divide_gaussian_prior(report, m, s)` | `LabelSource(interim_prior=Normal(m, s))` |
+| `ForwardModelMeasurement(simulator)` | The fit of the simulator as label: `MultivariateNormal(theta, precision_matrix=J.mT @ W @ J)` |
+| `SelectionHead`, `LogisticSelection`, `KnownSelection` | `LabelSource(selection=logit)`, with a module or a function of the true label |
+| `ConstantSelection`, `LogisticSelection(depends_on_latent=False)` | Nothing: such a choice does not change the fit |
+| `LatentNodes`, `gaussian_nodes`, `mixture_nodes`, `grid_nodes`, `sample_nodes`, `focused_nodes`, `concat_nodes`, `gaussian_log_prob` | The prediction itself: `Normal`, a mixture, `Histogram` or `Empirical` |
+| `LatentPosterior` | `loss.posterior(pred, labels)`, a distribution, and `loss.outlier_probability(pred, labels)` |
+| `label_scores`, `source_holdout_scores`, `gaussian_mixture_crps` | Any metric on `source(pred, noise_std=error)`, the distribution of the labels of a source |
+| `leave_one_source_out`, `LeaveOneSourceOutResult` | A loop over the sources |
+| `node_moments`, `mixture_moments`, `stacked_moments`, `distribution_distances` | `dist.mean`, `dist.stddev`; the distances are gone |
+| `experimental.ppi_selection.latent_selection_probability(head, y)` | `torch.sigmoid(selection(y))` |
+
 #### Plots
 
 | 0.5.0 | 0.7.0 |
@@ -343,6 +367,8 @@ The names stay, but the numbers differ from 0.5.0.
   region.
 - `frozen_readout_metrics` and `representation_geometry_report` use lower-case keys, and their NMAD is centred on the
   median.
+- `EstimatingEquationPPI` draws the resamples of its bootstrap on the CPU, so that a seed gives the same region on every
+  device.
 
 ### Fixed
 
@@ -378,6 +404,10 @@ Repeat the run if you used one of these in 0.5.0.
   data.
 - On an Apple GPU, which has no double precision, the PPI functions, the stacking weights, `recommended_tail_bound` and
   the metrics of representations raised an error. They now take their sums on the CPU.
+- Neural copulas, `fit_tabular_ensemble`, `ForwardInversionRegressor`, `GroupDROTrainer` and `VIRRegressor` left the
+  generator of the GPU at their own seed, so that what a script drew there next did not depend on the seed of the script.
+- `energy_score` and `variogram_score` held every pair of draws, or of targets, at once: 5 GB for 20,000 rows of three
+  targets with 256 draws. They now work in blocks, within 0.1 GB.
 
 ### Licence
 

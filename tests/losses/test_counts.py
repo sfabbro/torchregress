@@ -195,16 +195,16 @@ def test_zero_rate_right_derivative() -> None:
     torch.testing.assert_close(rate.grad, fd, rtol=1e-5, atol=1e-6)
 
 
-def test_chunking_is_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_blocks_are_exact(monkeypatch: pytest.MonkeyPatch) -> None:
     gen = torch.Generator().manual_seed(0)
     rate = 50 * torch.rand(300, generator=gen, dtype=F64)
     y = torch.poisson(rate, generator=gen) + 2 * torch.randn(300, generator=gen, dtype=F64)
-    y[::37] += 400.0  # far outliers in several chunks
+    y[::37] += 400.0  # far outliers in several blocks
     r1 = rate.clone().requires_grad_()
     one = poisson_gaussian_nll(y, r1, 4.0)
     one.sum().backward()
-    monkeypatch.setattr(kernel, "_CHUNK_TERMS", 1000)
-    assert kernel._chunk_size(rate, 12.0) < 300
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 1000)
+    assert len(kernel._blocks(rate, 12.0)) > 1
     r2 = rate.clone().requires_grad_()
     many = poisson_gaussian_nll(y, r2, 4.0)
     many.sum().backward()

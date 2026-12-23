@@ -54,18 +54,15 @@ from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.types import _size
 
-from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
+from ..utils.numerics import normal_icdf, normal_log_cdf, row_blocks, work_dtype
 from ._special import _student_t_log_cdf_vec, _t_log_density
 
 __all__ = ["StudentTMixture"]
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
-#: Elements per chunk of the ``[rows, P, Q, K]`` (or ``[rows, P, K]``) Student-t
-#: CDF evaluations of :meth:`StudentTMixture.marginal_cdf` and
-#: :meth:`StudentTMixture.marginal_quantile`. Bounds the float64 temporaries of the
-#: incomplete beta function (about ten per element).
-_CDF_CHUNK = 1 << 20
+#: Numbers that the CDF of a Student-t, an incomplete beta function, holds for each value.
+_CDF_NUMBERS = 10
 
 
 # ---------------------------------------------------------------------------
@@ -125,10 +122,6 @@ def _validated_df(df: float | Tensor, like: Tensor) -> Tensor:
         raise ValueError(f"df must be > 0 (math.inf for the Gaussian), got {df}")
     # A fill, not a copy from the host (CUDA-graph capturable).
     return torch.full((), value, device=like.device, dtype=like.dtype)
-
-
-def _chunk_rows(elements_per_row: int) -> int:
-    return max(1, _CDF_CHUNK // max(1, elements_per_row))
 
 
 # ---------------------------------------------------------------------------
@@ -732,8 +725,7 @@ class StudentTMixture(Distribution):
 
         Returns:
             ``[..., P]`` probabilities, evaluated as a ``logsumexp`` of exact
-            log-CDFs in float64 (no clipping) and chunked so the temporaries stay
-            bounded for large grids.
+            log-CDFs in float64 (no clipping), in blocks of bounded memory.
         """
         logw, loc, scale, df = self._marginal_params()
         shape = torch.broadcast_shapes(value.shape, (*self.batch_shape, self.event_shape[0]))
@@ -741,11 +733,10 @@ class StudentTMixture(Distribution):
         n_batch = len(self.batch_shape)
         lead = len(shape) - n_batch - 1
         flat = x.reshape(-1, *shape[lead:]) if lead else x.unsqueeze(0)
-        per_row = math.prod(shape[lead:]) * self.n_components
-        step = _chunk_rows(per_row)
+        size = _CDF_NUMBERS * math.prod(shape[lead:]) * self.n_components
         out = [
-            self._log_cdf_and_log_pdf(chunk.unsqueeze(-1), logw, loc, scale, df)[0].exp()
-            for chunk in flat.split(step, dim=0)
+            self._log_cdf_and_log_pdf(flat[b].unsqueeze(-1), logw, loc, scale, df)[0].exp()
+            for b in row_blocks(len(flat), size)
         ]
         return torch.cat(out, dim=0).reshape(shape)
 
@@ -766,7 +757,7 @@ class StudentTMixture(Distribution):
         multimodal mixtures and heavy tails alike. Levels above 1/2 are solved on
         the survival function ``1 − F(x) = 1 − q`` (exact in floating point), so a
         far upper-tail quantile is as accurate relative to ``1 − q`` as a lower one
-        is to ``q``. Everything is float64 and chunked over rows.
+        is to ``q``. Everything is float64, in blocks of rows.
 
         Args:
             q: A level or a 1-D sequence of levels in ``(0, 1)``.
@@ -793,13 +784,10 @@ class StudentTMixture(Distribution):
             for p in (logw, loc, scale, df)
         ]
         n_rows = params[1].shape[0]
-        step = _chunk_rows(n_dim * levels.numel() * n_comp)
-        outs = []
-        for start in range(0, n_rows, step):
-            sl = slice(start, start + step)
-            outs.append(
-                StudentTMixture._solve_quantiles(levels, *(p[sl] for p in params), tol, max_iter)
-            )
+        outs = [
+            StudentTMixture._solve_quantiles(levels, *(p[b] for p in params), tol, max_iter)
+            for b in row_blocks(n_rows, _CDF_NUMBERS * n_dim * levels.numel() * n_comp)
+        ]
         out = torch.cat(outs, dim=0) if outs else params[1].new_zeros(0, n_dim, levels.numel())
         out = out.reshape(*batch, n_dim, levels.numel()).to(self.loc.dtype)
         return out.squeeze(-1) if scalar else out

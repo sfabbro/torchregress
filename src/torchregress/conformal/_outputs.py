@@ -46,7 +46,7 @@ from ..distributions.pytree import (
     _same_levels,
     tree_map,
 )
-from ..utils.numerics import to_f64
+from ..utils.numerics import row_blocks, seeded, to_f64
 from ..utils.validation import _values_checked
 
 
@@ -243,7 +243,6 @@ class DensitySet:
 _HULL_TAIL = 1e-6  # the search starts on the input's [tail, 1 - tail] quantile range
 _HULL_DRAWS = 256  # without a CDF, it starts on the range of this many draws
 _BISECTIONS = 50
-_PAIRS = 131_072  # (row, candidate) pairs per log_prob call of the grid search
 
 
 def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
@@ -259,9 +258,7 @@ def _search_range(dist: Distribution, ref: Tensor) -> tuple[Tensor, Tensor]:
         return lo.reshape(batch), hi.reshape(batch)
     except (TypeError, NotImplementedError):
         pass
-    devices = [ref.device] if ref.device.type == "cuda" else []
-    with torch.random.fork_rng(devices=devices):
-        torch.manual_seed(0)
+    with seeded(0):
         draws = dist.sample((_HULL_DRAWS,)).reshape((_HULL_DRAWS,) + tuple(batch))
     return draws.amin(0).to(ref.dtype), draws.amax(0).to(ref.dtype)
 
@@ -294,11 +291,10 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
 
     frac = torch.linspace(0.0, 1.0, grid_size, dtype=lo.dtype, device=lo.device)
     grid = lo + (hi - lo) * frac.reshape((-1,) + (1,) * len(batch))  # [G, *batch]
-    step = max(1, _PAIRS // max(1, batch.numel()))
-    if grid_size <= step or torch.compiler.is_compiling():
+    if torch.compiler.is_compiling():
         score = score_of(grid)
-    else:  # bounded memory for scores that cost a network per pair (flows)
-        score = torch.cat([score_of(grid[i : i + step]) for i in range(0, grid_size, step)])
+    else:  # a density may hold dozens of numbers for each value, such as those of a mixture
+        score = torch.cat([score_of(grid[b]) for b in row_blocks(grid_size, 32 * batch.numel())])
     inside = score <= t
     has = inside.any(0)
     first = inside.to(torch.uint8).argmax(0, keepdim=True)

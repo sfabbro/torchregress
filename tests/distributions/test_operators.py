@@ -844,7 +844,7 @@ def _flat(family: str) -> D.Distribution:
 
 
 def _in_layouts(family: str) -> dict[str, D.Distribution]:
-    """The same prediction with batch shape ``[N]``, with ``[N, 1]`` and with event shape ``[1]``."""
+    """The same prediction with batch shape ``[N]``, ``[N, 1]``, and with event shape ``[1]``."""
     flat = _flat(family)
     column = tree_map(lambda t: t.unsqueeze(1), flat)
     vector: D.Distribution = D.Independent(column, 1)

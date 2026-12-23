@@ -41,7 +41,7 @@ from torchregress.distributions import Empirical, Histogram, QuantileDistributio
 from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.operators import _covariance, _per_target
-from torchregress.utils.numerics import work_dtype
+from torchregress.utils.numerics import row_blocks, work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
 
 from ._common import as_float, as_target, draws_of, reduce_scores
@@ -323,8 +323,9 @@ def calibration_error(
     """
     value = pit(pred, y_true)
     if levels is None:
-        shared = isinstance(pred, QuantileDistribution) and pred.levels.dim() == 1
-        levels = pred.levels if shared else torch.linspace(0.05, 0.95, 19)
+        base = pred.base_dist if isinstance(pred, Independent) else pred
+        shared = isinstance(base, QuantileDistribution) and base.levels.dim() == 1
+        levels = base.levels if shared else torch.linspace(0.05, 0.95, 19)
     tau = _levels(levels, value)
     if not pred.event_shape:
         return (_share_below(value, tau, mask, weights) - tau).abs().mean()
@@ -475,9 +476,9 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: in
 
 def _mean_distance(pool: Tensor) -> Tensor:
     """Mean distance of each member of ``pool [M, N, D]`` to the others, ``[M, N]``."""
-    m = len(pool)
-    rows = pool.movedim(0, 1).split(max(1, (1 << 22) // m**2))  # at most 4M pairs at once
-    return torch.cat([torch.cdist(r, r).sum(-1) for r in rows]).mT / (m - 1)
+    m, by_row = len(pool), pool.movedim(0, 1)
+    parts = [torch.cdist(by_row[b], by_row[b]).sum(-1) for b in row_blocks(len(by_row), m**2)]
+    return torch.cat(parts).mT / (m - 1)
 
 
 def multivariate_ranks(

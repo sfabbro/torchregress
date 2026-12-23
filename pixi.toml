@@ -21,10 +21,11 @@ zuko = ">=1.6.0,<2"
 [feature.dev.dependencies]
 ruff = ">=0.17.2,<0.18"
 ty = ">=0.0.92,<0.0.93"
+python-build = ">=1.6.1,<2"
 
 [feature.test.dependencies]
 pytest = ">=9.1.1,<10"
-pytest-cov = ">=7.1.0,<8"
+pytest-xdist = ">=3.8,<4"
 polars = ">=2.1.0,<3"
 pyarrow = ">=25.0.0,<26"
 scikit-learn = ">=1.9.1,<2"
@@ -44,24 +45,20 @@ pytorch-gpu = ">=2.13,<3"
 zensical = ">=0.0.73, <0.0.74"
 mkdocstrings-python = ">=1.18"
 
-[feature.release.pypi-dependencies]
-build = ">=1.6.1, <2"
-
 [pypi-dependencies]
 torchregress = { path = ".", editable = true }
 
 [environments]
 default = { features = ["dev", "test", "docs"], solve-group = "default" }
-release = { features = ["dev", "test", "docs", "release"], solve-group = "default" }
-# GPU test gate: pixi run -e cuda test-cuda (scripts/ci_cuda.sh)
 cuda = { features = ["cuda", "dev", "test"], solve-group = "cuda" }
 
 [tasks]
-lint = "ruff check src/torchregress tests tools scripts && ruff format --check src/torchregress tests tools scripts"
-format = "ruff format src/torchregress tests tools scripts"
-typecheck = "ty check --python .pixi/envs/default src/torchregress"
-test = "pytest --cov=torchregress --cov-report=term --cov-report=xml"
-test-cuda = "bash scripts/ci_cuda.sh"
+lint = "ruff check && ruff format --check"
+format = "ruff format"
+typecheck = "ty check src"
+test = { cmd = "pytest -n 4", env = { OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1" } }
 docs = "zensical build --strict"
-build = "python -m build"
-ci = { depends-on = ["lint", "typecheck", "test", "docs"] }
+timings = { cmd = "python -m tools.benchmark_smoke", env = { OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1" } }
+ci = { depends-on = ["lint", "typecheck", "test", "docs", "timings"] }
+build = "rm -rf dist && python -m build && python scripts/release/check_dist.py"
+test-cuda = "bash scripts/ci_cuda.sh" # pixi run -e cuda test-cuda

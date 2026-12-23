@@ -40,6 +40,12 @@ def test_no_links_to_private_repositories() -> None:
     assert not _hits(PRIVATE)
 
 
+def test_readme_links_are_absolute() -> None:
+    """PyPI shows the README without the files next to it."""
+    readme = (ROOT / "README.md").read_text()
+    assert not re.findall(r'(?:src|href)="(?!https://)[^"]*|\]\((?!https://)[^)]*', readme)
+
+
 def test_no_unqualified_claims() -> None:
     assert not _hits(r"\bSOTA\b|state[- ]of[- ]the[- ]art", re.IGNORECASE)
 

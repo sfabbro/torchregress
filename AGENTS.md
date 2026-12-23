@@ -51,6 +51,9 @@ its parameters.
 - Imports are direct. No `try: import x` with a flag: a missing package fails at the import.
 - Convert once, with `torch.as_tensor(value, dtype=..., device=...)`.
 - An estimate from a formula with a rounding risk (weighted quantiles, cumulative sums) is computed in float64.
+- `utils/numerics.py` has the helpers that every module shares: `to_f64` and `work_dtype` (Apple GPUs have no double
+  precision), `full_precision` (a function that must not run in half precision) and `seeded` (a block with its own
+  random numbers, which gives the caller's state back on every device).
 - Check the claim before writing it. Numbers in the docs come from the code of the page, and "state of the art" does
   not appear in them.
 - **Check every arXiv id and DOI** against its title and authors. An audit in December 2026 found about 30 that
@@ -60,10 +63,9 @@ its parameters.
 
 ## Before you push
 
-Run `./scripts/ci_local.sh`. For a small local change this is enough:
+Run `pixi run ci`. For a small local change this is enough:
 
 ```bash
-python -m compileall -q src/torchregress tests tools scripts
 pixi run lint
 pixi run typecheck
 pixi run pytest <the tests of what you changed>

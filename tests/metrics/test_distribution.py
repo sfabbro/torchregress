@@ -255,8 +255,10 @@ def _vectors(n=60, d=3, seed=5):
     return mean, cov, mean + rng.normal(size=(n, d))
 
 
-def test_energy_and_variogram_scores_of_draws():
+@pytest.mark.parametrize("block", [1 << 22, 1000])  # all at once; one row or 5 draws at once
+def test_energy_and_variogram_scores_of_draws(monkeypatch, block):
     sr = pytest.importorskip("scoringrules", minversion="0.11")
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", block)
     rng = np.random.default_rng(5)
     draws, y = rng.normal(size=(30, 60, 3)), rng.normal(size=(60, 3))
     pred, rows = Empirical(t(draws), event_dims=1), np.swapaxes(draws, 0, 1)

@@ -5,17 +5,16 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Any, Optional, cast
+from typing import Optional, cast
 
 import torch
-import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Categorical, Distribution
 
-from .._predictions import continuous, scalar_base, seeded_draw
+from .._predictions import continuous, scalar_base
 from .._rows import mark, not_fitted
-from ..distributions import mixture, truncate
-from ..utils.numerics import to_f64
+from ..distributions._recalibrated import Reweighted, log_bin_masses
+from ..utils.numerics import seeded, to_f64
 
 __all__ = ["LabelShift"]
 
@@ -113,8 +112,11 @@ class LabelShift:
         if not _is_classes(source):
             continuous(source, "LabelShift.fit")
             continuous(target, "LabelShift.fit")
-            labels = torch.cat([to_f64(seeded_draw(p).reshape(-1)) for p in (source, target)])
-            self.edges_, kernel = self._bins(labels)  # from one draw per row
+            labels = []
+            for pred in (source, target):
+                with seeded(0):
+                    labels.append(to_f64(pred.sample().reshape(-1)))  # one draw per row
+            self.edges_, kernel = self._bins(torch.cat(labels))
         log_source = to_f64(self._log_mass(source, "LabelShift.fit"))
         log_target = to_f64(self._log_mass(target, "LabelShift.fit"))
         k = log_source.shape[-1]
@@ -140,14 +142,15 @@ class LabelShift:
         return ratio[torch.bucketize(y.to(self.edges_), self.edges_)]
 
     def __call__(self, pred: Distribution) -> Distribution:
-        """The corrected predictions: a ``Categorical``, or a mixture of the pieces of ``pred``
-        in each bin."""
+        """The corrected predictions: a ``Categorical``, or the density of ``pred`` times the
+        ratio of each bin."""
         log_ratio = self._fitted()
-        log_mass = self._log_mass(pred, "LabelShift")
-        logits = log_mass + log_ratio.to(log_mass)
-        if self.edges_ is None:
-            return mark(Categorical(logits=logits, validate_args=False), pred, self)
-        return mark(mixture(self._pieces(pred), logits), pred, self)
+        self._check(pred, "LabelShift")
+        if self.edges_ is not None:
+            return mark(Reweighted.by_bin(pred, self.edges_, log_ratio), pred, self)
+        logits = cast(Tensor, cast(Categorical, pred).logits)
+        logits = logits + log_ratio.to(logits)
+        return mark(Categorical(logits=logits, validate_args=False), pred, self)
 
     def _fitted(self) -> Tensor:
         if self._log_ratio is None:
@@ -167,26 +170,25 @@ class LabelShift:
         distance = (centers.unsqueeze(1) - centers) / (self.length_scale * labels.std())
         return edges, (-0.5 * distance.square()).exp()
 
-    def _pieces(self, pred: Distribution) -> list[Any]:
-        """``pred`` restricted to each bin."""
-        assert self.edges_ is not None
-        bounds = F.pad(F.pad(self.edges_, (1, 0), value=-math.inf), (0, 1), value=math.inf)
-        return [truncate(pred, low, high) for low, high in zip(bounds[:-1], bounds[1:])]
-
     def _log_mass(self, pred: Distribution, who: str) -> Tensor:
         """Log probabilities ``[*batch, K]`` of the classes or bins."""
+        self._check(pred, who)
+        if self.edges_ is None:
+            return cast(Tensor, cast(Categorical, pred).logits)
+        return log_bin_masses(pred, self.edges_)
+
+    def _check(self, pred: Distribution, who: str) -> None:
         if _is_classes(pred) != (self.edges_ is None):
             kind = "classes" if self.edges_ is None else "a continuous target"
             raise TypeError(f"{who} was fitted on {kind}, got a {type(pred).__name__}")
         if self.edges_ is None:
-            return cast(Tensor, cast(Categorical, pred).logits)
+            return
         continuous(pred, who)
         if scalar_base(pred).event_shape or pred.event_shape:
             raise ValueError(
                 f"{who} corrects one target per prediction, got event shape "
                 f"{tuple(pred.event_shape)}; take a marginal first"
             )
-        return torch.stack([piece.log_mass for piece in self._pieces(pred)], -1)
 
 
 def _is_classes(pred: Distribution) -> bool:

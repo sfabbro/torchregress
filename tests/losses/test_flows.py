@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 import torch
 from scipy import stats
+from torch import Tensor
 from torch.distributions import MultivariateNormal
 
-from torchregress.distributions import flow as flow_module
 from torchregress.distributions import interval, marginal
 from torchregress.distributions.flow import _collect_transform_cycles
 from torchregress.losses import FlowMatchingLoss, GaussianCopulaSplineLoss, NormalizingFlowLoss
@@ -74,7 +74,7 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
     torch.testing.assert_close(law.cdf(law.icdf(q)), q.expand(3, 5), rtol=0, atol=1e-5)
     low, high = interval(dist, 0.2)
     torch.testing.assert_close(low[:, 0], law.icdf(torch.tensor(0.1)))
-    grid = torch.linspace(-20, float(high[0]), 40001)
+    grid = torch.linspace(-20, high[0].item(), 40001)
     mass = torch.trapezoid(law.expand((5,)).log_prob(grid[:, None].expand(-1, 5)).exp()[:, 0], grid)
     assert mass.item() == pytest.approx(0.9, abs=1e-3)
 
@@ -82,11 +82,37 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
 @pytest.mark.parametrize("rows, draws", [(10, 5), (40, 10), (3, 150)])
 def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws) -> None:
     dist = _flow_loss(2).distribution(torch.randn(rows, 4))
-    monkeypatch.setattr(flow_module, "_BLOCK", 64)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 1000)
     y = dist.sample((draws,))
     assert y.shape == (draws, rows, 2) and bool(y.isfinite().all())
     z = dist.transform(y)  # standard normal, if every draw kept its row
     assert stats.kstest(z.detach().flatten().numpy(), "norm").pvalue > 1e-3
+
+
+@pytest.mark.parametrize(
+    "batch, value",
+    [
+        ((40,), (40,)),
+        ((10,), (2, 3, 10)),
+        ((3,), (50, 3)),
+        ((), (30,)),
+        ((10,), ()),
+        ((9,), (4, 1)),
+    ],
+)
+def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value) -> None:
+    dist = _flow_loss(2).distribution(torch.randn(*batch, 4))
+    y = torch.randn(*value, 2)
+
+    def results() -> list[Tensor]:
+        return [dist.log_prob(y), dist._to_base(y), dist._from_base(y)]
+
+    want = results()  # with gradients there are no blocks
+    assert all(t.requires_grad for t in want)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 100)
+    with torch.no_grad():
+        for a, b in zip(results(), want, strict=True):
+            torch.testing.assert_close(a, b.detach())
 
 
 def _stranded_bytes(fn: Callable[[], Any]) -> int:

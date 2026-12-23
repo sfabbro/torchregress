@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import Any, Optional, TypeVar, Union, cast
 
 import torch
@@ -17,6 +18,32 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 MAD_TO_SIGMA = 1.482602218505602
 
 _INV_SQRT2 = 1.0 / math.sqrt(2.0)
+
+
+# ---------------------------------------------------------------------------
+# Memory
+# ---------------------------------------------------------------------------
+
+_BLOCK = 1 << 22
+
+
+def row_blocks(n: int, size: int) -> list[slice]:
+    """Slices of ``n`` rows, for work that holds ``size`` numbers for each row: about four million
+    in one block."""
+    step = max(1, _BLOCK // max(1, size))
+    return [slice(i, min(i + step, n)) for i in range(0, n, step)]
+
+
+def nearest_rows(x: Tensor, among: Tensor, k: int, *, skip_self: bool = False) -> Tensor:
+    """Indices ``[n, k]`` of the ``k`` rows of ``among`` nearest to each row of ``x``. With
+    ``skip_self``, ``x`` is ``among``, and no row is its own neighbour."""
+    parts = []
+    for rows in row_blocks(len(x), len(among)):
+        distance = torch.cdist(x[rows], among)
+        if skip_self:
+            distance.diagonal(rows.start).fill_(torch.inf)
+        parts.append(distance.topk(k, dim=1, largest=False).indices)
+    return torch.cat(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +97,27 @@ def to_f64(x: Any) -> Tensor:
 
 
 # ---------------------------------------------------------------------------
+# Random numbers
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def seeded(seed: Optional[int]) -> Generator[None]:
+    """Run a block with the generators of every device seeded by ``seed`` (``None``: as they are),
+    and give the caller's random state back after.
+
+    ``torch.compile`` cannot save that state: there the block draws from the caller's generators.
+    """
+    if torch.compiler.is_compiling():
+        yield
+        return
+    with torch.random.fork_rng(range(torch.accelerator.device_count())):
+        if seed is not None:
+            torch.manual_seed(seed)
+        yield
+
+
+# ---------------------------------------------------------------------------
 # Standard normal
 # ---------------------------------------------------------------------------
 
@@ -83,34 +131,25 @@ def normal_cdf(z: Tensor) -> Tensor:
     return 0.5 * torch.erfc(-z * _INV_SQRT2)
 
 
-def normal_icdf(u: Tensor) -> Tensor:
-    """Standard normal quantile ``Phi^{-1}(u)`` (:func:`torch.special.ndtri`).
+def _on_cpu_for_mps(fn: Callable[[Tensor], Tensor], x: Tensor) -> Tensor:
+    """``fn(x)`` for an operator that torch lacks on Apple GPUs. Gradients pass the moves."""
+    return fn(x.cpu()).to(x.device) if x.device.type == "mps" else fn(x)
 
-    MPS does not implement the operator; a tensor on that device is evaluated on the CPU
-    and moved back (gradients pass through the moves).
-    """
-    if u.device.type == "mps":
-        return torch.special.ndtri(u.cpu()).to(u.device)
-    return torch.special.ndtri(u)
+
+def normal_icdf(u: Tensor) -> Tensor:
+    """Standard normal quantile ``Phi^{-1}(u)``, on every device."""
+    return _on_cpu_for_mps(torch.special.ndtri, u)
 
 
 def normal_log_cdf(z: Tensor) -> Tensor:
-    """``log Phi(z)`` (:func:`torch.special.log_ndtr`), on the CPU for MPS tensors.
-
-    MPS does not implement the operator; gradients pass through the moves.
-    """
-    if z.device.type == "mps":
-        return torch.special.log_ndtr(z.cpu()).to(z.device)
-    return torch.special.log_ndtr(z)
+    """``log Phi(z)``, on every device."""
+    return _on_cpu_for_mps(torch.special.log_ndtr, z)
 
 
 def mills_ratio(z: Tensor) -> Tensor:
     r"""``Phi(z) / phi(z)`` as :math:`\sqrt{\pi/2}\, \mathrm{erfcx}(-z / \sqrt 2)`, which
-    neither underflows nor cancels for ``z < 0``; on the CPU for MPS tensors."""
-    x = -z * _INV_SQRT2
-    on_mps = x.device.type == "mps"
-    ratio = torch.special.erfcx(x.cpu() if on_mps else x)
-    return math.sqrt(math.pi / 2.0) * (ratio.to(z.device) if on_mps else ratio)
+    neither underflows nor cancels for ``z < 0``."""
+    return math.sqrt(math.pi / 2.0) * torch.special.erfcx(-z * _INV_SQRT2)
 
 
 # ---------------------------------------------------------------------------

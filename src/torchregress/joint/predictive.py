@@ -50,6 +50,7 @@ from ..distributions._recalibrated import RecalibratedJoint
 from ..distributions._support import Density, density, pooled, stacked, within
 from ..distributions._univariate import _from_normal_scores, _normal_scores, is_discrete
 from ..distributions.empirical import Empirical
+from ..distributions.flow import FlowDistribution
 from ..distributions.masking import (
     _decoupled_gaussian,
     _observed,
@@ -67,7 +68,7 @@ from ..distributions.operators import (
     mixture,
 )
 from ..distributions.pytree import _PROVENANCE, _map_params, _reference_tensor, _register
-from ..utils.numerics import safe_cholesky
+from ..utils.numerics import safe_cholesky, seeded
 from ..utils.validation import _values_checked, to_tensor
 from ._common import (
     MOMENT_DRAWS,
@@ -75,7 +76,6 @@ from ._common import (
     flat_draws,
     moment_draws,
     sample_shape_of,
-    seeded,
     target_index,
 )
 
@@ -495,7 +495,9 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
     if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
         return _latent_maps(_view(dist))
     forward: Callable[[Tensor], Tensor]
-    if isinstance(dist, NormalizingFlow):
+    if isinstance(dist, FlowDistribution):
+        forward, inverse, base = dist._to_base, dist._from_base, dist.base
+    elif isinstance(dist, NormalizingFlow):
         forward, inverse, base = dist.transform, dist.transform.inv, dist.base
     elif isinstance(dist, TransformedDistribution):
         inverse, base = ComposeTransform(dist.transforms), dist.base_dist

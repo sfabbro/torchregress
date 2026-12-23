@@ -16,11 +16,13 @@ from torchregress.distributions import (
     mixture,
     to_table,
     tree_map,
+    truncate,
 )
 from torchregress.distributions._affine import scale_about
 from torchregress.distributions._recalibrated import (
     Recalibrated,
     RecalibratedJoint,
+    Reweighted,
     _Spline,
     score_map,
 )
@@ -165,6 +167,40 @@ def test_far_tails_stay_finite_in_float32() -> None:
     assert out.icdf(torch.ones(4)).eq(torch.inf).all()
 
 
+_EDGES = torch.tensor([-1.5, -0.4, 0.3, 0.9, 2.5], dtype=F64)
+_LOG_RATIO = torch.tensor([1.0, -0.5, 0.3, 0.0, -2.0, 0.7], dtype=F64)
+
+
+@pytest.mark.parametrize("name", list(_bases()))
+def test_reweighting_is_a_mixture_of_the_truncated_bins(name: str) -> None:
+    base = _bases()[name]
+    out = Reweighted.by_bin(base, _EDGES, _LOG_RATIO)
+    # The last two have no mass in the bins below 0.
+    ends = [None, *_EDGES[_EDGES > 0 if name in ("log-normal", "gamma") else slice(None)], None]
+    bins = [truncate(base, low, high) for low, high in zip(ends[:-1], ends[1:], strict=True)]
+    log_mass = torch.stack([part.log_mass for part in bins], -1)
+    same = mixture(bins, log_mass + _LOG_RATIO[-len(bins) :])
+    q = torch.tensor([1e-12, 1e-3, 0.2, 0.5, 0.9, 0.9999], dtype=F64)[:, None].expand(6, 4)
+    y = out.icdf(q)
+    torch.testing.assert_close(out.cdf(y), q, rtol=1e-9, atol=0)
+    torch.testing.assert_close(same.cdf(y), q, rtol=1e-9, atol=0)
+    torch.testing.assert_close(out.log_prob(y), same.log_prob(y), rtol=1e-9, atol=1e-9)
+
+
+def test_reweighting_keeps_the_far_tails_and_the_layout() -> None:
+    base = D.Normal(torch.tensor([[0.0], [1.0]]), 0.02)  # most edges are over 38 deviations away
+    out = Reweighted.by_bin(base, _EDGES, _LOG_RATIO)
+    y = torch.tensor([-8.0, -0.01, 0.02, 1.01, 8.0]).expand(3, 2, 5)  # wider than the batch [2, 1]
+    change = out.log_prob(y) - base.log_prob(y)  # the log ratio of the bin of y, up to a constant
+    ratio = _LOG_RATIO[torch.bucketize(y.double(), _EDGES)].float()
+    constant = (ratio - change)[..., 1:2]
+    torch.testing.assert_close(change, ratio - constant, atol=0.02, rtol=0)  # log_prob is -80,000
+    second = tree_map(lambda t: t[1:], out)
+    near = torch.tensor([0.97, 1.01, 1.05])
+    torch.testing.assert_close(out.cdf(near.expand(2, 3))[1:], second.cdf(near))
+    torch.testing.assert_close(second.icdf(second.cdf(near)), near.expand(1, 3), atol=1e-5, rtol=0)
+
+
 def test_table_round_trip_and_row_selection() -> None:
     maps = (score_map(_randn(200)), score_map(_randn(200, seed=1)))
     base = D.Normal(_randn(5), torch.ones((), dtype=F64))
@@ -172,6 +208,8 @@ def test_table_round_trip_and_row_selection() -> None:
     for d in (
         Recalibrated(base, maps, torch.tensor([0, 1, 1, 0, 1])),
         Recalibrated(D.StudentT(4.0, base.loc, 1.0), maps[:1]),
+        Reweighted.by_bin(base, _EDGES, _LOG_RATIO),
+        scale_about(Reweighted.by_bin(base, _EDGES, _LOG_RATIO), 0.5, base.scale + 1.0),
         scale_about(Recalibrated(base, maps[:1]), 0.5, torch.full((5,), 2.0, dtype=F64)),
         scale_about(D.Gamma(torch.ones(5, dtype=F64), 2.0), 0.5, torch.full((5,), 2.0, dtype=F64)),
     ):

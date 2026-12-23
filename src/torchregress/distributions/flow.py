@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -12,16 +12,17 @@ from torch import Tensor, nn
 from torch.distributions import Distribution, Independent, constraints
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
-from ..utils.numerics import normal_cdf, normal_icdf
+from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
 from ._univariate import _from_normal_scores, _normal_scores
 from .operators import _no_marginals, _register_marginal
 from .pytree import _register
 
 __all__ = ["FlowDistribution"]
 
-# Draws inverted in one block. An autoregressive inverse rebuilds the transforms of every
-# layer once per target, and that garbage is only freed when a block ends.
-_BLOCK = 8192
+# Sets the size of a block: a spline flow holds dozens of numbers for each that goes through it.
+# Much of what its inverse builds is garbage that is only freed when a block ends, and on a CPU
+# larger blocks are slower too.
+_HELD = 16
 
 
 @contextmanager
@@ -56,10 +57,10 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
         \log p(y \mid c) = \log p_Z\bigl(f_c(y)\bigr)
             + \log \left| \det \frac{\partial f_c(y)}{\partial y} \right|
 
-    ``sample`` draws in blocks, so its memory does not grow with the number of draws. With
-    one target the CDF and the quantiles are exact, and
-    :func:`~torchregress.distributions.interval` uses them; with several, take the intervals
-    of draws, ``Empirical(dist.sample((1000,)), event_dims=1)``.
+    ``sample``, and ``log_prob`` under ``torch.no_grad()``, work in blocks, so their memory does
+    not grow with the number of draws or rows. With one target the CDF and the quantiles are
+    exact, and :func:`~torchregress.distributions.interval` uses them; with several, take the
+    intervals of draws, ``Empirical(dist.sample((1000,)), event_dims=1)``.
 
     Args:
         flow: A conditional flow such as
@@ -94,21 +95,47 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
         shape = torch.Size(batch_shape)
         return FlowDistribution(self.flow, self.context.expand(shape + self.context.shape[-1:]))
 
+    def _in_blocks(self, n: int, fn: Callable[[FlowDistribution, slice, slice], Tensor]) -> Tensor:
+        """``fn(law, draws, rows)`` for blocks of ``n`` draws and of rows, put together."""
+        context = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
+        size = _HELD * self.event_shape.numel()
+        parts = []
+        for rows in row_blocks(len(context), n * size):
+            out = []
+            for draws in row_blocks(n, size):
+                with _collect_transform_cycles():
+                    law = FlowDistribution(self.flow, context[rows])
+                    out.append(fn(law, draws, rows))
+                    del law
+            parts.append(torch.cat(out))
+        return torch.cat(parts, dim=1)
+
+    def _through(self, fn: Callable[[NormalizingFlow, Tensor], Tensor], value: Tensor) -> Tensor:
+        """``fn(self, value)``, in blocks if no gradient is recorded."""
+        shape = torch.broadcast_shapes(value.shape[:-1], self.batch_shape)
+        blocks = row_blocks(shape.numel(), _HELD * self.event_shape.numel())
+        if torch.is_grad_enabled() or len(blocks) < 2:
+            return fn(self, value)
+        value = value.expand(*shape, -1).reshape(-1, self.batch_shape.numel(), value.shape[-1])
+        out = self._in_blocks(len(value), lambda law, draws, rows: fn(law, value[draws, rows]))
+        return out.reshape(shape + out.shape[2:])
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return self._through(NormalizingFlow.log_prob, value)
+
+    def _to_base(self, value: Tensor) -> Tensor:
+        return self._through(lambda law, y: law.transform(y), value)
+
+    def _from_base(self, value: Tensor) -> Tensor:
+        return self._through(lambda law, u: law.transform.inv(u), value)
+
     @torch.no_grad()
     def sample(self, sample_shape: Any = torch.Size()) -> Tensor:
         shape = torch.Size(sample_shape)
-        n = shape.numel()
-        rows = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
-        parts = []
-        for block in rows.split(max(1, _BLOCK // max(n, 1))):
-            draws = []
-            for start in range(0, n, _BLOCK):
-                with _collect_transform_cycles():
-                    law = FlowDistribution(self.flow, block)
-                    draws.append(law.rsample((min(_BLOCK, n - start),)))
-                    del law
-            parts.append(torch.cat(draws))
-        return torch.cat(parts, dim=1).reshape(shape + self.batch_shape + self.event_shape)
+        out = self._in_blocks(
+            shape.numel(), lambda law, draws, rows: law.rsample((draws.stop - draws.start,))
+        )
+        return out.reshape(shape + self.batch_shape + self.event_shape)
 
 
 _register(
@@ -140,15 +167,15 @@ class _FlowMarginal(Distribution):
         return _FlowMarginal(self.joint.expand(batch_shape))
 
     def log_prob(self, value: Tensor) -> Tensor:
-        return cast(Tensor, self.joint.log_prob(value.unsqueeze(-1)))
+        return self.joint.log_prob(value.unsqueeze(-1))
 
     def _to_normal(self, y: Tensor) -> Tensor:
-        u = self.joint.transform(y.unsqueeze(-1))  # every layer increases in its target
+        u = self.joint._to_base(y.unsqueeze(-1))  # every layer increases in its target
         return _normal_scores(self._base, u).squeeze(-1)
 
     def _from_normal(self, z: Tensor) -> Tensor:
         u = _from_normal_scores(self._base, z.unsqueeze(-1))
-        return cast(Tensor, self.joint.transform.inv(u)).squeeze(-1)
+        return self.joint._from_base(u).squeeze(-1)
 
     def cdf(self, value: Tensor) -> Tensor:
         return normal_cdf(self._to_normal(value))

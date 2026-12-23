@@ -19,15 +19,12 @@ from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _reference_tensor
-from ..utils.numerics import to_f64, work_dtype
+from ..utils.numerics import row_blocks, to_f64, work_dtype
 from ..utils.validation import _values_checked, as_dist
 
 __all__ = ["BinnedPITCalibrator", "PITCalibrator"]
 
 _Knots = Union[int, None, Literal["all"]]
-
-# Draws (per row, times rows, times targets) sorted at a time.
-_BLOCK = 1 << 22
 
 
 def _univariate(
@@ -48,13 +45,6 @@ def _univariate(
         draws = dist.sample(torch.Size([n_samples]))
         return Empirical(draws, validate_args=False), draws
     return base, base.samples if isinstance(base, Empirical) else None
-
-
-def _row_blocks(draws: Tensor) -> list[slice]:
-    """Blocks of the rows of ``draws [S, n, ...]``, which bound the memory of sorting them."""
-    n = draws.shape[1]
-    step = max(1, _BLOCK * n // max(draws.numel(), 1))
-    return [slice(i, i + step) for i in range(0, n, step)]
 
 
 def _smoothed(draws: Tensor) -> QuantileDistribution:
@@ -89,7 +79,8 @@ def _fit_maps(
     else:
         event = tuple(dist.event_shape)
         draws, rows = draws.reshape((draws.shape[0], -1) + event), y.reshape((-1,) + event)
-        parts = [_normal_scores(_smoothed(draws[:, b]), rows[b]) for b in _row_blocks(draws)]
+        blocks = row_blocks(len(rows), draws[:, :1].numel())
+        parts = [_normal_scores(_smoothed(draws[:, b]), rows[b]) for b in blocks]
         w = torch.cat(parts).reshape(y.shape)
         possible = torch.isfinite(w)
     maps = []
@@ -119,7 +110,7 @@ def _apply_maps(
     event = tuple(dist.event_shape)
     old = draws.reshape((draws.shape[0], -1) + event)
     cell, out = cell.expand(base.batch_shape).reshape(old.shape[1:]), torch.empty_like(old)
-    for b in _row_blocks(old):
+    for b in row_blocks(len(cell), old[:, :1].numel()):
         law = _smoothed(old[:, b])
         levels = law.levels.reshape((-1,) + (1,) * (old.dim() - 1)).expand(old[:, b].shape)
         moved = Recalibrated(law, maps, cell[b]).icdf(levels)

@@ -10,13 +10,13 @@ scales and degenerate inputs.
 from __future__ import annotations
 
 import math
-import os
 
 import numpy as np
 import pytest
 import torch
 from scipy import stats
 
+from tests.accelerator import DEVICE
 from torchregress.distributions import StudentTMixture
 from torchregress.distributions._special import _lgamma_ratio
 from torchregress.distributions.student_t_mixture import _mixture_tail_quantile, _t_tail_bound
@@ -790,9 +790,7 @@ class TestRobustness:
         assert torch.isnan(out).all()
 
 
-@pytest.mark.cuda
 def test_device_matches_cpu():
-    device = os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda")
     logits, loc, cov = _params(b=16, k=3, p=4, seed=14)
     x = torch.randn(16, 4, dtype=F64)
     design = torch.randn(16, 3, 6, 4, dtype=F64)
@@ -809,8 +807,8 @@ def test_device_matches_cpu():
             mix.condition(0, z[:, 0].to(dev), noise[:, 0].to(dev)).scale_tril,
         )
 
-    for a, b in zip(run("cpu"), run(device), strict=True):
-        assert b.device.type == torch.device(device).type
+    for a, b in zip(run("cpu"), run(DEVICE), strict=True):
+        assert b.device.type == torch.device(DEVICE).type
         torch.testing.assert_close(b.cpu(), a, rtol=1e-10, atol=1e-10)
 
 

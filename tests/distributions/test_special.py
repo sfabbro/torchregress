@@ -1,5 +1,5 @@
 """The incomplete beta function, and the Student-t CDF with one number of degrees of freedom per
-element, on whatever device runs the tests."""
+element, on an accelerator."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 import torch
 from scipy import special, stats
 
+from tests.accelerator import DEVICE
 from torchregress.distributions import SkewT, _special
 
 F64 = torch.float64
@@ -28,11 +29,11 @@ def _grid(df: float) -> np.ndarray:
 
 @pytest.mark.parametrize("a", [1e-3, 0.5, 30.0, 1e4, 1e8])
 @pytest.mark.parametrize("b", [1e-3, 0.5, 30.0, 1e4, 1e8])
-def test_incomplete_beta_matches_scipy(a, b, device) -> None:
+def test_incomplete_beta_matches_scipy(a, b) -> None:
     mean, std = a / (a + b), math.sqrt(a / (a + b) * b / (a + b) / (a + b + 1.0))
     x = mean + std * np.linspace(-9.0, 9.0, 61)
     x = np.concatenate([[0.0, 1e-9, 0.5, 1.0 - 1e-9, 1.0], x[(x > 0.0) & (x < 1.0)]])
-    args = [torch.as_tensor(v, dtype=F64, device=device) for v in (a, b, x, 1.0 - x)]
+    args = [torch.as_tensor(v, dtype=F64, device=DEVICE) for v in (a, b, x, 1.0 - x)]
     for upper, exact in ((False, special.betainc), (True, special.betaincc)):
         want = torch.from_numpy(exact(a, b, x))
         got = _special._reg_inc_beta(*args, upper=upper).cpu()
@@ -43,17 +44,17 @@ def test_incomplete_beta_matches_scipy(a, b, device) -> None:
         torch.testing.assert_close(log[seen], want[seen].log(), rtol=5e-9, atol=5e-9)
 
 
-def test_incomplete_beta_at_the_ends(device) -> None:
-    a, b = torch.cartesian_prod(*[torch.tensor([1e-3, 0.5, 1e8, 1e17], dtype=F64)] * 2).to(device).T
+def test_incomplete_beta_at_the_ends() -> None:
+    a, b = torch.cartesian_prod(*[torch.tensor([1e-3, 0.5, 1e8, 1e17], dtype=F64)] * 2).to(DEVICE).T
     zero, one = torch.zeros_like(a), torch.ones_like(a)
     assert _special._reg_inc_beta(a, b, zero, one).eq(0.0).all()
     assert _special._reg_inc_beta(a, b, one, zero).eq(1.0).all()
 
 
-def test_incomplete_beta_gradients(device) -> None:
-    a = torch.tensor([0.3, 2.0, 40.0, 40.0, 7.0], dtype=F64, device=device, requires_grad=True)
-    b = torch.tensor([0.5, 0.7, 3.0, 90.0, 60.0], dtype=F64, device=device, requires_grad=True)
-    x = torch.tensor([0.2, 0.98, 0.9, 0.3, 0.2], dtype=F64, device=device, requires_grad=True)
+def test_incomplete_beta_gradients() -> None:
+    a = torch.tensor([0.3, 2.0, 40.0, 40.0, 7.0], dtype=F64, device=DEVICE, requires_grad=True)
+    b = torch.tensor([0.5, 0.7, 3.0, 90.0, 60.0], dtype=F64, device=DEVICE, requires_grad=True)
+    x = torch.tensor([0.2, 0.98, 0.9, 0.3, 0.2], dtype=F64, device=DEVICE, requires_grad=True)
 
     def f(a, b, x):
         return _special._reg_inc_beta(a, b, x, 1.0 - x)
@@ -62,10 +63,10 @@ def test_incomplete_beta_gradients(device) -> None:
     assert torch.autograd.gradgradcheck(f, (a, b, x))
 
 
-def test_incomplete_beta_has_finite_gradients_in_float32(device) -> None:
-    a = torch.tensor([0.35, 2.0, 50.0, 1e6, 3.0, 3.0], device=device, requires_grad=True)
-    b = torch.tensor([0.5, 0.5, 1.0, 1e6, 2.0, 0.5], device=device, requires_grad=True)
-    x = torch.tensor([1 - 1e-7, 0.999999, 1e-7, 0.5, 0.0, 1.0], device=device, requires_grad=True)
+def test_incomplete_beta_has_finite_gradients_in_float32() -> None:
+    a = torch.tensor([0.35, 2.0, 50.0, 1e6, 3.0, 3.0], device=DEVICE, requires_grad=True)
+    b = torch.tensor([0.5, 0.5, 1.0, 1e6, 2.0, 0.5], device=DEVICE, requires_grad=True)
+    x = torch.tensor([1 - 1e-7, 0.999999, 1e-7, 0.5, 0.0, 1.0], device=DEVICE, requires_grad=True)
     out = _special._reg_inc_beta(a, b, x, 1.0 - x)
     assert ((out >= 0) & (out <= 1)).all()
     out.sum().backward()
@@ -73,9 +74,9 @@ def test_incomplete_beta_has_finite_gradients_in_float32(device) -> None:
 
 
 @pytest.mark.parametrize("df", DF)
-def test_log_cdf_and_its_gradients_match_scipy(df, device) -> None:
+def test_log_cdf_and_its_gradients_match_scipy(df) -> None:
     grid = _grid(df)
-    x = torch.from_numpy(grid).to(device).requires_grad_()
+    x = torch.from_numpy(grid).to(DEVICE).requires_grad_()
     nu = torch.full_like(x, df).requires_grad_()
     log_cdf = _special._student_t_log_cdf_vec(x, nu)
     want = torch.from_numpy(stats.t.logcdf(grid, df))
@@ -93,8 +94,8 @@ def test_log_cdf_and_its_gradients_match_scipy(df, device) -> None:
     )
 
 
-def test_log_cdf_at_infinity(device) -> None:
-    x = torch.tensor([-math.inf, math.inf], dtype=F64, device=device, requires_grad=True)
+def test_log_cdf_at_infinity() -> None:
+    x = torch.tensor([-math.inf, math.inf], dtype=F64, device=DEVICE, requires_grad=True)
     for df in (0.05, 1.0, 4.0, 1e6):
         log_cdf = _special._student_t_log_cdf_vec(x, torch.full_like(x, df))
         assert log_cdf.tolist() == [-math.inf, 0.0]
@@ -109,9 +110,9 @@ def _t_log_cdf(x: float, df: float) -> float:
 
 
 @pytest.mark.parametrize("df", [1e5, 1e8, 1e12])
-def test_log_cdf_with_many_degrees_of_freedom(df, device) -> None:
+def test_log_cdf_with_many_degrees_of_freedom(df) -> None:
     x = [-8.0, -1.75, -0.3, 1.75, 4.0]  # the series switch at 1.73
-    z = torch.tensor(x, dtype=F64, device=device, requires_grad=True)
+    z = torch.tensor(x, dtype=F64, device=DEVICE, requires_grad=True)
     nu = torch.full_like(z, df).requires_grad_()
     got = _special._student_t_log_cdf_vec(z, nu)
     want = torch.tensor([_t_log_cdf(v, df) for v in x], dtype=F64)

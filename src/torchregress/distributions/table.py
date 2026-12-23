@@ -55,7 +55,6 @@ def to_table(
     levels: Optional[Union[Tensor, Sequence[float]]] = None,
     n_samples: Optional[int] = None,
     edges: Optional[Union[Tensor, Sequence[float]]] = None,
-    chunk_size: Optional[int] = None,
 ) -> tuple[dict[str, Tensor], dict[str, str]]:
     """Columns and metadata that store ``dist``, one row per batch element.
 
@@ -69,8 +68,6 @@ def to_table(
         levels: Quantile levels in ``(0, 1)``.
         n_samples: Draws per row.
         edges: Histogram bin edges.
-        chunk_size: Rows per chunk while computing quantiles, draws or bin
-            masses, which bounds memory for large tables.
 
     Returns:
         ``(columns, meta)``: detached tensors with the rows first, and string
@@ -100,11 +97,11 @@ def to_table(
         flat = _rows(dist)
         lead = len(flat.batch_shape)
         if kind == "quantiles":
-            columns = _quantiles(flat, levels, chunk_size, info)
+            columns = _quantiles(flat, levels, info)
         elif kind == "samples":
-            columns = _samples(flat, n_samples, chunk_size, info)
+            columns = _samples(flat, n_samples, info)
         else:
-            columns = _histogram(flat, batch, edges, chunk_size, info)
+            columns = _histogram(flat, batch, edges, info)
     rows = math.prod(batch)
     shapes: dict[str, list[int]] = {}
     out: dict[str, Tensor] = {}
@@ -250,20 +247,6 @@ def _rows(dist: Distribution) -> Distribution:
     return _map_params(lambda t: t.reshape((rows,) + t.shape[nb:]), dist)
 
 
-def _chunks(dist: Distribution, chunk_size: Optional[int]) -> list[Distribution]:
-    if chunk_size is None or not dist.batch_shape or dist.batch_shape[0] <= chunk_size:
-        return [dist]
-    if not _registered(dist):
-        raise TypeError(
-            "chunk_size needs a distribution registered as a pytree node, not "
-            f"{type(dist).__name__}"
-        )
-    n = dist.batch_shape[0]
-    return [
-        _map_params(lambda t, i=i: t[i : i + chunk_size], dist) for i in range(0, n, chunk_size)
-    ]
-
-
 def _univariate(dist: Distribution, kind: str) -> None:
     if dist.event_shape:
         raise ValueError(f"kind={kind!r} needs a scalar event; use 'params' or 'samples'")
@@ -279,9 +262,7 @@ def _cdf_or_raise(dist: Distribution, x: Tensor, kind: str) -> Tensor:
         ) from None
 
 
-def _quantiles(
-    dist: Distribution, levels: Any, chunk_size: Optional[int], info: dict[str, Any]
-) -> dict[str, Tensor]:
+def _quantiles(dist: Distribution, levels: Any, info: dict[str, Any]) -> dict[str, Tensor]:
     _univariate(dist, "quantiles")
     if levels is None:
         raise ValueError("kind='quantiles' needs levels=")
@@ -296,16 +277,11 @@ def _quantiles(
     if len(set(names)) != len(names):
         raise ValueError("levels must differ in their first six significant digits")
     q = lv.to(device=ref.device, dtype=ref.dtype)
-    parts = [
-        torch.stack([_quantile(c, v.expand(c.batch_shape)) for v in q], dim=-1)
-        for c in _chunks(dist, chunk_size)
-    ]
-    values = torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]
-    return {name: values[..., i] for i, name in enumerate(names)}
+    return {name: _quantile(dist, v.expand(dist.batch_shape)) for name, v in zip(names, q)}
 
 
 def _samples(
-    dist: Distribution, n_samples: Optional[int], chunk_size: Optional[int], info: dict[str, Any]
+    dist: Distribution, n_samples: Optional[int], info: dict[str, Any]
 ) -> dict[str, Tensor]:
     info["event_shape"] = list(dist.event_shape)
     nb = len(dist.batch_shape)
@@ -313,19 +289,11 @@ def _samples(
         return {"samples": dist.samples.movedim(0, nb)}
     if n_samples is None:
         raise ValueError("kind='samples' needs n_samples= unless dist is Empirical")
-    parts = []
-    for c in _chunks(dist, chunk_size):
-        with torch.no_grad():
-            parts.append(c.sample(torch.Size([n_samples])).movedim(0, nb))
-    return {"samples": torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]}
+    return {"samples": dist.sample(torch.Size([n_samples])).movedim(0, nb)}
 
 
 def _histogram(
-    dist: Distribution,
-    batch: torch.Size,
-    edges: Any,
-    chunk_size: Optional[int],
-    info: dict[str, Any],
+    dist: Distribution, batch: torch.Size, edges: Any, info: dict[str, Any]
 ) -> dict[str, Tensor]:
     """Bin masses of ``dist`` (its rows flattened) between shared or per-row edges
     (per row: ``[*batch, K + 1]`` for the original ``batch``)."""
@@ -349,15 +317,9 @@ def _histogram(
                 f"{tuple(batch)} plus the edges axis"
             ) from None
         e = e.reshape(dist.batch_shape + e.shape[-1:])  # rows flattened like ``dist``
-    parts = []
-    start = 0
-    for c in _chunks(dist, chunk_size):
-        n = c.batch_shape[0] if c.batch_shape else 1
-        where = at if shared else e[start : start + n].movedim(-1, 0)
-        cdf = _cdf_or_raise(c, where, "histogram").movedim(0, -1)
-        parts.append(cdf.diff(dim=-1).clamp_min(0.0))
-        start += n
-    probs = torch.cat(parts, dim=0) if len(parts) > 1 else parts[0]
+        at = e.movedim(-1, 0)
+    below = [_cdf_or_raise(dist, v.expand(dist.batch_shape), "histogram") for v in at]
+    probs = torch.stack(below, dim=-1).diff(dim=-1).clamp_min(0.0)
     if not bool((probs.sum(-1) > 0).all()):
         raise ValueError("some rows have no mass inside the edges")
     columns = {"probs": probs}

@@ -12,6 +12,7 @@ from torch.distributions import Categorical, LogNormal, MixtureSameFamily, Norma
 
 from torchregress.distributions import QuantileDistribution
 from torchregress.joint import JointRegressor, MixtureNetworkEngine, QuantileNetworkEngine
+from torchregress.utils.numerics import seeded
 
 ENGINES = {"quantile": QuantileNetworkEngine, "mixture": MixtureNetworkEngine}
 SMALL = {"hidden": (16,), "max_epochs": 5, "patience": 3}
@@ -26,8 +27,7 @@ def _truth(x: Tensor) -> tuple[MixtureSameFamily, LogNormal]:
 
 
 def _data(n: int, seed: int) -> tuple[Tensor, Tensor]:
-    with torch.random.fork_rng():
-        torch.manual_seed(seed)
+    with seeded(seed):
         x = torch.randn(n, 3)
         return x, torch.stack([dist.sample() for dist in _truth(x)], -1)
 

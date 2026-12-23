@@ -400,7 +400,7 @@ def _bars(x: Tensor) -> Histogram:
 
 
 def _classes(x: Tensor) -> Categorical:
-    return Categorical(logits=torch.stack([0.5 - x, 0.0 * x, x - 0.5], -1))
+    return Categorical(logits=torch.stack([2 - 4 * x, 0.0 * x, 4 * x - 2], -1))
 
 
 def _calibrator(make: Callable[[], Any]) -> Step:

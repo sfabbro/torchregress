@@ -29,12 +29,10 @@ from torch.utils._pytree import tree_leaves
 
 from ..distributions._special import _lower_factor
 from ..distributions.operators import mixture
-from ..utils.numerics import to_f64
+from ..utils.numerics import row_blocks, to_f64
 
 __all__ = ["SWAG", "laplace", "posterior_predictive"]
 
-#: Elements of one block of Jacobians in :func:`laplace`.
-_BLOCK = 1 << 24
 
 Head = Callable[[Any], Distribution]
 
@@ -238,10 +236,8 @@ def laplace(
         return functional_call(net, theta, (row.unsqueeze(0),)).squeeze(0)
 
     hessian = information.new_zeros(len(weights), len(weights))
-    step = max(1, _BLOCK // (out.shape[1] * len(weights)))
     with _mode(net, train=False), torch.no_grad():
-        for start in range(0, len(x), step):
-            rows = slice(start, start + step)
+        for rows in row_blocks(len(x), out.shape[1] * len(weights)):
             blocks = vmap(jacrev(outputs), in_dims=(None, 0))(params, x[rows])
             jacobian = to_f64(torch.cat([b.flatten(2) for b in blocks.values()], -1))
             weighted = information[rows] @ jacobian  # [n, Q, P]

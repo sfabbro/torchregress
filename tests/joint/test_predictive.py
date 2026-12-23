@@ -42,7 +42,7 @@ from torchregress.joint import (
     SklarJoint,
     as_joint,
 )
-from torchregress.joint._common import moment_draws, seeded
+from torchregress.joint._common import moment_draws
 from torchregress.joint.predictive import GaussianJoint, SampleJoint, rescale
 from torchregress.losses import (
     EvidentialRegressionLoss,
@@ -554,16 +554,6 @@ def test_hpd_levels_of_a_calibrated_prediction_are_uniform() -> None:
     assert float(pit_ks(hpd_level(joint, y, n_samples=400))) < 0.07
     narrow = MultivariateNormal(mean, scale_tril=0.5 * dist.scale_tril)
     assert float(hpd_level(narrow, y, n_samples=400).mean()) > 0.65
-
-
-def test_seeded_blocks_leave_the_callers_generator_alone() -> None:
-    torch.manual_seed(5)
-    state = torch.random.get_rng_state()
-    with seeded(0):
-        inside = torch.randn(3)
-    assert torch.equal(torch.random.get_rng_state(), state)
-    with seeded(0):
-        assert torch.equal(torch.randn(3), inside)
 
 
 def test_draws_have_no_density_inside_a_mixture_or_a_transform() -> None:

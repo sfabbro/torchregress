@@ -44,7 +44,7 @@ messy real-world data. Library name is lowercase "torchregress".
 ## Gates
 
 - `pixi run format`, `pixi run lint`, `pixi run typecheck`
-- Full local parity: `./scripts/ci_local.sh` or `pixi run ci`
+- Full local parity: `pixi run ci`
   (pre-commit → lint, typecheck, test, docs, benchmark smoke)
 - Narrow: `pixi run pytest tests/losses/test_robust.py`
 

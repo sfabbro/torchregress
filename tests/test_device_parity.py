@@ -1,14 +1,9 @@
-"""The library gives the same numbers on an accelerator as on the CPU.
-
-These tests carry the ``cuda`` marker and are skipped without a GPU. They also run on another
-device, ``TORCHREGRESS_PARITY_DEVICE=mps pytest -m cuda``; with ``cpu`` they still check the
-dtypes: float32 inputs must give float32 outputs, close to the float64 ones.
-"""
+"""The library gives the same numbers, in the dtype of its inputs, on ``DEVICE`` as on the CPU in
+double precision."""
 
 from __future__ import annotations
 
 import copy
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +11,7 @@ import pytest
 import torch
 from torch import Tensor, nn
 
+from tests.accelerator import DEVICE
 from tests.cases import (
     CALIBRATION,
     LOC,
@@ -28,8 +24,6 @@ from tests.cases import (
     loss_call,
 )
 
-pytestmark = pytest.mark.cuda
-DEVICE = os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda")
 RANDOM = {"FlowMatchingLoss", "LabelShift"}  # they draw on the device
 F64 = torch.float64
 DTYPES = {"f32": torch.float32} | ({"f64": F64} if DEVICE != "mps" else {})  # MPS has no float64

@@ -108,157 +108,21 @@ Research-track methods: useful, tested, but their API and defaults may change.
 
 | Name | What it is |
 |:--|:--|
-| [`LatentLabelNLL`][torchregress.experimental.latent.LatentLabelNLL] | Negative log marginal likelihood of a latent label under measurement and selection heads. |
-| [`LatentPosterior`][torchregress.experimental.latent.LatentPosterior] | Posterior of the latent label given all sources of a row. |
-| [`LatentNodes`][torchregress.experimental.latent.LatentNodes] | Weighted latent nodes: ``values`` is ``[B, Q, D]``, ``log_weights`` is ``[B, Q]``. |
-| [`gaussian_nodes`][torchregress.experimental.latent.gaussian_nodes] | Gauss–Hermite nodes of ``N(mean, diag(std**2))``. |
-| [`mixture_nodes`][torchregress.experimental.latent.mixture_nodes] | Gauss–Hermite nodes of a diagonal Gaussian mixture (an MDN head). |
-| [`grid_nodes`][torchregress.experimental.latent.grid_nodes] | Nodes of a binned (categorical) predictive. |
-| [`sample_nodes`][torchregress.experimental.latent.sample_nodes] | Equal-weight Monte Carlo nodes from ``[B, S]`` or ``[B, S, D]`` samples. |
-| [`focused_nodes`][torchregress.experimental.latent.focused_nodes] | Gauss–Hermite rules glued by a partition of unity, for very precise labels. |
-| [`concat_nodes`][torchregress.experimental.latent.concat_nodes] | Concatenate node sets along the node axis, optionally tagging each part. |
-| [`gaussian_log_prob`][torchregress.experimental.latent.gaussian_log_prob] | Log-density callable ``values [B, Q, D] -> [B, Q]`` of ``N(mean, diag(std**2))``. |
-| [`MeasurementHead`][torchregress.experimental.latent.MeasurementHead] | Base class. Subclasses implement `log_prob`. |
-| [`GaussianMeasurement`][torchregress.experimental.latent.GaussianMeasurement] | ``y_obs = a * y + b (+ b(context)) + e``, ``e ~ N(0, noise_std**2 + tau**2)``. |
-| [`StudentTMeasurement`][torchregress.experimental.latent.StudentTMeasurement] | Heavy-tailed version of [`GaussianMeasurement`][torchregress.experimental.latent.GaussianMeasurement] with ``df`` degrees of freedom. |
-| [`OutlierMixtureMeasurement`][torchregress.experimental.latent.OutlierMixtureMeasurement] | Catastrophic-failure mixture around a base head. |
-| [`ForwardModelMeasurement`][torchregress.experimental.latent.ForwardModelMeasurement] | Treat a high-dimensional observation (a spectrum, an image) as a source. |
-| [`ReportedMeasurement`][torchregress.experimental.latent.ReportedMeasurement] | Measurement head for a source that reports a distribution for one latent component. |
-| [`ReportedDistribution`][torchregress.experimental.latent.ReportedDistribution] | Per-row Gaussian mixtures: ``weights``, ``means``, ``stds`` ``[B, K]``; ``observed`` ``[B]``. |
-| [`report_from_gaussian`][torchregress.experimental.latent.report_from_gaussian] | One Gaussian per row (``nan`` mean = no report). |
-| [`report_from_mixture`][torchregress.experimental.latent.report_from_mixture] | Gaussian mixtures given as ``[B, K]`` weights, means and standard deviations. |
-| [`report_from_samples`][torchregress.experimental.latent.report_from_samples] | Gaussian kernel density of ``[B, S]`` samples (``nan`` samples are dropped). |
-| [`report_from_grid`][torchregress.experimental.latent.report_from_grid] | A density tabulated on bin ``centres [G]`` (``density [B, G]``, any normalisation). |
-| [`report_from_quantiles`][torchregress.experimental.latent.report_from_quantiles] | Quantile reports: ``values [B, L]`` at increasing ``levels [L]`` in ``(0, 1)``. |
-| [`divide_gaussian_prior`][torchregress.experimental.latent.divide_gaussian_prior] | Exact ``report / N(mean, std**2)`` per component (needs every ``stds < std``). |
-| [`SelectionHead`][torchregress.experimental.latent.SelectionHead] | Base class: `logit` returns ``[B, Q]`` selection logits. |
-| [`ConstantSelection`][torchregress.experimental.latent.ConstantSelection] | Missing completely at random: one learned labelling rate. |
-| [`LogisticSelection`][torchregress.experimental.latent.LogisticSelection] | ``logit pi = c + a^T y + net(context)`` (linear in ``y``), or an MLP of ``[y, context]``. |
-| [`KnownSelection`][torchregress.experimental.latent.KnownSelection] | A fixed, externally known selection function ``(latent [B,Q,D], context) -> logit [B,Q]``. |
-| [`OrthogonalResidualForward`][torchregress.experimental.latent.OrthogonalResidualForward] | Physics-anchored forward model: a cheap model plus a learned residual. |
 | [`ForwardComponents`][torchregress.experimental.latent.ForwardComponents] | ``prediction = physics + residual``; ``residual_parallel`` is what was projected out. |
+| [`LabelSource`][torchregress.experimental.latent.LabelSource] | How one source reports the true label \(y\) of a row. |
+| [`LatentLabelLoss`][torchregress.experimental.latent.LatentLabelLoss] | Negative log likelihood of what several sources report about one true label. |
+| [`OrthogonalResidualForward`][torchregress.experimental.latent.OrthogonalResidualForward] | Physics-anchored forward model: a cheap model plus a learned residual. |
 | [`jacobian_rows`][torchregress.experimental.latent.jacobian_rows] | Row-wise Jacobian ``[N, P, D]`` of ``physics(theta [N, D], context) -> [N, P]``. |
-| [`source_holdout_scores`][torchregress.experimental.latent.source_holdout_scores] | Scores of a Gaussian predictive against one source's labels. |
-| [`leave_one_source_out`][torchregress.experimental.latent.leave_one_source_out] | Refit once per source with that source held out, and score on it. |
-| [`LeaveOneSourceOutResult`][torchregress.experimental.latent.LeaveOneSourceOutResult] | Scores per held-out source, and their unweighted mean over sources. |
-| [`label_scores`][torchregress.experimental.latent.label_scores] | Proper scores of one source's labels under the predictive pushed through its head. |
-| [`node_moments`][torchregress.experimental.latent.node_moments] | Per-row moments ``[B, D]`` of a predictive or posterior given as nodes. |
-| [`mixture_moments`][torchregress.experimental.latent.mixture_moments] | Mean, variance, skewness and excess kurtosis of Gaussian mixtures over the last axis. |
-| [`stacked_moments`][torchregress.experimental.latent.stacked_moments] | Moments of the population mixture ``(1/B) sum_i p_i`` (an ``n(y)``), per latent dimension. |
-| [`gaussian_mixture_crps`][torchregress.experimental.latent.gaussian_mixture_crps] | Closed-form CRPS of ``[B, K]`` Gaussian mixtures at ``y [B]`` (Grimit et al. 2006). |
-| [`distribution_distances`][torchregress.experimental.latent.distribution_distances] | Per-row descriptive distances between two sets of 1-D Gaussian mixtures. |
 
-::: torchregress.experimental.latent.LatentLabelNLL
+::: torchregress.experimental.latent.ForwardComponents
     options:
       heading_level: 3
 
-::: torchregress.experimental.latent.LatentPosterior
+::: torchregress.experimental.latent.LabelSource
     options:
       heading_level: 3
 
-::: torchregress.experimental.latent.LatentNodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.gaussian_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.mixture_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.grid_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.sample_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.focused_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.concat_nodes
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.gaussian_log_prob
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.MeasurementHead
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.GaussianMeasurement
-    options:
-      heading_level: 3
-      show_bases: false
-      inherited_members: [location_and_scatter, scatter]
-
-::: torchregress.experimental.latent.StudentTMeasurement
-    options:
-      heading_level: 3
-      show_bases: false
-      inherited_members: [location_and_scatter, scatter]
-
-::: torchregress.experimental.latent.OutlierMixtureMeasurement
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.ForwardModelMeasurement
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.ReportedMeasurement
-    options:
-      heading_level: 3
-      show_bases: false
-      inherited_members: [location_and_scatter, scatter]
-
-::: torchregress.experimental.latent.ReportedDistribution
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.report_from_gaussian
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.report_from_mixture
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.report_from_samples
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.report_from_grid
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.report_from_quantiles
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.divide_gaussian_prior
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.SelectionHead
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.ConstantSelection
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.LogisticSelection
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.KnownSelection
+::: torchregress.experimental.latent.LatentLabelLoss
     options:
       heading_level: 3
 
@@ -266,47 +130,7 @@ Research-track methods: useful, tested, but their API and defaults may change.
     options:
       heading_level: 3
 
-::: torchregress.experimental.latent.ForwardComponents
-    options:
-      heading_level: 3
-
 ::: torchregress.experimental.latent.jacobian_rows
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.source_holdout_scores
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.leave_one_source_out
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.LeaveOneSourceOutResult
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.label_scores
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.node_moments
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.mixture_moments
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.stacked_moments
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.gaussian_mixture_crps
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.latent.distribution_distances
     options:
       heading_level: 3
 
@@ -391,7 +215,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
 | [`SelectionSensitivity`][torchregress.experimental.ppi_selection.SelectionSensitivity] | Range of a PPI estimate over a box of gold weights, with a confidence band. |
 | [`gold_weight_box`][torchregress.experimental.ppi_selection.gold_weight_box] | Box of gold weights under the marginal sensitivity model. |
 | [`hajek_bounds`][torchregress.experimental.ppi_selection.hajek_bounds] | Sharp range of ``sum w r / sum w`` over ``lower <= w <= upper``. |
-| [`latent_selection_probability`][torchregress.experimental.ppi_selection.latent_selection_probability] | Evaluate a `torchregress.experimental.latent` selection head at the gold labels. |
 | [`ppi_selection_bounds`][torchregress.experimental.ppi_selection.ppi_selection_bounds] | Sensitivity of a `DistributionPPI` estimate to the gold weights. |
 | [`selection_gold_weights`][torchregress.experimental.ppi_selection.selection_gold_weights] | Gold weights ``b = a / pi(x, y)`` for labels selected on the label. |
 
@@ -404,10 +227,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
       heading_level: 3
 
 ::: torchregress.experimental.ppi_selection.hajek_bounds
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.ppi_selection.latent_selection_probability
     options:
       heading_level: 3
 

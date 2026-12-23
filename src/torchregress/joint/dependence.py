@@ -78,7 +78,7 @@ from ..distributions.flow import FlowDistribution
 from ..distributions.pytree import _map_params, _register
 from ..losses.mdn import MixtureDensityLoss
 from ..models.flows import create_flow_model
-from ..utils.numerics import normal_icdf, safe_cholesky
+from ..utils.numerics import nearest_rows, normal_icdf, safe_cholesky, seeded
 from ._common import mlp, moment_draws, target_index, train
 from .predictive import GaussianJoint, JointPredictive, as_joint
 
@@ -581,8 +581,7 @@ class _NetworkDependence(Dependence):
         self.conditional = x is not None
         self._units = None if x is None else _standardiser(x.to(device=z.device, dtype=z.dtype))
         n_rows, d = z.shape
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(self.seed)
+        with seeded(self.seed):
             net = self._network(d, 0 if x is None else int(x.shape[1]))
         self.net_ = net.to(device=z.device, dtype=z.dtype)
         context = self._context(n_rows, x)
@@ -949,18 +948,13 @@ class SchaakeShuffle(Dependence):
         self.fit_time_ = time.perf_counter() - start
         return self
 
-    def _neighbours(self, x: Tensor, chunk: int = 1024) -> Tensor:
+    def _neighbours(self, x: Tensor) -> Tensor:
         """The template rows ``[n, k]`` nearest to each row of ``x``."""
         assert self._x_train is not None and self._units is not None
         assert self.n_neighbors is not None
-        k = min(self.n_neighbors, int(self._x_train.shape[0]))
         loc, scale = self._units
         xs = (x.to(device=self._device, dtype=self._dtype) - loc) / scale
-        parts = [
-            torch.cdist(block, self._x_train).topk(k, dim=1, largest=False).indices
-            for block in xs.split(chunk)
-        ]
-        return torch.cat(parts, dim=0)
+        return nearest_rows(xs, self._x_train, min(self.n_neighbors, len(self._x_train)))
 
     def predictive(self, n: int, x: Optional[Tensor] = None) -> Empirical:
         if self.template_ is None:

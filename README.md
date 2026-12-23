@@ -68,7 +68,7 @@ print(region.contains(targets[test]).float().mean())
 ```
 
 <p align="center">
-<img src="docs/assets/images/joint/guide/example_corner.png" alt="Corner plot of one joint prediction, with its 90% region and the true values" width="480">
+<img src="https://astroai.github.io/torchregress/assets/images/joint/guide/example_corner.png" alt="Corner plot of one joint prediction, with its 90% region and the true values" width="480">
 </p>
 
 ## What is in it

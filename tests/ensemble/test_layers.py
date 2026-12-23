@@ -32,7 +32,7 @@ def test_batch_ensemble_members_learn_apart():
     torch.manual_seed(1)
     net = nn.Sequential(BatchEnsembleLinear(3, 8, 3), nn.ReLU(), BatchEnsembleLinear(8, 2, 3))
     out = net(torch.randn(6, 3))
-    assert out.shape == (6, 3, 2) and float(out.std(1).min()) > 0
+    assert out.shape == (6, 3, 2) and out.std(1).min().item() > 0
     out[:, 1].square().sum().backward()
     for name in ("input_scale", "output_scale", "bias"):
         used = getattr(net[2], name).grad.abs().sum(1) > 0
@@ -55,7 +55,7 @@ def test_variational_layer_has_the_moments_of_random_weights(bias):
     if bias:
         direct = direct + Normal(layer.bias_mu, layer.bias_log_sigma.exp()).sample((n, 1))
     std = direct.std(0)
-    assert float(((draws.mean(0) - direct.mean(0)) / std).abs().max()) < 6 * (2 / n) ** 0.5
+    assert ((draws.mean(0) - direct.mean(0)) / std).abs().max().item() < 6 * (2 / n) ** 0.5
     torch.testing.assert_close(draws.std(0), std, rtol=0.025, atol=0)
 
 
@@ -73,7 +73,7 @@ def test_variational_kl_and_prediction():
     no_bias = VariationalLinear(3, 2, bias=False, prior_std=1.0)
     nn.init.zeros_(no_bias.weight_mu)
     nn.init.zeros_(no_bias.weight_log_sigma)
-    assert float(no_bias.kl_divergence()) == pytest.approx(0.0, abs=1e-6)
+    assert no_bias.kl_divergence().item() == pytest.approx(0.0, abs=1e-6)
     x = torch.randn(5, 3, dtype=F64)
     dist = posterior_predictive(layer, x, GaussianNLLLoss().distribution, n_samples=9)
     assert dist.component_distribution.mean.std(-1).min() > 0

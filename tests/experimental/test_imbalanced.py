@@ -60,7 +60,7 @@ def test_conr_without_a_confused_pair_is_zero_with_zero_gradient() -> None:
     features, y, _, _ = _batch()
     value = ConRLoss(1.0)(features, y, prediction=y)
     (grad,) = torch.autograd.grad(value, features)
-    assert float(value) == 0.0 and float(grad.abs().max()) == 0.0
+    assert value.item() == 0.0 and grad.abs().max().item() == 0.0
 
 
 def test_conr_needs_one_prediction_per_row() -> None:

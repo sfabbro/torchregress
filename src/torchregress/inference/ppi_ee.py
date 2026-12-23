@@ -17,7 +17,7 @@ from scipy.stats import chi2
 from torch import Tensor
 
 from ..conformal._thresholds import rank
-from ..utils.numerics import to_f64
+from ..utils.numerics import row_blocks, to_f64
 from ..utils.quadratic import box_program
 
 Batch = Union[Tensor, Mapping[str, Tensor]]
@@ -29,7 +29,6 @@ ScoreFn = Callable[[Tensor, Any], Tensor]
 _DTYPE = torch.float64
 # Above this many blocks the exact bootstrap is refused (it materialises [B, K] counts).
 _MAX_BOOTSTRAP_BLOCKS = 200_000
-_COUNT_CHUNK_ELEMENTS = 2**22
 
 
 # ---------------------------------------------------------------------------
@@ -626,22 +625,20 @@ class EstimatingEquationPPI:
 
     # -- testing and regions -------------------------------------------------
 
-    def _counts(self, n_boot: int, generator: torch.Generator) -> Tensor:
+    def _counts(self, n_boot: int, seed: int) -> Tensor:
+        """How often each resample draws each block, ``[n_boot, K]``: the same on every device."""
         k = self.n_blocks
         if k > _MAX_BOOTSTRAP_BLOCKS:
             raise ValueError(
                 f"block bootstrap over {k} blocks is too large; pass coarser blocks "
                 "or use critical='chi2'"
             )
-        chunk = max(1, _COUNT_CHUNK_ELEMENTS // k)
-        parts = []
-        for start in range(0, n_boot, chunk):
-            b = min(chunk, n_boot - start)
-            idx = torch.randint(0, k, (b, k), generator=generator, device=self.device)
-            c = torch.zeros(b, k, dtype=_DTYPE, device=self.device)
-            c.scatter_add_(1, idx, torch.ones(b, k, dtype=_DTYPE, device=self.device))
-            parts.append(c)
-        return torch.cat(parts)
+        generator = torch.Generator().manual_seed(seed)
+        counts = torch.zeros(n_boot, k, dtype=_DTYPE)
+        for b in row_blocks(n_boot, k):
+            drawn = torch.randint(k, counts[b].shape, generator=generator)
+            counts[b].scatter_add_(1, drawn, torch.ones_like(counts[b]))
+        return counts.to(self.device)
 
     @staticmethod
     def _resampled_statistic(
@@ -725,9 +722,7 @@ class EstimatingEquationPPI:
         elif critical == "block_bootstrap":
             if n_boot < 1:
                 raise ValueError("n_boot must be >= 1")
-            gen = torch.Generator(device=self.device)
-            gen.manual_seed(int(seed))
-            counts = self._counts(n_boot, gen)
+            counts = self._counts(n_boot, int(seed))
             _, boot = self._resampled_statistic(tot, lam, counts, h_nuis, u)
             boot_sorted = torch.sort(boot).values
             crit = float(boot_sorted[min(n_boot, rank(n_boot, alpha)) - 1])

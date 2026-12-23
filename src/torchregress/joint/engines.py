@@ -16,8 +16,8 @@ from torch.distributions import Distribution
 
 from ..distributions import QuantileDistribution, marginal
 from ..losses.mdn import MixtureDensityLoss
-from ..utils.numerics import inverse_softplus, pinball
-from ._common import mlp, seeded, train
+from ..utils.numerics import inverse_softplus, normal_icdf, pinball, seeded
+from ._common import mlp, train
 from ._heads import bounded_means
 
 __all__ = ["MarginalEngine", "MixtureNetworkEngine", "QuantileNetworkEngine"]
@@ -213,7 +213,7 @@ class QuantileNetworkEngine(_NetworkEngine):
     def _initial_bias(self) -> Tensor:
         # The standard normal quantiles for every row (targets are standardised by
         # the caller): the first level and the softplus pre-images of the increments.
-        grid = torch.special.ndtri(self._levels(torch.empty(0, dtype=torch.float64)))
+        grid = normal_icdf(self._levels(torch.empty(0, dtype=torch.float64)))
         return torch.cat([grid[:1], inverse_softplus(grid.diff().clamp_min(1e-4))])
 
     def _params(self, x: Tensor) -> Tensor:
@@ -302,7 +302,7 @@ class MixtureNetworkEngine(_NetworkEngine):
     def _initial_bias(self) -> Tensor:
         k = self.n_components
         std = 0.5
-        centres = torch.special.ndtri((torch.arange(k, dtype=torch.float64) + 0.5) / k)
+        centres = normal_icdf((torch.arange(k, dtype=torch.float64) + 0.5) / k)
         spread = centres.square().mean().sqrt()
         means = centres * (math.sqrt(1.0 - std**2) / spread) if k > 1 else centres
         raw_std = inverse_softplus(torch.full((k,), std - self.min_std, dtype=torch.float64))

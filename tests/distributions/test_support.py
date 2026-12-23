@@ -166,9 +166,9 @@ def test_a_loss_names_the_rows_it_cannot_score_and_the_metric_is_infinite() -> N
         with pytest.raises(ValueError, match="1 of 6 rows have a target outside the support"):
             loss(dists[name], y)
         assert torch.isinf(M.nll(dists[name], y, reduction="none")).tolist() == [True] + [False] * 5
-        assert float(M.nll(dists[name], y)) == math.inf
-        assert math.isfinite(float(M.nll(dists[name], y, mask=y > 0)))
-        assert math.isfinite(float(M.nll(dists[name], y, weights=(y > 0).double())))
+        assert M.nll(dists[name], y).item() == math.inf
+        assert math.isfinite(M.nll(dists[name], y, mask=y > 0).item())
+        assert math.isfinite(M.nll(dists[name], y, weights=(y > 0).double()).item())
     assert bool(torch.isfinite(loss(dists["mixture"], y)))  # the Normal covers every value
     # under torch.compile, which cannot stop on a value, such a row costs infinity
     fn = torch.compile(lambda d, y: loss(d, y), fullgraph=True, backend="eager")

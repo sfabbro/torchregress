@@ -136,7 +136,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
         dist: For a ``Transform``, any distribution. For a function, the distribution of its
             input: a scalar family such as ``Normal`` with batch shape ``[..., D]`` for independent
             features, an ``Independent`` of one, or a ``MultivariateNormal`` or
-            ``LowRankMultivariateNormal``.
+            ``LowRankMultivariateNormal``. A scalar family with batch shape ``[N]`` is one number
+            per row, and ``fn`` gets the ``[N]``.
 
     Returns:
         For a ``Transform``, the distribution of the transformed value. For a function, ``Normal``
@@ -168,13 +169,14 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
             f"propagate cannot read the covariance of a {type(dist).__name__}; pass "
             "MultivariateNormal(mean, covariance_matrix)"
         )
-    if not dist.batch_shape + dist.event_shape:
-        raise ValueError("the input needs an axis of features")
-    out, jacobian = _jacobian(fn, dist.mean)
+    x, of_rows = dist.mean, fn
+    if x.dim() < 2 and not dist.event_shape:  # one number per row
+        x, of_rows = x.unsqueeze(-1), lambda rows: fn(rows.squeeze(-1))
+    out, jacobian = _jacobian(of_rows, x)
     if gaussian:
         root = jacobian @ cast(Tensor, dist.scale_tril)
     else:
-        root = jacobian * dist.stddev.unsqueeze(-2)
+        root = jacobian * dist.stddev.reshape(x.shape).unsqueeze(-2)
     floor = torch.finfo(out.dtype).tiny
     variance = root.square().sum(-1)
     if variance.shape[-1] == 1:

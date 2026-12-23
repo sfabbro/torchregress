@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import math
-import os
 
 import pytest
 import torch
 
+from tests.accelerator import DEVICE
 from torchregress.inference import (
     EstimatingEquationPPI,
     block_folds,
@@ -48,19 +48,19 @@ def test_mean_matches_ppi_pp():
     assert est.variance_ratio.item() < 1.0
 
 
-@pytest.mark.cuda
 def test_accelerator_matches_cpu():
     """In double precision on every device: the sums of an Apple GPU, which has none, are taken on
     the CPU."""
     data = [t.float() for t in _mean_data(d=2)]
-    device = os.environ.get("TORCHREGRESS_PARITY_DEVICE", "cuda")
-    want, got = (
-        EstimatingEquationPPI(mean_score, *(t.to(where) for t in data)).fit([0.0, 0.0])
-        for where in ("cpu", device)
+    on_cpu, on_device = (
+        EstimatingEquationPPI(mean_score, *(t.to(where) for t in data)) for where in ("cpu", DEVICE)
     )
-    assert got.theta.dtype == DT and (got.theta.device.type == device or device == "mps")
+    want, got = on_cpu.fit([0.0, 0.0]), on_device.fit([0.0, 0.0])
+    assert got.theta.dtype == DT and (got.theta.device.type == DEVICE or DEVICE == "mps")
     torch.testing.assert_close(got.theta.cpu(), want.theta)
     torch.testing.assert_close(got.cov.cpu(), want.cov)
+    want, got = (e.test([1.0, 1.0], lam=0.5) for e in (on_cpu, on_device))  # the same resamples
+    assert got[:3] == pytest.approx(want[:3])
 
 
 def test_gold_only_is_weighted_mean():
@@ -134,8 +134,7 @@ def test_exact_bootstrap_matches_resampling():
     theta = torch.tensor([0.9, 1.1], dtype=DT)
     tot = ee.block_totals(theta)
     lam = 0.7
-    gen = torch.Generator().manual_seed(3)
-    counts = ee._counts(5, gen)
+    counts = ee._counts(5, seed=3)
     u_fast, _ = ee._resampled_statistic(tot, lam, counts, None, tot.score(lam))
     for b in range(5):
         rows_g = torch.cat(

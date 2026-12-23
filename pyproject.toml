@@ -56,7 +56,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "pytest>=9.1.1",
-    "pytest-cov>=7.1",
+    "pytest-xdist>=3.8",
     "polars>=2.1",
     "pyarrow>=25.0",
     "scikit-learn>=1.9.1",
@@ -75,59 +75,31 @@ viz = [
 ]
 all = ["torchregress[test,docs,viz]"]
 
-[tool.setuptools]
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["torchregress*"]
-
-[tool.setuptools.package-data]
-torchregress = ["py.typed"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = "test_*.py"
-python_classes = "Test*"
-python_functions = "test_*"
-filterwarnings = [
-    "ignore::UserWarning",
-]
+filterwarnings = ["ignore:.torch.jit.script"] # torch.func compiles its rules with it
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
-src = ["src"]
-extend-exclude = [
-    ".git",
-    ".mypy_cache",
-    ".tox",
-    ".venv",
-    ".pixi",
-    ".pytest_cache",
-    ".ruff_cache",
-    "build",
-    "dist",
-]
+extend-exclude = ["*.md"] # the code of the docs keeps its aligned comments
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = []
+select = ["E", "F", "W", "I", "TID251"]
 
 [tool.ruff.lint.per-file-ignores]
-"tools/*" = ["E501"]
-"tests/*" = ["E501"]
+"{src/torchregress/utils/numerics.py,tests/**}" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api] # torch lacks them on Apple GPUs
+"torch.special.log_ndtr".msg = "Use normal_log_cdf of torchregress.utils.numerics."
+"torch.special.ndtri".msg = "Use normal_icdf of torchregress.utils.numerics."
 
 [tool.ty.environment]
 python = ".pixi/envs/default"
-python-version = "3.13"
 
 [tool.ty.terminal]
 error-on-warning = false
 
-[tool.ty.src]
-exclude = []
-
-# Torch/scipy stubs are incomplete; keep ty as a gate for real import/config
-# failures without failing CI on inference noise during the mypy→ty migration.
+# The stubs of torch and scipy are incomplete: these rules inform, the others stop the CI.
 [tool.ty.rules]
 invalid-argument-type = "warn"
 invalid-return-type = "warn"
@@ -149,24 +121,3 @@ unused-type-ignore-comment = "ignore"
 include = ["**/viz/**"]
 [tool.ty.overrides.rules]
 all = "ignore"
-[tool.coverage.run]
-branch = false
-source = ["torchregress"]
-omit = [
-    "src/torchregress/__init__.py",
-    "**/__init__.py",
-    "**/conftest.py",
-]
-
-[tool.coverage.report]
-show_missing = true
-skip_covered = false
-precision = 2
-exclude_lines = [
-    "pragma: no cover",
-    "raise NotImplementedError",
-    "if __name__ == .__main__.:",
-    "if TYPE_CHECKING:",
-    "if typing.TYPE_CHECKING:",
-    "\\.\\.\\.",
-]

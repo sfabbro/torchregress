@@ -35,7 +35,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import mills_ratio, normal_icdf, normal_log_cdf, work_dtype
+from ..utils.numerics import mills_ratio, normal_icdf, normal_log_cdf, row_blocks, work_dtype
 from ._special import (
     _icdf_by_bisection,
     _implicit_gradient,
@@ -48,13 +48,12 @@ from ._support import _constraint, into_support
 from .student_t_mixture import _mixture_tail_quantile
 
 _SYMMETRIC = (Normal, StudentT, Laplace)
-_SOLVER_BLOCK = 1 << 20  # elements (points times components) in one block of the solver
 
 
 def _log_cdf_standard(d: Distribution, z: Tensor) -> Tensor:
     """``log F`` at standardized ``z`` for Normal, Student-t and Laplace."""
     if type(d) is Normal:
-        return torch.special.log_ndtr(z)
+        return normal_log_cdf(z)
     if type(d) is StudentT:
         df, zb = torch.broadcast_tensors(d.df, z)
         return _student_t_log_cdf_vec(zb, df).to(z.dtype)
@@ -272,9 +271,10 @@ def _solve_mixture(d: Distribution, q: Tensor, upper: Optional[Tensor]) -> Optio
     side = upper.expand(shape).reshape(-1)
     out = []
     # Sample axes lead and batch axes trail, so point e belongs to row e modulo their number.
-    for point in torch.arange(tail.numel(), device=q.device).split(max(1, _SOLVER_BLOCK // k)):
-        at = [p[point % max(1, flat[0].shape[0])] for p in flat]
-        out.append(_mixture_tail_quantile(tail[point], side[point], *at, tol=1e-12, max_iter=100))
+    for b in row_blocks(tail.numel(), 4 * k):  # the solver holds several numbers per component
+        row = torch.arange(b.start, b.stop, device=q.device) % max(1, flat[0].shape[0])
+        at = [p[row] for p in flat]
+        out.append(_mixture_tail_quantile(tail[b], side[b], *at, tol=1e-12, max_iter=100))
     solved = torch.cat(out) if out else tail
     return solved.reshape(shape).to(part.loc.dtype)
 

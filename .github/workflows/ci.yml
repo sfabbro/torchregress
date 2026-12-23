@@ -13,8 +13,8 @@ jobs:
   pre-commit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install pre-commit
@@ -22,11 +22,11 @@ jobs:
       - name: Run pre-commit (all files)
         run: pre-commit run --all-files --show-diff-on-failure --color always
 
-
   # The other Python versions (`lint-test` below has 3.13, from the pixi lock):
   # these legs install via uv and run pytest directly. Python 3.12 takes the oldest
   # versions that pyproject.toml declares, the others the newest ones.
-  # No GPU: `pixi run -e cuda test-cuda` is a step of the release (docs/project/releasing.md).
+  # The device tests use an emulated GPU here; a real one is a step of the release
+  # (docs/project/releasing.md).
   test-matrix:
     needs: pre-commit
     runs-on: ubuntu-latest
@@ -38,8 +38,8 @@ jobs:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package with test extras
@@ -49,7 +49,7 @@ jobs:
           pip install uv
           uv pip install --system --resolution "$RESOLUTION" -e ".[test,viz]"
       - name: Run tests
-        run: pytest -q
+        run: pytest -q -n 4
 
   # The package as users get it: build, check contents and metadata, install
   # the wheel with core dependencies only and import every submodule.
@@ -57,14 +57,14 @@ jobs:
     needs: pre-commit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Build sdist and wheel
         run: pipx run build
       - name: Check contents
-        run: python scripts/release/check_dist.py dist
+        run: python scripts/release/check_dist.py
       - name: Check metadata and README rendering
         run: pipx run twine check --strict dist/*
       - name: Install the wheel (no extras) and smoke-test it
@@ -78,12 +78,9 @@ jobs:
   lint-test:
     needs: pre-commit
     runs-on: ubuntu-latest
-    env:
-      OMP_NUM_THREADS: 1
-      MKL_NUM_THREADS: 1
     steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.3
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.83.0
 
@@ -93,11 +90,11 @@ jobs:
       - name: Type-check
         run: pixi run typecheck
 
-      - name: Test with coverage
+      - name: Test
         run: pixi run test
 
       - name: Build docs
         run: pixi run docs
 
       - name: Time the heavier paths
-        run: pixi run python -m tools.benchmark_smoke
+        run: pixi run timings
