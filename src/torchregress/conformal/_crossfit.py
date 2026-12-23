@@ -316,8 +316,7 @@ def cv_plus(
     smallest (Barber et al. 2021, eq. 6).
     """
     n = sum(len(q) for q in by_fold)
-    high = rank(n, alpha)
-    low = n + 1 - high
+    tail = n + 1 - rank(n, alpha)
     m = int(shape[0])
     values = n * max(1, math.prod(shape[1:]))
     block = max(1, _BLOCK_VALUES // max(1, values)) if splittable else m
@@ -331,8 +330,8 @@ def cv_plus(
             if len(q)
         ]
         below, above = (torch.cat(side) for side in zip(*parts))
-        lowers.append(torch.kthvalue(below, low, dim=0).values)
-        uppers.append(torch.kthvalue(above, high, dim=0).values)
+        lowers.append(below.topk(tail, dim=0, largest=False, sorted=False).values.amax(0))
+        uppers.append(above.topk(tail, dim=0, sorted=False).values.amin(0))
     return torch.cat(lowers), torch.cat(uppers)
 
 

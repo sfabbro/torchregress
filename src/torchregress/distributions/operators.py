@@ -621,7 +621,7 @@ class Convolved(Distribution):
 
     @property
     def _one_target(self) -> bool:
-        return self.base.event_shape.numel() == 1
+        return math.prod(self.base.event_shape) == 1
 
     @property
     def has_rsample(self) -> bool:  # type: ignore[override]
@@ -709,7 +709,7 @@ def _conv_twice(d: Convolved, e: Distribution) -> Optional[Distribution]:
 
 
 def _conv_components(d: Mixture, e: Distribution) -> Optional[Distribution]:
-    if d.event_shape.numel() != 1:
+    if math.prod(d.event_shape) != 1:
         return None
     return Mixture([convolve(c, e) for c in d.components], d.logits)
 
@@ -1354,7 +1354,7 @@ def _per_target(dist: Distribution) -> Distribution:
         return MixtureSameFamily(
             Categorical(logits=log_w, validate_args=False), parts, validate_args=False
         )
-    marginals = [marginal(dist, j) for j in range(dist.event_shape.numel())]
+    marginals = [marginal(dist, j) for j in range(math.prod(dist.event_shape))]
     axis = len(dist.batch_shape)
     return _map_params(lambda *t: torch.stack(t, dim=axis), *marginals)
 

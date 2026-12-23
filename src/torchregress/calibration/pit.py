@@ -232,7 +232,7 @@ class PITCalibrator:
         if mask is not None:
             seen = target_like(mask, shape, y.device, who).to(torch.bool)
             cell = torch.where(seen, cell, -1)
-        n = pred.event_shape.numel()
+        n = math.prod(pred.event_shape)
         self.maps_ = _fit_maps(pred, y, cell, n, self.n_knots, self.n_samples, who)
         self._rows = row_keys(pred, y, rows)
         return self
@@ -242,7 +242,7 @@ class PITCalibrator:
         who = "PITCalibrator"
         if not self.maps_:
             raise not_fitted(self)
-        d = as_dist(pred, who).event_shape.numel()
+        d = math.prod(as_dist(pred, who).event_shape)
         if d != len(self.maps_):
             raise ValueError(f"{who} was fitted on {len(self.maps_)} targets, not {d}")
         cell = _target_index(pred, _reference_tensor(pred).device)
@@ -251,7 +251,7 @@ class PITCalibrator:
 
 def _target_index(pred: Distribution, device: torch.device) -> Tensor:
     """The target that each element of the event is: ``[0, .., d - 1]``, or 0 without event."""
-    return torch.arange(pred.event_shape.numel(), device=device).reshape(pred.event_shape)
+    return torch.arange(math.prod(pred.event_shape), device=device).reshape(pred.event_shape)
 
 
 @dataclass
@@ -389,7 +389,7 @@ class BinnedPITCalibrator:
     def _n_rows(pred: Distribution, who: str) -> int:
         if as_dist(pred, who).event_shape:
             raise TypeError(f"{who} takes a scalar-event distribution")
-        return pred.batch_shape.numel()
+        return math.prod(pred.batch_shape)
 
     def __call__(self, pred: Distribution, covariates: Tensor) -> Distribution:
         """The recalibrated distribution: CDF ``G_c(F(y))`` with each row's cell ``c``."""

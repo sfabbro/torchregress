@@ -15,6 +15,7 @@ from scipy.integrate import quad
 from torch.distributions import (
     Categorical,
     Cauchy,
+    Distribution,
     Gumbel,
     HalfCauchy,
     Independent,
@@ -357,6 +358,36 @@ def test_a_partly_observed_row_is_scored_by_its_marginal():
     y[~seen] = np.nan
     got = M.nll(MultivariateNormal(t(mean), t(cov)), t(y), mask=torch.as_tensor(seen))
     assert float(got) == pytest.approx(np.mean(want), rel=1e-9)
+
+
+class _UsersLaw(Distribution):
+    """A law written by a user: plain tuples as shapes, a density and draws, nothing else."""
+
+    arg_constraints = {}
+
+    def __init__(self, loc):
+        self.law = MultivariateNormal(loc, torch.eye(loc.shape[1]))
+        super().__init__((len(loc),), (loc.shape[1],), validate_args=False)
+
+    def log_prob(self, value):
+        return self.law.log_prob(value)
+
+    def sample(self, sample_shape=torch.Size()):
+        return self.law.sample(sample_shape)
+
+
+def test_a_law_of_the_user_is_scored():
+    loc = torch.randn(50, 3)
+    y, weights = loc + torch.randn(50, 3), torch.rand(50)
+    law, gaussian = _UsersLaw(loc), MultivariateNormal(loc, torch.eye(3))
+    assert float(M.nll(law, y, weights=weights)) == float(M.nll(gaussian, y, weights=weights))
+    torch.testing.assert_close(
+        M.energy_score(law, y), M.energy_score(gaussian, y), atol=0.05, rtol=0
+    )
+    torch.testing.assert_close(M.hpd_level(law, y), M.hpd_level(gaussian, y), atol=0.2, rtol=0)
+    torch.testing.assert_close(M.crps(law, y), M.crps(gaussian, y), atol=0.03, rtol=0)
+    with pytest.raises(NotImplementedError, match="Empirical"):  # needs exact CDFs
+        M.pit(law, y)
 
 
 def test_scores_reject_bare_tensors():

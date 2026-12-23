@@ -532,7 +532,7 @@ class CTI(_Predictor):
 
     def _shape(self, pred: Prediction) -> torch.Size:
         dist = as_dist(pred, self._who)
-        if dist.batch_shape[1:].numel() != 1:
+        if math.prod(dist.batch_shape[1:]) != 1:
             raise ValueError(
                 f"CTI scores one density per row: the batch shape must be [n] or [n, 1], got "
                 f"{tuple(dist.batch_shape)}; Independent(dist, k) makes the last k axes one event"

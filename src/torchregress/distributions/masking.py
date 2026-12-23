@@ -48,7 +48,7 @@ def match_target(dist: Distribution, target: Tensor) -> Tensor:
         return match_shape(target, dist.batch_shape + dist.event_shape)
     except ValueError:
         event = target.shape[target.dim() - len(dist.event_shape) :]
-        if dist.batch_shape.numel() == 1 and event == dist.event_shape:
+        if math.prod(dist.batch_shape) == 1 and event == dist.event_shape:
             return target  # one parameter set scored on many targets (log_prob broadcasts)
         raise
 
