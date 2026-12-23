@@ -171,7 +171,8 @@ def _alike(dists: Sequence[Distribution]) -> list[Distribution]:
     if not dists:
         return []
     dists = _together(dists)
-    like = max(dists, key=lambda d: (len(d.event_shape), len(d.batch_shape)))
+    # The first of the largest; torch 2.13 does not compile max(key=).
+    like = sorted(dists, key=lambda d: (len(d.event_shape), len(d.batch_shape)), reverse=True)[0]
     dists = [_in_layout(d, like) for d in dists]
     batch = torch.broadcast_shapes(*(d.batch_shape for d in dists))
     return [d if d.batch_shape == batch else d.expand(batch) for d in dists]
