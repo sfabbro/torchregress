@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Union
 
 import torch
-from scipy.stats import chi2
+from scipy.special import chdtrc, chdtri
 from torch import Tensor
 
 from ..conformal._thresholds import rank
@@ -717,8 +717,7 @@ class EstimatingEquationPPI:
         sigma = tot.covariance(lam)
         stat = float(_quadratic_statistic(u[None], sigma[None], h_nuis)[0])
         if critical == "chi2":
-            crit = float(chi2.isf(alpha, dof))
-            pval = float(chi2.sf(stat, dof))
+            crit, pval = float(chdtri(dof, alpha)), float(chdtrc(dof, stat))
         elif critical == "block_bootstrap":
             if n_boot < 1:
                 raise ValueError("n_boot must be >= 1")

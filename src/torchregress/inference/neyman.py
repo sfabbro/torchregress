@@ -30,7 +30,7 @@ from typing import Optional, Self, Union
 
 import torch
 import torch.nn.functional as F
-from scipy.stats import binom
+from scipy.special import bdtr
 from torch import Tensor, nn
 
 from .._rows import not_fitted
@@ -252,8 +252,9 @@ class CriticalValueRegressor:
         k = min(k, n)
         if self.confidence is None:
             ranks = [rank(k, a) for a in self._levels]
-        else:  # P(Binomial(k, 1 - a) < rank) >= confidence
-            ranks = [int(binom.ppf(self.confidence, k, 1.0 - a)) + 1 for a in self._levels]
+        else:  # the smallest with P(Binomial(k, 1 - a) < rank) >= confidence
+            below = (bdtr(range(k + 1), k, 1.0 - a) for a in self._levels)
+            ranks = [int((cdf < self.confidence).sum()) + 1 for cdf in below]
         at = torch.tensor(ranks, device=z.device) - 1
 
         def predict(points: Tensor) -> Tensor:

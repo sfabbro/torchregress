@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from typing import Any, Literal, Optional
 
 import torch
-from scipy.stats import chi2
+from scipy.special import gammaincinv
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.types import _size
@@ -395,7 +395,7 @@ class LatentRecalibrator:
             log_norm = _log_norm(joint.to_latent(y))
         k = self.n_knots or min(20, max(4, round(0.5 * len(y) ** (1.0 / 3.0))))
         levels = (torch.arange(k, dtype=_F64) + 0.5) / k
-        expected = torch.as_tensor(chi2.ppf(levels.numpy(), joint.event_dim), dtype=_F64)
+        expected = 2.0 * torch.as_tensor(gammaincinv(0.5 * joint.event_dim, levels.numpy()))
         found = torch.quantile(log_norm, levels.to(log_norm.device)).cpu()
         step = 1e-9 * torch.arange(k, dtype=_F64)  # repeated norms: keep it increasing
         found = torch.cummax(found - step, dim=0).values + step

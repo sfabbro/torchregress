@@ -22,8 +22,7 @@ from typing import Any, Optional, Union
 
 import numpy as np
 import torch
-from scipy.special import gammaln
-from scipy.stats import chi2
+from scipy.special import chdtri, gammaincinv, gammaln
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.types import _size
@@ -109,9 +108,9 @@ def _chi2_isf_from_neg_log(t: np.ndarray, dof: int) -> np.ndarray:
         p = np.exp(-np.where(finite, t, 0.0))
     direct = finite & (p > _SF_SWITCH)
     low = direct & (p > 0.5)  # small t: F = -expm1(-t) keeps its digits
-    out[low] = chi2.ppf(-np.expm1(-t[low]), dof)
+    out[low] = 2.0 * gammaincinv(0.5 * dof, -np.expm1(-t[low]))
     high = direct & ~low
-    out[high] = chi2.isf(p[high], dof)
+    out[high] = chdtri(dof, p[high])
     tail = finite & ~direct
     if tail.any():
         a, target = 0.5 * dof, t[tail]
