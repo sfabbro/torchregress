@@ -406,8 +406,8 @@ Repeat the run if you used one of these in 0.5.0.
   the metrics of representations raised an error. They now take their sums on the CPU.
 - Neural copulas, `fit_tabular_ensemble`, `ForwardInversionRegressor`, `GroupDROTrainer` and `VIRRegressor` left the
   generator of the GPU at their own seed, so that what a script drew there next did not depend on the seed of the script.
-- `energy_score` and `variogram_score` held every pair of draws, or of targets, at once: 10 GB for 20,000 rows of three
-  targets with 256 draws. They now work in blocks, within 0.5 GB.
+- `energy_score` and `variogram_score` held every pair of draws, or of targets, at once: 5 GB for 20,000 rows of three
+  targets with 256 draws. They now work in blocks, within 0.1 GB.
 
 ### Licence
 

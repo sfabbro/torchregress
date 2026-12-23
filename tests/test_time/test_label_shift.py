@@ -1,10 +1,10 @@
-"""LabelShift: known priors for classes and for a continuous target, and its corrected mixture."""
+"""LabelShift: known priors for classes and for a continuous target, and the corrected density."""
 
 import math
 
 import pytest
 import torch
-from torch.distributions import Categorical, MixtureSameFamily, Normal
+from torch.distributions import Categorical, Normal
 
 from torchregress.conformal import SplitConformal
 from torchregress.distributions import contains, interval
@@ -103,13 +103,13 @@ def test_continuous_target(n):
     assert idle < (0.015 if n == 500 else 0.005)
 
 
-def test_corrected_prediction_is_a_normalized_mixture():
+def test_the_corrected_density_is_normalized():
     torch.manual_seed(3)
     (x_s, _), (x_t, _) = _line(1000, 0.0), _line(1000, 1.0)
     shift = LabelShift(n_bins=5).fit(_model(x_s[:, None]), _model(x_t[:, None]))
     assert len(shift.edges_) == 4 and shift.source_prior_.sum() == pytest.approx(1)
     dist = shift(_model(x_t[:3, None]))
-    assert isinstance(dist, MixtureSameFamily) and dist.batch_shape == (3, 1)
+    assert dist.batch_shape == (3, 1)
     grid = torch.linspace(-8, 8, 40_001, dtype=DT)
     density = dist.log_prob(grid[:, None, None]).exp().squeeze(-1)
     torch.testing.assert_close(

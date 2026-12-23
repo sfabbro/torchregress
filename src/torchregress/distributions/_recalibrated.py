@@ -15,15 +15,23 @@ from collections.abc import Sequence
 from typing import Any, Literal, Optional, Union
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
-from torch.distributions import Distribution
+from torch.distributions import Distribution, Normal
 from torch.types import _size
 
-from ..utils.numerics import normal_cdf, normal_icdf, to_f64, work_dtype
+from ..utils.numerics import (
+    normal_cdf,
+    normal_icdf,
+    normal_log_cdf,
+    row_blocks,
+    to_f64,
+    work_dtype,
+)
 from ._support import Density, density, log_density, within
-from ._univariate import _from_normal_scores, _normal_scores
+from ._univariate import _from_normal_scores, _ndtri_exp, _normal_scores
 from .masking import _observed, exact_marginals
-from .operators import _register_marginal, marginal
+from .operators import _log_interval_mass, _register_marginal, marginal
 from .pytree import _map_params, _reference_tensor, _register
 
 _NODES = 256  # quadrature nodes of the moments, over normal scores
@@ -172,8 +180,13 @@ class Recalibrated(Distribution):
         return self._map(_normal_scores(self.base, self._work(y)))[0]
 
     def _from_normal(self, z: Tensor) -> Tensor:
-        """The values with normal scores ``z``."""
-        w = self._map(self._work(z), inverse=True)[0]
+        """The values with normal scores ``z``, in blocks of draws or of levels."""
+        z, batch = self._work(z), self.batch_shape
+        if z.dim() > len(batch):
+            blocks = row_blocks(len(z), 16 * z[:1].numel())
+            if len(blocks) > 1:
+                return torch.cat([self._from_normal(z[b]) for b in blocks])
+        w = self._map(z, inverse=True)[0]
         return _from_normal_scores(self.base, w).to(self._dtype)
 
     def _scored(self, y: Tensor) -> tuple[Tensor, Density]:
@@ -230,6 +243,83 @@ class Recalibrated(Distribution):
     @property
     def variance(self) -> Tensor:
         return self._moments()[1]
+
+
+def _values(edges: Tensor, base: Distribution) -> Tensor:
+    """The edges ``[K - 1]`` as values ``[K - 1, *batch]`` of ``base``."""
+    device, batch = _reference_tensor(base).device, base.batch_shape
+    edges = edges.to(device, work_dtype(device))
+    return edges.reshape((-1,) + (1,) * len(batch)).expand((-1,) + batch)
+
+
+def log_bin_masses(base: Distribution, edges: Tensor) -> Tensor:
+    """The log probability ``[*batch, K]`` of each bin between the inner ``edges [K - 1]``."""
+    at = _values(edges, base)
+    end = torch.full_like(at[:1], math.inf)
+    return _log_interval_mass(base, torch.cat([-end, at]), torch.cat([at, end])).movedim(0, -1)
+
+
+def _nearer_tail(below: Tensor, above: Tensor) -> Tensor:
+    """The normal score with the log probabilities ``below`` and ``above`` it."""
+    z = _ndtri_exp(torch.minimum(below, above))
+    return torch.where(above < below, -z, z)
+
+
+class Reweighted(Recalibrated):
+    r"""``base`` with its density multiplied by a factor that is constant in each of ``K`` bins.
+
+    Its CDF is that of ``base`` after a map that is linear within each bin. ``old`` and ``new``
+    hold the normal scores ``[*batch, K - 1]`` of the inner edges before and after this map, and
+    ``log_factor`` the logarithm ``[*batch, K]`` of the factors.
+    """
+
+    def __init__(
+        self,
+        base: Distribution,
+        old: Tensor,
+        new: Tensor,
+        log_factor: Tensor,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        super().__init__(base, ())
+        self.old, self.new, self.log_factor = old, new, log_factor
+
+    @classmethod
+    def by_bin(cls, base: Distribution, edges: Tensor, log_ratio: Tensor) -> Reweighted:
+        """``base`` times ``exp(log_ratio [K])`` between the inner ``edges [K - 1]``, normalized."""
+        old = _normal_scores(base, _values(edges, base)).movedim(0, -1)
+        log_mass = log_bin_masses(base, edges)
+        log_ratio = log_ratio.to(log_mass)
+        total = (log_mass + log_ratio).logsumexp(-1, keepdim=True)
+        log_mass = log_mass + log_ratio - total
+        below = log_mass.logcumsumexp(-1)[..., :-1]
+        above = log_mass.flip(-1).logcumsumexp(-1).flip(-1)[..., 1:]
+        return cls(base, old, _nearer_tail(below, above), log_ratio - total)
+
+    def expand(self, batch_shape: _size, _instance: Any = None) -> Reweighted:
+        batch_shape = torch.Size(batch_shape)
+        rows = (t.expand(batch_shape + t.shape[-1:]) for t in (self.old, self.new, self.log_factor))
+        return Reweighted(self.base.expand(batch_shape), *rows)
+
+    def _map(self, w: Tensor, inverse: bool = False) -> tuple[Tensor, Tensor]:
+        batch, shape = self.batch_shape, torch.broadcast_shapes(w.shape, self.batch_shape)
+        if shape[len(shape) - len(batch) :] != batch:  # the points widen a batch axis of 1
+            return self.expand(shape)._map(w, inverse)
+        w = w.expand(shape).reshape((-1,) + batch).movedim(0, -1).contiguous()  # [*batch, M]
+        start, end, factor = (t.to(w) for t in (self.old, self.new, self.log_factor))
+        if inverse:
+            start, end, factor = end, start, -factor
+        k = torch.searchsorted(start.contiguous(), w)
+        (a, c), (b, d) = (
+            [F.pad(t, side, value=beyond).gather(-1, k) for t in (start, end)]
+            for side, beyond in (((1, 0), -math.inf), ((0, 1), math.inf))
+        )
+        factor, normal = factor.gather(-1, k), Normal(w.new_zeros(()), 1.0, validate_args=False)
+        below = torch.logaddexp(normal_log_cdf(c), factor + _log_interval_mass(normal, a, w))
+        above = torch.logaddexp(normal_log_cdf(-d), factor + _log_interval_mass(normal, w, b))
+        out = torch.where(w.isinf(), w, _nearer_tail(below, above))
+        log_slope = factor + 0.5 * (out.square() - w.square())
+        return out.movedim(-1, 0).reshape(shape), log_slope.movedim(-1, 0).reshape(shape)
 
 
 class RecalibratedJoint(Distribution):
@@ -317,6 +407,11 @@ _register(
     lambda c, maps: Recalibrated(c[0], maps, c[1]),
     dump=lambda maps: [spline.args for spline in maps],
     load=lambda args: tuple(_Spline(*a) for a in args),
+)
+_register(
+    Reweighted,
+    lambda d: (("base", "old", "new", "log_factor"), [d.base, d.old, d.new, d.log_factor], None),
+    lambda c, _: Reweighted(*c),
 )
 _register(
     RecalibratedJoint,

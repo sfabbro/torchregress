@@ -25,7 +25,7 @@ from torch.distributions import Distribution
 from torch.distributions.transforms import AffineTransform
 from torch.types import _size
 
-from ._recalibrated import Recalibrated, RecalibratedJoint
+from ._recalibrated import Recalibrated, RecalibratedJoint, Reweighted
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
 from .operators import (
@@ -189,6 +189,11 @@ def _bounded(d: Any, f: _Map) -> Distribution:
 def _recalibrated(d: Recalibrated, f: _Map) -> Distribution:
     # G(F(T^-1(y))) is G applied to the CDF of T(base): map the base, keep the knots.
     return Recalibrated(_apply(d.base, f), d.maps, d.cell)
+
+
+@_rule(Reweighted)
+def _reweighted(d: Reweighted, f: _Map) -> Distribution:
+    return Reweighted(_apply(d.base, f), d.old, d.new, d.log_factor)
 
 
 @_rule(RecalibratedJoint)
