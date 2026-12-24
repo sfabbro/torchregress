@@ -314,6 +314,42 @@ def test_cross_fit_predict_is_out_of_fold():
     assert pu[0].item() == pytest.approx(sum(float(y[folds != k].mean()) for k in range(4)) / 4)
 
 
+def test_labels_from_another_population_need_weights_on_the_unlabeled_rows():
+    """A regression holds in every population, so the unlabeled rows can be weighted to the gold
+    ones.  Without weights the estimate is biased, and the balance says so."""
+    g = torch.Generator().manual_seed(8)
+
+    def rows(m, mean):
+        x = torch.stack([torch.ones(m, dtype=DT), mean + torch.randn(m, generator=g, dtype=DT)], 1)
+        y = x @ torch.tensor([0.5, 1.0], dtype=DT) + 0.5 * torch.randn(m, generator=g, dtype=DT)
+        return {"x": x, "y": y}, {"x": x, "y": 0.6 * y + 0.2 * x[:, 1] ** 2}
+
+    (gold, gold_pred), (_, rest) = rows(400, 0.0), rows(20_000, 1.0)
+    ratio = torch.exp(0.5 - rest["x"][:, 1])  # p(x) of the gold rows over that of the others
+    plain = EstimatingEquationPPI(linear_score, gold, gold_pred, rest).fit(torch.zeros(2))
+    weighted = EstimatingEquationPPI(
+        linear_score, gold, gold_pred, rest, unlabeled_weights=ratio
+    ).fit(torch.zeros(2))
+    truth = torch.tensor([0.5, 1.0], dtype=DT)
+    assert float(((plain.theta - truth) / plain.se).abs().max()) > 5
+    assert plain.balance_pvalue < 1e-6 and float(plain.balance.abs().max()) > 5
+    assert float(((weighted.theta - truth) / weighted.se).abs().max()) < 3
+    assert weighted.balance_pvalue > 0.01
+    assert plain.n_eff == pytest.approx((400, 20_000))
+    share = float(ratio.sum() ** 2 / ratio.square().sum()) / 20_000
+    assert weighted.n_eff == pytest.approx((400, 20_000 * share)) and 0.2 < share < 0.6
+
+
+def test_balance_has_its_level_with_few_blocks():
+    """Hotelling's test on 12 blocks with a shared effect: a p-value below 0.1 in 10 % of them."""
+    low = 0
+    for seed in range(200):
+        y, f, fu, gb, ub = _clustered(seed, n_blocks=12, per_gold=8, per_unl=40)
+        ppi = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
+        low += ppi.block_totals(torch.zeros(2)).balance()[1] < 0.1
+    assert 0.05 < low / 200 < 0.16  # binomial sd 0.02
+
+
 def test_input_validation():
     y, f, fu = _mean_data(n=10, big_n=20)
     with pytest.raises(ValueError):

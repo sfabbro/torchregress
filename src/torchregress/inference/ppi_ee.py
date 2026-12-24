@@ -14,6 +14,7 @@ from typing import Any, Literal, Union
 
 import torch
 from scipy.stats import chi2
+from scipy.stats import f as f_ratio
 from torch import Tensor
 
 from ..conformal._thresholds import rank
@@ -111,6 +112,12 @@ class PPIEstimate:
         n_iter: Iterations run.
         n_blocks: Resampling blocks ``K``.
         method: ``"solve"`` or ``"one_step"``.
+        n_eff: Effective numbers of gold and of unlabeled rows, ``(sum w)^2 / sum w^2``.
+        balance: Mean predicted score of the unlabeled rows minus that of the gold rows, in
+            standard errors ``[Q]``.  The method takes their difference for noise: values far
+            from zero say that the rows are not samples of one population, or that the weights
+            do not make them so, and that the predictions bias the estimate.
+        balance_pvalue: p-value of zero difference in all components (Hotelling's test).
 
     Examples:
         >>> import torch
@@ -138,6 +145,9 @@ class PPIEstimate:
     n_iter: int
     n_blocks: int
     method: str
+    n_eff: tuple[float, float]
+    balance: Tensor
+    balance_pvalue: float
 
     @property
     def variance_ratio(self) -> Tensor:
@@ -230,9 +240,22 @@ class _BlockTotals:
         )
 
     def covariance(self, lam: Lam) -> Tensor:
-        inf = self.influence(lam)
-        k = inf.shape[0]
-        return inf.T @ inf * (k / max(k - 1, 1))
+        return _block_covariance(self.influence(lam))
+
+    def balance(self) -> tuple[Tensor, float]:
+        """What the predictions add to the score, zero on average if both samples have the same
+        population: in standard errors ``[Q]``, and the p-value of zero."""
+        gap = self.score(1.0) - self.score(0.0)
+        cov = _block_covariance(self.influence(1.0) - self.influence(0.0))
+        se = torch.sqrt(torch.diagonal(cov))
+        some = se > 0  # a component without predictions has no difference
+        z = torch.where(some, gap / torch.where(some, se, 1.0), 0.0)
+        k, q = len(self.n), int(some.sum())
+        if not 0 < q < k:
+            return z, math.nan
+        corr = (cov / torch.outer(se, se))[some][:, some]
+        squared = float(z[some] @ torch.linalg.lstsq(corr, z[some, None]).solution[:, 0])
+        return z, float(f_ratio.sf(squared * (k - q) / (q * (k - 1)), q, k - q))
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +687,7 @@ class EstimatingEquationPPI:
         u = tot.score(lam)
         w = self._weight_matrix(tot.covariance(lam))
         cov = self._sandwich(tot, lam, free)
+        balance, balance_pvalue = tot.balance()
         return PPIEstimate(
             theta=theta,
             cov=cov,
@@ -676,6 +700,9 @@ class EstimatingEquationPPI:
             n_iter=n_iter,
             n_blocks=self.n_blocks,
             method=method,
+            n_eff=(_effective_rows(self.b), _effective_rows(self.a)),
+            balance=balance,
+            balance_pvalue=balance_pvalue,
         )
 
     # -- testing and regions -------------------------------------------------
@@ -858,6 +885,16 @@ class EstimatingEquationPPI:
 # ---------------------------------------------------------------------------
 # Statistics helpers
 # ---------------------------------------------------------------------------
+
+
+def _block_covariance(influence: Tensor) -> Tensor:
+    """Covariance ``[Q, Q]`` of a sum from the contributions of its blocks ``[K, Q]``."""
+    k = influence.shape[0]
+    return influence.T @ influence * (k / max(k - 1, 1))
+
+
+def _effective_rows(weights: Tensor) -> float:
+    return float(weights.sum() ** 2 / weights.square().sum())
 
 
 def _null_space(h: Tensor) -> tuple[int, Tensor]:

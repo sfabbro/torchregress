@@ -78,8 +78,13 @@ share of \(\sum_i b_i\) that has one (`labeled_pred_mask`).
 
 The weights carry the design: \(b_i = a_i / \pi_i\) for a labelled sample drawn with
 probability \(\pi_i\), and \(b_i = a_i\, p_T(x_i) / p_G(x_i)\) when the labels come from
-another population \(G\) than the target \(T\). Dependent rows share a *block*
-\(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised contribution of block \(k\) to
+another population \(G\) than the target \(T\). If \(\E[\psi(\theta; z) \given x] = 0\) for
+every \(x\), as in a regression that holds everywhere, all populations have the same
+\(\theta\). It is then better to keep \(b_i = 1\) and to weight the unlabelled rows,
+\(a_j \propto p_G(x_j) / p_T(x_j)\): nothing blows up where labels are rare, and rows where there
+are none get no weight. The estimate reports the difference of the two sums over \(m\) in
+standard errors (`balance`): away from zero, the weights do not match the samples, and the
+predictions bias the estimate. Dependent rows share a *block* \(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised contribution of block \(k\) to
 (I4),
 
 <a id="eq-ppi-region"></a>
