@@ -434,6 +434,11 @@ Repeat the run if you used one of these in 0.5.0.
   was too small too: by 11% per target for five targets and by 35% for 16. The errors are now about 3% and 1%.
 - `sample_cfm` took Euler steps, so that its draws were too narrow: by 4% for a standard normal, and by a third for a
   density a thirtieth as wide. Midpoint steps bring the error below 0.4%, at the same cost.
+- With strongly correlated targets, marginals, conditional predictions and densities of rows with missing targets lost
+  their digits in single precision, or raised an error. For targets whose own noise is a thousandth of what they share,
+  log densities were off by up to 2.6, and that of PyTorch's `LowRankMultivariateNormal` by 18 (median) for 40 targets
+  with eight factors. The errors are now about 0.001 and 0.002. `OrthogonalDistanceRegressionLoss` with several precise
+  targets has the same fix.
 - Far below its centre, PyTorch's logarithm of the normal CDF has the wrong gradient: by 4% at 1,000 standard deviations
   in single precision, and zero at 100,000. Censored and truncated likelihoods now have the exact one. The gradient of
   a histogram with an empty bin and known noise is finite.

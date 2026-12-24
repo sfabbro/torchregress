@@ -62,7 +62,14 @@ from ..utils.numerics import (
     solve_root,
     work_dtype,
 )
-from ._special import _student_t_log_cdf_vec, _t_log_density
+from ._special import (
+    _low_rank_terms,
+    _lower_factor,
+    _observed_terms,
+    _student_t_log_cdf_vec,
+    _sum_factor,
+    _t_log_density,
+)
 
 __all__ = ["StudentTMixture"]
 
@@ -289,18 +296,11 @@ class StudentTMixture(Distribution):
     def scale_tril(self) -> Tensor:
         """Lower Cholesky factors ``L_k`` of the scale matrices ``[..., K, P, P]``.
 
-        For a precision factor ``T`` this is ``Rᵀ`` from the QR decomposition of
-        ``T⁻¹`` (``Σ = T⁻ᵀT⁻¹ = RᵀR``), which avoids forming ``Σ`` (no squared
-        condition number).
+        For a precision factor ``T`` it comes from a QR decomposition of ``T⁻¹``
+        (``Σ = T⁻ᵀT⁻¹``), which avoids forming ``Σ`` (no squared condition number).
         """
-        if self._form == "scale_tril":
-            return self._factor
-        if self._form == "diag":
-            return torch.diag_embed(self._factor)
-        inv = self._precision_inverse()
-        r = torch.linalg.qr(inv, mode="r")[1]
-        sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
-        return (r * sign.unsqueeze(-1)).mT
+        root = self._sqrt_matrix()
+        return _lower_factor(root) if self._form == "precision_tril" else root
 
     def _precision_inverse(self) -> Tensor:
         """``T⁻¹`` (lower) for the precision form; ``Σ = (T⁻¹)ᵀ T⁻¹``."""
@@ -403,21 +403,10 @@ class StudentTMixture(Distribution):
             u2 = torch.where(m, resid / s, torch.zeros_like(resid)).square().sum(-1)
             half_log_det = torch.where(m, torch.log(s), torch.zeros_like(s)).sum(-1)
             return _t_log_density(u2, half_log_det, self.df, dim)
-        # Observed marginal through a padded full-size system: unobserved
-        # coordinates become independent unit variables with zero residual, which
-        # add exactly nothing to the quadratic form or the log-determinant.
-        mf = m.to(resid.dtype)
-        rows = mf.unsqueeze(-1) * self._sqrt_matrix()
-        cov = rows @ rows.mT + torch.diag_embed(1.0 - mf)
-        return self._gaussian_form_terms(resid, cov, dim)
-
-    def _gaussian_form_terms(self, resid: Tensor, cov: Tensor, dim: Tensor) -> Tensor:
-        """Student-t log density from a residual and an SPD matrix (NaN if not SPD)."""
-        chol, info = torch.linalg.cholesky_ex(cov)
-        u2 = solve_root(chol, resid).square().sum(-1)
-        half_log_det = torch.log(chol.diagonal(dim1=-2, dim2=-1)).sum(-1)
-        out = _t_log_density(u2, half_log_det, self.df, dim)
-        return torch.where(info == 0, out, torch.full_like(out, math.nan))
+        u2, half_log_det = _observed_terms(
+            self._factor, resid, m, precision=self._form == "precision_tril"
+        )
+        return _t_log_density(u2, half_log_det, self.df, dim)
 
     def component_observation_log_prob(
         self,
@@ -460,10 +449,10 @@ class StudentTMixture(Distribution):
             valid: Optional boolean ``[..., D]`` (``True`` = use the entry). Rows
                 with no valid entry give exactly 0.
 
-        Cost: one ``D x D`` Cholesky per row and component when ``D <= P``,
-        otherwise the information form with one ``P x P`` Cholesky
-        (``(I + Wᵀ W)``, ``W = n^{-1/2} A S_k``), whose quadratic form is a sum
-        of squares (no subtraction of large terms).
+        Cost: per row and component, one QR of a square root of ``A Σ Aᵀ + diag(n)``
+        (``[D + P, D]``) when ``D <= P``, otherwise one of ``[I; n^{-1/2} A S_k]``
+        (``[P + D, P]``), the least squares for ``x`` with ``Σ_k = S_k S_kᵀ``. Neither
+        squares a condition number, so precise data keep their digits.
         """
         n_dim = self.event_shape[0]
         if design.dim() < 3 or design.shape[-1] != n_dim:
@@ -488,29 +477,18 @@ class StudentTMixture(Distribution):
         resid = torch.where(v, z - mean, torch.zeros((), dtype=mean.dtype, device=mean.device))
         noise = noise_var.unsqueeze(-2)
         dim = valid.sum(-1, keepdim=True).to(resid.dtype)  # [..., 1]
-        rows = self._times_sqrt(design)  # [..., K, D, P]
-        if n_obs <= n_dim:
-            vf = v.to(rows.dtype)
-            rows = rows * vf.unsqueeze(-1)
-            diag = torch.where(v, noise, torch.ones((), dtype=rows.dtype, device=rows.device))
-            cov = rows @ rows.mT + torch.diag_embed(diag)
-            return self._gaussian_form_terms(resid, cov, dim)
-        # Information form: N^{-1/2} with zero precision on invalid entries.
-        w = torch.where(v, torch.rsqrt(torch.where(v, noise, torch.ones_like(noise))), 0.0)
-        u = resid * w
-        wa = rows * w.unsqueeze(-1)
-        eye = torch.eye(n_dim, dtype=wa.dtype, device=wa.device)
-        cap = eye + wa.mT @ wa
-        chol, info = torch.linalg.cholesky_ex(cap)
-        rhs = (wa.mT @ u.unsqueeze(-1)).expand(*chol.shape[:-1], 1)
-        xi = torch.cholesky_solve(rhs, chol)
-        fit = (wa @ xi).squeeze(-1)
-        u2 = (u - fit).square().sum(-1) + xi.square().sum((-2, -1))
-        half_log_det = torch.log(chol.diagonal(dim1=-2, dim2=-1)).sum(-1) - torch.where(
-            v, torch.log(w.clamp_min(torch.finfo(w.dtype).tiny)), 0.0
-        ).sum(-1)
-        out = _t_log_density(u2, half_log_det, self.df, dim)
-        return torch.where(info == 0, out, torch.full_like(out, math.nan))
+        rows = self._times_sqrt(design) * v.unsqueeze(-1)  # [..., K, D, P]
+        noise = torch.where(v, noise, 1.0)
+        if n_obs > n_dim:
+            return _t_log_density(*_low_rank_terms(rows, noise, resid), self.df, dim)
+        root = _sum_factor(rows, torch.diag_embed(noise.sqrt()))
+        width = root.diagonal(dim1=-2, dim2=-1)
+        out = _t_log_density(
+            solve_root(root, resid).square().sum(-1), width.log().sum(-1), self.df, dim
+        )
+        # An entry without noise that the others determine has no density.
+        least = n_obs * torch.finfo(width.dtype).eps * torch.linalg.vector_norm(root, dim=-1)
+        return torch.where((width > least).all(-1), out, math.nan)
 
     def component_censored_log_prob(
         self,

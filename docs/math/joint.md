@@ -24,6 +24,9 @@ y_A \given y_B \sim \N\big( \mu_A + \Sigma_{AB} \Sigma_{BB}^{-1} (y_B - \mu_B),\
 \tag{J1}
 $$
 
+With \(\Sigma = L L^\top\), a QR decomposition of the rows of \(L\) gives the factors of both,
+without the products that square the condition number.
+
 **Missing targets.** A row where only the targets \(O\) were observed is scored by the
 marginal \(-\log p(y_O \given x)\), which is exact for Gaussians and their mixtures. It is
 the right likelihood when the values are missing at random.

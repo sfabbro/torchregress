@@ -20,6 +20,7 @@ from torch.distributions import (
     Distribution,
     Gamma,
     Independent,
+    LowRankMultivariateNormal,
     MixtureSameFamily,
     StudentT,
     Transform,
@@ -27,7 +28,7 @@ from torch.distributions import (
     constraints,
 )
 
-from ._special import _t_log_density
+from ._special import _low_rank_terms, _t_log_density
 
 
 class _OpenInterval(constraints.interval):
@@ -167,6 +168,10 @@ def density(dist: Distribution, y: Tensor) -> Density:
     if type(dist) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
         z = (y - dist.loc) / dist.scale
         return _t_log_density(z.square(), dist.scale.log(), dist.df, torch.ones_like(dist.df)), None
+    if type(dist) is LowRankMultivariateNormal:  # torch: 10 nats off where the diagonal is 1e-6
+        factor, diag = dist._unbroadcasted_cov_factor, dist._unbroadcasted_cov_diag
+        quad, half_log_det = _low_rank_terms(factor, diag, y - dist.loc)
+        return -0.5 * (quad + y.shape[-1] * math.log(2.0 * math.pi)) - half_log_det, None
     y, side = into_support(_constraint(dist), y)
     return dist.log_prob(y), None if side is None else side == 0
 

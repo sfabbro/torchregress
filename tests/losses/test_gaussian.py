@@ -163,13 +163,12 @@ def test_a_full_covariance_is_a_regression_on_the_targets_before() -> None:
     dist, (mean, cov) = loss.distribution(raw), _dense(raw, 4, 0.1)
     torch.testing.assert_close(dist.covariance_matrix, cov)
     torch.testing.assert_close(loss(raw, y), -MultivariateNormal(mean, cov).log_prob(y).mean())
-    # The inverse of 64 regressions has no correct digit in float32; the loss does without it.
+    # The covariance of 64 regressions has few correct digits in float32: the loss needs none.
     loss = MultivariateGaussianLoss(64, reduction="none")
     raw, y = torch.randn(4, loss.n_outputs), torch.randn(4, 64)
-    torch.testing.assert_close(
-        loss(raw, y), loss(raw.double(), y.double()).float(), rtol=1e-5, atol=0
-    )
-    assert (loss(loss.distribution(raw), y) / loss(raw, y) - 1).abs().max() > 0.1
+    for mask, rtol in ((None, 1e-5), (torch.rand(4, 64) < 0.8, 0.01)):
+        want = loss(raw.double(), y.double(), mask=mask).float()
+        torch.testing.assert_close(loss(raw, y, mask=mask), want, rtol=rtol, atol=0)
 
 
 def test_nearly_singular_covariance_stays_finite() -> None:

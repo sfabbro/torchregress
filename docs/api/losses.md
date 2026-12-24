@@ -147,6 +147,7 @@ icon: lucide/waves
 ::: torchregress.losses.LowRankGaussianLoss
     options:
       heading_level: 2
+      show_bases: false
 
 ::: torchregress.losses.MarginalizedNuisanceGaussianNLLLoss
     options:
@@ -169,6 +170,7 @@ icon: lucide/waves
 ::: torchregress.losses.MultivariateGaussianLoss
     options:
       heading_level: 2
+      show_bases: false
 
 ::: torchregress.losses.NeuralRatioLoss
     options:

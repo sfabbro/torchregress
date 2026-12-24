@@ -40,13 +40,13 @@ from ..distributions import (
     propagate,
     tree_map,
 )
-from ..distributions._special import _lower_factor
+from ..distributions._special import _lower_factor, _sum_factor
 from ..distributions._support import log_density
 from ..distributions._univariate import _quantile
-from ..distributions.operators import _in_layout
+from ..distributions.operators import _in_layout, _root
 from ..distributions.pytree import _reference_tensor
 from ..losses.base import BaseLoss
-from ..utils.numerics import full_precision, inverse_softplus, safe_cholesky
+from ..utils.numerics import full_precision, inverse_softplus
 from ..utils.validation import _values_checked
 
 __all__ = [
@@ -108,7 +108,7 @@ def _normals(law: Distribution) -> Optional[_Normals]:
     if isinstance(law, MixtureSameFamily):
         log_w, law = cast(Tensor, law.mixture_distribution.logits), law.component_distribution
     if isinstance(law, (MultivariateNormal, LowRankMultivariateNormal)):
-        loc, root = law.loc, cast(Tensor, law.scale_tril)
+        loc, root = law.loc, cast(Tensor, _root(law))
     else:
         base = law.base_dist if isinstance(law, Independent) else law
         if type(base) is not Normal:
@@ -437,7 +437,7 @@ class LabelSource(nn.Module):
         design = slope[:, None] * F.one_hot(torch.tensor(self.targets, device=like.device), d)
         design, value = design[None, None], value - bias[:, None]
         if tied:  # the same as independent measurements of sums of the targets
-            chol = safe_cholesky(root @ root.mT + var.diag_embed())
+            chol = _sum_factor(root, var.sqrt().diag_embed())
             std = chol.diagonal(dim1=-2, dim2=-1)
             unit = chol / std[..., None, :]
             design, value = (

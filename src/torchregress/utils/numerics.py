@@ -36,13 +36,13 @@ def row_blocks(n: int, size: int) -> list[slice]:
 
 
 def _by_row(fn: Callable[[Tensor, Tensor], Tensor], a: Tensor, x: Tensor) -> Tensor:
-    """``fn(a, x)`` for ``a [*B, D, D]`` and ``x [*S, *B, D]``, the draws ``S`` of a row as the
+    """``fn(a, x)`` for ``a [*B, D, K]`` and ``x [*S, *B, D]``, the draws ``S`` of a row as the
     columns of one matrix. Draw by draw, ``a @ x.unsqueeze(-1)`` copies ``a`` for each of them."""
     shape = torch.broadcast_shapes(a.shape[:-1], x.shape)
     split = len(shape) - a.dim() + 1
     rows = shape[split:]  # [*B, D]
     columns = x.expand(shape).reshape(math.prod(shape[:split]), *rows).movedim(0, -1)
-    return fn(a.expand(*rows, rows[-1]), columns).movedim(-1, 0).reshape(shape)
+    return fn(a.expand(*rows, a.shape[-1]), columns).movedim(-1, 0).reshape(shape)
 
 
 def matvec(a: Tensor, x: Tensor) -> Tensor:
@@ -53,6 +53,11 @@ def matvec(a: Tensor, x: Tensor) -> Tensor:
 def solve_root(root: Tensor, x: Tensor, *, upper: bool = False) -> Tensor:
     """``root^-1 x`` for triangles ``root [*B, D, D]`` and draws ``x [*S, *B, D]``."""
     return _by_row(partial(torch.linalg.solve_triangular, upper=upper), root, x)
+
+
+def project_out(q: Tensor, x: Tensor) -> Tensor:
+    """``x - q q^T x`` for orthonormal columns ``q [*B, D, K]`` and draws ``x [*S, *B, D]``."""
+    return _by_row(lambda q, x: x - q @ (q.mT @ x), q, x)
 
 
 def nearest_rows(x: Tensor, among: Tensor, k: int, *, skip_self: bool = False) -> Tensor:

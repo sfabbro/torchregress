@@ -34,12 +34,13 @@ from torch.distributions import (
 )
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
+from torchregress.distributions._special import _lower_factor, _observed_terms
 from torchregress.distributions._univariate import _quantile
 from torchregress.distributions.crps import crps_closed_form, ensemble_crps
-from torchregress.distributions.masking import masked_quadratic, match_target, observed_log_prob
-from torchregress.distributions.operators import _covariance, _per_target
+from torchregress.distributions.masking import match_target, observed_log_prob
+from torchregress.distributions.operators import _covariance, _per_target, _root
 from torchregress.utils.numerics import pinball as pinball_loss
-from torchregress.utils.numerics import row_blocks, solve_root
+from torchregress.utils.numerics import row_blocks, safe_cholesky, solve_root
 from torchregress.utils.reduction import effective_weights
 from torchregress.utils.validation import as_dist
 
@@ -218,6 +219,12 @@ def _covariance_of(dist: Distribution, what: str) -> Tensor:
     return cov
 
 
+def _covariance_factor(dist: Distribution, what: str) -> Tensor:
+    """Lower factor of the covariance, from a square root where ``dist`` is Gaussian."""
+    root = _root(dist)
+    return safe_cholesky(_covariance_of(dist, what)) if root is None else _lower_factor(root)
+
+
 def _gaussian_variogram(dist: Distribution, p: float) -> Optional[Tensor]:
     """``E|X_i - X_j|^p`` of a Gaussian for ``p`` in {1, 2}, ``[..., D, D]``."""
     gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)) or (
@@ -318,7 +325,7 @@ def dawid_sebastiani(
         var = dist.variance
         score = (y - dist.mean).square() / var + torch.log(var)
     else:
-        chol = torch.linalg.cholesky(_covariance_of(dist, "dawid_sebastiani"))
+        chol = _covariance_factor(dist, "dawid_sebastiani")
         logdet = 2.0 * torch.log(torch.diagonal(chol, dim1=-2, dim2=-1)).sum(-1)
         score = logdet + solve_root(chol, y - dist.mean).square().sum(-1)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
@@ -373,11 +380,11 @@ def reduced_chi2(
     if mask is not None:
         seen = effective_weights(y, mask) > 0
     resid = torch.where(seen, y - dist.mean, 0.0)
+    count = seen.sum(-1).to(y.dtype)
     if isinstance(dist, Independent):
-        chi2, count = (resid.square() / dist.variance).sum(-1), seen.sum(-1).to(y.dtype)
+        chi2 = (resid.square() / dist.variance).sum(-1)
     else:
-        cov = _covariance_of(dist, "reduced_chi2")
-        chi2, count = masked_quadratic(resid, cov, seen.expand(cov.shape[:-1]))
+        chi2 = _observed_terms(_covariance_factor(dist, "reduced_chi2"), resid, seen)[0]
     if reduction != "none":  # rows count by their number of observed targets
         weights = (
             count

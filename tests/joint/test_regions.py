@@ -21,6 +21,7 @@ from torch.distributions import (
 
 from torchregress.conformal import finite_sample_quantile
 from torchregress.distributions import Empirical, contains, interval, marginal, mixture, tree_map
+from torchregress.distributions._special import _lower_factor
 from torchregress.joint import (
     ConformalScore,
     CrossConformalRegion,
@@ -284,6 +285,17 @@ def test_volumes_of_ellipsoids(score, narrow):
         assert not region.predictive.has_latent
         log_v, se = region.log_volume(n_samples=4096)
         assert bool((se < 0.15).all() and ((log_v - expected).abs() <= 4 * se).all())
+
+
+def test_the_ellipsoid_of_strongly_correlated_targets():
+    torch.manual_seed(0)
+    root = torch.cat([torch.randn(50, D, 1), 1e-3 * torch.eye(D).expand(50, D, D)], dim=-1)
+    pred = as_joint(MultivariateNormal(torch.randn(50, D), scale_tril=_lower_factor(root)))
+    exact = tree_map(torch.Tensor.double, pred)
+    y, mask = pred.sample(), torch.rand(50, D) < 0.7
+    for m in (None, mask):
+        want = MahalanobisScore().score(exact, y.double(), m).float()
+        torch.testing.assert_close(MahalanobisScore().score(pred, y, m), want, rtol=1e-3, atol=0)
 
 
 def test_volume_of_a_box():

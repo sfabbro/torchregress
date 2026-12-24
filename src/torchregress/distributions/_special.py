@@ -2,19 +2,23 @@
 
 The incomplete beta function by quadrature, and the Student-t log density and log CDF with
 tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
-quantiles by bisection on a CDF; the lower factor of a covariance given by a square root.
+quantiles by bisection on a CDF; the lower factor of a covariance given by a square root, and
+the terms of a normal density over the observed targets.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from typing import Any, cast
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution
+from torch.linalg import solve_triangular
 
-from ..utils.numerics import to_f64, work_dtype
+from ..utils.numerics import matvec, project_out, solve_root, to_f64, work_dtype
 
 
 def _log1mexp(x: Tensor) -> Tensor:
@@ -26,15 +30,98 @@ def _log1mexp(x: Tensor) -> Tensor:
     return torch.where(none, -math.inf, out)
 
 
+class _LowerFactor(torch.autograd.Function):
+    """:func:`_lower_factor` with the derivatives of an LQ decomposition (Seeger et al. 2017,
+    arXiv:1710.08717). Those of ``torch.linalg.qr`` take ``Q``, one matrix at a time on CUDA;
+    these solve with ``L``, in one batch."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(root: Tensor) -> Tensor:  # type: ignore[override]
+        r = torch.linalg.qr(root.mT, mode="r").R
+        sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
+        return (r * sign.unsqueeze(-1)).mT
+
+    @staticmethod
+    def setup_context(ctx: Any, inputs: Any, output: Any) -> None:
+        ctx.save_for_backward(*inputs, output)
+
+    @staticmethod
+    def backward(ctx: Any, grad: Tensor) -> Tensor:  # type: ignore[override]
+        root, lower = ctx.saved_tensors
+        m = (lower.mT @ grad.tril()).tril()
+        q = solve_triangular(lower, root, upper=False)
+        return solve_triangular(lower.mT, (m + m.tril(-1).mT) @ q, upper=True)
+
+
 def _lower_factor(root: Tensor) -> Tensor:
     """Lower-triangular ``L [..., D, D]`` with ``L L^T = root root^T``, for ``root [..., D, K]``.
 
     By QR, which never forms ``root root^T`` and so keeps its precision when that is close to
     singular. The diagonal is positive.
     """
-    r = torch.linalg.qr(root.mT).R
-    sign = torch.where(r.diagonal(dim1=-2, dim2=-1) < 0, -1.0, 1.0).to(r.dtype)
-    return (r * sign.unsqueeze(-1)).mT
+    return cast(Tensor, _LowerFactor.apply(root))
+
+
+def _sum_factor(a: Tensor, b: Tensor) -> Tensor:
+    """:func:`_lower_factor` of ``a a^T + b b^T`` for roots ``[*A, D, J]`` and ``[*B, D, K]``."""
+    lead = torch.broadcast_shapes(a.shape[:-1], b.shape[:-1])
+    return _lower_factor(torch.cat([t.expand(*lead, t.shape[-1]) for t in (a, b)], dim=-1))
+
+
+def _observed_terms(
+    factor: Tensor, resid: Tensor, mask: Tensor, *, precision: bool = False
+) -> tuple[Tensor, Tensor]:
+    r"""``r_O^T Sigma_OO^{-1} r_O`` and ``log det(Sigma_OO) / 2`` over the observed entries ``O``.
+
+    ``factor [*B, D, D]`` is a ``B`` with ``Sigma = B B^T`` or, with ``precision``, a ``T`` with
+    ``Sigma^{-1} = T T^T``. ``mask`` is ``[*B, D]`` (``True`` = observed), ``resid``
+    ``[*S, *B, D]``. Both ways take a QR of rows of ``factor``: a Cholesky of ``Sigma_OO`` would
+    square its condition number.
+    """
+    shape = torch.broadcast_shapes(factor.shape, (*mask.shape, 1))
+    if precision:
+        # The missing residuals that minimize |T^T r|^2 integrate them out. With the missing
+        # targets first, the triangle of a QR of T^T ends with a factor of Sigma_OO^{-1}.
+        order = mask.long().argsort(dim=-1, stable=True)
+        seen, order = mask.gather(-1, order), order.expand(shape[:-1])
+        rows = factor.expand(shape).gather(-2, order.unsqueeze(-1).expand(shape))
+        root = _lower_factor(rows).mT
+        resid = resid.expand(torch.broadcast_shapes(resid.shape, shape[:-1]))
+        resid = torch.where(seen, resid.gather(-1, order.expand(resid.shape)), 0.0)
+        width = torch.where(seen, root.diagonal(dim1=-2, dim2=-1), 1.0)
+        return torch.where(seen, matvec(root, resid), 0.0).square().sum(-1), -width.log().sum(-1)
+    # A missing target becomes an independent one of variance 1 without a residual.
+    held = mask.to(factor.dtype)
+    root = _sum_factor(factor * held.unsqueeze(-1), torch.diag_embed(1.0 - held))
+    quad = solve_root(root, torch.where(mask, resid, 0.0)).square().sum(-1)
+    return quad, root.diagonal(dim1=-2, dim2=-1).log().sum(-1)
+
+
+def _low_rank_terms(factor: Tensor, diag: Tensor, resid: Tensor) -> tuple[Tensor, Tensor]:
+    r"""``r^T Sigma^{-1} r`` and ``log det(Sigma) / 2`` for ``Sigma = W W^T + diag(d)``.
+
+    ``factor`` is ``W [*B, D, K]``, ``diag`` ``[*B, D]`` and ``resid`` ``[*S, *B, D]``. The first
+    is the least squares ``min_z |z|^2 + |d^{-1/2} (r - W z)|^2``, by a QR of ``[I; d^{-1/2} W]``.
+    The Woodbury identity subtracts two large numbers instead.
+    """
+    std = diag.sqrt()
+    rows, resid = factor / std.unsqueeze(-1), resid / std
+    single = resid.dim() < rows.dim()  # one r for each W: a last column of the design
+    if single:
+        rows = torch.cat([rows, resid.unsqueeze(-1).expand(*rows.shape[:-1], 1)], dim=-1)
+    k = rows.shape[-1]
+    eye = torch.eye(k, dtype=rows.dtype, device=rows.device).expand(*rows.shape[:-2], k, k)
+    rows = torch.cat([eye, rows.mT], dim=-1)
+    root = _lower_factor(rows)
+    width = root.diagonal(dim1=-2, dim2=-1)
+    if single:  # the distance of that column from the others, which its own 1 keeps above 0
+        quad, width = width[..., -1].square() - 1.0, width[..., :-1]
+    else:  # twice, as q is orthogonal to a few digits only
+        q = solve_triangular(root, rows, upper=False).mT
+        quad = project_out(q, project_out(q, F.pad(resid, (k, 0)))).square().sum(-1)
+    return quad, width.log().sum(-1) + std.log().sum(-1)
 
 
 def _icdf_by_bisection(

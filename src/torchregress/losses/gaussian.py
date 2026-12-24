@@ -17,8 +17,9 @@ from torch.distributions import (
     Normal,
 )
 
+from ..distributions._special import _low_rank_terms, _observed_terms
 from ..distributions.crps import crps_closed_form
-from ..distributions.masking import fill_masked, match_target
+from ..distributions.masking import decoupled, fill_masked, match_target
 from ..utils.numerics import matvec
 from ..utils.reduction import effective_weights
 from ..utils.validation import match_shape, validate_positive
@@ -293,7 +294,40 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         return self._reduce(loss, mask, weights)
 
 
-class MultivariateGaussianLoss(DistributionLoss):
+class _CovarianceLoss(DistributionLoss):
+    """Scores the outputs themselves. A ``Distribution`` would first factorize or invert a matrix
+    for each row, which loses digits, can fail, and lets a GPU wait."""
+
+    proper = True
+    n_targets: int
+
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
+        r"""``r^T Sigma^{-1} r`` and ``log det(Sigma) / 2`` over the observed targets."""
+        raise NotImplementedError
+
+    def forward(
+        self,
+        y_pred: Any,
+        target: Tensor,
+        mask: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+    ) -> Tensor:
+        if isinstance(y_pred, Distribution):
+            return super().forward(y_pred, target, mask, weights)
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        mean = y_pred[..., :d]
+        resid = match_shape(target.to(mean), mean.shape) - mean
+        count, rows = torch.full_like(mean[..., 0], d), None
+        if mask is not None:
+            mask = effective_weights(mean, mask) > 0
+            count, rows = mask.sum(-1).to(mean), mask.any(-1)
+            resid = torch.where(mask, resid, 0.0)
+        quad, half_log_det = self._terms(y_pred[..., d:], resid, mask)
+        loss = 0.5 * quad + half_log_det + 0.5 * math.log(2.0 * math.pi) * count
+        return self._reduce_rows(loss, mask, rows, weights)
+
+
+class MultivariateGaussianLoss(_CovarianceLoss):
     r"""Negative log likelihood of a Gaussian with full covariance over ``D`` targets.
 
     .. math::
@@ -342,7 +376,6 @@ class MultivariateGaussianLoss(DistributionLoss):
         Data: Unconstrained Parameterisation", Biometrika 86, 677-690.
     """
 
-    proper = True
     accepts = (MultivariateNormal,)
 
     def __init__(self, n_targets: int, min_std: float = 1e-3, reduction: str = "mean") -> None:
@@ -351,34 +384,22 @@ class MultivariateGaussianLoss(DistributionLoss):
         self.n_outputs = self.n_targets * (self.n_targets + 3) // 2
         self.min_std = float(validate_positive(min_std, "min_std"))
 
-    def _split(self, y_pred: Tensor) -> tuple[Tensor, Tensor]:
-        y_pred = self._outputs(y_pred)
-        return y_pred[..., : self.n_targets], y_pred[..., self.n_targets :]
-
     def distribution(self, y_pred: Tensor) -> MultivariateNormal:
-        mean, raw = self._split(y_pred)
-        factor = regression_factor(raw, self.n_targets, self.min_std)
-        return MultivariateNormal(mean, scale_tril=factor, validate_args=False)
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        factor = regression_factor(y_pred[..., d:], d, self.min_std)
+        return MultivariateNormal(y_pred[..., :d], scale_tril=factor, validate_args=False)
 
-    def forward(
-        self,
-        y_pred: Any,
-        target: Tensor,
-        mask: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-    ) -> Tensor:
-        if isinstance(y_pred, Distribution) or mask is not None:
-            return super().forward(y_pred, target, mask, weights)
-        # The regressions one by one: no matrix to invert, and no digit lost.
-        mean, raw = self._split(y_pred)
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
         slopes, std = regressions(raw, self.n_targets, self.min_std)
-        resid = match_shape(target.to(mean), mean.shape) - mean
-        z = (resid - matvec(slopes, resid)) / std
-        loss = 0.5 * z.square() + std.log() + 0.5 * math.log(2.0 * math.pi)
-        return self._reduce_rows(loss.sum(-1), None, None, weights)
+        if mask is None:  # the regressions one by one
+            z = (resid - matvec(slopes, resid)) / std
+            return z.square().sum(-1), std.log().sum(-1)
+        eye = torch.eye(self.n_targets, dtype=std.dtype, device=std.device)
+        root = ((eye - slopes) / std.unsqueeze(-1)).mT  # Sigma^-1 = root root^T
+        return _observed_terms(root, resid, mask, precision=True)
 
 
-class LowRankGaussianLoss(DistributionLoss):
+class LowRankGaussianLoss(_CovarianceLoss):
     r"""Negative log likelihood of a Gaussian with a low-rank plus diagonal covariance.
 
     .. math::
@@ -413,7 +434,6 @@ class LowRankGaussianLoss(DistributionLoss):
         (torch.Size([16, 100, 2]), torch.Size([]))
     """
 
-    proper = True
     accepts = (LowRankMultivariateNormal,)
 
     def __init__(
@@ -424,13 +444,19 @@ class LowRankGaussianLoss(DistributionLoss):
         self.n_outputs = self.n_targets * (self.rank + 2)
         self.min_std = float(validate_positive(min_std, "min_std"))
 
+    def _factor(self, raw: Tensor) -> tuple[Tensor, Tensor]:
+        """``V`` and the variances ``sigma^2``."""
+        factor, spreads = raw.split([self.n_targets * self.rank, self.n_targets], dim=-1)
+        variance = (spread(spreads) + self.min_std).square()
+        return factor.unflatten(-1, (self.n_targets, self.rank)), variance
+
     def distribution(self, y_pred: Tensor) -> LowRankMultivariateNormal:
-        y_pred = self._outputs(y_pred)
-        d, r = self.n_targets, self.rank
-        mean, factor, raw = y_pred.split([d, d * r, d], dim=-1)
-        return LowRankMultivariateNormal(
-            mean,
-            factor.unflatten(-1, (d, r)),
-            (spread(raw) + self.min_std).square(),
-            validate_args=False,
-        )
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        factor, variance = self._factor(y_pred[..., d:])
+        return LowRankMultivariateNormal(y_pred[..., :d], factor, variance, validate_args=False)
+
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
+        factor, variance = self._factor(raw)
+        if mask is not None:
+            factor, variance = decoupled(factor, variance, mask)
+        return _low_rank_terms(factor, variance, resid)

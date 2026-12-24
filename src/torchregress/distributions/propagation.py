@@ -26,7 +26,7 @@ from torch.distributions.transforms import (
 from ..utils.validation import _values_checked, as_dist
 from ._affine import _apply, _Map
 from ._special import _lower_factor
-from .operators import _per_row
+from .operators import _per_row, _root
 from .pytree import _SET, BoundsSet, _carry_bounds
 
 __all__ = ["propagate"]
@@ -174,7 +174,7 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
         x, of_rows = x.unsqueeze(-1), lambda rows: fn(rows.squeeze(-1))
     out, jacobian = _jacobian(of_rows, x)
     if gaussian:
-        root = jacobian @ cast(Tensor, dist.scale_tril)
+        root = jacobian @ cast(Tensor, _root(dist))
     else:
         root = jacobian * dist.stddev.reshape(x.shape).unsqueeze(-2)
     floor = torch.finfo(out.dtype).tiny

@@ -29,7 +29,7 @@ from torch.types import _size
 from .._rows import check_fresh, mark, not_fitted, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal._thresholds import Calibration, rank
-from ..distributions.masking import masked_quadratic
+from ..distributions._special import _observed_terms
 from ..distributions.pytree import _draw, tree_map
 from ..utils.numerics import safe_cholesky, solve_root
 from ..utils.validation import alpha_levels, to_tensor
@@ -407,27 +407,20 @@ class MahalanobisScore(ConformalScore):
     mask_comparable = True  # every pattern is on the chi-square log-survival scale
 
     def _prepare(self, predictive: JointPredictive) -> _State:
+        if isinstance(predictive, GaussianJoint):
+            return {"mean": predictive.loc, "chol": predictive.scale_tril}
         cov = predictive.covariance_matrix  # first: Monte Carlo moments then draw once for both
-        mean = predictive.mean
-        if torch.compiler.is_compiling():  # cannot branch on the factorization: a failure raises
-            return {"mean": mean, "cov": cov, "chol": torch.linalg.cholesky(cov)}
-        chol, info = torch.linalg.cholesky_ex(cov)
-        singular = info != 0
-        if bool(singular.any()):
-            # A constant target, or fewer draws than targets: the jittered matrix is the
-            # covariance of that row on both paths (the masked one factorises sub-blocks).
-            chol = safe_cholesky(cov)
-            cov = torch.where(singular[:, None, None], chol @ chol.mT, cov)
-        return {"mean": mean, "cov": cov, "chol": chol}
+        # The covariance of a constant target, or of few draws, is singular and gets a jitter.
+        return {"mean": predictive.mean, "chol": safe_cholesky(cov)}
 
     def _evaluate(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
-        resid = y - state["mean"].to(y)
+        resid, chol = y - state["mean"].to(y), state["chol"].to(y)
         if mask is None:
-            return torch.linalg.vector_norm(solve_root(state["chol"].to(y), resid), dim=-1)
+            return torch.linalg.vector_norm(solve_root(chol, resid), dim=-1)
         # Exact marginalisation of the missing targets.
-        quad, k = masked_quadratic(resid, state["cov"].to(y), mask)
+        quad, k = _observed_terms(chol, resid, mask)[0], mask.sum(-1).to(y)
         level = _chi2_neg_log_sf(quad, k)
         return torch.where(k > 0, level, torch.zeros_like(level))
 
@@ -456,7 +449,7 @@ class MahalanobisScore(ConformalScore):
         d = int(state["mean"].shape[-1])
         r = self._radius(threshold, masked, d).unsqueeze(-1)  # [n, L, 1]
         mean = state["mean"].to(r).unsqueeze(1)
-        half = r * state["cov"].diagonal(dim1=-2, dim2=-1).sqrt().to(r).unsqueeze(1)
+        half = r * torch.linalg.vector_norm(state["chol"], dim=-1).to(r).unsqueeze(1)
         return mean - half, mean + half
 
 

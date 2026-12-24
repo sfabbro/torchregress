@@ -47,13 +47,14 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 from ..distributions import marginal
 from ..distributions._affine import _apply, _Map
 from ..distributions._recalibrated import RecalibratedJoint
+from ..distributions._special import _lower_factor
 from ..distributions._support import Density, density, pooled, stacked, within
 from ..distributions._univariate import _from_normal_scores, _normal_scores, is_discrete
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
 from ..distributions.masking import (
-    _decoupled_gaussian,
     _observed,
+    _observed_gaussian,
     exact_marginals,
     fill_masked,
 )
@@ -65,6 +66,7 @@ from ..distributions.operators import (
     _per_target,
     _register_marginal,
     _register_mixture,
+    _root,
     mixture,
 )
 from ..distributions.pytree import (
@@ -75,7 +77,7 @@ from ..distributions.pytree import (
     _reference_tensor,
     _register,
 )
-from ..utils.numerics import matvec, row_blocks, safe_cholesky, seeded, solve_root
+from ..utils.numerics import matvec, row_blocks, seeded, solve_root
 from ..utils.validation import _values_checked, to_tensor
 from ._common import (
     MOMENT_DRAWS,
@@ -384,12 +386,10 @@ def as_joint(dist: Distribution) -> JointPredictive:
 
 
 def _view(dist: Distribution) -> JointPredictive:
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        return GaussianJoint(dist.loc, scale_tril=dist.scale_tril, validate_args=False)
-    normal = _diag_normal(dist)
-    if normal is not None:
-        tril = torch.diag_embed(normal.scale)
-        return GaussianJoint(normal.loc, scale_tril=tril, validate_args=False)
+    root = _root(dist)
+    if root is not None:
+        tril = _lower_factor(root) if isinstance(dist, LowRankMultivariateNormal) else root
+        return GaussianJoint(dist.mean, scale_tril=tril, validate_args=False)
     if isinstance(dist, Empirical):
         return SampleJoint(dist.samples)
     if type(dist) is Mixture:
@@ -426,7 +426,7 @@ class GaussianJoint(_Normal, JointPredictive):
         y = self._check(value)
         if mask is None:
             return super().log_prob(y)
-        return _decoupled_gaussian(self, y, self._check_mask(y, mask))
+        return _observed_gaussian(self, y, self._check_mask(y, mask))
 
     def to_latent(self, y: Tensor) -> Tensor:
         return solve_root(self.scale_tril, self._check(y) - self.loc)
@@ -436,8 +436,8 @@ class GaussianJoint(_Normal, JointPredictive):
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> GaussianJoint:
         idx = target_index(dims, self.event_dim)
-        cov = self.covariance_matrix[:, idx][:, :, idx]
-        return GaussianJoint(self.loc[:, idx], scale_tril=safe_cholesky(cov), validate_args=False)
+        tril = _lower_factor(self.scale_tril[:, idx])
+        return GaussianJoint(self.loc[:, idx], scale_tril=tril, validate_args=False)
 
     def condition(self, dims: Union[int, Sequence[int]], values: Tensor) -> GaussianJoint:
         r"""Predictive of the remaining targets given ``y[dims] = values [n, k]``.
@@ -451,13 +451,12 @@ class GaussianJoint(_Normal, JointPredictive):
             raise ValueError("conditioning on every target leaves nothing to predict")
         if values.shape != (self.batch_size, len(r)):
             raise ValueError(f"values must be [n, {len(r)}], got {tuple(values.shape)}")
-        cov = self.covariance_matrix
-        cov_hr = cov[:, h][:, :, r]
-        gain = torch.cholesky_solve(cov_hr.mT, safe_cholesky(cov[:, r][:, :, r])).mT
-        resid = (values.to(self.loc) - self.loc[:, r]).unsqueeze(-1)
-        mean = self.loc[:, h] + (gain @ resid).squeeze(-1)
-        tril = safe_cholesky(cov[:, h][:, :, h] - gain @ cov_hr.mT)
-        return GaussianJoint(mean, scale_tril=tril, validate_args=False)
+        # The factor of the targets in the order (r, h) is [[L_rr, 0], [L_hr, L_hh]], with
+        # Sigma_hr Sigma_rr^-1 = L_hr L_rr^-1 and the conditional covariance L_hh L_hh^T.
+        tril, k = _lower_factor(self.scale_tril[:, r + h]), len(r)
+        z = solve_root(tril[:, :k, :k], values.to(self.loc) - self.loc[:, r])
+        mean = self.loc[:, h] + (tril[:, k:, :k] @ z.unsqueeze(-1)).squeeze(-1)
+        return GaussianJoint(mean, scale_tril=tril[:, k:, k:], validate_args=False)
 
     def _per_target(self) -> Distribution:
         return Normal(self.loc, self.stddev, validate_args=False)

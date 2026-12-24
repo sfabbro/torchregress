@@ -249,8 +249,8 @@ def test_corner_mahalanobis_region_is_the_exact_ellipse():
     fig, axes = plot_corner(test, region=region, truth=y[0])
     assert "90% conformal region (mahalanobis)" in _legend(fig)
     (ellipse,) = [ln for ln in axes[1, 0].get_lines() if len(ln.get_xdata()) == 200]
-    cov = region._state["cov"][0][:2, :2].numpy()
-    pts = np.column_stack(ellipse.get_data()) - region._state["mean"][0][:2].numpy()
+    cov = test.covariance_matrix[0, :2, :2].numpy()
+    pts = np.column_stack(ellipse.get_data()) - test.mean[0, :2].numpy()
     radius = np.sqrt(np.einsum("ni,ij,nj->n", pts, np.linalg.inv(cov), pts))
     assert radius == pytest.approx(float(region.threshold[0, 0]), rel=1e-6)
 

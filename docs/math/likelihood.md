@@ -104,16 +104,19 @@ targets changes the parameters of a given \(\Sigma\), not which \(\Sigma\) can
 be reached. With many targets, a low-rank plus
 diagonal covariance \(\Sigma = W W^\top + D\), \(W \in \R^{d \times k}\)
 ([`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]), costs
-\(O(d k^2)\) through the Woodbury identity and the matrix determinant lemma:
+\(O(d k^2)\):
 
 <a id="eq-lowrank"></a>
 
 $$
-\Sigma^{-1} = D^{-1} - D^{-1} W (I_k + W^\top D^{-1} W)^{-1} W^\top D^{-1},
+r^\top \Sigma^{-1} r = \min_z\; \lVert z \rVert^2 + \lVert D^{-1/2} (r - W z) \rVert^2,
 \qquad
 \det\Sigma = \det(I_k + W^\top D^{-1} W)\,\det D .
 \tag{L6}
 $$
+
+Both come from one QR decomposition of \((I_k;\, D^{-1/2} W)\). The Woodbury identity gives the
+same numbers as a difference of two large ones, which has few correct digits when \(D\) is small.
 
 ## Student-t
 

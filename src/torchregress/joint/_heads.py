@@ -79,11 +79,7 @@ class GaussianHead(Head):
         return self.nll.distribution(self.net(x))
 
     def loss(self, x: Tensor, y: Tensor, mask: Optional[Tensor]) -> Tensor:
-        # Without a D x D factor per row, the slowest step of many targets. Gaps in the rows of
-        # a full covariance need one, and this route has no read that would stall a GPU.
-        if mask is None or isinstance(self.nll, LowRankGaussianLoss):
-            return self.nll(self.net(x), y, mask)
-        return super().loss(x, y, mask)
+        return self.nll(self.net(x), y, mask)
 
 
 def bounded_means(

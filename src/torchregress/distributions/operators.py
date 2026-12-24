@@ -47,7 +47,7 @@ from torch.distributions import (
 from torch.types import _size
 
 from ..utils.validation import as_dist
-from ._special import _icdf_by_bisection, _log1mexp
+from ._special import _icdf_by_bisection, _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
     _bounds,
@@ -456,6 +456,17 @@ def _diag_normal(d: Distribution) -> Optional[Normal]:
     return None
 
 
+def _root(d: Distribution) -> Optional[Tensor]:
+    """``R [*batch, D, K]`` with the covariance ``R R^T`` of a Gaussian over ``D`` targets, or
+    ``None`` for another family."""
+    if isinstance(d, MultivariateNormal):
+        return cast(Tensor, d.scale_tril)
+    if isinstance(d, LowRankMultivariateNormal):
+        return torch.cat([d.cov_factor, torch.diag_embed(d.cov_diag.sqrt())], dim=-1)
+    base = _diag_normal(d)
+    return None if base is None else torch.diag_embed(base.scale)
+
+
 @_register_convolution(Normal, Normal)
 def _conv_normal(d: Normal, e: Normal) -> Normal:
     scale = torch.sqrt(d.scale.square() + e.scale.square())
@@ -466,10 +477,11 @@ def _conv_normal(d: Normal, e: Normal) -> Normal:
 @_register_convolution(MultivariateNormal, LowRankMultivariateNormal)
 @_register_convolution(MultivariateNormal, Independent)
 def _conv_mvn(d: MultivariateNormal, e: Distribution) -> Optional[Distribution]:
-    if isinstance(e, Independent) and _diag_normal(e) is None:
+    noise = _root(e)
+    if noise is None:
         return None
-    cov = cast(Tensor, d.covariance_matrix) + cast(Tensor, _covariance(e))
-    return MultivariateNormal(d.loc + e.mean, covariance_matrix=cov, validate_args=False)
+    tril = _sum_factor(cast(Tensor, d.scale_tril), noise)
+    return MultivariateNormal(d.loc + e.mean, scale_tril=tril, validate_args=False)
 
 
 @_register_convolution(LowRankMultivariateNormal, LowRankMultivariateNormal)
@@ -515,24 +527,15 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
     # The family depends on the values of df: under torch.compile take the general path.
     if torch.compiler.is_compiling() or not bool(torch.isinf(d.df).all()):
         return None
-    diag = _diag_normal(e)
-    if diag is not None:
-        loc = d.loc + diag.loc.unsqueeze(-2)  # the noise is the same for every component
-        var = diag.scale.square().unsqueeze(-2)
-        if d._form == "diag":
-            scale = torch.sqrt(d._factor.square() + var)
-            return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
-        noise_cov = torch.diag_embed(var)
-    elif isinstance(e, (MultivariateNormal, LowRankMultivariateNormal)):
-        loc = d.loc + e.loc.unsqueeze(-2)
-        noise_cov = cast(Tensor, e.covariance_matrix).unsqueeze(-3)
-    else:
+    diag, noise = _diag_normal(e), _root(e)
+    if noise is None:
         return None
-    tril = d.scale_tril
-    cov = tril @ tril.transpose(-1, -2) + noise_cov
-    return StudentTMixture(
-        d.log_weights, loc, scale_tril=torch.linalg.cholesky(cov), validate_args=False
-    )
+    loc = d.loc + e.mean.unsqueeze(-2)  # the noise is the same for every component
+    if d._form == "diag" and diag is not None:
+        scale = torch.sqrt(d._factor.square() + diag.scale.square().unsqueeze(-2))
+        return StudentTMixture(d.log_weights, loc, scale_diag=scale, validate_args=False)
+    tril = _sum_factor(d._sqrt_matrix(), noise.unsqueeze(-3))
+    return StudentTMixture(d.log_weights, loc, scale_tril=tril, validate_args=False)
 
 
 for _noise_type in (MultivariateNormal, LowRankMultivariateNormal, Independent):
@@ -1239,23 +1242,13 @@ def _no_marginals(dist: Distribution) -> NotImplementedError:
     )
 
 
-def _sub_cov(cov: Tensor, idx: list[int]) -> Tensor:
-    i = torch.as_tensor(idx, device=cov.device)
-    return cov.index_select(-1, i).index_select(-2, i)
-
-
-def _gaussian(loc: Tensor, cov: Tensor, squeeze: bool) -> Distribution:
-    if squeeze:
-        return Normal(loc[..., 0], cov[..., 0, 0].sqrt(), validate_args=False)
-    return MultivariateNormal(loc, covariance_matrix=cov, validate_args=False)
-
-
 @_register_marginal(MultivariateNormal)
 def _marginal_mvn(d: MultivariateNormal, idx: list[int], squeeze: bool) -> Distribution:
+    if squeeze:
+        return Normal(d.loc[..., idx[0]], d.stddev[..., idx[0]], validate_args=False)
     i = torch.as_tensor(idx, device=d.loc.device)
-    return _gaussian(
-        d.loc.index_select(-1, i), _sub_cov(cast(Tensor, d.covariance_matrix), idx), squeeze
-    )
+    tril = _lower_factor(d.scale_tril.index_select(-2, i))
+    return MultivariateNormal(d.loc.index_select(-1, i), scale_tril=tril, validate_args=False)
 
 
 @_register_marginal(LowRankMultivariateNormal)
@@ -1270,7 +1263,11 @@ def _marginal_lowrank(d: LowRankMultivariateNormal, idx: list[int], squeeze: boo
         return Normal(
             loc[..., 0], (diag[..., 0] + w[..., 0, :].square().sum(-1)).sqrt(), validate_args=False
         )
-    return LowRankMultivariateNormal(loc, w, diag, validate_args=False)
+    out = LowRankMultivariateNormal(loc, w, diag, validate_args=False)
+    if len(idx) > w.shape[-1]:
+        return out
+    tril = _lower_factor(cast(Tensor, _root(out)))  # no more targets than factors
+    return MultivariateNormal(loc, scale_tril=tril, validate_args=False)
 
 
 @_register_marginal(Independent)
@@ -1348,28 +1345,17 @@ def _t_components(df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:
 
 @_register_marginal(StudentTMixture)
 def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: bool) -> Distribution:
+    if squeeze:
+        comps = _t_components(d.df, d.loc[..., idx[0]], d.component_scale[..., idx[0]])
+        return MixtureSameFamily(
+            Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
+        )
     i = torch.as_tensor(idx, device=d.loc.device)
     loc = d.loc.index_select(-1, i)
     if d._form == "diag":
         scale = d._factor.index_select(-1, i)
-        if squeeze:
-            comps = _t_components(d.df, loc[..., 0], scale[..., 0])
-            return MixtureSameFamily(
-                Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
-            )
         return StudentTMixture(d.log_weights, loc, scale_diag=scale, df=d.df, validate_args=False)
-    factor = d._factor
-    if d._form == "scale_tril":
-        cov = factor @ factor.transpose(-1, -2)
-    else:
-        cov = torch.cholesky_inverse(factor)
-    sub = _sub_cov(cov, idx)
-    if squeeze:
-        comps = _t_components(d.df, loc[..., 0], sub[..., 0, 0].sqrt())
-        return MixtureSameFamily(
-            Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
-        )
-    tril = torch.linalg.cholesky(sub)
+    tril = _lower_factor(d._sqrt_matrix().index_select(-2, i))
     return StudentTMixture(d.log_weights, loc, scale_tril=tril, df=d.df, validate_args=False)
 
 

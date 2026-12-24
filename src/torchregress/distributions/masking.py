@@ -17,9 +17,8 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import safe_cholesky, solve_root
 from ..utils.validation import _values_checked, match_shape
-from ._special import _lower_factor
+from ._special import _low_rank_terms, _observed_terms
 from ._support import (
     Density,
     density,
@@ -70,43 +69,23 @@ def fill_masked(dist: Distribution, target: Tensor, mask: Tensor) -> Tensor:
     return torch.where(mask, target, fill)
 
 
-def _decoupled_gaussian(
+def decoupled(factor: Tensor, diag: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+    """``W`` and ``d`` of a covariance ``W W^T + diag(d)`` in which each missing target is
+    independent of the others, with variance 1: without a residual it adds nothing."""
+    return factor * mask.unsqueeze(-1), torch.where(mask, diag, 1.0)
+
+
+def _observed_gaussian(
     dist: MultivariateNormal | LowRankMultivariateNormal, target: Tensor, mask: Tensor
 ) -> Tensor:
-    """Exact marginal of the observed dimensions of a Gaussian.
-
-    Masked dimensions get unit variance, no covariance with the rest and a zero
-    residual, so the Cholesky gives ``log det Sigma_oo`` and the observed
-    quadratic form; the ``-1/2 log 2 pi`` of each masked dimension is removed.
-    """
-    m = mask.to(target.dtype)
-    target = torch.where(mask, target, dist.loc)
-    masked: Distribution
+    """Log density of the exact marginal of the observed dimensions of a Gaussian."""
+    resid = torch.where(mask, target - dist.loc, 0.0)
     if isinstance(dist, LowRankMultivariateNormal):
-        factor, diag = dist.cov_factor * m.unsqueeze(-1), dist.cov_diag * m + (1.0 - m)
-        masked = LowRankMultivariateNormal(dist.loc, factor, diag, validate_args=False)
+        factor, diag = decoupled(dist.cov_factor, dist.cov_diag, mask)
+        quad, half_log_det = _low_rank_terms(factor, diag, resid)
     else:
-        # Sigma' = [M L | I - M] [M L | I - M]^T; its lower factor comes from a QR of the
-        # transposed root (no Cholesky of a near-singular submatrix).
-        root = dist.scale_tril * m.unsqueeze(-1)
-        root = torch.cat([root, torch.diag_embed(1.0 - m).expand_as(root)], dim=-1)
-        masked = MultivariateNormal(dist.loc, scale_tril=_lower_factor(root), validate_args=False)
-    return masked.log_prob(target) + (1.0 - m).sum(-1) * _HALF_LOG_2PI
-
-
-def masked_quadratic(resid: Tensor, covariance: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
-    r"""``r_O^T Sigma_OO^{-1} r_O`` over the observed entries ``O`` of each row, and ``|O|``.
-
-    ``resid`` is ``[*S, *batch, D]`` (candidates of a row share its covariance and mask),
-    ``covariance`` ``[*batch, D, D]`` and ``mask`` ``[*batch, D]`` (``True`` = observed); both
-    results have the shape of ``resid`` without its last axis.
-    """
-    seen = mask.to(covariance.dtype)
-    # A masked target gets unit variance, no covariance with the rest and no residual.
-    decoupled = covariance * seen.unsqueeze(-1) * seen.unsqueeze(-2) + torch.diag_embed(1.0 - seen)
-    z = solve_root(safe_cholesky(decoupled), torch.where(mask, resid, 0.0))
-    quad = z.square().sum(-1)
-    return quad, seen.sum(-1).expand_as(quad)
+        quad, half_log_det = _observed_terms(dist.scale_tril, resid, mask)
+    return (-mask.sum(-1)).to(quad.dtype) * _HALF_LOG_2PI - 0.5 * quad - half_log_det
 
 
 def observed_log_prob(
@@ -207,7 +186,7 @@ def _observed(dist: Any, target: Tensor, mask: Tensor) -> Density:
         inside = None if inside is None else (inside | ~mask).all(-1)
         return torch.where(mask, lp, 0.0).sum(-1), inside
     if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        return _decoupled_gaussian(dist, target, mask), None
+        return _observed_gaussian(dist, target, mask), None
     if isinstance(dist, MixtureSameFamily):
         lp, inside = _observed(
             dist.component_distribution, target.unsqueeze(-2), mask.unsqueeze(-2)

@@ -41,9 +41,9 @@ from torchregress.distributions import Empirical, Histogram, QuantileDistributio
 from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.masking import match_target
-from torchregress.distributions.operators import _covariance, _per_target
+from torchregress.distributions.operators import _covariance, _diag_normal, _per_target
 from torchregress.distributions.pytree import _draw
-from torchregress.utils.numerics import row_blocks, solve_root, work_dtype
+from torchregress.utils.numerics import row_blocks, work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
 
 from ._common import as_float, draws_of, reduce_scores
@@ -143,17 +143,11 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
         return level.clamp(0.0, 1.0)
     if type(dist) is Normal:
         return torch.special.erf(((y - dist.loc) / dist.scale).abs() / math.sqrt(2.0))
-    if (
-        isinstance(dist, Independent)
-        and type(dist.base_dist) is Normal
-        and dist.reinterpreted_batch_ndims == 1
-    ):
-        m2 = ((y - dist.mean) / dist.stddev).square().sum(-1)
-    elif isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        m2 = solve_root(dist.scale_tril, y - dist.mean).square().sum(-1)
-    else:
+    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
+    if not gaussian and _diag_normal(dist) is None:
         return None
-    return torch.special.gammainc(torch.full_like(m2, dist.event_shape[-1] / 2.0), m2 / 2.0)
+    half_m2 = (log_density(dist, dist.mean) - log_density(dist, y)).clamp_min(0.0)
+    return torch.special.gammainc(torch.full_like(half_m2, 0.5 * dist.event_shape[-1]), half_m2)
 
 
 def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tensor:
