@@ -24,10 +24,14 @@ class BayesianLinearHead:
     .. math::
         y = a + \beta^\top \phi(x) + \varepsilon, \qquad
         \varepsilon \sim \mathcal N(0, \sigma^2), \qquad
-        \beta \mid \sigma \sim \mathcal N(0, \tfrac{\sigma^2}{\tau} I),
+        \beta_j \mid \sigma \sim \mathcal N(0, \tfrac{\sigma^2}{\tau s_j^2}),
 
-    with flat priors on :math:`a` and :math:`\log \sigma`. With rows weighted by :math:`w_i`,
-    :math:`\Lambda = \tau I + \sum_i w_i (\phi_i - \bar\phi)(\phi_i - \bar\phi)^\top` and
+    with flat priors on :math:`a` and :math:`\log \sigma`. All :math:`s_j = 1`, so that small
+    features have small effects, as in the last layer of a network, or :math:`s_j` is the standard
+    deviation of feature :math:`j`, if the rows favour that prior by a log Bayes factor above 3
+    (Kass and Raftery 1995), as for features in different units. With rows weighted by
+    :math:`w_i`, :math:`S = \operatorname{diag}(s^2)`,
+    :math:`\Lambda = \tau S + \sum_i w_i (\phi_i - \bar\phi)(\phi_i - \bar\phi)^\top` and
     :math:`m = \Lambda^{-1} \sum_i w_i (\phi_i - \bar\phi)(y_i - \bar y)`, the prediction is a
     Student-t with :math:`\nu = \sum_i w_i - 1` degrees of freedom:
 
@@ -42,8 +46,8 @@ class BayesianLinearHead:
     :math:`1 / (1 - \lambda)` rows or so.
 
     Args:
-        prior_precision: :math:`\tau`. Default: the value that maximizes the marginal likelihood
-            of the rows seen so far.
+        prior_precision: :math:`\tau`, with all :math:`s_j = 1`. Default: the value that maximizes
+            the marginal likelihood of the rows seen so far, for each target.
         noise_std: :math:`\sigma`, if it is known; the prediction is then a Normal.
         forgetting: :math:`\lambda`, in ``(0, 1]``.
 
@@ -72,6 +76,9 @@ class BayesianLinearHead:
 
     References:
         Bishop (2006). *Pattern Recognition and Machine Learning*, sections 3.3 and 3.5.
+
+        Kass & Raftery (1995). Bayes factors. *JASA*, 90, 773-795.
+        https://doi.org/10.1080/01621459.1995.10476572
 
         Harrison, Willes & Snoek (2024). Variational Bayesian Last Layers. *ICLR*.
         https://arxiv.org/abs/2404.11599
@@ -148,9 +155,9 @@ class BayesianLinearHead:
         if phi.shape[1] != self._n_features:
             raise ValueError(f"expected {self._n_features} features, got {phi.shape[1]}")
         centred = phi.to(post["center"]) - post["center"]
-        root = centred @ post["root"]  # Lambda^-1 = root root^T
-        leverage = 1.0 / post["count"] + root.square().sum(1, keepdim=True)
-        mean = post["mean"] + root @ post["coefficients"]
+        along = centred @ post["basis"]
+        leverage = 1.0 / post["count"] + along.square() @ post["gain"]
+        mean = post["mean"] + along @ post["coefficients"]
         scale = post["noise"] * (leverage + float(include_noise)).sqrt()
         x = torch.as_tensor(features)
         ref = torch.empty(
@@ -178,16 +185,22 @@ class BayesianLinearHead:
             )
         center = self._moments[0, 1:] / count
         scatter = self._moments[1:, 1:] - count * torch.outer(center, center)
-        eigenvalues, vectors = torch.linalg.eigh(scatter[:d, :d])
-        eigenvalues = eigenvalues.clamp_min(0.0)
-        projected = vectors.T @ scatter[:d, d:]  # [d, D]
         total = scatter.diagonal()[d:]  # [D]
         df = count - 1.0
-        tau = self.prior_precision or self._evidence_precision(eigenvalues, projected, total, df)
-        shrunk = (eigenvalues + tau).rsqrt()
-        coefficients = shrunk.unsqueeze(1) * projected  # in the basis root = V (L + tau)^-1/2
+        one = torch.ones_like(center[:d])
+        basis, gain, projected, evidence = self._ridge(scatter, total, df, one)
+        if self.prior_precision is None:
+            spread = (scatter.diagonal()[:d].clamp_min(0.0) / count).sqrt()
+            rounding = 4.0 * torch.finfo(spread.dtype).eps * self._origin[:d].abs()
+            spread = torch.where(spread > rounding, spread, 1.0)  # constant features have none
+            other = self._ridge(scatter, total, df, spread)
+            scaled = other[3] > evidence + 3.0  # [D]
+            basis = torch.cat([basis, other[0]], 1)
+            gain = torch.cat([gain * ~scaled, other[1] * scaled])
+            projected = torch.cat([projected, other[2]])
+        coefficients = gain * projected
         if self.noise_std is None:
-            residual = total - coefficients.square().sum(0)
+            residual = total - (coefficients * projected).sum(0)
             floor = torch.finfo(total.dtype).eps * total + torch.finfo(total.dtype).tiny
             noise = (torch.maximum(residual, floor) / df).sqrt()
         else:
@@ -197,33 +210,49 @@ class BayesianLinearHead:
             "df": df,
             "center": self._origin[:d] + center[:d],
             "mean": self._origin[d:] + center[d:],
-            "root": vectors * shrunk,
+            "basis": basis,
+            "gain": gain,
             "coefficients": coefficients,
             "noise": noise,
         }
         return self._posterior
 
-    def _evidence_precision(
-        self, eigenvalues: Tensor, projected: Tensor, total: Tensor, df: Tensor
-    ) -> float:
-        """The prior precision with the largest marginal likelihood, on three nested log grids."""
-        scale = float(eigenvalues.mean())
-        if not scale > 0:
-            return 1.0  # constant features: the prior has no effect
-        center, width = math.log(scale), math.log(1e8)
-        for _ in range(3):
-            log_tau = torch.linspace(center - width, center + width, 201).to(eigenvalues)
-            shrunk = eigenvalues + log_tau.exp().unsqueeze(1)  # [grid, d]
+    def _ridge(
+        self, scatter: Tensor, total: Tensor, df: Tensor, spread: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """The fit with the prior ``N(0, sigma^2 / (tau spread^2))``, in the basis ``[d, d]`` that
+        makes the scatter of the features diagonal: the basis, the variance ``[d, D]`` of each
+        coefficient over that of the noise, the projected targets ``[d, D]`` and the log
+        evidence ``[D]``."""
+        d = len(spread)
+        eigenvalues, vectors = torch.linalg.eigh(scatter[:d, :d] / torch.outer(spread, spread))
+        eigenvalues = eigenvalues.clamp_min(0.0)
+        basis = vectors / spread.unsqueeze(1)
+        projected = basis.T @ scatter[:d, d:]
+
+        def evidence(log_tau: Tensor) -> Tensor:
+            """For ``[grid, D]`` prior precisions."""
+            shrunk = eigenvalues.unsqueeze(1) + log_tau.exp().unsqueeze(1)  # [grid, d, D]
             log_det = (log_tau.unsqueeze(1) - shrunk.log()).sum(1)
-            fitted = (projected.square().T.unsqueeze(1) / shrunk).sum(-1)  # [D, grid]
-            residual = (total.unsqueeze(1) - fitted).clamp_min(1e-12 * float(total.max()) + 1e-300)
+            residual = total - (projected.square() / shrunk).sum(1)
+            residual = torch.maximum(residual, 1e-12 * total + torch.finfo(total.dtype).tiny)
             if self.noise_std is None:
-                log_fit = -0.5 * df * residual.log()
-            else:
-                log_fit = -0.5 * residual / self.noise_std**2
-            evidence = 0.5 * len(total) * log_det + log_fit.sum(0)
-            center, width = float(log_tau[int(evidence.argmax())]), width / 50
-        return math.exp(center)
+                return 0.5 * (log_det - df * residual.log())
+            return 0.5 * (log_det - residual / self.noise_std**2)
+
+        scale = eigenvalues.mean()
+        if self.prior_precision is not None:
+            log_tau = torch.full_like(total, math.log(self.prior_precision))
+        else:  # the largest evidence, on nested grids; it is flat if all features are constant
+            log_tau = torch.where(scale > 0, scale, 1.0).log().expand_as(total)
+            step = torch.linspace(-1.0, 1.0, 41, dtype=total.dtype, device=total.device)[:, None]
+            width = math.log(1e8) * (scale > 0)
+            for _ in range(4):
+                grid = log_tau + width * step
+                log_tau = grid.gather(0, evidence(grid).argmax(0, keepdim=True))[0]
+                width = 1.5 / 20 * width
+        gain = (eigenvalues.unsqueeze(1) + log_tau.exp()).reciprocal()
+        return basis, gain, projected, evidence(log_tau.unsqueeze(0))[0]
 
 
 def _rows(features: Tensor) -> Tensor:

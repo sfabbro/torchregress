@@ -51,6 +51,8 @@ def test_prediction_is_a_ratio_of_marginal_likelihoods(rows):
 
 def test_default_prior_maximizes_the_evidence(rows):
     x, y, new = rows
+    x = x / torch.tensor([1.0, 3.0, 0.3], dtype=DT)  # with equal spreads one prior is enough
+    new = new / torch.tensor([1.0, 3.0, 0.3], dtype=DT)
     best = minimize_scalar(
         lambda t: -_log_evidence(x, y, math.exp(t)), bounds=(-15, 15), method="bounded"
     )
@@ -100,14 +102,38 @@ def test_matches_scikit_learn(rows):
     np.testing.assert_allclose(dist.stddev, np.sqrt(std**2 + 1 / sk.alpha_ / len(y)), rtol=1e-10)
 
 
-def test_targets_are_independent_and_dtype_is_kept(rows):
+@pytest.mark.parametrize("precision", [None, 0.5])
+def test_targets_are_independent_and_dtype_is_kept(rows, precision):
     x, y, new = rows
-    both = torch.stack([y, x[:, 0]], 1)
-    joint = BayesianLinearHead(prior_precision=0.5).fit(x, both).distribution(new.float())
-    assert joint.batch_shape == (4, 2) and joint.mean.dtype == torch.float32
-    single = BayesianLinearHead(prior_precision=0.5).fit(x, both[:, 1]).distribution(new.float())
-    torch.testing.assert_close(joint.mean[:, 1], single.mean)
-    torch.testing.assert_close(joint.scale[:, 1], single.scale)
+    noise = torch.randn(12, generator=torch.Generator().manual_seed(1), dtype=DT)
+    several = torch.stack([y, 1e-6 * (x[:, 0] + noise), 1e6 * noise], 1)  # in different units
+    joint = BayesianLinearHead(prior_precision=precision).fit(x, several).distribution(new.float())
+    assert joint.batch_shape == (4, 3) and joint.mean.dtype == torch.float32
+    for j in range(3):
+        alone = BayesianLinearHead(prior_precision=precision).fit(x, several[:, j])
+        torch.testing.assert_close(joint.mean[:, j], alone.distribution(new.float()).mean)
+        torch.testing.assert_close(joint.scale[:, j], alone.distribution(new.float()).scale)
+
+
+def test_features_in_any_units():
+    g = torch.Generator().manual_seed(0)
+    x, new = torch.randn(200, 5, generator=g, dtype=DT), torch.randn(50, 5, generator=g, dtype=DT)
+    y = x.sum(1) + 0.5 * torch.randn(200, generator=g, dtype=DT)
+    units = torch.tensor([1e-17, 1e-3, 1.0, 1e4, 1e11], dtype=DT)
+    want = BayesianLinearHead().fit(x, y).distribution(new)
+    got = BayesianLinearHead().fit(x * units, y).distribution(new * units)
+    torch.testing.assert_close(got.mean, want.mean, atol=0.01, rtol=0)
+    torch.testing.assert_close(got.scale, want.scale, atol=0.0, rtol=0.01)
+
+
+def test_rare_features_keep_small_effects():
+    """A feature that is almost always zero, as after a ReLU, says little about its effect."""
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(40, 30, generator=g, dtype=DT).relu()
+    x[:, 20:] *= 1e-3 * (torch.rand(40, 10, generator=g) < 0.05)
+    y = x[:, :3].sum(1) + 0.5 * torch.randn(40, generator=g, dtype=DT)
+    dist = BayesianLinearHead().fit(x, y).distribution(torch.ones(1, 30, dtype=DT))
+    assert abs(float(dist.mean) - 3.0) < 3.0 and float(dist.scale) < 3.0
 
 
 def test_intervals_cover_with_few_rows():

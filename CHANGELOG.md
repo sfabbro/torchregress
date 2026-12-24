@@ -403,7 +403,8 @@ The names stay, but the numbers differ from 0.5.0.
 - The conformal intervals of several targets that together cover the whole vector have one width per target, in the units
   of each (Rousseau and Messoudi 2026). They all had the same width, that of the target with the largest errors.
 - `VarianceTemperatureScaler` refuses rows that are not finite; pass a `mask`.
-- `BayesianLinearHead` measures the precision of its prior relative to the noise and does not shrink the intercept.
+- `BayesianLinearHead` measures the precision of its prior relative to the noise, one for each target, and does not
+  shrink the intercept. Features in different units get a prior in units of their spread.
 - `JointRegressor`, its marginal engines and the copulas fit residual networks and predict with an average of the last
   weights. On eight data sets their log scores and energy scores are as good as before or better, most of all with many
   targets and little noise.

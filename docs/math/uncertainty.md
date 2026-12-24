@@ -103,11 +103,13 @@ $$
 ## Linear models, exactly
 
 For features \(\phi(x)\), noise \(\N(0, \sigma^2)\) and the priors
-\(\beta \given \sigma \sim \N(0, \tfrac{\sigma^2}{\tau} I)\), flat on the intercept and on
+\(\beta_j \given \sigma \sim \N(0, \tfrac{\sigma^2}{\tau s_j^2})\), flat on the intercept and on
 \(\log\sigma\), the posterior has a closed form
-([`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead]). With centred features
+([`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead]). The marginal likelihood
+chooses \(\tau\), and either all \(s_j = 1\) or, for features in different units, \(s_j\) the
+standard deviation of feature \(j\). With centred features
 \(\tilde\phi\) and targets \(\tilde y\) of \(n\) rows,
-\(\Lambda = \tau I + \sum_i \tilde\phi_i \tilde\phi_i^\top\) and
+\(\Lambda = \tau \operatorname{diag}(s^2) + \sum_i \tilde\phi_i \tilde\phi_i^\top\) and
 \(m = \Lambda^{-1} \sum_i \tilde\phi_i \tilde y_i\), the prediction is a Student-t with
 \(\nu = n - 1\) degrees of freedom:
 
