@@ -43,6 +43,7 @@ GALLERY = [
     "measurement-model",
     "joint-targets",
     "covariate-shift",
+    "time-series",
     "selective-prediction",
     "prediction-powered-mean",
     "causal-effect",

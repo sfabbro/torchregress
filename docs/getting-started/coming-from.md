@@ -44,6 +44,7 @@ predictions; `ConformalRegressor` is the wrapper.
 | `conformity_score="residual_normalized"` | `SplitConformal()` on a mean and a spread, such as `Normal(mu, sigma)` |
 | `ConformalizedQuantileRegressor([lo, hi, median])` | `ConformalRegressor([lo, hi], CQR())`, or [`CQR()`][torchregress.conformal.CQR] on quantiles |
 | `CrossConformalRegressor(model, method="plus")` | `ConformalRegressor(model, cv=5)` ([`CVPlus`][torchregress.conformal.CVPlus]) |
+| `TimeSeriesRegressor(model, method="aci")`, `adapt_conformal_inference(X, y, gamma)` | `ConformalRegressor(model)`, `update(X, y)`; or `cp.update(pred, y)` ([a stream](../guide/shift.md#intervals-for-a-stream)) |
 | `regression_coverage_score`, `regression_mean_width_score`, `regression_mwi_score` | [`coverage`][torchregress.metrics.coverage], [`interval_width`][torchregress.metrics.interval_width], [`interval_score`][torchregress.metrics.interval_score] |
 
 Both use the same finite-sample quantile ([C1](../math/conformal.md#eq-conformal-quantile)), so equal

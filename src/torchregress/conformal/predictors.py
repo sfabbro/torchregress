@@ -12,14 +12,22 @@ from torch.distributions import Distribution
 
 from .. import _predictions as _pred
 from .._predictions import Prediction
-from .._rows import check_fresh, mark, not_fitted, provenance, records_fit, row_keys
+from .._rows import (
+    check_fresh,
+    forget_fit,
+    mark,
+    not_fitted,
+    provenance,
+    records_fit,
+    row_keys,
+)
 from ..distributions._support import log_density
 from ..distributions._univariate import _from_normal_scores, _score_ends
 from ..distributions.empirical import Empirical
 from ..distributions.intervals import interval
 from ..distributions.operators import _per_target, mixture
 from ..distributions.pytree import _reference_tensor, tree_map
-from ..utils.numerics import traced
+from ..utils.numerics import to_f64, traced
 from ..utils.validation import as_dist
 from . import _crossfit
 from . import _outputs as _out
@@ -47,6 +55,8 @@ class _Predictor:
         self._calibration: Optional[Calibration] = None
         self._cv: Optional[tuple[_crossfit.CrossFit, list[Tensor]]] = None
         self._law: Optional[_out.ResidualLaw] = None
+        # after update: how far the thresholds have moved [G, K or 1], and in what steps [G, K]
+        self._moved: Optional[tuple[Tensor, Tensor]] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @property
@@ -96,7 +106,7 @@ class _Predictor:
         target = _pred.target_like(y, shape, _pred.device_of(pred), who)
         keys, ids = row_keys(pred, target, rows)
         self._calibration = self._cv = self._law = self.threshold_ = self.groups_ = None
-        cross = None
+        self._moved = cross = None
         if cv is not None:
             if not self._cross_fits:
                 raise TypeError(f"{who} takes no cv=; the interval predictors do")
@@ -115,9 +125,7 @@ class _Predictor:
             )
             self._calibration.require_bounded()
             self.groups_ = self._calibration.group_ids
-            table = self._calibration.table[:, 0]
-            table = table.squeeze(-1) if table.shape[-1] == 1 else table
-            self.threshold_ = table[0] if self.groups_ is None else table
+            self.threshold_ = self._shown()
         if not isinstance(pred, Distribution):
             self._law = _out.ResidualLaw.fit(torch.as_tensor(pred), target)
         self._rows = (keys, ids)
@@ -156,10 +164,124 @@ class _Predictor:
         elif self._calibration is None:
             raise not_fitted(self)
         else:
-            shape = self._shape(pred)
-            q = self._calibration.at(int(shape[0]), **call)[:, 0]
+            q = self._calibration.at(int(self._shape(pred)[0]), **call)[:, 0]
+            if self._moved is not None:
+                q = q + self._offset(groups, q)
             out = self._output(pred, q, _out.UNBOUNDED_HINT if x is None else _out.LOCAL_HINT)
         return mark(_out.set_level(out, self.alpha), pred, self, **call)
+
+    def update(
+        self,
+        pred: Prediction,
+        y: Tensor,
+        *,
+        rate: float = 0.1,
+        groups: Optional[Tensor] = None,
+        test_weights: Optional[Tensor] = None,
+        x: Optional[Tensor] = None,
+    ) -> Self:
+        r"""Follow a stream: learn from new rows once their targets are known.
+
+        For a time series, or any rows in order that the calibration rows stop standing for. A row
+        outside its set makes the sets that follow larger, and a row inside makes them a little
+        smaller:
+
+        .. math::
+            \hat q \;\leftarrow\; \hat q + \eta\, w\, (\mathbf 1[\text{outside}] - \alpha),
+
+        with :math:`\eta` the ``rate`` and :math:`w` the spread of the calibration scores (the
+        distance between their quantiles at :math:`(1 - \alpha)/2` and :math:`1 - \alpha/2`). For
+        rows that are each predicted after the update with the row before, the share outside tends
+        to :math:`\alpha` whatever the sequence: of :math:`T` rows it is within
+        :math:`(1 + B / \eta) / T`, if no score is further than :math:`B w` from the threshold of
+        ``fit``.
+
+        Args:
+            pred: Predictions of ``m`` new rows, of the kind that was fitted.
+            y: Their targets. The rows count one after the other, from the first to the last.
+            rate: Size of a step. A larger one follows a change sooner, with widths that vary more.
+            groups: ``[m]`` groups of the rows, after a fit with ``groups``. A row moves the
+                threshold of its group.
+            test_weights: ``[m]`` weights of the rows, as in the call.
+            x: ``[m, p]`` features of the rows, after a fit with ``x``.
+
+        Example:
+            >>> import torch
+            >>> from torchregress.conformal import SplitConformal
+            >>> from torchregress.metrics import coverage
+            >>> _ = torch.manual_seed(0)
+            >>> cp = SplitConformal(alpha=0.1).fit(torch.zeros(200), torch.randn(200))
+            >>> pred, y = torch.zeros(1000), 2 * torch.randn(1000)  # the noise has doubled
+            >>> round(coverage(cp(pred), y).item(), 2)
+            0.59
+            >>> inside = []
+            >>> for new, label in zip(pred.split(1), y.split(1)):
+            ...     inside.append(coverage(cp(new), label))
+            ...     _ = cp.update(new, label)
+            >>> round(torch.stack(inside).mean().item(), 2)
+            0.89
+
+        References:
+            Gibbs & Candès (2021). Adaptive Conformal Inference Under Distribution Shift.
+            *NeurIPS*. https://arxiv.org/abs/2106.00170
+
+            Angelopoulos, Candès & Tibshirani (2023). Conformal PID Control for Time Series
+            Prediction. *NeurIPS*. https://arxiv.org/abs/2307.16895
+        """
+        who = self._who
+        if self._cv is not None:
+            raise ValueError(f"{who}: a fit with cv= has no threshold to move; fit without it")
+        if self._calibration is None:
+            raise not_fitted(self)
+        if not rate > 0:
+            raise ValueError(f"rate must be positive, got {rate}")
+        shape = self._shape(pred)
+        target = _pred.target_like(y, shape, _pred.device_of(pred), who)
+        n = int(shape[0])
+        base = self._calibration.at(n, groups=groups, test_weights=test_weights, x=x)[:, 0]
+        index = self._calibration.position(groups, n)
+        if self._moved is None:
+            step = self._calibration.spread()
+            self._moved = torch.zeros_like(step if self._each else step[:, :1]), step
+        moved, step = self._moved
+        excess = to_f64(self._new_scores(pred, target) - base).cpu() / step[index]
+        excess = torch.where(base.cpu() == math.inf, -math.inf, excess)
+        if not self._each:  # outside with one target is outside
+            excess = excess.amax(-1, keepdim=True)
+        now = moved.tolist()
+        for g, row in zip(index.tolist(), excess.tolist()):
+            now[g] = [h + rate * ((e > h) - self.alpha) for h, e in zip(now[g], row)]
+        self._moved = moved.new_tensor(now), step
+        self.threshold_ = self._shown()
+        seen, ids = self._rows
+        keys = [k for k in (seen, row_keys(pred, target)[0]) if k is not None]
+        self._rows = (torch.cat([k.to(keys[0]) for k in keys]) if keys else None, ids)
+        forget_fit(self)  # the record of the fit no longer makes this object again
+        return self
+
+    def _offset(self, groups: Optional[Tensor], like: Tensor) -> Tensor:
+        """How far :meth:`update` has moved the thresholds ``like [n, K]`` of new rows."""
+        assert self._calibration is not None and self._moved is not None
+        moved, step = self._moved
+        return (moved * step)[self._calibration.position(groups, len(like))].to(like)
+
+    def _shown(self) -> Tensor:
+        """The attribute ``threshold_``: without the axes of one group and of one target."""
+        assert self._calibration is not None
+        table = self._calibration.table[:, 0]
+        if self._moved is not None:
+            table = table + (self._moved[0] * self._moved[1]).to(table)
+        table = table.squeeze(-1) if table.shape[-1] == 1 else table
+        return table[0] if self.groups_ is None else table
+
+    @property
+    def _each(self) -> bool:
+        """Whether each threshold covers a target of its own, not the row."""
+        return False
+
+    def _new_scores(self, pred: Prediction, y: Tensor) -> Tensor:
+        """Scores ``[m, K]`` of new rows, to compare with their thresholds."""
+        return self._scores(pred, y)
 
     def _shape(self, pred: Prediction) -> torch.Size:
         """Shape of the targets of ``pred``, which is refused if it cannot be scored."""
@@ -221,6 +343,10 @@ class _IntervalPredictor(_Predictor):
         super().__init__(alpha)
         self.per_target = per_target
 
+    @property
+    def _each(self) -> bool:
+        return self.per_target
+
     def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
         """Scores of ``y``, target by target, and its distance to the centre in the same units
         (the score itself, if that is never negative)."""
@@ -249,6 +375,9 @@ class _IntervalPredictor(_Predictor):
 
     def _scores(self, pred: Prediction, y: Tensor) -> Tensor:
         return self._columns(*self._target_scores(pred, y))
+
+    def _new_scores(self, pred: Prediction, y: Tensor) -> Tensor:
+        return self._target_scores(pred, y)[0]
 
     def _limits(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         """Bounds ``[*S, *value shape]`` at thresholds ``q [*S, m, K]``."""

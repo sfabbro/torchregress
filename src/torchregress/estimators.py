@@ -138,6 +138,26 @@ class ConformalRegressor:
         )
         return self
 
+    def update(self, X: Any, y: Any, *, rate: float = 0.1, **rows: Any) -> Self:
+        """Follow a stream: move the intervals after new rows whose targets are now known, with
+        the ``update`` of the predictor. The model stays as it is.
+
+        Args:
+            X: Features of the new rows, the oldest first.
+            y: Their targets.
+            rate: Size of a step.
+            **rows: What the call of the predictor takes for each row, as in :meth:`distribution`.
+        """
+        if self.cv is not None:
+            raise ValueError("cv= has no threshold to move; fit with held_out= to follow a stream")
+        self._fitted().update(
+            self._predict(self.models_[0], X),
+            torch.as_tensor(np.asarray(y, dtype=np.float64)),
+            rate=rate,
+            **{name: torch.as_tensor(np.asarray(value)) for name, value in rows.items()},
+        )
+        return self
+
     def distribution(self, X: Any, **rows: Any) -> Distribution:
         """The calibrated predictive distributions of new rows.
 
@@ -146,11 +166,10 @@ class ConformalRegressor:
             **rows: What the call of the predictor takes for each row: ``groups``,
                 ``test_weights`` or ``x``.
         """
-        if self.predictor_ is None:
-            raise RuntimeError("ConformalRegressor must be fitted before use: call fit(X, y) first")
+        predictor = self._fitted()
         preds = [self._predict(model, X) for model in self.models_]
         call = {name: torch.as_tensor(np.asarray(value)) for name, value in rows.items()}
-        return self.predictor_(preds if self.cv is not None else preds[0], **call)
+        return predictor(preds if self.cv is not None else preds[0], **call)
 
     def predict(self, X: Any) -> np.ndarray:
         """Point predictions: the means of :meth:`distribution`."""
@@ -161,6 +180,12 @@ class ConformalRegressor:
         :meth:`distribution`."""
         lower, upper = interval(self.distribution(X, **rows))
         return lower.numpy(), upper.numpy()
+
+    def _fitted(self) -> Any:
+        """The calibrated predictor."""
+        if self.predictor_ is None:
+            raise RuntimeError("ConformalRegressor must be fitted before use: call fit(X, y) first")
+        return self.predictor_
 
     def _trained(self, X: Any, y: np.ndarray, idx: np.ndarray) -> Any:
         """A copy of the model (or of each of two) trained on rows ``idx``."""

@@ -60,7 +60,9 @@ one.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used. `SplitConformal` scales the
-  intervals by the spread that a distribution predicts for each row.
+  intervals by the spread that a distribution predicts for each row. `update(pred, y)` follows a time series or
+  another stream: the share of rows outside returns to `alpha`, however the data drift (Gibbs and Candès 2021;
+  Angelopoulos, Candès and Tibshirani 2023).
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
   can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
