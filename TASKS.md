@@ -3,6 +3,29 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-24: recalibration, faster and saved (fa9144a)
+
+Done, from the same audit of cosmodist:
+
+- Quantiles of a Student-t, a skew-normal, a skew-t and a gamma are solved once
+  for each distinct shape and level: a million Student-t intervals take 0.6 s
+  instead of 43 s (2f37473).
+- A recalibrated CDF is 0 and 1 at the ends of the support. It stopped at 0.998
+  for bounded laws, and one calibration target exactly at an end turned every
+  value into NaN (8407aa7).
+- `PITCalibrator` and `BinnedPITCalibrator` are 1.2 to 2.8 times faster, about
+  the speed of 0.5 (261c8e8).
+- `state_dict()` and `load_state_dict()` on the six fitted calibrators, so that
+  cosmodist no longer writes their private attributes (fa9144a).
+- Checks: ruff check and format; calibration, conformal, distributions, joint,
+  inference, API contracts, estimators, compile, memory, docstring and docs
+  tests (2,320 passed, 14 skipped, 3 expected failures); `gen_api_pages.py`
+  changes nothing; `ty check src` as before. Losses, models, metrics and viz
+  tests not run: no change touches them.
+- cosmodist's lock moves to this revision.
+
+Open questions: none.
+
 ## 2026-12-24: estimating equations for the cosmology fit (4b3cf20)
 
 Done, all in `inference.EstimatingEquationPPI`, found by the audit of cosmodist:
@@ -29,15 +52,6 @@ Done, all in `inference.EstimatingEquationPPI`, found by the audit of cosmodist:
   text tests (172 passed), code in docs and docstrings about inference (12
   passed); `ty check src` as before (14 errors, 118 warnings, none in the
   changed file); `gen_api_pages.py` changes nothing. Full suite not run.
-
-Next (in progress, same audit):
-
-- `interval` of a mapped distribution solves location-scale families one row at
-  a time (44 s per million rows) and `PITCalibrator` is 2.5 to 4 times slower
-  than in 0.5; a public way to save and load fitted calibrators, which cosmodist
-  now does through private attributes; a recalibrated CDF that stops at 0.99993
-  where the training scores end.
-- cosmodist's lock moves from 0.5.0 to this revision.
 
 Open questions: none.
 
