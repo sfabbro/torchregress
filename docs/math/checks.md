@@ -212,7 +212,8 @@ $$
 Sort the rows by their uncertainty. The risk at coverage \(c\) is the mean loss \(\ell_i\) of the
 \(cn\) most certain rows, and its area sums up the ranking
 ([`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve];
-[Geifman and El-Yaniv 2017](https://arxiv.org/abs/1705.08500)):
+[Geifman and El-Yaniv 2017](https://arxiv.org/abs/1705.08500)). Rows with the same uncertainty
+count with their mean loss:
 
 <a id="eq-risk-coverage"></a>
 

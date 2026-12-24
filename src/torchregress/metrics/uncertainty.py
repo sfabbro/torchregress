@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any, Optional, Union
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution
 
@@ -147,7 +148,8 @@ def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> 
         R\!\left(\tfrac{k}{n}\right) = \frac1k \sum_{i=1}^{k} \ell_{(i)} .
 
     An uncertainty that ranks the errors well gives a curve that falls as the coverage
-    falls, and a small area.
+    falls, and a small area. Rows with the same uncertainty count with their mean risk, the
+    expected one when they come in a random order.
 
     Args:
         risk: One loss per row, ``[N]``, such as ``mse(pred, y, reduction="none")``.
@@ -179,10 +181,13 @@ def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> 
             f"{tuple(u.shape)}; average the risk over targets first"
         )
     n = r.numel()
-    running = r[torch.argsort(u)].cumsum(0)
+    u, order = u.sort()
+    total = F.pad(r[order].cumsum(0), (1, 0))  # of the k most certain rows
     share = torch.linspace(1.0 / n, 1.0, n_points, device=r.device, dtype=r.dtype)
     kept = (share * n).round().long().clamp(1, n)
-    mean_risk = running[kept - 1] / kept
+    first, end = (torch.searchsorted(u, u[kept - 1], right=side) for side in (False, True))
+    tied = (total[end] - total[first]) / (end - first)  # the last row kept and its equals
+    mean_risk = (total[first] + (kept - first) * tied) / kept
     return {"coverage": share, "risk": mean_risk, "aurc": torch.trapezoid(mean_risk, share)}
 
 

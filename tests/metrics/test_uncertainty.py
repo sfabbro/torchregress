@@ -110,6 +110,18 @@ def test_risk_coverage_curve_is_the_running_mean_of_sorted_risks():
         M.risk_coverage_curve(rng.random((80, 2)), score)
 
 
+def test_rows_with_the_same_uncertainty_count_with_their_mean_risk():
+    risk, score = torch.tensor([4.0, 1.0, 3.0, 2.0, 6.0]), torch.tensor([2.0, 1.0, 2.0, 2.0, 5.0])
+    curve = M.risk_coverage_curve(risk, score, n_points=5)
+    torch.testing.assert_close(curve["risk"], torch.tensor([1.0, 2.0, 7 / 3, 2.5, 3.2]))
+    orders = torch.stack([torch.randperm(5) for _ in range(20)])
+    for order in orders:  # whatever the order of the rows
+        again = M.risk_coverage_curve(risk[order], score[order], n_points=5)
+        torch.testing.assert_close(again["risk"], curve["risk"])
+    flat = M.risk_coverage_curve(risk, torch.ones(5))
+    torch.testing.assert_close(flat["risk"], risk.mean().expand(100))
+
+
 @pytest.mark.parametrize("scale", [1.0, 1e-8])
 def test_mahalanobis_distance(scale):
     rng = np.random.default_rng(22)

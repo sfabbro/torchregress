@@ -442,6 +442,8 @@ Repeat the run if you used one of these in 0.5.0.
   log densities were off by up to 2.6, and that of PyTorch's `LowRankMultivariateNormal` by 18 (median) for 40 targets
   with eight factors. The errors are now about 0.001 and 0.002. `OrthogonalDistanceRegressionLoss` with several precise
   targets has the same fix.
+- `risk_coverage_curve` ordered rows with the same uncertainty by their position in the data, so that a constant
+  uncertainty had an area above or below the mean risk by chance. They now count with their mean risk.
 - Far below its centre, PyTorch's logarithm of the normal CDF has the wrong gradient: by 4% at 1,000 standard deviations
   in single precision, and zero at 100,000. Censored and truncated likelihoods now have the exact one. The gradient of
   a histogram with an empty bin and known noise is finite.
