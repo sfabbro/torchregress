@@ -112,16 +112,19 @@ for family in (Poisson, NegativeBinomial):
 
 A detector does not return counts but `gain * count + bias`, with its own read noise.
 `PoissonGaussianLoss` sums over the counts that a reading can come from, and the network predicts
-the expected count:
+the expected count. Any other count with known noise is
+[`convolve(count, noise)`](noise.md):
 
 ```python
 from torchregress.losses import PoissonGaussianLoss
+from torchregress.metrics import coverage
 
 rate = 5 * truth.exp()                                # a faint source
 reading = 2.0 * Poisson(rate).sample() + 100 + 3.0 * torch.randn_like(x)
 ccd = PoissonGaussianLoss(gain=2.0, offset=100.0, read_noise_variance=9.0, log_input=True)
-net = train(make_net(1), lambda out: ccd(out[:500], reading[:500]), steps=200)
+net = train(make_net(1), lambda out: ccd(out, reading))
 print(rmse(net(x).exp(), rate) / rate.mean())
+print(coverage(ccd.distribution(net(x)), reading))     # of the 90% interval of a reading
 ```
 
 ## Ordered classes

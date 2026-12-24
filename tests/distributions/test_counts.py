@@ -8,8 +8,11 @@ import scoringrules
 import torch
 from scipy import stats
 from torch.distributions import (
+    Beta,
     Binomial,
     Categorical,
+    Chi2,
+    Gamma,
     Independent,
     MixtureSameFamily,
     NegativeBinomial,
@@ -17,7 +20,8 @@ from torch.distributions import (
 )
 
 from torchregress.distributions import ZeroInflatedPoisson, contains, interval
-from torchregress.distributions._univariate import _cdf
+from torchregress.distributions._support import log_density
+from torchregress.distributions._univariate import _cdf, _log_tail
 from torchregress.metrics import crps, pit, pit_ks
 
 F64 = torch.float64
@@ -47,6 +51,37 @@ def test_cdf_and_intervals_match_scipy(name) -> None:
         low, high = interval(dist, alpha)
         assert (low.item(), high.item()) == (ref.ppf(alpha / 2), ref.ppf(1 - alpha / 2))
         assert ref.cdf(high.item()) - ref.cdf(low.item() - 1) >= 1 - alpha
+
+
+@pytest.mark.parametrize("size", [100.0, 1e5, 1e7])
+def test_large_counts_and_shapes_in_single_precision(size: float) -> None:
+    """Terms as large as the count cancel: torch's own densities are 0.2 nats off at 1e5."""
+    n, zero = torch.tensor(size), torch.tensor(0.0)
+    for law, exact in (
+        (Poisson(n), stats.poisson(size)),
+        (ZeroInflatedPoisson(n, torch.tensor(-40.0)), stats.poisson(size)),
+        (NegativeBinomial(n, logits=zero), stats.nbinom(size, 0.5)),
+        (Binomial(n, logits=zero), stats.binom(size, 0.5)),
+        (Gamma(n, torch.tensor(1.0)), stats.gamma(size)),
+        (Chi2(n), stats.chi2(size)),
+        (Beta(n, n), stats.beta(size, size)),
+    ):
+        y = law.mean + law.stddev * torch.tensor([-2.0, 0.4, 3.0])
+        counts = isinstance(exact.dist, stats.rv_discrete)
+        y = y.round() if counts else y
+        want = torch.from_numpy((exact.logpmf if counts else exact.logpdf)(y.double().numpy()))
+        torch.testing.assert_close(log_density(law, y).double(), want, atol=2e-6, rtol=2e-7)
+
+
+def test_tails_of_a_negative_binomial_with_a_large_mean() -> None:
+    """``probs`` is within 1e-4 of 1, where single precision keeps three digits of ``1 - probs``."""
+    logits = torch.tensor([9.0, 13.0])
+    law = NegativeBinomial(torch.tensor([0.3, 4.0]), logits=logits)
+    exact = stats.nbinom([0.3, 4.0], torch.sigmoid(-logits.double()).numpy())
+    y = torch.tensor([2e4, 4e6])
+    for upper, want in ((False, exact.logcdf(y.numpy())), (True, exact.logsf(y.numpy()))):
+        got = _log_tail(law, y, upper).double()
+        torch.testing.assert_close(got, torch.from_numpy(want), atol=0, rtol=1e-6)
 
 
 def test_zero_inflated_and_mixed_counts() -> None:

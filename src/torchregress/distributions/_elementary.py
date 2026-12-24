@@ -13,10 +13,16 @@ import math
 from typing import Any, Optional
 
 import torch
+import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import (
+    Beta,
+    Binomial,
     Cauchy,
+    Chi2,
     Exponential,
+    FisherSnedecor,
+    Gamma,
     Geometric,
     Gumbel,
     HalfCauchy,
@@ -24,12 +30,14 @@ from torch.distributions import (
     Kumaraswamy,
     Laplace,
     LowRankMultivariateNormal,
+    NegativeBinomial,
     Normal,
+    Poisson,
     StudentT,
     Weibull,
 )
 
-from ..utils.numerics import normal_icdf, normal_log_cdf
+from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
     _both_tails,
     _exp,
@@ -55,9 +63,16 @@ FAMILIES = (
     HalfCauchy,
 )
 
+# The families in whose log density terms as large as a count or a shape cancel.
+_LARGE_TERMS = (Poisson, Binomial, NegativeBinomial, Gamma, Chi2, Beta, FisherSnedecor)
+
 
 def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
     """``d.log_prob(y)``."""
+    if type(d) in _LARGE_TERMS:  # in single precision, 0.2 nats are lost at 100,000 counts
+        work = work_dtype(y.device)
+        lp = _pytree.tree_map(lambda t: t.to(work), d).log_prob(y.to(work))
+        return lp.to(torch.promote_types(y.dtype, _pytree.tree_leaves(d)[0].dtype))
     if type(d) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
         z = (y - d.loc) / d.scale
         return _t_log_density(z.square(), d.scale.log(), d.df, torch.ones_like(d.df))
@@ -75,6 +90,8 @@ def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
     if type(d) is Kumaraswamy:
         log_y, a, b = y.log(), d.concentration1, d.concentration0
         return a.log() + b.log() + (a - 1.0) * log_y + (b - 1.0) * _log1mexp(a * log_y)
+    if type(d) is Geometric:
+        return y * torch.log1p(-d.probs) + d.probs.log()
     return None
 
 

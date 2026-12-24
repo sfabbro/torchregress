@@ -271,7 +271,7 @@ def test_convolve_follows_the_narrower_law(sigma: float) -> None:
     got = convolve(base, D.StudentT(torch.ones((), dtype=F64), 0.0, sigma))
     exact = stats.cauchy(1.0, 1.0 + sigma)
     np.testing.assert_allclose(got.log_prob(y), exact.logpdf(y.numpy()), atol=2e-2)
-    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), rtol=1e-3)
+    np.testing.assert_allclose(got.cdf(y), exact.cdf(y.numpy()), rtol=2e-4)
 
 
 def test_a_latent_measured_through_an_exponential() -> None:
@@ -481,6 +481,18 @@ def test_convolve_keeps_both_tails_of_the_result() -> None:
     np.testing.assert_allclose(got, near, atol=0.3)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("sigma", [1e-3, 0.03, 0.3])
+def test_far_tails_with_a_narrow_noise(sigma: float, dtype: torch.dtype) -> None:
+    """Laplace + normal: beyond a few ``sigma``, ``F(-y) = 1 - F(y) = exp(sigma^2 / 2 - y) / 2``."""
+    y = torch.tensor([3.0, 5.0, 9.0, 15.0, 30.0], dtype=dtype)
+    law = convolve(D.Laplace(torch.zeros((), dtype=dtype), 1.0), D.Normal(0.0, sigma))
+    want = 0.5 * sigma**2 - y - math.log(2.0)
+    torch.testing.assert_close(censor(law, high=y).log_prob(y), want, atol=0, rtol=1e-6)
+    torch.testing.assert_close(censor(law, low=-y).log_prob(-y), want, atol=0, rtol=1e-6)
+    torch.testing.assert_close(law.icdf(want.exp()), -y, atol=0, rtol=2e-6)
+
+
 def test_convolve_draws_mixtures_and_a_second_noise() -> None:
     torch.manual_seed(0)
     noise, y = D.Normal(torch.zeros(4, dtype=F64), 0.3), _r(4, seed=9)
@@ -504,22 +516,19 @@ def test_convolve_draws_mixtures_and_a_second_noise() -> None:
     )
 
 
-@pytest.mark.parametrize("law", [D.Poisson(3.0), censor(D.Normal(0.0, 1.0), low=0.0)])
-def test_convolve_refuses_point_masses(law: D.Distribution) -> None:
+def test_convolve_refuses_other_point_masses() -> None:
     with pytest.raises(ValueError, match="point masses"):
-        convolve(law, D.Normal(0.0, 0.3))
-
-
-def test_counts_with_noise_are_a_mixture_over_the_counts() -> None:
-    """The recipe that the error of ``convolve`` gives."""
-    from torchregress.losses import PoissonGaussianLoss
-
-    rate, y = torch.tensor([0.5, 3.0]), torch.tensor([0.2, 4.4])
-    counts, k = D.Poisson(rate), torch.arange(40.0)
-    w = counts.log_prob(k[:, None]).T
-    observed = mixture(D.Normal(k, 0.3).expand(w.shape), w, dim=-1)
-    loss_fn = PoissonGaussianLoss(read_noise_variance=0.09, reduction="none")
-    torch.testing.assert_close(-observed.log_prob(y), loss_fn(rate, y), atol=1e-4, rtol=1e-4)
+        convolve(censor(D.Normal(0.0, 1.0), low=0.0), D.Normal(0.0, 0.3))
+    # The recipe of the error, here for the waiting time until the first count.
+    rate, y = torch.tensor([0.5, 3.0]), torch.tensor([1.2, 4.4])
+    dist, k = truncate(D.Poisson(rate), low=1.0), torch.arange(1.0, 40.0)
+    with pytest.raises(ValueError, match="w = dist.log_prob"):
+        convolve(dist, D.Normal(0.0, 0.3))
+    w = dist.log_prob(k[:, None]).T
+    got = mixture(D.Normal(k, 0.3).expand(w.shape), w, dim=-1).log_prob(y)
+    lp = D.Poisson(rate[:, None]).log_prob(k) + D.Normal(k, 0.3).log_prob(y[:, None])
+    want = lp.logsumexp(-1) - torch.log(-torch.expm1(-rate))
+    torch.testing.assert_close(got, want)
 
 
 def test_convolve_dependent_targets_need_n_samples() -> None:

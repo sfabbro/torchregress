@@ -50,6 +50,7 @@ from ..utils.numerics import (
 from . import _elementary
 from ._special import _reg_inc_beta, _reg_inc_gamma
 from ._support import _bounds, _constraint, into_support, log_sum
+from .pytree import _kind
 from .student_t_mixture import _mixture_tail_quantile
 
 
@@ -114,11 +115,15 @@ def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tens
         return _reg_inc_gamma(x + 1.0, d.rate, not upper, log)
     if type(d) is Beta:
         return _reg_inc_beta(d.concentration1, d.concentration0, x, 1.0 - x, upper, log)
-    if type(d) is NegativeBinomial:
-        return _reg_inc_beta(d.total_count, x + 1.0, 1.0 - d.probs, d.probs, upper, log)
-    if type(d) is Binomial:
+    if type(d) in (NegativeBinomial, Binomial):
+        if _kind(d) == "logits":  # 1 - probs keeps its digits if probs is close to 1
+            p, q = d.logits.sigmoid(), (-d.logits).sigmoid()
+        else:
+            p, q = d.probs, 1.0 - d.probs
+        if type(d) is NegativeBinomial:
+            return _reg_inc_beta(d.total_count, x + 1.0, q, p, upper, log)
         more = d.total_count - x  # none left at the last value, where F is 1
-        tail = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, 1.0 - d.probs, d.probs, upper, log)
+        tail = _reg_inc_beta(more.clamp_min(1.0), x + 1.0, q, p, upper, log)
         last = 0.0 if upper else 1.0
         return torch.where(more > 0, tail, (-math.inf if upper else 0.0) if log else last)
     if type(d) is Normal and not log:

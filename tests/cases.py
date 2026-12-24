@@ -128,7 +128,7 @@ LOSSES: dict[str, Case] = {
     "TukeyBiweightLoss": Case(losses.TukeyBiweightLoss, _real(*VALUE), _real(*VALUE), values=VALUE),
     "TweedieLoss": Case(losses.TweedieLoss, _real(*VALUE), _positive(*VALUE), values=VALUE),
     "PoissonGaussianLoss": Case(
-        losses.PoissonGaussianLoss, _positive(*VALUE), _positive(*VALUE), values=VALUE
+        losses.PoissonGaussianLoss, _positive(*VALUE), _positive(*VALUE), values=VALUE, nll=True
     ),
     "CVaRLoss": Case(partial(losses.CVaRLoss, 0.4), _real(*VALUE), _real(*VALUE), plain=False),
     "BalancedMSELoss": Case(losses.BalancedMSELoss, _real(N, D), _real(N, D), plain=False),
@@ -256,6 +256,9 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "convolve[closed form]": lambda t, y: convolve(Normal(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
     "convolve[mixture]": lambda t, y: convolve(_two_bumps(t), Normal(0.0, 0.5)).log_prob(y),
     "convolve[quadrature]": lambda t, y: convolve(Laplace(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
+    "convolve[counts]": lambda t, y: convolve(Binomial(40, t.sigmoid()), Laplace(0.0, 0.5)).cdf(
+        20.0 + 5.0 * y
+    ),
     "propagate[function]": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
     "propagate[units]": lambda t, y: propagate(UNITS, Laplace(t, 0.1)).log_prob(y),
     "censor": lambda t, y: censor(Normal(t, 1.0), -0.5, 1.0).log_prob(y.clamp(-0.5, 1.0)),

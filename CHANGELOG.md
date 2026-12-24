@@ -25,10 +25,10 @@ one.
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
   `interval(dist, alpha)` and `contains(dist, y)` work on all of them. Densities, tails and quantiles keep their digits
   far from the centre in single precision too, where some of PyTorch's own do not: the log density of a `Weibull` at a
-  small value, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7.
-- **Operators**: `mixture`, `convolve` (add known noise), `propagate` (send a distribution through a function), `censor`,
-  `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws elsewhere. Predictions
-  and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
+  small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7.
+- **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
+  function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
+  elsewhere. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
   `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target. A
   distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
@@ -119,7 +119,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `BinnedDensityLoss`: `.mean`, `.log_prob`, `.cdf`, `.sample` | `.distribution(out)`, a `Histogram` |
 | `GammaLoss()`, `InverseGaussianLoss()`, `CompoundPoissonLoss()`, `tweedie_loss` | `TweedieLoss(p=2)`, `TweedieLoss(p=3)`, `TweedieLoss(p=1.5)`, twice the old value |
 | `PoissonDevianceLoss`, `PoissonLikelihoodRatioLoss` | `TweedieLoss(p=1)` |
-| `PoissonGaussianLoss(PoissonGaussianConfig(...))` | `PoissonGaussianLoss(gain, offset, read_noise_variance)` |
+| `PoissonGaussianLoss(PoissonGaussianConfig(...))` | `PoissonGaussianLoss(gain, offset, read_noise_variance)`; no `tail_sigma` or `max_terms`: any rate takes 32 terms |
 | `PoissonGaussianContaminationMixtureLoss`, `EnhancedPoissonGaussianContaminationMixtureLoss` | `nll(mixture([dist, wide], logits), y)` |
 | `DensityWeightedLoss`, `LDSLoss`, `BinReweightedMSELoss`, `BalancedMSELoss(bin_edges)` | `WeightedMSELoss()(y_pred, y, weights=DensityWeights().fit(y_train)(y))` |
 | `FocalRLoss(beta, gamma)` | `(torch.sigmoid(beta * (y_pred - y).abs()) ** gamma * (y_pred - y) ** 2).mean()` |
@@ -449,6 +449,9 @@ Repeat the run if you used one of these in 0.5.0.
   uncertainty had an area above or below the mean risk by chance. They now count with their mean risk.
 - `GEVNLLLoss` gave no gradient to a shape of exactly 0, so that a network whose last layer starts at zero never learned
   it.
+- The log likelihoods of large counts lost their digits in single precision: by up to 0.15 at 100,000 counts and by 1 at a
+  million. `PoissonGaussianLoss` refused expected counts above 25,000. It now takes any, in less time (2 µs per value
+  instead of 14 to 200 on one core), and its `distribution` gives intervals and the CRPS.
 - Far below its centre, PyTorch's logarithm of the normal CDF has the wrong gradient: by 4% at 1,000 standard deviations
   in single precision, and zero at 100,000. Censored and truncated likelihoods now have the exact one. The gradient of
   a histogram with an empty bin and known noise is finite.

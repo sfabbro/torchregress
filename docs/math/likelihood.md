@@ -225,6 +225,11 @@ f(y) = \sum_{k=0}^\infty \frac{\lambda^k e^{-\lambda}}{k!}\; \N(y;\, g k + b,\, 
 \tag{L12}
 $$
 
+Its largest term is near \(k = w / a - \tfrac12\), where \(w + \log w = \log(\lambda a) + a (z + \tfrac12)\)
+with \(a = g^2 / \sigma^2\) and \(z = (y - b) / g\). Around it, 32 nodes of the
+[rule for counts](noise.md#counts) give the sum to a relative error below \(10^{-5}\) for any
+\(\lambda\).
+
 ## Histograms
 
 Any density on a finite range, as \(K\) bins with edges \(e_k\) and probabilities

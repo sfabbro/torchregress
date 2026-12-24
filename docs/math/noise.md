@@ -41,8 +41,18 @@ there. So they resolve the narrower of the two densities, whether the noise is a
 millionth or a million times the width of \(f\), and the values far from both. In our
 tests the relative error of the density is between \(10^{-7}\) and \(10^{-5}\) for most
 families, and up to \(10^{-3}\) for a log-normal with \(\sigma = 3\) or a Gamma with shape
-0.1. Several dependent targets without a closed form take the average of \(f(y - e)\)
-over `n_samples` draws of the noise.
+0.1. The CDF sums the tail of \(g\) at the same nodes, and beyond the reach of the noise takes
+the tail of \(f\) as a whole, so that both of its tails keep their digits. Several dependent
+targets without a closed form take the average of \(f(y - e)\) over `n_samples` draws of the
+noise.
+
+<a id="counts"></a>
+
+If \(f\) is the distribution of a count, (E1) is a sum over the whole numbers. Of \(m\) whole
+numbers in a row, four nodes take the place, by Gauss's rule for sums: the roots of the
+Chebyshev polynomial of a discrete variable
+([Nikiforov, Suslov and Uvarov 1991](https://doi.org/10.1007/978-3-642-74748-9)). The rule is
+exact for polynomials up to degree 7, and for any function if \(m \le 4\).
 
 If the instrument measures a function \(t\) of the target, as a flux for its
 logarithm, \(f\) is the distribution of \(t(y^\ast)\):

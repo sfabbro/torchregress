@@ -19,17 +19,18 @@ from __future__ import annotations
 
 import math
 from functools import lru_cache
-from typing import Optional, Union
+from typing import Optional, Union, cast
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.distributions import Distribution, constraints
+from torch.distributions import Distribution, Poisson, constraints
 from torch.distributions.utils import broadcast_all
 from torch.types import _size
 
 from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf, work_dtype
+from ._elementary import log_density
 from ._special import (
     _both_tails,
     _box_cox,
@@ -670,15 +671,11 @@ class ZeroInflatedPoisson(_Family):
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:
             self._validate_sample(value)
-        log_pi = F.logsigmoid(self.gate_logits)
-        log_1m_pi = F.logsigmoid(-self.gate_logits)
-        rate = self.rate
-        log_rate = torch.log(rate)
-        zero = torch.logaddexp(log_pi, log_1m_pi - rate)
-        value_safe = torch.where(value > 0, value, torch.ones_like(value))
-        log_rate_safe = torch.where(value > 0, log_rate, torch.zeros_like(log_rate))
-        nonzero = log_1m_pi - rate + value * log_rate_safe - torch.lgamma(value_safe + 1.0)
-        return torch.where(value == 0, zero, nonzero)
+        log_pi, log_1m_pi = F.logsigmoid(self.gate_logits), F.logsigmoid(-self.gate_logits)
+        zero = torch.logaddexp(log_pi, log_1m_pi - self.rate)
+        rate = torch.where(value > 0, self.rate, 1.0)
+        count = log_density(Poisson(rate, validate_args=False), value)
+        return torch.where(value == 0, zero, log_1m_pi + cast(Tensor, count))
 
     def cdf(self, value: Tensor) -> Tensor:
         k = value.floor()

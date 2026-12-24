@@ -93,8 +93,7 @@ step(x[:256], y[:256], seen[:256]).backward()
 - Compile the network and the loss together, as above. Fit post-hoc steps outside of the compiled
   function: a fit runs once.
 - While `torch.compile` traces, checks on tensor values are skipped. Run one batch without it first.
-- Not compiled: [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss],
-  [`RankSimLoss`][torchregress.losses.RankSimLoss] and
+- Not compiled: [`RankSimLoss`][torchregress.losses.RankSimLoss] and
   [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss].
 - Under `torch.autocast` the network runs in half precision and the losses in single precision.
 - Train an [ensemble](ensembles.md) as one batched network with `torch.func.vmap`, not in a loop:

@@ -1,11 +1,13 @@
 """Checks of arguments shared by the whole library (private)."""
 
 from collections.abc import Sequence
-from typing import Any, Union
+from typing import Any, TypeVar, Union
 
 import numpy as np
 import torch
 from torch.distributions import Distribution
+
+_Value = TypeVar("_Value", bound=Union[float, torch.Tensor])
 
 
 def _values_checked() -> bool:
@@ -82,9 +84,7 @@ def validate_reduction(reduction: str) -> str:
     return reduction
 
 
-def validate_positive(
-    value: Union[float, torch.Tensor], name: str, allow_zero: bool = False
-) -> Union[float, torch.Tensor]:
+def validate_positive(value: _Value, name: str, allow_zero: bool = False) -> _Value:
     """``value``, refused with its ``name`` if any of it is NaN, negative, or zero unless
     ``allow_zero``."""
     if isinstance(value, torch.Tensor):
