@@ -22,9 +22,13 @@ _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 
 
 def traced() -> bool:
-    """Whether ``vmap`` or ``torch.compile`` runs the code: neither can branch on the value of a
-    tensor."""
-    return torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+    """Whether ``torch.func.vmap``, ``torch.compile`` or ``torch.export`` runs the code: none can
+    branch on the value of a tensor. Checks on values are skipped then; those on shapes and
+    options always run."""
+    if torch.compiler.is_compiling():
+        return True
+    transforms = torch._C._functorch.get_interpreter_stack() or ()
+    return any(t.key() == torch._C._functorch.TransformType.Vmap for t in transforms)
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +302,7 @@ def safe_cholesky(cov: Tensor, max_rel_jitter: float = 1e-2) -> Tensor:
     diagonal), is added until they factorise; past ``max_rel_jitter`` a
     ``ValueError`` is raised.  Differentiable (the jitter is a constant).
     """
-    if torch.compiler.is_compiling():  # cannot retry by value: a failure raises there
+    if traced():  # cannot retry by value: a failure raises there
         return torch.linalg.cholesky(cov)
     chol, info = torch.linalg.cholesky_ex(cov)
     failed = info != 0

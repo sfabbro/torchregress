@@ -19,8 +19,8 @@ from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _reference_tensor
-from ..utils.numerics import row_blocks, to_f64, work_dtype
-from ..utils.validation import _values_checked, as_dist
+from ..utils.numerics import row_blocks, to_f64, traced, work_dtype
+from ..utils.validation import as_dist
 
 __all__ = ["BinnedPITCalibrator", "PITCalibrator"]
 
@@ -310,7 +310,7 @@ class BinnedPITCalibrator:
             c = c[:, None]
         if c.ndim != 2:
             raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
-        if _values_checked() and not torch.isfinite(c).all():
+        if not traced() and not torch.isfinite(c).all():
             raise ValueError("covariates must be finite")
         return c
 

@@ -92,11 +92,13 @@ step(x[:256], y[:256], seen[:256]).backward()
 
 - Compile the network and the loss together, as above. Fit post-hoc steps outside of the compiled
   function: a fit runs once.
-- While `torch.compile` traces, checks on tensor values are skipped. Run one batch without it first.
+- Under `torch.compile` and `torch.func.vmap`, checks on tensor values are skipped. Run one batch
+  without them first.
 - Not compiled: [`RankSimLoss`][torchregress.losses.RankSimLoss] and
   [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss].
 - Under `torch.autocast` the network runs in half precision and the losses in single precision.
 - Train an [ensemble](ensembles.md) as one batched network with `torch.func.vmap`, not in a loop:
-  see [Compose predictions](compose.md#ensembles).
+  see [Compose predictions](compose.md#ensembles). `vmap(grad(loss))` gives the gradient of every row.
+  PyTorch's own distributions need `validate_args=False` there.
 - For a benchmark of what a distribution costs over squared error, see
   [Benchmarks](../benchmarks/index.md).

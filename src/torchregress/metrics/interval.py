@@ -19,6 +19,7 @@ from torch.distributions import Distribution
 
 from torchregress.distributions.intervals import _check_alpha, _level, contains, interval
 from torchregress.distributions.pytree import _reference_tensor
+from torchregress.utils.numerics import traced
 
 from ._common import as_float, reduce_scores
 
@@ -37,7 +38,7 @@ def _bounds(pred: Any, alpha: Optional[float]) -> tuple[Tensor, Tensor]:
         )
     lo = as_float(pred[0])
     lo, hi = torch.broadcast_tensors(lo, torch.as_tensor(pred[1], dtype=lo.dtype, device=lo.device))
-    if bool((hi < lo).any()):
+    if not traced() and bool((hi < lo).any()):
         raise ValueError("upper bounds must be greater than or equal to lower bounds")
     return lo, hi
 

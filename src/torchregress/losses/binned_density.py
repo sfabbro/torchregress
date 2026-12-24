@@ -43,8 +43,8 @@ def _bin_masses(target: Tensor, edges: Tensor, sigma: Optional[Tensor]) -> Tenso
 
     Targets beyond the edges belong to the nearest bin.
     """
-    index = torch.searchsorted(edges, target.contiguous(), right=True)
-    one_hot = F.one_hot(index.clamp(1, len(edges) - 1) - 1, len(edges) - 1).to(target)
+    index = torch.searchsorted(edges, target.contiguous(), right=True).clamp(1, len(edges) - 1)
+    one_hot = (index[..., None] == torch.arange(1, len(edges), device=edges.device)).to(target)
     if sigma is None:
         return one_hot
     noisy = sigma > 0

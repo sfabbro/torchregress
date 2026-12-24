@@ -38,9 +38,8 @@ from typing import NamedTuple, Optional
 import torch
 from torch import Tensor
 
-from ..utils.numerics import full_precision
+from ..utils.numerics import full_precision, traced
 from ..utils.reduction import align
-from ..utils.validation import _values_checked
 from .base import BaseLoss
 
 _LOG_2PI = math.log(2.0 * math.pi)
@@ -254,7 +253,7 @@ def _marginalize(
         # A masked basis with non-finite entries stays per row, where masked
         # entries are ignored; the shared path requires a finite basis.
         single = basis[(0,) * (basis.dim() - 2)]
-        if mask is None or bool(torch.isfinite(single).all()):
+        if mask is None or (not traced() and bool(torch.isfinite(single).all())):
             basis = single
             shared_basis = True
     prior_lead: tuple[int, ...] = ()
@@ -397,7 +396,7 @@ def _marginalize(
     ok = good.all()
     for flag, _ in checks:
         ok = ok & flag
-    if _values_checked() and not bool(ok):  # the one wait for the device in a valid call
+    if not traced() and not bool(ok):  # the one wait for the device in a valid call
         for flag, message in checks:
             if not bool(flag):
                 raise ValueError(message)

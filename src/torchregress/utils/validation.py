@@ -7,14 +7,9 @@ import numpy as np
 import torch
 from torch.distributions import Distribution
 
+from .numerics import traced
+
 _Value = TypeVar("_Value", bound=Union[float, torch.Tensor])
-
-
-def _values_checked() -> bool:
-    """Whether checks on tensor values run: not while ``torch.compile`` traces, since it
-    cannot branch on the values of a tensor (``torch.distributions`` skips its argument
-    checks there too). Checks on shapes and options always run."""
-    return not torch.compiler.is_compiling()
 
 
 def to_tensor(data: Any) -> torch.Tensor:
@@ -88,7 +83,7 @@ def validate_positive(value: _Value, name: str, allow_zero: bool = False) -> _Va
     """``value``, refused with its ``name`` if any of it is NaN, negative, or zero unless
     ``allow_zero``."""
     if isinstance(value, torch.Tensor):
-        if not _values_checked():
+        if traced():  # no checks on values
             return value
         ok = bool(((value >= 0) if allow_zero else (value > 0)).all())
         found = "a tensor with NaN" if value.isnan().any() else f"a minimum of {value.min()}"

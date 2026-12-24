@@ -46,8 +46,7 @@ from ..distributions.pytree import (
     _same_levels,
     tree_map,
 )
-from ..utils.numerics import row_blocks, seeded, to_f64
-from ..utils.validation import _values_checked
+from ..utils.numerics import row_blocks, seeded, to_f64, traced
 
 
 class ResidualLaw:
@@ -100,7 +99,7 @@ def warn_unbounded(unbounded: Tensor, alpha: float, who: str, hint: str, what: s
     """Warn when some prediction sets are unbounded (``unbounded``, one flag per set),
     saying ``what`` becomes of them; whether any is. Values are not checked under
     ``torch.compile``."""
-    if not _values_checked() or not bool(unbounded.any()):
+    if traced() or not bool(unbounded.any()):
         return False
     warnings.warn(
         f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
@@ -117,7 +116,7 @@ def require_bounded(
     """``threshold`` (one per row), after checking that every set it gives is bounded:
     for regions, whose geometry needs a finite threshold."""
     unbounded = ~torch.isfinite(threshold)
-    if _values_checked() and bool(unbounded.any()):
+    if not traced() and bool(unbounded.any()):
         raise ValueError(
             f"{who}: {int(unbounded.sum())} of {unbounded.numel()} prediction sets are "
             f"unbounded at alpha={alpha:g} ({hint})"
@@ -148,7 +147,7 @@ def pin(
     of ``base`` is a point."""
     q_lo, q_hi = interval(base, alpha)
     width = q_hi - q_lo
-    if _values_checked() and not bool((width >= 0).all()):
+    if not traced() and not bool((width >= 0).all()):
         raise ValueError(f"{who}: some predicted {1 - alpha:.0%} intervals are NaN")
     lower, upper = lower.to(width.dtype), upper.to(width.dtype)
     # an empty set (possible with CQR) becomes its midpoint
@@ -338,19 +337,19 @@ def _walk_out(
     outside: Callable[[Tensor], Tensor], start: Tensor, step: Tensor, need: Tensor, given: Tensor
 ) -> Tensor:
     """For rows in ``need``, a point outside the set beyond ``start`` (doubling steps), or
-    an infinite bound when none is found; other rows keep ``given``. ``torch.compile``
-    cannot stop on a value: it takes a fixed 24 steps (2**24 spans out)."""
-    compiling = torch.compiler.is_compiling()
-    if not compiling and not bool(need.any()):
+    an infinite bound when none is found; other rows keep ``given``. ``torch.compile`` and
+    ``vmap`` cannot stop on a value: they take a fixed 24 steps (2**24 spans out)."""
+    fixed = traced()
+    if not fixed and not bool(need.any()):
         return given
     found = ~need
     point = given.clone()
-    for k in range(24 if compiling else 64):
+    for k in range(24 if fixed else 64):
         candidate = start + step * 2.0**k
         away = outside(candidate) & ~found
         point = torch.where(away, candidate, point)
         found = found | away
-        if not compiling and bool(found.all()):
+        if not fixed and bool(found.all()):
             break
     infinite = torch.full_like(point, math.inf) * torch.sign(step)
     return torch.where(found, point, infinite)

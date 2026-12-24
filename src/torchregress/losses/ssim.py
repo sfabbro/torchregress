@@ -37,7 +37,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from ..utils.numerics import full_precision
+from ..utils.numerics import full_precision, traced
 from ..utils.reduction import align
 from ..utils.validation import validate_reduction
 from .base import BaseLoss
@@ -137,7 +137,7 @@ def _ssim_rows(
         w = torch.broadcast_to(weights.to(device=device, dtype=dtype), shape).reshape(rows, n)
         if valid is not None:
             w = torch.where(valid, w, torch.zeros_like(w))
-        if not bool(torch.all(torch.isfinite(w) & (w >= 0))):
+        if not traced() and not bool((w.isfinite() & (w >= 0)).all()):
             raise ValueError("weights must be finite and >= 0 on unmasked samples")
         # A zero weight (e.g. zero inverse variance at a bad pixel) is a masked
         # sample: coverage, data range, offset and non-finite masking all use
@@ -165,7 +165,7 @@ def _ssim_rows(
         dr = span.unsqueeze(-1)
     elif isinstance(data_range, Tensor):
         dr_t = data_range.to(device=device, dtype=dtype)
-        if not bool(torch.all(torch.isfinite(dr_t) & (dr_t > 0))):
+        if not traced() and not bool((dr_t.isfinite() & (dr_t > 0)).all()):
             raise ValueError("data_range must be finite and > 0")
         dr = torch.broadcast_to(dr_t, lead).reshape(rows, 1)
     else:

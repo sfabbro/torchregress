@@ -43,8 +43,8 @@ from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.masking import match_target
 from torchregress.distributions.operators import _covariance, _diag_normal, _per_target
 from torchregress.distributions.pytree import _draw
-from torchregress.utils.numerics import row_blocks, work_dtype
-from torchregress.utils.validation import _values_checked, as_dist
+from torchregress.utils.numerics import row_blocks, traced, work_dtype
+from torchregress.utils.validation import as_dist
 
 from ._common import as_float, draws_of, reduce_scores
 
@@ -122,7 +122,7 @@ def _uniform(shape: torch.Size, generator: torch.Generator) -> Tensor:
 
 
 def _refuse_nan(value: Tensor, draws: Tensor, what: str) -> None:
-    if _values_checked() and bool(value.isnan().any() | draws.isnan().any()):
+    if not traced() and bool(value.isnan().any() | draws.isnan().any()):
         raise ValueError(f"{what} hold NaN; score the complete rows only")
 
 
@@ -245,7 +245,7 @@ def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: in
 
 def _sorted_levels(levels: Any) -> Tensor:
     u = as_float(levels).reshape(-1)
-    if u.numel() == 0 or not bool(((u >= 0) & (u <= 1)).all()):
+    if u.numel() == 0 or (not traced() and not bool(((u >= 0) & (u <= 1)).all())):
         raise ValueError("levels must be a nonempty set of values in [0, 1]")
     return torch.sort(u).values
 
@@ -369,7 +369,7 @@ def marginal_calibration_error(
     tau = _levels(torch.linspace(0.05, 0.95, 19) if levels is None else levels, y)
     at = flat[(tau * flat.numel()).ceil().long().clamp(1, flat.numel()) - 1]
     share = torch.searchsorted(flat, at, right=True).to(y.dtype) / flat.numel()
-    stacked = torch.stack([_cdf(dist, torch.full_like(y, float(q))).mean() for q in at])
+    stacked = torch.stack([_cdf(dist, q.expand_as(y)).mean() for q in at])
     return (stacked - share).abs().mean()
 
 

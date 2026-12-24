@@ -11,7 +11,7 @@ from torch import Tensor, nn
 from torch.distributions import MixtureSameFamily
 
 from ..distributions.student_t_mixture import StudentTMixture
-from ..utils.numerics import work_dtype
+from ..utils.numerics import traced, work_dtype
 from ..utils.validation import validate_positive
 from .base import DistributionLoss
 from .gaussian import lower_triangular
@@ -160,7 +160,7 @@ class MixtureDensityLoss(DistributionLoss):
         with torch.no_grad():
             wide = factor.isfinite().all(-1).all(-1) & ~(spread(factor) <= limit)
         capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        if not capturing and not bool(wide.any()):
+        if not (capturing or traced()) and not bool(wide.any()):
             return factor
         # Without boolean indexing or host reads, so that a CUDA graph can capture it: the
         # other components see the identity, which keeps NaN out of their gradient.

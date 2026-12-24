@@ -10,7 +10,7 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 from zuko.flows import NSF  # type: ignore[import-untyped]
 
 from ..distributions.flow import FlowDistribution
-from ..utils.validation import _values_checked
+from ..utils.numerics import traced
 from .base import DistributionLoss
 
 __all__ = ["NormalizingFlowLoss"]
@@ -89,7 +89,7 @@ class NormalizingFlowLoss(DistributionLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
     ) -> Tensor:
-        if self._bound is not None and not self._warned and _values_checked():
+        if self._bound is not None and not self._warned and not traced():
             if bool((target.abs() > self._bound).any()):
                 self._warned = True
                 warnings.warn(

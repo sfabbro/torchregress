@@ -14,8 +14,8 @@ from typing import Any, Optional
 import torch
 from torch import Tensor
 
-from ..utils.numerics import row_blocks, work_dtype
-from ..utils.validation import _values_checked, to_tensor
+from ..utils.numerics import row_blocks, traced, work_dtype
+from ..utils.validation import to_tensor
 
 __all__ = ["Calibration", "finite_sample_quantile", "rank", "rows_needed"]
 
@@ -224,7 +224,7 @@ class Calibration:
         if w.numel() != n:
             raise ValueError(f"{self.who}: {name} must be [{n}], got {tuple(w.shape)}")
         w = w.detach().reshape(-1).to(self.scores.device).to(work_dtype(self.scores.device))
-        if _values_checked() and not bool((w >= 0).all()):  # NaN fails too
+        if not traced() and not bool((w >= 0).all()):  # NaN fails too
             raise ValueError(f"{self.who}: {name} must be non-negative numbers")
         return w
 
@@ -294,7 +294,7 @@ class Calibration:
         assert self.group_ids is not None
         g = self._groups(groups, n)
         index = torch.searchsorted(self.group_ids, g).clamp(max=len(self.group_ids) - 1)
-        if _values_checked():
+        if not traced():
             unseen = g[self.group_ids[index] != g].unique().tolist()
             if unseen:
                 raise ValueError(f"{self.who}: group(s) {unseen} had no calibration rows")

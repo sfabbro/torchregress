@@ -17,7 +17,8 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.validation import _values_checked, match_shape
+from ..utils.numerics import traced
+from ..utils.validation import match_shape
 from ._special import _low_rank_terms, _observed_terms
 from ._support import (
     Density,
@@ -141,7 +142,7 @@ def _checked(dist: Distribution, found: Density, strict: bool) -> Tensor:
     lp, inside = found
     if inside is None:
         return lp
-    if strict and _values_checked() and not bool(inside.all()):
+    if strict and not traced() and not bool(inside.all()):
         while isinstance(dist, Independent):
             dist = dist.base_dist
         raise ValueError(

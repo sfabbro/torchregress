@@ -46,8 +46,7 @@ from ..distributions._univariate import _quantile
 from ..distributions.operators import _in_layout, _root
 from ..distributions.pytree import _reference_tensor
 from ..losses.base import BaseLoss
-from ..utils.numerics import full_precision, inverse_softplus
-from ..utils.validation import _values_checked
+from ..utils.numerics import full_precision, inverse_softplus, traced
 
 __all__ = [
     "ForwardComponents",
@@ -131,7 +130,7 @@ def _slices(law: Distribution) -> Histogram:
 
 def _relevant(laws: _Normals) -> _Normals:
     """``laws`` without the components that weigh less than 1e-20 of the largest of their row."""
-    if torch.compiler.is_compiling():
+    if traced():
         return laws
     least = laws.log_w.detach().amax(1, keepdim=True) + math.log(1e-20)
     keep = max(1, int((laws.log_w > least).sum(1).amax()))
@@ -201,7 +200,7 @@ def _read(
     seen = known.any(1)
     valid = (known | ~seen[:, None]).all(-1) & seen.any(1, keepdim=True)
     use = valid[..., None] & seen[:, None]
-    if _values_checked() and bool((use & ~root.isfinite().all(-1)).any()):
+    if not traced() and bool((use & ~root.isfinite().all(-1)).any()):
         raise ValueError("a label has an error that is not finite")
     root = torch.where(use[..., None], root, 0.0)
     unit = torch.eye(root.shape[-1], dtype=root.dtype, device=root.device)
@@ -409,7 +408,7 @@ class LabelSource(nn.Module):
             outliers = tree_map(lambda t: t.to(like), self.outliers)
             density = torch.where(seen[:, None], log_density(outliers, value), 0.0).sum(-1)
             density = (log_w + density).logsumexp(1)
-            if _values_checked() and bool((labelled & density.isneginf()).any()):
+            if not traced() and bool((labelled & density.isneginf()).any()):
                 raise ValueError("a label lies outside the support of the outliers of its source")
             logit = self._of(self.outlier_logit, context, like).reshape(-1)
             right = torch.full_like(logit, -math.inf) if wrong else F.logsigmoid(-logit)
@@ -424,7 +423,7 @@ class LabelSource(nn.Module):
             loc, scale = (t.to(like) for t in (self.interim_prior.loc, self.interim_prior.scale))
             var = torch.where((log_w > -math.inf)[..., None], root[..., 0].square(), 0.0)
             left = scale.square() - var
-            if _values_checked() and not bool((left > 0).all()):
+            if not traced() and not bool((left > 0).all()):
                 raise ValueError("a label is not more precise than the interim prior of its source")
             off = value - loc
             log_w = (log_w + 0.5 * (off.square() / left - left.log())[..., 0]).log_softmax(1)
@@ -617,7 +616,7 @@ class LatentLabelLoss(BaseLoss):
             log_s = F.logsigmoid(torch.where(has[:, None, None], logit, -logit))
             if name in in_parent:
                 could = torch.as_tensor(in_parent[name], device=has.device).reshape(-1).bool()
-                if _values_checked() and bool((has & ~could).any()):
+                if not traced() and bool((has & ~could).any()):
                     raise ValueError(f"source {name!r} has labels outside of its parent sample")
                 log_s = torch.where(could[:, None, None], log_s, 0.0)
             log_p = log_p + log_s

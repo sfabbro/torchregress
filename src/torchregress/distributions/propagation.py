@@ -23,7 +23,8 @@ from torch.distributions.transforms import (
     Transform,
 )
 
-from ..utils.validation import _values_checked, as_dist
+from ..utils.numerics import traced
+from ..utils.validation import as_dist
 from ._affine import _apply, _Map
 from ._special import _lower_factor
 from .operators import _per_row, _root
@@ -56,7 +57,7 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
             dist = _through(part, dist)
         return dist
     if type(transform) is AffineTransform:
-        if _values_checked() and not bool((torch.as_tensor(transform.scale) > 0).all()):
+        if not traced() and not bool((torch.as_tensor(transform.scale) > 0).all()):
             raise ValueError(
                 "propagate needs an AffineTransform with a positive scale; for a decreasing map "
                 "use TransformedDistribution(dist, transform)"

@@ -15,17 +15,16 @@ from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.types import _size
 
-from ..utils.numerics import normal_icdf
+from ..utils.numerics import normal_icdf, traced
 
 __all__ = ["Empirical", "Histogram", "QuantileDistribution"]
 
 
 def _validating(validate_args: Optional[bool]) -> bool:
-    """Whether to run the argument checks that read tensor values: always, unless
-    ``validate_args=False`` (as ``vmap`` and ``torch.export`` need) or while
-    ``torch.compile`` traces, which cannot branch on tensor values. They ignore torch's
-    global default, which importing zuko turns off."""
-    return validate_args is not False and not torch.compiler.is_compiling()
+    """Whether to run the argument checks that read tensor values: unless ``validate_args=False``
+    or the code is :func:`~torchregress.utils.numerics.traced`. They ignore torch's global
+    default, which importing zuko turns off."""
+    return validate_args is not False and not traced()
 
 
 class Empirical(Distribution):

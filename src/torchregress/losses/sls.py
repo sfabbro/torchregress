@@ -23,17 +23,16 @@ def _sigmoid(z: float) -> float:
 
 
 class _Coupling(nn.Module):
-    """Shift some targets by a function of the others and of the context.
+    """Shift the second half of the targets by a function of the first half and of the context, or
+    the first by the second (``swap``).
 
     The Jacobian determinant is 1. The shift is 0 where the other targets are 0.
     """
 
-    kept: Tensor
-
-    def __init__(self, kept: Tensor, context_dim: int, hidden_dim: int) -> None:
+    def __init__(self, n_targets: int, swap: bool, context_dim: int, hidden_dim: int) -> None:
         super().__init__()
-        self.register_buffer("kept", kept)
-        n_kept = int(kept.sum())
+        self.halves, self.swap = (n_targets // 2, n_targets - n_targets // 2), swap
+        n_kept = self.halves[int(swap)]
         self.net = nn.Sequential(
             nn.Linear(n_kept + context_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
@@ -41,7 +40,7 @@ class _Coupling(nn.Module):
             nn.Linear(hidden_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, kept.numel() - n_kept),
+            nn.Linear(hidden_dim, n_targets - n_kept),
         )
         last = self.net[-1]
         assert isinstance(last, nn.Linear)
@@ -49,13 +48,11 @@ class _Coupling(nn.Module):
         nn.init.zeros_(last.bias)
 
     def shift(self, y: Tensor, context: Tensor) -> Tensor:
-        kept = y[..., self.kept]
-        context = context.expand(*kept.shape[:-1], -1)
+        kept = y.split(self.halves, dim=-1)[int(self.swap)]
+        zero, context = torch.zeros_like(kept), context.expand(*kept.shape[:-1], -1)
         moved = self.net(torch.cat([kept, context], dim=-1))
-        moved = moved - self.net(torch.cat([torch.zeros_like(kept), context], dim=-1))
-        out = torch.zeros_like(y)
-        out[..., ~self.kept] = moved
-        return out
+        moved = moved - self.net(torch.cat([zero, context], dim=-1))
+        return torch.cat([moved, zero] if self.swap else [zero, moved], dim=-1)
 
 
 class _Component(nn.Module):
@@ -69,9 +66,8 @@ class _Component(nn.Module):
     ) -> None:
         super().__init__()
         self.n_targets, self.rank = n_targets, rank
-        first = torch.arange(n_targets) < n_targets // 2
         self.flow = nn.ModuleList(
-            _Coupling(first if i % 2 == 0 else ~first, context_dim, hidden)
+            _Coupling(n_targets, i % 2 == 1, context_dim, hidden)
             for i in range(n_transforms if n_targets > 1 else 0)
         )
         n_shape = n_targets * (n_targets + 1) // 2 if rank is None else n_targets * (1 + rank)

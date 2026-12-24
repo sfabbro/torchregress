@@ -46,7 +46,7 @@ from torch.distributions import Distribution
 from torch.types import _size
 from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
-from ..utils.numerics import matvec, row_blocks
+from ..utils.numerics import matvec, row_blocks, traced
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -244,12 +244,8 @@ def _no_default_validation() -> contextlib.AbstractContextManager[None]:
     """Under ``vmap``, rebuild without the argument checks that torch's
     constructors run on the distributions they create inside (``StudentT``
     builds a ``Chi2``): those checks branch on tensor values, which ``vmap``
-    forbids. ``torch.compile`` traces the checks, and cannot trace the switch."""
-    if (
-        torch.compiler.is_compiling()
-        or not Distribution._validate_args
-        or not torch._C._are_functorch_transforms_active()
-    ):
+    forbids. ``torch.compile`` skips the checks, and cannot trace the switch."""
+    if torch.compiler.is_compiling() or not (Distribution._validate_args and traced()):
         return contextlib.nullcontext()
     return _validation_off()
 

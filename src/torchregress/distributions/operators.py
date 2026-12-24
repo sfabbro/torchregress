@@ -546,8 +546,8 @@ def _conv_t_mixture(d: StudentTMixture, e: Distribution) -> Optional[Distributio
     Every component's scale matrix gains the noise covariance; Student-t
     components have no closed form and return ``None``.
     """
-    # The family depends on the values of df: under torch.compile take the general path.
-    if torch.compiler.is_compiling() or not bool(torch.isinf(d.df).all()):
+    # The family depends on the values of df: take the general path where these cannot be read.
+    if traced() or not bool(torch.isinf(d.df).all()):
         return None
     diag, noise = _diag_normal(e), _root(e)
     if noise is None:

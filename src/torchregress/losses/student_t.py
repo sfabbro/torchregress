@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.numerics import full_precision
+from ..utils.numerics import full_precision, traced
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
@@ -194,7 +194,7 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
                 f"eta shape {tuple(eta.shape)} must broadcast to precision shape "
                 f"{tuple(precision.shape)}"
             )
-        if not bool((torch.isfinite(eta) & (eta >= 0.0)).all()):
+        if not traced() and not bool((torch.isfinite(eta) & (eta >= 0.0)).all()):
             raise ValueError("eta must be finite and >= 0")
         eta2 = eta.square()
     else:

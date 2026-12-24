@@ -77,8 +77,8 @@ from ..distributions.pytree import (
     _reference_tensor,
     _register,
 )
-from ..utils.numerics import matvec, row_blocks, seeded, solve_root
-from ..utils.validation import _values_checked, to_tensor
+from ..utils.numerics import matvec, row_blocks, seeded, solve_root, traced
+from ..utils.validation import to_tensor
 from ._common import (
     MOMENT_DRAWS,
     MOMENT_SEED,
@@ -406,7 +406,9 @@ def _affine_map(dist: TransformedDistribution) -> Optional[tuple[Tensor, Tensor]
     like = _reference_tensor(dist)
     loc, scale = like.new_zeros(()), like.new_ones(())
     for t in dist.transforms:
-        if type(t) is not AffineTransform or not bool((torch.as_tensor(t.scale) > 0).all()):
+        if type(t) is not AffineTransform or traced():
+            return None
+        if not bool((torch.as_tensor(t.scale) > 0).all()):
             return None
         loc, scale = t.loc + t.scale * loc, t.scale * scale
     shape = dist.batch_shape + dist.event_shape
@@ -659,7 +661,7 @@ class AffineJoint(JointPredictive):
         self.base = base
         self.loc = loc.to(base.device, base.dtype).expand(shape)
         self.scale = scale.to(base.device, base.dtype).expand(shape)
-        if _values_checked() and not bool((self.scale > 0).all()):
+        if not traced() and not bool((self.scale > 0).all()):
             raise ValueError("scale must be positive")
         super().__init__(base.batch_shape, base.event_shape)
         self.has_density = base.has_density

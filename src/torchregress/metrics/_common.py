@@ -10,8 +10,9 @@ from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical
 from torchregress.distributions.pytree import _draw
+from torchregress.utils.numerics import traced
 from torchregress.utils.reduction import effective_weights, reduce_values
-from torchregress.utils.validation import _values_checked, match_shape, to_tensor
+from torchregress.utils.validation import match_shape, to_tensor
 
 
 def as_float(x: Any) -> Tensor:
@@ -31,7 +32,7 @@ def point_pair(y_pred: Any, y_true: Any, mask: Any = None) -> tuple[Tensor, Tens
     if mask is not None:
         keep = effective_weights(true, mask) > 0
         pred, true = (torch.where(keep, t, 0.0) for t in (pred, true))
-    if _values_checked():
+    if not traced():
         for name, t in (("y_pred", pred), ("y_true", true)):
             if not bool(torch.isfinite(t).all()):
                 raise ValueError(f"{name} contains NaN or infinite values; mask= leaves them out")
@@ -44,7 +45,7 @@ def draws_of(dist: Distribution, n_samples: int) -> Tensor:
 
 
 def _check_weights(weights: Any) -> None:
-    if weights is not None and _values_checked():
+    if weights is not None and not traced():
         w = torch.as_tensor(weights)
         if not bool((torch.isfinite(w) & (w >= 0)).all()):
             raise ValueError("weights must be finite and non-negative")

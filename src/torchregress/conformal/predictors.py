@@ -19,7 +19,8 @@ from ..distributions.empirical import Empirical
 from ..distributions.intervals import interval
 from ..distributions.operators import _per_target, mixture
 from ..distributions.pytree import _reference_tensor, tree_map
-from ..utils.validation import _values_checked, as_dist
+from ..utils.numerics import traced
+from ..utils.validation import as_dist
 from . import _crossfit
 from . import _outputs as _out
 from ._thresholds import Calibration, rank, rows_needed
@@ -480,7 +481,7 @@ class DistributionalConformal(_IntervalPredictor):
         )
 
     def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:
-        finite = _values_checked() and bool(torch.isfinite(q).all())
+        finite = not traced() and bool(torch.isfinite(q).all())
         return super()._output(pred, q, _out.TAIL_HINT if finite else hint)
 
 

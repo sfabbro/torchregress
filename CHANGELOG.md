@@ -35,7 +35,7 @@ one.
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and
   `tree_map` selects, moves or stacks predictions. Losses, operators and fitted post-hoc steps compile with
-  `fullgraph=True`.
+  `fullgraph=True`, and `vmap(grad(loss))` gives the gradient of each row.
 - **Losses**: `DistributionNLLLoss(family)` for any family, `AdaptiveQuantileLoss` (Rudenko et al. 2026),
   `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, and a
   `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
