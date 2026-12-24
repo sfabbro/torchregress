@@ -120,7 +120,7 @@ to say which case it is:
 | `proper` | Meaning | Examples |
 |:--|:--|:--|
 | `True` | proper, or consistent for what it predicts | `GaussianNLLLoss`, `MultiQuantileLoss`, `WeightedMSELoss` (mean), `WeightedL1Loss` (median) |
-| `False` | its optimum is off that target | `AdaptiveQuantileLoss`, `BinnedDensityLoss` with smoothed labels |
+| `False` | its optimum is off that target | `BinnedDensityLoss` with smoothed labels, `FaithfulGaussianLoss` with a Huber term |
 | `None` | depends on the case, or no distribution is predicted | `BaseLoss`, robust losses, ranking losses |
 
 A sum of proper losses with positive weights is proper.

@@ -138,8 +138,8 @@ $$
 
 A calibration offset, a background or a smooth trend adds \(U a\) to the residuals of a whole
 exposure, with a known basis \(U\) and coefficients \(a \sim \N(0, P^{-1})\). With the precisions
-\(\Lambda\) of the rows, \(a\) integrates out
-([`marginalize_linear_nuisance`][torchregress.losses.marginalize_linear_nuisance]):
+\(\Lambda\) of the rows, \(a\) integrates out, and leaves a covariance of low rank
+([an example](../guide/noise.md#an-unknown-smooth-term)):
 
 <a id="eq-nuisance"></a>
 
@@ -151,7 +151,8 @@ r = y - \yhat \sim \N\big( 0,\; \Lambda^{-1} + U P^{-1} U^\top \big),
 $$
 
 \(\Cov(a \given r) = A^{-1}\), and the Woodbury identity makes the cost linear in the number of
-rows. \(P = 0\) is a flat prior and gives the restricted likelihood (REML).
+rows. As \(P \to 0\) the prior becomes flat, and the likelihood the restricted one (REML), up to a
+constant.
 
 ## From measurements back to labels
 

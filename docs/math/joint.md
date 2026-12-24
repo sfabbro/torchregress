@@ -105,28 +105,21 @@ prediction itself miss most of the region of a model that is too confident, so \
 with copies that are 2, 4 and 8 times as wide
 ([`JointRegion.log_volume`][torchregress.joint.JointRegion]).
 
-**Super-level sets.** [`SLSLoss`][torchregress.losses.SLSLoss] learns the region of smallest
-volume directly, without a density, and
-[`SLSConformal`][torchregress.joint.SLSConformal] scales it to its coverage.
-
 ## Calibration of the whole vector
 
 For a prediction with a map \(T\) to a standard normal, the norm
 \(L = \lVert T(y; x) \rVert\) follows a \(\chi_d\) distribution if the prediction is right
-([`latent_calibration_error`][torchregress.joint.latent_calibration_error];
-[Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
+([Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
 
 <a id="eq-latent-calibration"></a>
 
 $$
-u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1),
-\qquad
-\operatorname{LCE} = \int_0^1 \big| \hat F_u(a) - a \big|\, da .
+u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1) .
 \tag{J5}
 $$
 
 [`LatentRecalibrator`][torchregress.joint.LatentRecalibrator] moves each latent point
-radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) vanishes on the
+radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) holds on the
 calibration rows. Levels for predictions without such a map are in
 [Calibration and coverage](checks.md#several-targets).
 

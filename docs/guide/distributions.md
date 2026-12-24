@@ -20,8 +20,7 @@ metric, interval and post-hoc step takes.
 | has several modes | [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] |
 | has any shape, in one dimension | [`BinnedDensityLoss`][torchregress.losses.BinnedDensityLoss] |
 | has any shape, in several dimensions | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] |
-| is needed as one small 90% region only | [`SLSLoss`][torchregress.losses.SLSLoss] |
-| is itself a distribution | [`GaussianWassersteinBoundLoss`][torchregress.losses.GaussianWassersteinBoundLoss], [`DiscreteWasserstein1Loss`][torchregress.losses.DiscreteWasserstein1Loss] |
+| is itself a distribution | [Labels that are distributions](noise.md#labels-that-are-distributions) |
 
 Start with a Gaussian. Move on when the PIT histogram ([calibration](calibration.md)) or the
 likelihood of held-out rows says so. For a covariance between targets, see

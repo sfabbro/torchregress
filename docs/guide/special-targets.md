@@ -16,7 +16,7 @@ biases the fit. The likelihood of each kind is one call away.
 | photons read out by a detector | [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] |
 | an amount that is often zero: rain, claims | [`mixture`][torchregress.distributions.mixture] with a value that is always zero; [`TweedieLoss`][torchregress.losses.TweedieLoss] for the mean alone |
 | an ordered class: a rating, a stage | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] |
-| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss], on the score [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
+| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone, one minus the [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
 
 ## Limits
 
@@ -160,7 +160,7 @@ score, interval and [recalibration](calibration.md) takes such a prediction.
 
 ```python
 from torchregress.losses import CumulativeLinkLoss
-from torchregress.metrics import quadratic_weighted_kappa
+from torchregress.metrics import crps
 from torchregress.models import CORALHead
 
 rating = torch.bucketize(y[:, 0], torch.tensor([-0.8, -0.2, 0.2, 0.8]))  # 5 classes
@@ -168,7 +168,7 @@ loss_fn = CumulativeLinkLoss()
 net = torch.nn.Sequential(torch.nn.Linear(1, 64), torch.nn.SiLU(), CORALHead(64, n_classes=5))
 net = train(net, lambda out: loss_fn(out, rating))
 pred = loss_fn.distribution(net(x))                   # a Categorical over the classes
-print(quadratic_weighted_kappa(pred.probs.argmax(-1), rating))
+print(crps(pred, rating), (pred.probs.argmax(-1) == rating).float().mean())
 ```
 
 The loss compares the probability of exceeding each class, so an error by three classes costs more
@@ -186,8 +186,8 @@ property.
   distribution moved by a transform of
   [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html#module-torch.distributions.transforms).
 - **Two curves that agree up to a smooth factor** (a spectrum with an unknown continuum):
-  [`MarginalizedNuisanceGaussianNLLLoss`][torchregress.losses.MarginalizedNuisanceGaussianNLLLoss]
-  ([Noisy labels and inputs](noise.md#an-unknown-smooth-term)).
+  a covariance that spans that factor, see
+  [Noisy labels and inputs](noise.md#an-unknown-smooth-term).
 
 Definitions: [special targets](../math/special.md),
 [counts](../math/likelihood.md#counts-and-positive-targets). API:

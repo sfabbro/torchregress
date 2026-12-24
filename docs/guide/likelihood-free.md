@@ -85,11 +85,10 @@ print(posterior.mean[:3], x[:3, :2] / 1.34)              # learned and exact pos
 
 It is built on [`NeuralRatioLoss`][torchregress.losses.NeuralRatioLoss], which trains any network
 `score(theta, x)`, such as [`RatioClassifier`][torchregress.models.RatioClassifier], to return the log
-of `p(x | theta) / p(x)`. [`in_batch_negative_index`][torchregress.losses.in_batch_negative_index]
-pairs each row with the parameters of others. With such a network, and with a
-likelihood that you can compute, [`maximize_score`][torchregress.inference.maximize_score] finds the
-best parameters of many data sets at once, and
-[`profile_interval`][torchregress.inference.profile_interval] the interval of one of them:
+of `p(x | theta) / p(x)`. With such a network, and with a likelihood that you can compute,
+[`maximize_score`][torchregress.inference.maximize_score] finds the best parameters of many data sets
+at once, and [`profile_interval`][torchregress.inference.profile_interval] the interval of one of
+them:
 
 ```python
 from torchregress.inference import maximize_score, profile_interval

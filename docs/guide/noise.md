@@ -89,12 +89,12 @@ The error bar of one noisy input also widens the prediction there: `propagate(ne
 
 ## An unknown smooth term
 
-Each row here is a curve: a peak, whose height depends on `x`, on a baseline that nobody modelled.
-`MarginalizedNuisanceGaussianNLLLoss` averages the likelihood over every baseline in the span of a
-basis, so the network only has to predict the peak.
+Each row here is a curve: a peak, whose height depends on `x`, on a baseline that nobody modelled. A
+covariance that spans every baseline averages the likelihood over them, so the network only has to
+predict the peak.
 
 ```python
-from torchregress.losses import MarginalizedNuisanceGaussianNLLLoss, marginalize_linear_nuisance
+from torch.distributions import LowRankMultivariateNormal
 
 t = torch.linspace(-1, 1, 80)
 peak = torch.exp(-0.5 * (t / 0.1) ** 2)
@@ -104,26 +104,27 @@ rows = x[:1000]
 height = 2 + torch.sin(2 * rows)
 baseline = (torch.tensor([1.0, 0.0, 0.0]) + torch.randn(1000, 3)) @ basis.T
 curves = height * peak + baseline + 0.1 * torch.randn(1000, 80)
-precision = torch.full((80,), 0.1**-2)
-
-loss_fn = MarginalizedNuisanceGaussianNLLLoss()
 
 
 def squares(net):
     return (net(rows) * peak - curves).square().mean()
 
 
-def any_baseline(net):
-    return loss_fn(net(rows) * peak, curves, precision=precision, basis=basis)
+def any_baseline(net):                                       # each coefficient is 0, give or take 10
+    noise = torch.full((80,), 0.1**2)
+    return nll(LowRankMultivariateNormal(net(rows) * peak, 10 * basis, noise), curves)
 
 
 for loss in (squares, any_baseline):
     net = train(loss, n_outputs=1, steps=200)
     print(rmse(net(rows), height))
 
-fit = marginalize_linear_nuisance(net(rows) * peak, curves, precision, basis)
-print(rmse(fit.nuisance, baseline))                          # the baselines come back too
+rest = curves - net(rows) * peak                             # the baselines come back too:
+smooth = torch.linalg.lstsq(basis, rest.T).solution.T @ basis.T
+print(rmse(smooth, baseline))
 ```
+
+The error of the height falls from 1.4 to 0.09.
 
 ## From measurements back to labels
 
@@ -176,18 +177,17 @@ print(rmse(pred.mean, new), coverage(pred, new, alpha=0.1))
 
 `nu` infinite means Gaussian errors. The default is a Student-t
 ([`student_t_nll`][torchregress.losses.student_t_nll]), which bad points cannot pull; when there are
-none, it costs 6% of the precision
-([`student_t_efficiency`][torchregress.losses.student_t_efficiency]). The error of the decoder itself
-is not in the error bars. When the two are comparable, add its variance to `sigma**2`, or give it as a
-fraction of the model: `eta=0.02` for 2%
-([`effective_precision`][torchregress.losses.effective_precision]).
+none, it costs 6% of the precision. The error of the decoder itself is not in the error bars. When
+the two are comparable, add its variance to `sigma**2`, or give it as a fraction of the model:
+`eta=0.02` for 2% ([`effective_precision`][torchregress.losses.effective_precision]).
 
 ## Labels that are distributions
 
 - A histogram per row, such as votes: `BinnedDensityLoss(edges)` for one value or a Gaussian per row
   (`sigma=`), `DiscreteWasserstein1Loss(edges)` for the masses, which also counts how far the
   predicted mass is off.
-- A Gaussian per row, such as the prediction of a larger model: `GaussianWassersteinBoundLoss`.
+- A Gaussian per row, such as the prediction of a larger model:
+  `torch.distributions.kl_divergence(label, pred).mean()`.
 - `K` draws or repeated measurements per row, `[n, K]`: average the loss over them,
   `loss_fn(out[:, None].expand(-1, K, -1), draws)`.
 - Some labels are plainly wrong: see [Outliers](robust.md).
