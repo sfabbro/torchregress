@@ -21,6 +21,12 @@ MAD_TO_SIGMA = 1.482602218505602
 _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 
 
+def traced() -> bool:
+    """Whether ``vmap`` or ``torch.compile`` runs the code: neither can branch on the value of a
+    tensor."""
+    return torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+
+
 # ---------------------------------------------------------------------------
 # Memory
 # ---------------------------------------------------------------------------

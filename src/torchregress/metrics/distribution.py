@@ -8,9 +8,9 @@ binned densities are distributions too: wrap them in
 :class:`~torchregress.distributions.QuantileDistribution` or
 :class:`~torchregress.distributions.Histogram`.
 
-``y_true`` has shape ``pred.batch_shape + pred.event_shape``. A score uses the exact form
-of a type that has one, and ``n_samples`` draws of the others. The scores of one target,
-:func:`crps` and :func:`pinball`, score each target of a vector event under its own
+``y_true`` has shape ``pred.batch_shape + pred.event_shape``. A score takes ``n_samples``
+draws only of a type for which it has neither a formula nor a quadrature. The scores of one
+target, :func:`crps` and :func:`pinball`, score each target of a vector event under its own
 marginal.
 
 Masks (``True`` = scored) and weights follow the losses: ``"mean"`` divides the
@@ -36,7 +36,7 @@ from torch.distributions import (
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions._special import _lower_factor, _observed_terms
 from torchregress.distributions._univariate import _quantile
-from torchregress.distributions.crps import crps_closed_form, ensemble_crps
+from torchregress.distributions.crps import ensemble_crps, exact_crps
 from torchregress.distributions.masking import match_target, observed_log_prob
 from torchregress.distributions.operators import _covariance, _per_target, _root
 from torchregress.utils.numerics import pinball as pinball_loss
@@ -115,15 +115,15 @@ def crps(
     .. math:: \mathrm{CRPS}(F, y) = \int (F(t) - \mathbf 1\{y \le t\})^2\,dt
        = \mathbb E|X - y| - \tfrac12 \mathbb E|X - X'|.
 
-    Exact for Normal, Laplace, Student-t (``df > 1``), Normal mixtures, Poisson, Categorical
-    (ordered classes: the ranked probability score),
+    Exact for Normal (also censored, truncated or mixed), Laplace, Student-t, Cauchy, Gamma,
+    Beta, Poisson, Categorical (ordered classes: the ranked probability score),
     :class:`~torchregress.distributions.Empirical` (fair estimator),
     :class:`~torchregress.distributions.QuantileDistribution` and
-    :class:`~torchregress.distributions.Histogram` (piecewise-linear CDF), and any
-    type registered with :func:`torchregress.distributions.register_crps`. Other types are
-    scored on ``n_samples`` draws by the same fair estimator, which has no bias at any number
-    of draws. A vector event is scored target by target, ``[N, D]``; :func:`energy_score` is
-    its joint counterpart.
+    :class:`~torchregress.distributions.Histogram` (piecewise-linear CDF). Any other
+    distribution with a CDF is integrated numerically, with an error near 1e-5 of the score.
+    Only one without a CDF, such as a flow over several targets, is scored on ``n_samples``
+    draws, by the same fair estimator, which has no bias at any number of draws. A vector event
+    is scored target by target, ``[N, D]``; :func:`energy_score` is its joint counterpart.
 
     Example:
         >>> import torch
@@ -143,7 +143,7 @@ def crps(
     y = match_target(dist, y_true)
     if mask is not None:
         y = torch.where(effective_weights(y, mask) > 0, y, 0.0)
-    score = crps_closed_form(dist, y)
+    score = exact_crps(dist, y)
     if score is None:
         score = ensemble_crps(draws_of(dist, n_samples), y)
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)

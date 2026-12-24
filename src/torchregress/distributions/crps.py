@@ -1,27 +1,29 @@
-r"""Closed-form CRPS per distribution type.
+r"""The CRPS of a distribution: a closed form by type, else a quadrature of the CDF.
 
-:func:`register_crps` adds an exact CRPS for a :class:`~torch.distributions.Distribution`
-subclass; :func:`crps_closed_form` looks it up, walking the class hierarchy.
-:func:`torchregress.metrics.crps` uses this registry, and the fair sample estimator for the
-types that have none.
+:func:`exact_crps` looks a closed form up, walking the class hierarchy, and integrates the CDF of
+the types that have none. :func:`torchregress.metrics.crps` uses the fair estimator from draws
+for what is left: distributions without a CDF.
 
 Formulas: Gneiting & Raftery (2007) (Normal), Jordan, Krueger & Lerch (2019,
-``scoringRules``) (Laplace, Student-t), Wei & Held (2014) (Poisson), Murphy (1971) (ordered
-classes), Grimit et al. (2006) (Normal mixtures), Ferro et al. (2008) (fair ensemble estimator).
+``scoringRules``) (Laplace, Student-t, Gamma, Beta), Wei & Held (2014) (Poisson), Murphy (1971)
+(ordered classes), Grimit et al. (2006) (Normal mixtures), Ferro et al. (2008) (fair ensemble
+estimator).
 """
 
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional, cast
+from functools import partial
+from typing import Any, Callable, Optional
 
 import torch
 from torch import Tensor
 from torch.distributions import (
+    Beta,
     Categorical,
     Cauchy,
     Distribution,
-    HalfCauchy,
+    Gamma,
     Independent,
     Laplace,
     MixtureSameFamily,
@@ -30,41 +32,22 @@ from torch.distributions import (
     StudentT,
 )
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import row_blocks, traced, work_dtype
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import log_density
-from ._univariate import _cdf
+from ._univariate import _cdf, _cdf_ends, is_discrete, landmarks
 from .empirical import Empirical, _LinearCDF
-
-__all__ = ["register_crps"]
 
 _INV_SQRT_PI = 1.0 / math.sqrt(math.pi)
 _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 
-_CRPSFn = Callable[[Distribution, Tensor], Optional[Tensor]]
+_CRPSFn = Callable[[Any, Tensor], Optional[Tensor]]
 _REGISTRY: dict[type, _CRPSFn] = {}
 
 
-def register_crps(cls: type) -> Callable[[_CRPSFn], _CRPSFn]:
-    """Register ``fn(dist, y) -> Tensor`` as the exact CRPS of ``cls``.
-
-    The returned CRPS has the shape ``dist.batch_shape`` broadcast with ``y``;
-    ``fn`` may return ``None`` for instances it cannot score exactly.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import Uniform
-        >>> from torchregress.distributions import register_crps
-        >>> from torchregress.metrics import crps
-        >>> @register_crps(Uniform)
-        ... def _crps_uniform(d, y):
-        ...     w = d.high - d.low
-        ...     u = ((y - d.low) / w).clamp(0, 1)
-        ...     tails = (y - d.high).clamp(min=0) + (d.low - y).clamp(min=0)
-        ...     return w * (u.square() - u + 1 / 3) + tails
-        >>> crps(Uniform(0.0, 1.0), torch.tensor(0.5))
-        tensor(0.0833)
-    """
+def closed_form(cls: type) -> Callable[[_CRPSFn], _CRPSFn]:
+    """Take ``fn(dist, y)`` for the CRPS of ``cls``. It returns the shape ``dist.batch_shape``
+    broadcast with ``y``, or ``None`` for an instance that it cannot score."""
 
     def decorator(fn: _CRPSFn) -> _CRPSFn:
         _REGISTRY[cls] = fn
@@ -73,13 +56,77 @@ def register_crps(cls: type) -> Callable[[_CRPSFn], _CRPSFn]:
     return decorator
 
 
-def crps_closed_form(dist: Distribution, y: Tensor) -> Optional[Tensor]:
-    """Exact CRPS of ``dist`` at ``y``, or ``None`` when ``type(dist)`` has no closed form."""
-    for cls in type(dist).__mro__:
-        fn = _REGISTRY.get(cls)
-        if fn is not None:
-            return fn(dist, y)
-    return None
+def exact_crps(dist: Distribution, y: Tensor) -> Optional[Tensor]:
+    """CRPS of ``dist`` at ``y`` by a closed form or a quadrature of the CDF, or ``None`` without a
+    CDF. It is infinite where ``y`` is."""
+    score, finite = None, y.isfinite()
+    at = torch.where(finite, y, 0.0)
+    try:
+        for cls in type(dist).__mro__:
+            if cls in _REGISTRY and score is None:
+                score = _REGISTRY[cls](dist, at)
+        score = crps_by_quadrature(dist, at) if score is None else score
+    except NotImplementedError:
+        return None
+    return torch.where(finite, score, y.abs())
+
+
+#: The inner nodes of the Lobatto rule of four nodes, from either end of a panel.
+_NODE = 0.5 - 0.5 / math.sqrt(5.0)
+
+
+def crps_by_quadrature(
+    d: Distribution, y: Tensor, clamp: Callable[[Tensor], Tensor] = lambda t: t
+) -> Tensor:
+    r"""The integral of :math:`F^2` below ``y`` and of :math:`(1 - F)^2` above, for a ``d`` with a
+    CDF ``F``; between two bounds if ``clamp`` moves values into them.
+
+    The panels end at ``y`` and at a few :func:`landmarks`. As ``F`` never decreases, the error
+    of a panel is at most its length times the change of the integrand. Rounds of halving the
+    eight with the largest such bounds go on until none is above 1% of the score, whatever the
+    shape of ``F``. Then comes a Lobatto rule with four nodes in every panel, and the limits of
+    ``F`` from inside at its ends: a point mass between two panels costs nothing. Where ``d``
+    counts, a panel is a sum over whole numbers, exact for up to four of them.
+    """
+    shape, whole = torch.broadcast_shapes(d.batch_shape, y.shape), is_discrete(d)
+    given = y.expand(shape)
+    y = given.floor() if whole else given
+
+    def ends(t: Tensor) -> Tensor:  # P(Y < t) and P(Y <= t)
+        return torch.stack(_cdf_ends(d, t))
+
+    def in_blocks(fn: Callable[[Tensor], Tensor], t: Tensor, dim: int) -> Tensor:
+        """``fn`` of panels ``t [P, *shape]``; a CDF may hold dozens of numbers for each value."""
+        if torch.compiler.is_compiling():
+            return fn(t)
+        return torch.cat([fn(t[b]) for b in row_blocks(len(t), 32 * y.numel())], dim)
+
+    t = clamp(torch.stack([v.expand(shape) for v in (*landmarks(d, y), y)])).sort(dim=0).values
+    t = t.floor() if whole else t
+    f, fixed = in_blocks(ends, t, 1), traced()
+    for _ in range(6 if fixed else 40):
+        width, first, last, above = t[1:] - t[:-1], f[1, :-1], f[0, 1:], t[:-1] >= y
+        size = torch.where(above, 1.0 - 0.5 * (first + last), 0.5 * (first + last))
+        bound = (2.0 * width * (last - first) * size).topk(min(8, len(width)), dim=0)
+        if not fixed and not bool((bound.values[0] > 0.01 * (width * size**2).sum(0)).any()):
+            break
+        middle = 0.5 * (t.gather(0, bound.indices) + t.gather(0, bound.indices + 1))
+        middle = middle.floor() if whole else middle
+        t, order = torch.cat([t, middle]).sort(dim=0)
+        f = torch.cat([f, in_blocks(ends, middle, 1)], 1).gather(1, order.expand(2, *order.shape))
+
+    width, above = t[1:] - t[:-1], t[:-1] >= y
+    if whole:  # `width` whole numbers from the start of the panel; exact for cubics
+        gap = (_NODE * (width - 1.0)).round()
+        inner = width * (width - 1.0) * (width - 2.0) / (gap * (width - 1.0 - gap)).clamp_min(1.0)
+        inner, inside = inner / 12.0, (t[:-1] + gap, t[1:] - 1.0 - gap)
+    else:
+        inner, inside = width * 5.0 / 12.0, (t[:-1] + _NODE * width, t[1:] - _NODE * width)
+    middle = in_blocks(partial(_cdf, d), torch.cat(inside), 0).reshape(2, *width.shape)
+    f = torch.stack([f[1, :-1], f[0, 1:], *middle])
+    f = torch.where(above, 1.0 - f, f).square()
+    out = ((0.5 * width - inner) * (f[0] + f[1]) + inner * (f[2] + f[3])).sum(0)
+    return out + (given - y) * (2.0 * _cdf(d, y) - 1.0) if whole else out
 
 
 def ensemble_crps(draws: Tensor, y: Tensor) -> Tensor:
@@ -96,54 +143,88 @@ def ensemble_crps(draws: Tensor, y: Tensor) -> Tensor:
     return term1 - half_pair
 
 
-@register_crps(Poisson)
-def _crps_poisson(d: Distribution, y: Tensor) -> Tensor:
-    rate = cast(Poisson, d).rate
+def _half_ratio(x: Tensor) -> Tensor:
+    r"""``Γ(x + 1/2) / Γ(x)``."""
+    return x.sqrt() * _lgamma_ratio(x, 0.5).exp()
+
+
+# For these three, with mean m, the score is (y - m) (2 F(y) - 1) + 2 E(X - m)^+ over X > y
+# - E|X - X'| / 2, where the second term is a factor of the density or mass at y. In double
+# precision, as the logarithm of a mass subtracts terms as large as the mean.
+
+
+@closed_form(Poisson)
+def _crps_poisson(d: Any, y: Tensor) -> Tensor:
+    work = work_dtype(y.device)
+    at, rate = y.floor().to(work), d.rate.to(work)
     bessel = torch.special.i0e(2.0 * rate) + torch.special.i1e(2.0 * rate)  # times exp(-2 rate)
-    mass = log_density(d, y.floor()).exp()
-    return (y - rate) * (2.0 * _cdf(d, y) - 1.0) + 2.0 * rate * mass - rate * bessel
+    mass = log_density(Poisson(rate, validate_args=False), at).exp()
+    rest = rate * (2.0 * mass - bessel)
+    return (y - d.mean) * (2.0 * _cdf(d, y) - 1.0) + rest.to(y)
 
 
-@register_crps(Categorical)
-def _crps_categorical(d: Distribution, y: Tensor) -> Tensor:
+@closed_form(Gamma)
+def _crps_gamma(d: Any, y: Tensor) -> Tensor:
+    work = work_dtype(y.device)
+    k, x = d.concentration.to(work), (d.rate * y).to(work)
+    density = log_density(Gamma(k, torch.ones_like(k), validate_args=False), x).exp()
+    rest = 2.0 * x * density - _half_ratio(k) / math.sqrt(math.pi)
+    return (y - d.mean) * (2.0 * _cdf(d, y) - 1.0) + rest.to(y) / d.rate
+
+
+@closed_form(Beta)
+def _crps_beta(d: Any, y: Tensor) -> Tensor:
+    work = work_dtype(y.device)
+    a, b, x = d.concentration1.to(work), d.concentration0.to(work), y.to(work)
+    density = log_density(Beta(a, b, validate_args=False), x).exp()
+    pair = _half_ratio(a) * _half_ratio(b) / _half_ratio(a + b) / math.sqrt(math.pi)
+    rest = (2.0 * x * (1.0 - x) * density - pair) / (a + b)
+    return (y - d.mean) * (2.0 * _cdf(d, y) - 1.0) + rest.to(y)
+
+
+@closed_form(Categorical)
+def _crps_categorical(d: Any, y: Tensor) -> Tensor:
     """Ranked probability score of the ordered classes ``0 .. K - 1``."""
-    cdf = cast(Categorical, d).probs.cumsum(-1)[..., :-1]
+    cdf = d.probs.cumsum(-1)[..., :-1]
     k = torch.arange(cdf.shape[-1], device=cdf.device)
     return (cdf - (y.unsqueeze(-1) <= k).to(cdf)).square().sum(-1)
 
 
-@register_crps(Normal)
-def _crps_normal(d: Distribution, y: Tensor) -> Tensor:
+@closed_form(Normal)
+def _crps_normal(d: Any, y: Tensor) -> Tensor:
     z = (y - d.loc) / d.scale
     pdf = torch.exp(-0.5 * z.square()) * _INV_SQRT_2PI
     return d.scale * (z * (2.0 * torch.special.ndtr(z) - 1.0) + 2.0 * pdf - _INV_SQRT_PI)
 
 
-@register_crps(Cauchy)
-@register_crps(HalfCauchy)
-def _crps_without_mean(d: Distribution, y: Tensor) -> Tensor:
-    return torch.full_like(y, math.inf)
-
-
-@register_crps(Laplace)
-def _crps_laplace(d: Distribution, y: Tensor) -> Tensor:
+@closed_form(Laplace)
+def _crps_laplace(d: Any, y: Tensor) -> Tensor:
     z = (y - d.loc).abs() / d.scale
     return d.scale * (z + torch.exp(-z) - 0.75)
 
 
-@register_crps(StudentT)
-def _crps_student_t(d: Distribution, y: Tensor) -> Tensor:
+@closed_form(StudentT)
+def _crps_student_t(d: Any, y: Tensor) -> Tensor:
+    """Finite for ``df > 1/2``, also where the mean is not."""
     nu, z = torch.broadcast_tensors(d.df, (y - d.loc) / d.scale)
-    square = z.square().clamp_max(torch.finfo(z.dtype).max)  # not inf, for the product below
-    cdf = _student_t_log_cdf_vec(z, nu).exp()
-    pdf = _t_log_density(square, torch.zeros_like(z), nu, torch.ones_like(nu)).exp()
+    work = work_dtype(z.device)
+    wide, square = nu.to(work), z.to(work).square().clamp_max(torch.finfo(work).max)
+    at_one = (wide - 1.0).abs() < torch.finfo(work).eps ** 0.5  # where the quotient is 0 / 0
+    safe = torch.where(at_one | (wide <= 0.5), 2.0, wide)
+    pdf = _t_log_density(square, torch.zeros_like(wide), safe, torch.ones_like(wide)).exp()
     # 2 sqrt(nu) B(1/2, nu - 1/2) / B(1/2, nu / 2)^2, by differences of lgamma that keep their
     # precision for large nu
-    wide = nu.clamp_min(1.0).to(work_dtype(nu.device))
-    ratio = 2.0 * _lgamma_ratio(0.5 * wide, 0.5) - _lgamma_ratio(wide - 0.5, 0.5)
-    const = ((wide**3 / (wide - 0.5) / math.pi).sqrt() * ratio.exp()).to(z)
-    out = d.scale * (z * (2.0 * cdf - 1.0) + (2.0 * pdf * (nu + square) - const) / (nu - 1.0))
-    return torch.where(nu > 1.0, out, math.inf)
+    ratio = 2.0 * _lgamma_ratio(0.5 * safe, 0.5) - _lgamma_ratio(safe - 0.5, 0.5)
+    const = (safe**3 / (safe - 0.5) / math.pi).sqrt() * ratio.exp()
+    rest = (2.0 * pdf * (safe + square) - const) / (safe - 1.0)
+    rest = torch.where(at_one, (math.log(4.0) - torch.log1p(square)) / math.pi, rest)
+    rest = torch.where(wide > 0.5, rest, math.inf).to(z)
+    return d.scale * (z * (2.0 * _student_t_log_cdf_vec(z, nu).exp() - 1.0) + rest)
+
+
+@closed_form(Cauchy)
+def _crps_cauchy(d: Any, y: Tensor) -> Optional[Tensor]:
+    return _crps_student_t(StudentT(1.0, d.loc, d.scale, validate_args=False), y)
 
 
 def _a_term(m: Tensor, s: Tensor) -> Tensor:
@@ -154,13 +235,13 @@ def _a_term(m: Tensor, s: Tensor) -> Tensor:
     )
 
 
-@register_crps(MixtureSameFamily)
-def _crps_mixture(d: Distribution, y: Tensor) -> Optional[Tensor]:
+@closed_form(MixtureSameFamily)
+def _crps_mixture(d: Any, y: Tensor) -> Optional[Tensor]:
     comp = d.component_distribution
     w = d.mixture_distribution.probs  # [..., K]
     if isinstance(comp, Categorical):
         return _crps_categorical(Categorical(probs=(w.unsqueeze(-1) * comp.probs).sum(-2)), y)
-    if type(comp) is not Normal:
+    if type(comp) is not Normal or w.shape[-1] > 50:  # more pairs than nodes
         return None
     mu, sd = comp.loc, comp.scale
     t1 = (w * _a_term(y.unsqueeze(-1) - mu, sd)).sum(-1)
@@ -170,20 +251,18 @@ def _crps_mixture(d: Distribution, y: Tensor) -> Optional[Tensor]:
     return t1 - 0.5 * t2
 
 
-@register_crps(Independent)
-def _crps_independent(d: Distribution, y: Tensor) -> Optional[Tensor]:
-    return crps_closed_form(d.base_dist, y)
+@closed_form(Independent)
+def _crps_independent(d: Any, y: Tensor) -> Optional[Tensor]:
+    return exact_crps(d.base_dist, y)
 
 
-@register_crps(Empirical)
-def _crps_empirical(d: Distribution, y: Tensor) -> Tensor:
-    if d.event_dims:
-        raise NotImplementedError("CRPS is univariate; use energy_score for event_dims=1")
+@closed_form(Empirical)
+def _crps_empirical(d: Any, y: Tensor) -> Tensor:
     return ensemble_crps(d.samples, y)
 
 
-@register_crps(_LinearCDF)
-def _crps_linear_cdf(d: Distribution, y: Tensor) -> Tensor:
+@closed_form(_LinearCDF)
+def _crps_linear_cdf(d: Any, y: Tensor) -> Tensor:
     """Exact CRPS of a CDF that is linear between knots, with exponential tails or none:
     the integral of ``(F(t) - 1{y <= t})^2`` over each piece."""
     x, f = d._x, d._f

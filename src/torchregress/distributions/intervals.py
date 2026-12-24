@@ -7,7 +7,7 @@ r"""Central prediction intervals of predictive distributions.
     \bigl[F^{-1}(\alpha / 2),\; F^{-1}(1 - \alpha / 2)\bigr]
 
 of any univariate predictive distribution, from its ``icdf`` or, when it has none,
-by bisection on its CDF, and :func:`contains` says whether targets lie in it.
+by a search on its CDF, and :func:`contains` says whether targets lie in it.
 
 The output of an interval conformal predictor is a distribution whose central interval
 at its calibrated level is the conformal set, and ``alpha`` defaults to that level. The

@@ -7,7 +7,6 @@ trains it, and every metric and post-hoc method takes it.
 References:
 - Azzalini (1985), Scand. J. Statist. 12, 171-178 (skew-normal).
 - Azzalini & Capitanio (2003), JRSS-B 65, 367-389 (skew-t).
-- Owen (1956), Ann. Math. Statist. 27, 1075-1090 (CDF of the skew-normal).
 - Johnson (1949), Biometrika 36, 149-176 (Johnson SU).
 - Jones & Pewsey (2009), Biometrika 96, 761-780 (sinh-arcsinh).
 - Coles (2001), An Introduction to Statistical Modeling of Extreme Values (GEV).
@@ -19,6 +18,7 @@ References:
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Optional, Union
 
 import numpy as np
@@ -30,7 +30,13 @@ from torch.distributions.utils import broadcast_all
 from torch.types import _size
 
 from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf
-from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
+from ._special import (
+    _lgamma_ratio,
+    _log1mexp,
+    _nodes_at_once,
+    _student_t_log_cdf_vec,
+    _t_log_density,
+)
 
 __all__ = [
     "AsymmetricLaplace",
@@ -46,10 +52,15 @@ _SQRT2 = math.sqrt(2.0)
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 _EULER_GAMMA = 0.5772156649015329
 _GUMBEL_XI_THRESHOLD = 1e-6
-_X, _W = np.polynomial.legendre.leggauss(64)
-_RULE = (0.5 * (_X + 1.0), 0.5 * _W)  # Gauss-Legendre on [0, 1]
 
 _Param = Union[Tensor, float]
+
+
+@lru_cache
+def _gauss_legendre(m: int) -> tuple[list[float], list[float]]:
+    """Nodes and weights on ``[0, 1]``."""
+    x, w = np.polynomial.legendre.leggauss(m)
+    return (0.5 * x + 0.5).tolist(), (0.5 * w).tolist()
 
 
 class _Family(Distribution):
@@ -83,50 +94,71 @@ class _Family(Distribution):
 
 
 class _Skewed(_Family):
-    r"""A Normal or Student-t made skew by ``alpha``: one coordinate of a round law in the
-    plane, given that the point lies in a half-plane.
+    r"""A Normal or Student-t made skew by ``alpha``: one coordinate of a round distribution in
+    the plane, given that the point lies in a half-plane.
 
-    In polar coordinates, with :math:`S` the survival function of the radius,
+    In polar coordinates, with :math:`\sinh t` the tangent of the angle and :math:`S` the
+    survival function of the radius,
 
     .. math::
 
-        F(z) = \frac1\pi \int_{\arctan\alpha}^{\pi/2} S\!\left(\frac{|z|}{\cos\theta}\right)
-        d\theta \quad (z \le 0), \qquad F(z; \alpha) = 1 - F(-z; -\alpha),
+        F(z) = \frac1\pi \int_{\operatorname{arsinh}\alpha}^{\infty}
+        \frac{S(|z| \cosh t)}{\cosh t}\,\mathrm d t \quad (z \le 0),
+        \qquad F(z; \alpha) = 1 - F(-z; -\alpha).
 
-    so neither tail is a difference of two large numbers. Close to ``z = 0``, where the
-    integrand has a step at :math:`\pi/2`, the part from 0 to :math:`\arctan\alpha` is taken
-    from the symmetric CDF instead (Owen's T function for a Normal).
+    Nothing cancels, and the integrand is as smooth for a large ``alpha`` or a small ``z`` as for
+    any other, so the logarithm of a tail keeps its digits however small the tail is.
     """
 
     loc: Tensor
     scale: Tensor
     alpha: Tensor
 
-    def _log_survival(self, r2: Tensor) -> Tensor:
-        """``log S`` at the squared radius ``r2 [..., 1]``."""
+    def _log_drop(self, more: Tensor, r2: Tensor) -> Tensor:
+        """``log S`` at the squared radius ``r2 + more``, less that at ``r2``."""
         raise NotImplementedError
 
-    def _symmetric_cdf(self, z: Tensor) -> Tensor:
-        """The CDF for ``alpha = 0``."""
+    def _reach(self, z2: Tensor, start2: Tensor, drop: float) -> Tensor:
+        """By how much ``cosh(t)^2`` exceeds ``start2`` where the integrand is ``exp(-drop)`` of
+        its first value, or less."""
         raise NotImplementedError
 
-    def _below(self, z: Tensor, alpha: Tensor) -> Tensor:
-        near, edge = z > -1.0, torch.atan(alpha)
-        start = torch.where(near, 0.0, edge)
-        width = torch.where(near, edge, math.pi / 2.0) - start
-        nodes, weights = (torch.as_tensor(v, dtype=z.dtype, device=z.device) for v in _RULE)
-        theta = start.unsqueeze(-1) + width.unsqueeze(-1) * nodes
-        survival = self._log_survival(z.square().unsqueeze(-1) / theta.cos().square()).exp()
-        mass = width / math.pi * (survival * weights).sum(-1)
-        return torch.where(near, self._symmetric_cdf(z) - mass, mass)
+    def _log_below(self, z: Tensor, alpha: Tensor) -> Tensor:
+        """``log F(z)`` for a standardized ``z <= 0``, by Gauss-Legendre rules."""
+        m, drop = (64, 36.0) if z.dtype == torch.float64 else (24, 18.0)
+        x, w = (torch.as_tensor(v, dtype=z.dtype, device=z.device) for v in _gauss_legendre(m))
+        x, w = (v.reshape((-1,) + (1,) * (z.dim() + 1)) for v in (x, w))
+        # sinh and cosh of the lower limit; from a negative one, 0 to the end and 0 to its modulus
+        sinh0 = torch.where(alpha > 0, alpha, 0.0)
+        cosh0 = (1.0 + sinh0.square()).sqrt()
+        tiny = (torch.finfo(z.dtype).eps / cosh0).detach()
+        z = torch.where(z > -tiny, z - z.detach() - tiny, z)  # with the slope that 0 has
+        z2 = z.square()
+        r2 = z2 * cosh0.square()
+        with torch.no_grad():
+            more = self._reach(z2, cosh0.square(), drop)
+            ends = (sinh0.square() + more).sqrt() * cosh0 + (cosh0.square() + more).sqrt() * sinh0
+            end = torch.asinh(more / ends)
+        back = torch.minimum(torch.asinh(torch.where(alpha > 0, 0.0, -alpha)), end)
+        length, total = torch.stack([end, back]), torch.zeros_like(z)
+        size = _nodes_at_once(length)
+        for nodes, weights in zip(x.split(size), w.split(size), strict=True):
+            grown = torch.expm1(nodes * length)
+            back = 1.0 / (1.0 + grown)
+            sinh, cosh = 0.5 * grown * (1.0 + back), 0.5 * (1.0 + grown + back)
+            more = sinh * ((1.0 + 2.0 * sinh0.square()) * sinh + 2.0 * sinh0 * cosh0 * cosh)
+            ratio = self._log_drop(z2 * more, r2).exp() / (cosh0 * cosh + sinh0 * sinh)
+            total = total + (weights * length * ratio).sum((0, 1))
+        return self._log_drop(r2, torch.zeros_like(r2)) + (total / math.pi).log()
 
     def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
         z, alpha = torch.broadcast_tensors((value - self.loc) / self.scale, self.alpha)
         z, alpha = (-z, -alpha) if upper else (z, alpha)
-        flip = z > 0
-        p = self._below(-z.abs(), torch.where(flip, -alpha, alpha))
-        p = p.clamp(torch.finfo(p.dtype).tiny, 1.0 - torch.finfo(p.dtype).eps / 2)
-        return torch.where(flip, torch.log1p(-p), p.log())
+        flip, far = z > 0, z.isinf()
+        z = torch.where(far, -1.0, torch.where(flip, -z, z))
+        out = self._log_below(z, torch.where(flip, -alpha, alpha))
+        out = torch.where(far, -math.inf, out)
+        return torch.where(flip, _log1mexp(out), out)
 
     def cdf(self, value: Tensor) -> Tensor:
         return self._log_tail(value, upper=False).exp()
@@ -181,11 +213,11 @@ class SkewNormal(_Skewed):
             + normal_log_cdf(self.alpha * z)
         )
 
-    def _log_survival(self, r2: Tensor) -> Tensor:
-        return -0.5 * r2
+    def _log_drop(self, more: Tensor, r2: Tensor) -> Tensor:
+        return -0.5 * more
 
-    def _symmetric_cdf(self, z: Tensor) -> Tensor:
-        return normal_cdf(z)
+    def _reach(self, z2: Tensor, start2: Tensor, drop: float) -> Tensor:
+        return 2.0 * drop / z2
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))
@@ -264,12 +296,11 @@ class SkewT(_Skewed):
         w = self.alpha * z * torch.sqrt((nu + 1.0) / (nu + z * z))
         return math.log(2.0) + log_t_pdf + _student_t_log_cdf_vec(w, nu + 1.0)
 
-    def _log_survival(self, r2: Tensor) -> Tensor:
-        df = self.df.unsqueeze(-1)
-        return -0.5 * df * torch.log1p(r2 / df)
+    def _log_drop(self, more: Tensor, r2: Tensor) -> Tensor:
+        return -0.5 * self.df * torch.log1p(more / (self.df + r2))
 
-    def _symmetric_cdf(self, z: Tensor) -> Tensor:
-        return _student_t_log_cdf_vec(z, self.df.expand(z.shape)).exp()
+    def _reach(self, z2: Tensor, start2: Tensor, drop: float) -> Tensor:
+        return (self.df / z2 + start2) * torch.expm1(2.0 * drop / (self.df + 1.0))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))

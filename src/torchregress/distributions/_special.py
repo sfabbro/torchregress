@@ -1,21 +1,18 @@
 """Special functions shared by the distributions and losses (private).
 
 The incomplete beta function by quadrature, and the Student-t log density and log CDF with
-tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``;
-quantiles by bisection on a CDF; the lower factor of a covariance given by a square root, and
-the terms of a normal density over the observed targets.
+tensor-valued degrees of freedom, all evaluated in float64; ``log1mexp``; the lower factor of a
+covariance given by a square root, and the terms of a normal density over the observed targets.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.distributions import Distribution
 from torch.linalg import solve_triangular
 
 from ..utils.numerics import matvec, project_out, solve_root, to_f64, work_dtype
@@ -124,87 +121,6 @@ def _low_rank_terms(factor: Tensor, diag: Tensor, resid: Tensor) -> tuple[Tensor
     return quad, width.log().sum(-1) + std.log().sum(-1)
 
 
-def _icdf_by_bisection(
-    dist: Distribution, q: Tensor, cdf: Callable[[Tensor], Tensor] | None = None
-) -> Tensor:
-    """Quantiles of a scalar-event ``dist`` by bisection on its ``cdf``.
-
-    Used for distributions without ``icdf``. The bracket starts at ``mean +/- 10 stddev``
-    (0 and 1 where those are undefined or infinite, as for heavy tails), doubles until it holds
-    ``q`` and stays inside the support. ``cdf`` replaces ``dist.cdf`` when given. With autograd
-    on, the result carries the implicit-function gradient (see :func:`_implicit_gradient`).
-    """
-    if len(dist.event_shape) != 0:
-        raise NotImplementedError(
-            f"{type(dist).__name__} has no icdf, and bisection needs a scalar event"
-        )
-    cdf = dist.cdf if cdf is None else cdf
-    with torch.no_grad():
-        try:
-            mean, std = dist.mean, dist.stddev
-        except NotImplementedError:
-            mean, std = q.new_zeros(()), q.new_ones(())
-        mean = torch.where(torch.isfinite(mean), mean, 0.0)
-        std = torch.where(torch.isfinite(std), std, 1.0).clamp_min(torch.finfo(q.dtype).eps)
-        try:
-            support = dist.support
-        except NotImplementedError:
-            support = None
-        first, last = (
-            torch.as_tensor(getattr(support, name, default)).to(q)
-            for name, default in (("lower_bound", -math.inf), ("upper_bound", math.inf))
-        )
-        lo = torch.maximum((mean - 10.0 * std).to(q.dtype), first)
-        hi = torch.minimum((mean + 10.0 * std).to(q.dtype), last)
-        lo, hi, _ = torch.broadcast_tensors(lo, hi, q)
-        # torch.compile and vmap cannot stop on a value: they double the bracket a fixed 24
-        # times (2**24 initial widths), which changes nothing once the bracket holds q.
-        fixed = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
-        for _ in range(24 if fixed else 60):
-            below = cdf(lo) > q
-            above = cdf(hi) < q
-            if not fixed and not bool(below.any() or above.any()):
-                break
-            width = hi - lo
-            lo = torch.where(below, torch.maximum(lo - width, first), lo)
-            hi = torch.where(above, torch.minimum(hi + width, last), hi)
-        for _ in range(80 if q.dtype == torch.float64 else 48):  # down to the rounding of cdf
-            mid = 0.5 * (lo + hi)
-            left = cdf(mid) < q
-            lo = torch.where(left, mid, lo)
-            hi = torch.where(left, hi, mid)
-    x = 0.5 * (lo + hi)
-    if torch.is_grad_enabled():
-        x = _implicit_gradient(dist, x, q, cdf)
-    return x
-
-
-def _implicit_gradient(
-    dist: Distribution, x: Tensor, q: Tensor, cdf: Callable[[Tensor], Tensor]
-) -> Tensor:
-    r"""``x``, the root of ``cdf(x) = q``, with the implicit-function gradient attached.
-
-    The value stays ``x``; the gradient is that of one Newton step from the root,
-    :math:`\partial x / \partial \theta = -(\partial F / \partial \theta) / f(x)` and
-    :math:`\partial x / \partial q = 1 / f(x)`. Rows where the density vanishes (``q``
-    falls in a gap between mixture components) get no gradient, and neither do
-    discrete distributions, whose quantiles are piecewise constant.
-    """
-    try:
-        if dist.support.is_discrete:
-            return x
-    except NotImplementedError:
-        pass
-    level = cdf(x)
-    if not (level.requires_grad or q.requires_grad):
-        return x
-    density = dist.log_prob(x).exp()
-    positive = density > torch.finfo(density.dtype).tiny
-    safe = torch.where(positive, density, torch.ones_like(density))
-    step = torch.where(positive, (q - level) / safe, torch.zeros_like(density))
-    return x + (step - step.detach())
-
-
 _LOG_2PI = math.log(2.0 * math.pi)
 
 
@@ -274,9 +190,15 @@ def _t_log_density(quad: Tensor, half_log_det: Tensor, df: Tensor, dim: Tensor) 
     return core.to(out_dtype) - half_log_det.to(out_dtype)
 
 
-def _beta_series(a: Tensor, b: Tensor, x: Tensor, y: Tensor) -> Tensor:
+def _nodes_at_once(t: Tensor) -> int:
+    """How many nodes of a quadrature to take in one call, for values of the size of ``t``: what
+    fits in the cache of a CPU, or a small part of the memory of an accelerator."""
+    return max(1, (1 << (14 if t.device.type == "cpu" else 23)) // max(1, t.numel()))
+
+
+def _beta_series(a: Tensor, b: Tensor, x: Tensor, y: Tensor, dtype: torch.dtype) -> Tensor:
     r"""``I_x(a, b)`` over ``x^a y^b / (a B(a, b))``, where ``y = 1 - x`` and
-    ``x <= (a + 1) / (a + b + 2)``.
+    ``x <= (a + 1) / (a + b + 2)``, for a result in ``dtype``.
 
     One step of the recurrence in ``a`` (DLMF 8.17.20), then an integral over the distance
     :math:`v` to ``x`` in log odds:
@@ -289,9 +211,13 @@ def _beta_series(a: Tensor, b: Tensor, x: Tensor, y: Tensor) -> Tensor:
     The integrand decreases, and its logarithm is concave. Cut where it is ``exp(-36)`` and
     spaced as by Takahasi and Mori (1974, https://doi.org/10.2977/prims/1195192451), 64 nodes
     leave a relative error of 1e-13; rounding adds about 1e-15 ``sqrt(a + b)`` when both are
-    large. No value decides what is computed next, so an accelerator never waits, and ``vmap``
-    and ``torch.compile`` can trace it.
+    large. For single precision, 24 nodes and a cut at ``exp(-19)`` leave 3e-8. No value decides
+    what is computed next, so an accelerator never waits, and ``vmap`` and ``torch.compile`` can
+    trace it.
     """
+    m, first, last, drop = 24, -2.8, 0.45, 19.0
+    if dtype == torch.float64:
+        m, first, last, drop = 64, -3.4, 0.57, 36.0
     n = a + b + 1.0
     # With w = v or -v, one integrand in two forms: the one with the smaller exponent c.
     swap = a + 1.0 > b
@@ -301,15 +227,15 @@ def _beta_series(a: Tensor, b: Tensor, x: Tensor, y: Tensor) -> Tensor:
         return c * w - n * torch.log1p(p * torch.expm1(w))
 
     with torch.no_grad():
-        end = torch.where(swap, 1.0, -1.0) * (36.0 - n * y.log()) / (a + 1.0)  # beyond the cut
+        end = torch.where(swap, 1.0, -1.0) * (drop - n * y.log()) / (a + 1.0)  # beyond the cut
         for _ in range(4):  # Newton's method for log(-log_integrand) as a function of log(w)
             value = log_integrand(end)
             slope = c - n * p / (p + q * (-end).exp())
-            end = end * (-36.0 / value) ** (value / (end * slope))
-        s = torch.linspace(-3.4, 0.57, 64, device=x.device, dtype=x.dtype)
+            end = end * (-drop / value) ** (value / (end * slope))
+        s = torch.linspace(first, last, m, device=x.device, dtype=x.dtype)
         nodes = (s - (-s).exp()).exp().reshape((-1,) + (1,) * x.dim())  # between 0 and 1
         weights = (s[1] - s[0]) * (1.0 + (-s).exp()).reshape(nodes.shape) * nodes
-    size = 8 if x.numel() < 1 << 20 else 1  # nodes at a time: fewer calls, or less memory
+    size = _nodes_at_once(x)
     parts = zip(nodes.split(size), weights.split(size), strict=True)
     total = sum((h * log_integrand(v * end).exp()).sum(0) for v, h in parts)
     return 1.0 + (a + b) * x * end.abs() * total
@@ -340,7 +266,7 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     central = u < 1.5 / (h + 2.5)
     a, b = torch.where(central, 0.5, h), torch.where(central, h, 0.5)
     lower, upper = torch.where(central, u, one_minus_u), torch.where(central, one_minus_u, u)
-    series = _beta_series(a, b, lower, upper)
+    series = _beta_series(a, b, lower, upper, dtype)
     # log((1 - u)^h / (a B(1/2, h))), where B(1/2, h) = Gamma(h) sqrt(pi) / Gamma(h + 1/2)
     log_beta = 0.5 * (math.log(math.pi) - h.log()) - _lgamma_ratio(h, 0.5)
     log_factor = -h * torch.log1p(z2 / nu) - a.log() - log_beta
@@ -383,7 +309,7 @@ def _reg_inc_beta(
         + b * torch.log1p(-gap / b)
         + 0.5 * ((b / (a * (a + b))).log() - _LOG_2PI)
         + (_stirling_error(a + b) - _stirling_error(a) - _stirling_error(b))
-        + _beta_series(a, b, x, y).log()
+        + _beta_series(a, b, x, y, dtype).log()
     ).masked_fill(empty, -math.inf)
     near = log_near.exp()
     if log:

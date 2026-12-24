@@ -98,8 +98,9 @@ the simulator, not that the simulator is right.
 
 - `reduction="none"` gives one score per row. Average those over batches with any running mean.
 - `alpha` is the miscoverage: 0.1 is a 90% interval.
-- Scores are exact where a closed form exists, and use `n_samples=256` draws otherwise.
-  [`register_crps`][torchregress.distributions.register_crps] adds the closed form of your own family.
+- Scores are exact where a formula exists. [`crps`][torchregress.metrics.crps] integrates the CDF of
+  any other distribution, one of your own included, with an error near 1e-5 of the score. The scores
+  of several targets, and distributions without a CDF, use `n_samples=256` draws.
 - `relative=True` divides residuals by \(1 + y\), the convention for photometric redshifts.
 - Arrays, lists and tensors all work; `[n]` and `[n, 1]` match, nothing else broadcasts.
 

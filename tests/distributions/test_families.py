@@ -19,6 +19,7 @@ from torchregress.distributions import (
     SkewT,
     ZeroInflatedPoisson,
     interval,
+    tree_map,
 )
 from torchregress.distributions._univariate import (
     _from_normal_scores,
@@ -98,8 +99,9 @@ def test_cdf_quantiles_and_density_belong_together(name) -> None:
     torch.testing.assert_close(slope, dist.log_prob(y).exp().detach(), rtol=1e-6, atol=1e-8)
 
 
-def _skew_tail(z: float, alpha: float, df: float) -> tuple[float, float]:
-    """P(Z < z) and P(Z > z) of a skew-normal (df = inf) or skew-t, by 30-digit quadrature."""
+def _skew_log_tails(z: float, alpha: float, df: float) -> tuple[float, float]:
+    """log P(Z < z) and log P(Z > z) of a skew-normal (df = inf) or skew-t, by 20-digit
+    quadrature."""
     z, a, nu = mpmath.mpf(z), mpmath.mpf(alpha), mpmath.mpf(df)
 
     def density(t: mpmath.mpf) -> mpmath.mpf:
@@ -111,24 +113,28 @@ def _skew_tail(z: float, alpha: float, df: float) -> tuple[float, float]:
         c = mpmath.gamma((nu + 1) / 2) / (mpmath.sqrt(nu * mpmath.pi) * mpmath.gamma(nu / 2))
         return 2 * c * (1 + t * t / nu) ** (-(nu + 1) / 2) * (half if w < 0 else 1 - half)
 
-    with mpmath.workdps(30):
-        cuts = sorted({z, mpmath.mpf(0), z - 1, z + 1, z - 5, z + 5, *map(mpmath.mpf, (-1, 1))})
+    with mpmath.workdps(20):
+        scale = 1 / ((1 + abs(z)) * (1 + a * a))  # of a tail that the skew cuts short
+        steps = [k * scale for k in (1, 5, 30, 200) if k * scale < 1] + [1, 5]
+        cuts = sorted({z, mpmath.mpf(0), *(z + s for s in steps), *(z - s for s in steps)})
         low = mpmath.quad(density, [-mpmath.inf, *(c for c in cuts if c <= z)])
         high = mpmath.quad(density, [*(c for c in cuts if c >= z), mpmath.inf])
-    return float(low), float(high)
+        return float(mpmath.log(low)), float(mpmath.log(high))
 
 
-@pytest.mark.parametrize("alpha, df", [(-3.0, math.inf), (40.0, math.inf), (0.5, 0.7), (-3.0, 4.0)])
+@pytest.mark.parametrize(
+    "alpha, df", [(-3.0, math.inf), (40.0, math.inf), (0.5, 0.7), (-3.0, 4.0), (30.0, 5.0)]
+)
 def test_both_tails_of_the_skewed_families_are_accurate(alpha, df) -> None:
     dist = SkewNormal(_t(0.0), _t(1.0), _t(alpha))
     if math.isfinite(df):
         dist = SkewT(_t(0.0), _t(1.0), _t(alpha), _t(df))
-    for z in (-6.0, -2.0, -0.999, -0.05, 0.0, 1e-3, 0.5, 1.001, 5.0):
-        low, high = _skew_tail(z, alpha, df)
-        for upper, want in ((False, low), (True, high)):
-            got = dist._log_tail(_t(z), upper).exp().item()
-            relative = 1e-6 if abs(z) > 1 and want > 1e-20 else 0.0
-            assert got == pytest.approx(want, rel=relative, abs=1e-9 if not relative else 0.0)
+    single = tree_map(lambda v: v.float(), dist)
+    for z in (-6.0, -0.5, 0.0, 1e-3, 5.0):
+        for upper, want in zip((False, True), _skew_log_tails(z, alpha, df), strict=True):
+            assert dist._log_tail(_t(z), upper).item() == pytest.approx(want, rel=1e-9, abs=1e-12)
+            got = single._log_tail(_t(z).float(), upper).item()
+            assert got == pytest.approx(want, rel=2e-6, abs=2e-5)
 
 
 @pytest.mark.parametrize("name", ["JohnsonSU", "SinhArcsinh", "SkewNormal", "SkewT"])

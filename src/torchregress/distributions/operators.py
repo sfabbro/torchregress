@@ -46,8 +46,9 @@ from torch.distributions import (
 )
 from torch.types import _size
 
+from ..utils.numerics import traced
 from ..utils.validation import as_dist
-from ._special import _icdf_by_bisection, _log1mexp, _lower_factor, _sum_factor
+from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
     _bounds,
@@ -67,9 +68,10 @@ from ._univariate import (
     _log_tail,
     _quantile,
     _quantile_exp,
+    _solve,
     is_discrete,
 )
-from .crps import register_crps
+from .crps import closed_form, crps_by_quadrature
 from .empirical import Empirical, _LinearCDF
 from .families import SkewNormal, SkewT
 from .pytree import (
@@ -228,7 +230,8 @@ def mixture(
 
     Returns:
         A :class:`~torch.distributions.MixtureSameFamily` when every component has
-        the same family and parameter layout, otherwise a ``Mixture``. A list of
+        the same family and parameter layout, otherwise a ``Mixture``. Draws with equal
+        weights are pooled in one :class:`Empirical`, and a list of
         :class:`~torchregress.joint.JointPredictive` gives another one.
 
     Example:
@@ -300,8 +303,11 @@ def _weights(logits: Optional[Tensor], batch: tuple[int, ...], k: int, ref: Tens
     return logits.expand(shape + (k,))
 
 
-def _same_family(components: Distribution, logits: Optional[Tensor]) -> MixtureSameFamily:
+def _same_family(components: Distribution, logits: Optional[Tensor]) -> Distribution:
     batch, k = components.batch_shape[:-1], components.batch_shape[-1]
+    if logits is None and isinstance(components, Empirical):  # the draws of all, together
+        draws = components.samples.movedim(1 + len(batch), 1).flatten(0, 1)
+        return Empirical(draws, event_dims=components.event_dims, validate_args=False)
     weights = _weights(logits, batch, k, _ref(components))
     if weights.shape[:-1] != batch:
         components = components.expand(weights.shape[:-1] + (k,))
@@ -313,7 +319,7 @@ class Mixture(Distribution):
     """Finite mixture of distributions of different families.
 
     Built by :func:`mixture` when the components cannot be stacked into one
-    :class:`~torch.distributions.MixtureSameFamily`. ``icdf`` is by bisection.
+    :class:`~torch.distributions.MixtureSameFamily`. ``icdf`` is by a search on ``cdf``.
 
     Args:
         components: Distributions with equal batch and event shapes.
@@ -396,23 +402,30 @@ class Mixture(Distribution):
         cdfs = torch.stack([_cdf(c, value) for c in self.components], -1)
         return (self.probs * cdfs).sum(-1)
 
+    def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
+        return log_sum(
+            self.logits + self._stack([_log_tail(c, x, upper) for c in self.components]), -1
+        )
+
+    def _tail_quantile(self, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
+        return _solve(self, q, upper)
+
     def icdf(self, value: Tensor) -> Tensor:
         ref = self.logits
         q = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-        return _icdf_by_bisection(self, q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
+        return self._tail_quantile(q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         # Every row picks a component for each of its draws, and a component is asked only for
         # as many draws as the row that takes most from it.
         shape = self._extended_shape(torch.Size(sample_shape))
         m, event = torch.Size(sample_shape).numel(), (1,) * len(self.event_shape)
-        traced = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
         with torch.no_grad():
             pick = Categorical(logits=self.logits, validate_args=False).sample((m,))
             out = None
             for k, component in enumerate(self.components):
                 taken = pick == k  # [m, *batch]
-                need = m if traced else int(taken.sum(0).max())
+                need = m if traced() else int(taken.sum(0).max())
                 if not need:
                     continue
                 draws = _draw(component, need)
@@ -727,12 +740,14 @@ class Convolved(Distribution):
     def cdf(self, value: Tensor) -> Tensor:
         return self._log_tail(value, upper=False).exp()
 
+    def _tail_quantile(self, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
+        marks = _marks(self.base), _marks(self.noise)  # once for every step of the search
+        return _solve(self, q, upper, functools.partial(self._log_tail, marks=marks))
+
     def icdf(self, value: Tensor) -> Tensor:
         ref = _ref(self.base)
         q = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
-        q = q.expand(torch.broadcast_shapes(q.shape, self.batch_shape))
-        marks = _marks(self.base), _marks(self.noise)  # once for every step of the search
-        return _icdf_by_bisection(self, q, lambda y: self._log_tail(y, False, marks).exp())
+        return self._tail_quantile(q.expand(torch.broadcast_shapes(q.shape, self.batch_shape)))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self.base.rsample(sample_shape) + self.noise.rsample(sample_shape)
@@ -943,7 +958,7 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
 
     Use it when rows outside the bounds were never observed (selection in the
     likelihood). Bounds are per row, as in :func:`censor`. Sampling needs
-    ``icdf`` (bisection on ``cdf`` otherwise, without gradients). ``Independent``
+    ``icdf`` (a search on ``cdf`` otherwise, without gradients). ``Independent``
     distributions are truncated component by component.
 
     Example:
@@ -1143,18 +1158,28 @@ def _standardized(d: _Bounded, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tenso
     return z, a, b, torch.maximum(torch.minimum(z, b), a)
 
 
-@register_crps(Censored)
-def _crps_censored(d: Distribution, y: Tensor) -> Optional[Tensor]:
-    r"""Censored Normal: :math:`\int_a^b (\Phi(t) - 1\{t \ge z\})^2 dt + |z - z_c|`."""
+@closed_form(Censored)
+def _crps_censored(d: Any, y: Tensor) -> Tensor:
+    r"""Between the bounds the CDF is that of the base; for a Normal
+    :math:`\int_a^b (\Phi(t) - 1\{t \ge z\})^2 dt + |z - z_c|`."""
     if type(d.base) is not Normal:
-        return None
+        between = d._clamp(y)
+        out = crps_by_quadrature(d.base, between, d._clamp) + (y - between).abs()
+        if is_discrete(d.base):  # a bound between two counts cuts a step of the CDF
+            if d.low is not None:
+                part = (d.low - d.low.floor()).nan_to_num()
+                out = out - part * _cdf(d.base, d.low).square()
+            if d.high is not None:
+                part = (d.high - d.high.floor()).nan_to_num()
+                out = out + part * (1.0 - _cdf(d.base, d.high)).square()
+        return out
     z, a, b, zc = _standardized(d, y)
     std = _ndtr_k(zc) - _ndtr_k(a) + _ndtr_k(-zc) - _ndtr_k(-b) + (z - zc).abs()
     return d.base.scale * std
 
 
-@register_crps(Truncated)
-def _crps_truncated(d: Distribution, y: Tensor) -> Optional[Tensor]:
+@closed_form(Truncated)
+def _crps_truncated(d: Any, y: Tensor) -> Optional[Tensor]:
     r"""Truncated Normal: :math:`\int_{-\infty}^y F^2 + \int_y^\infty (1 - F)^2`, by quadrature
     over the parts where the integrands are neither 0 nor 1."""
     if type(d.base) is not Normal:

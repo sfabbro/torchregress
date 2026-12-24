@@ -13,7 +13,7 @@ A smaller library in which every prediction is a `torch.distributions.Distributi
 a network, operators combine them, calibrators and conformal predictors take one and return one, and every metric scores
 one.
 
-- 217 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is gone,
+- 216 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is gone,
   and so are the methods without support in theory or in the literature.
 - Old names have no aliases. [Upgrade from 0.5.0](#upgrade-from-050) gives the replacement of each one.
 - There was no 0.6 release: this section covers everything since 0.5.0.
@@ -39,8 +39,9 @@ one.
   `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
   precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
-  distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `coverage_by_group` and
-  `conditional_coverage` show where intervals fail.
+  distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `crps` needs no draws
+  for a distribution with a CDF: it uses a closed form, or else a quadrature with an error near 1e-5 of the score.
+  `coverage_by_group` and `conditional_coverage` show where intervals fail.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local

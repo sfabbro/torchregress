@@ -56,5 +56,5 @@ The order of the arguments is the same, prediction first. Metrics here are funct
 | torchmetrics | torchregress |
 |:--|:--|
 | `MeanSquaredError(squared=False)`, `MeanAbsoluteError()`, `R2Score()` | [`rmse`][torchregress.metrics.rmse], [`mae`][torchregress.metrics.mae], [`r2`][torchregress.metrics.r2] |
-| `ContinuousRankedProbabilityScore()` on draws `[n, S]` | [`crps(Empirical(draws), y)`][torchregress.metrics.crps] on draws `[S, n]`, or `crps` of any distribution, in closed form where one exists |
+| `ContinuousRankedProbabilityScore()` on draws `[n, S]` | [`crps(Empirical(draws), y)`][torchregress.metrics.crps] on draws `[S, n]`, or `crps` of any distribution, from its CDF instead of draws |
 | `update` and `compute` over batches | `metric(..., reduction="none")` into a `torchmetrics.MeanMetric`, which also syncs across processes |

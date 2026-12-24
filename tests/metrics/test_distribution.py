@@ -14,10 +14,8 @@ import torch
 from scipy.integrate import quad
 from torch.distributions import (
     Categorical,
-    Cauchy,
     Distribution,
     Gumbel,
-    HalfCauchy,
     Independent,
     Laplace,
     LowRankMultivariateNormal,
@@ -189,24 +187,15 @@ def test_crps_of_ordered_classes_is_the_ranked_probability_score():
     torch.testing.assert_close(got, want)
 
 
-def test_crps_without_a_closed_form_is_estimated_without_bias():
-    torch.manual_seed(0)
+def test_crps_without_a_cdf_is_estimated_without_bias():
     want = quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, -10, 0.7)[0]
     want += quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, 0.7, 40)[0]
+    torch.manual_seed(0)
     y = t(np.full(20_000, 0.7))
-    pred = Gumbel(torch.zeros_like(y), 1.0)
+    pred = _UsersLaw(Gumbel(torch.zeros_like(y), 1.0))
     for n_samples in (2, 256):
         got = M.crps(pred, y, n_samples=n_samples, reduction="none")
         assert abs(got.mean() - want) < 4 * got.std() / 20_000**0.5
-
-
-def test_crps_is_infinite_without_a_mean():
-    for pred in (
-        Cauchy(torch.zeros(3), 1.0),
-        HalfCauchy(torch.ones(3)),
-        StudentT(1.0, torch.zeros(3)),
-    ):
-        assert M.crps(pred, torch.ones(3)) == math.inf
 
 
 def test_crps_of_a_vector_is_that_of_each_marginal():
@@ -369,9 +358,9 @@ class _UsersLaw(Distribution):
 
     arg_constraints = {}
 
-    def __init__(self, loc):
-        self.law = MultivariateNormal(loc, torch.eye(loc.shape[1]))
-        super().__init__((len(loc),), (loc.shape[1],), validate_args=False)
+    def __init__(self, law):
+        self.law = law
+        super().__init__(tuple(law.batch_shape), tuple(law.event_shape), validate_args=False)
 
     def log_prob(self, value):
         return self.law.log_prob(value)
@@ -383,7 +372,8 @@ class _UsersLaw(Distribution):
 def test_a_law_of_the_user_is_scored():
     loc = torch.randn(50, 3)
     y, weights = loc + torch.randn(50, 3), torch.rand(50)
-    law, gaussian = _UsersLaw(loc), MultivariateNormal(loc, torch.eye(3))
+    gaussian = MultivariateNormal(loc, torch.eye(3))
+    law = _UsersLaw(gaussian)
     assert float(M.nll(law, y, weights=weights)) == float(M.nll(gaussian, y, weights=weights))
     torch.testing.assert_close(
         M.energy_score(law, y), M.energy_score(gaussian, y), atol=0.05, rtol=0

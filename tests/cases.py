@@ -19,6 +19,8 @@ from torch.distributions import (
     Categorical,
     Distribution,
     Gamma,
+    Geometric,
+    Gumbel,
     Laplace,
     MixtureSameFamily,
     MultivariateNormal,
@@ -327,6 +329,10 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "crps[draws]": lambda t, y: metrics.crps(_draws(t), y),
     "crps[quantiles]": lambda t, y: metrics.crps(_quantiles(t), y),
     "crps[histogram]": lambda t, y: metrics.crps(_histogram(t), y),
+    "crps[quadrature]": lambda t, y: metrics.crps(Gumbel(t, 1.0), y),
+    "crps[mixed counts]": lambda t, y: metrics.crps(
+        mixture([Poisson(t.exp()), Geometric(t.sigmoid())]), y.exp().round()
+    ),
     "dawid_sebastiani": lambda t, y: metrics.dawid_sebastiani(_plane(t), _pair(y)),
     "energy_score": lambda t, y: metrics.energy_score(_joint_draws(t), _pair(y)),
     "variogram_score[draws]": lambda t, y: metrics.variogram_score(_joint_draws(t), _pair(y)),

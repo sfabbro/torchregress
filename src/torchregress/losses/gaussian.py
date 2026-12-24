@@ -18,7 +18,7 @@ from torch.distributions import (
 )
 
 from ..distributions._special import _low_rank_terms, _observed_terms
-from ..distributions.crps import crps_closed_form
+from ..distributions.crps import exact_crps
 from ..distributions.masking import decoupled, fill_masked, match_target
 from ..utils.numerics import matvec
 from ..utils.reduction import effective_weights
@@ -171,7 +171,7 @@ class GaussianCRPSLoss(GaussianNLLLoss):
         weights: Optional[Tensor] = None,
     ) -> Tensor:
         dist, target = self._elementwise(y_pred, target, mask)
-        crps = crps_closed_form(dist, target)
+        crps = exact_crps(dist, target)
         assert crps is not None
         return self._reduce(crps, mask, weights)
 

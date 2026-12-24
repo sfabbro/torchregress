@@ -10,7 +10,6 @@ Every prediction is a :class:`torch.distributions.Distribution`. This package ad
   :class:`JohnsonSU`, :class:`SinhArcsinh`, :class:`GEV`,
   :class:`AsymmetricLaplace`, :class:`ZeroInflatedPoisson`),
   :class:`StudentTMixture` and :class:`FlowDistribution`;
-- :func:`register_crps`, which adds a closed-form CRPS;
 - pytree registration of every torch and torchregress distribution, so ``vmap``,
   ``torch.export`` and :func:`tree_map` treat a distribution as a tree of tensors;
 - six operators that take and return distributions: :func:`mixture`, :func:`convolve`,
@@ -24,7 +23,6 @@ Every prediction is a :class:`torch.distributions.Distribution`. This package ad
 # _affine and _recalibrated register the classes calibrators return as pytree nodes, so
 # that tables of calibrated predictions read back.
 from . import _affine, _recalibrated  # noqa: F401
-from .crps import register_crps
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -64,7 +62,6 @@ __all__ = [
     "marginal",
     "mixture",
     "propagate",
-    "register_crps",
     "to_table",
     "tree_map",
     "truncate",
