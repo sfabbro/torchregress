@@ -153,7 +153,7 @@ def _check_knots(n_knots: Any) -> None:
         raise ValueError(f"n_knots must be an integer >= 2, 'all' or None, got {n_knots!r}")
 
 
-@dataclass
+@dataclass(repr=False)
 class PITCalibrator(_Saved):
     r"""Recalibrates each target of a prediction through its PIT values (Kuleshov et al. 2018).
 
@@ -289,7 +289,7 @@ def _target_index(pred: Distribution, device: torch.device) -> Tensor:
     return torch.arange(math.prod(pred.event_shape), device=device).reshape(pred.event_shape)
 
 
-@dataclass
+@dataclass(repr=False)
 class BinnedPITCalibrator(_Saved):
     r"""Recalibrates through PIT values separately in bins of covariates.
 

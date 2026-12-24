@@ -137,6 +137,15 @@ def test_both_tails_of_the_skewed_families_are_accurate(alpha, df) -> None:
             assert got == pytest.approx(want, rel=2e-6, abs=2e-5)
 
 
+def test_moments_of_a_skew_t_without_finite_ones() -> None:
+    df = torch.tensor([0.8, 1.0, 1.5, 2.0, 2.5, 5.0], dtype=torch.float64)
+    for alpha in (0.0, 1.0, -3.0):
+        law, sym = SkewT(_t(0.3), _t(1.2), _t(alpha), df), torch.distributions.StudentT(df)
+        assert torch.equal(law.mean.isnan(), sym.mean.isnan())
+        assert torch.equal(law.variance.isnan(), sym.variance.isnan())
+        assert torch.equal(law.variance.isinf(), sym.variance.isinf())
+
+
 @pytest.mark.parametrize("name", ["JohnsonSU", "SinhArcsinh", "SkewNormal", "SkewT"])
 def test_quantiles_far_in_both_tails(name: str) -> None:
     """The CDF rounds to 1 at a normal score of 9, the score itself does not."""

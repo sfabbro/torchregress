@@ -83,7 +83,7 @@ from ..distributions.pytree import (
     _widest,
 )
 from ..utils.numerics import matvec, row_blocks, seeded, solve_root, traced
-from ..utils.validation import to_tensor
+from ..utils.validation import carrier, to_tensor
 from ._common import (
     MOMENT_DRAWS,
     flat_draws,
@@ -301,8 +301,10 @@ class JointPredictive(Distribution):
         return to_tensor(y).to(device=self.device, dtype=self.dtype)
 
     def _check(self, y: Any) -> Tensor:
-        y = self.as_input(y)
-        if y.dim() < 2 or y.shape[-2:] != self._batch_shape + self._event_shape:
+        y, shape = self.as_input(y), self._batch_shape + self._event_shape
+        if shape[1:] == (1,) and y.shape[-2:] != shape and y.shape[-1:] == shape[:1]:
+            y = y.unsqueeze(-1)  # [n] for one target
+        if y.dim() < 2 or y.shape[-2:] != shape:
             raise ValueError(
                 f"y must be [n, d] or [*S, n, d] with n = {self.batch_size} and "
                 f"d = {self.event_dim}, got {tuple(y.shape)}"
@@ -372,6 +374,7 @@ def as_joint(dist: Distribution) -> JointPredictive:
         >>> dist.condition([0], torch.ones(3, 1)).mean[0]  # E[y2 | y1 = 1]; Gaussians only
         tensor([0.8000])
     """
+    dist = carrier(dist)
     if isinstance(dist, JointPredictive):
         return dist
     if not isinstance(dist, Distribution):
@@ -586,10 +589,7 @@ class DistributionJoint(JointPredictive):
         return super().marginal(idx) if exact is None else as_joint(exact)
 
     def _closed_marginals(self) -> Optional[Distribution]:
-        try:
-            first = _closed_marginal(self.distribution, [0], True)
-        except NotImplementedError:
-            return None
+        first = _closed_marginal(self.distribution, [0], True)
         return None if first is None else _per_target(self.distribution)
 
     @property
@@ -831,6 +831,13 @@ def smoothed(law: JointPredictive, n_draws: int = 256, width: float = 1.0) -> Jo
     scale = std * (width * (4 / ((d + 2) * k)) ** (1 / (d + 4)))
     centres = (draws - loc.unsqueeze(1)) / scale.unsqueeze(1)
     return rescale(KernelJoint(centres.contiguous()), loc, scale)
+
+
+def kernel_centres(law: JointPredictive) -> Optional[Tensor]:
+    """The draws ``[K, n, d]`` that :func:`smoothed` puts a kernel around."""
+    if isinstance(law, AffineJoint) and isinstance(law.base, KernelJoint):
+        return law._unstandardise(law.base.centres.movedim(1, 0))
+    return None
 
 
 class MixtureJoint(Mixture, JointPredictive):

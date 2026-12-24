@@ -36,6 +36,11 @@ def crps_by_quadrature(dist: Any, y: Tensor) -> Tensor:
     return out + (y - at) * (2.0 * _cdf_ends(dist, y)[0] - 1.0)
 
 
+UNKNOWN_BEYOND = (
+    "values beyond a limit are not known, nor is their mean; quantile(dist, 0.5) is the median"
+)
+
+
 def _limited(d: Any) -> bool:
     """Whether some values of ``d`` are censored."""
     parts = [getattr(d, name, None) for name in ("base", "base_dist", "component_distribution")]
@@ -47,7 +52,7 @@ def moments(dist: Any) -> tuple[Tensor, Tensor]:
     r"""The mean and the variance of a ``dist`` of one target, computed in double precision from
     :math:`E[h(Y)] = h(m) + \int_m^\infty h' (1 - F) - \int_{-\infty}^m h' F` with its median."""
     if _limited(dist):
-        raise NotImplementedError("values beyond a limit are not known, nor is their mean")
+        raise NotImplementedError(UNKNOWN_BEYOND)
     ref = _reference_tensor(dist)
     double = work_dtype(ref.device)
     dist = _map_params(lambda t: t.to(double) if t.is_floating_point() else t, dist)

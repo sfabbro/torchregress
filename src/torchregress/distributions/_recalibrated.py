@@ -29,7 +29,7 @@ from ..utils.numerics import (
     work_dtype,
 )
 from ._quadrature import moments
-from ._support import Density, atoms, density, log_density, nearest, within
+from ._support import Density, atoms, density, log_density, nearest, shown, within
 from ._univariate import (
     _distinct,
     _from_normal_scores,
@@ -207,6 +207,7 @@ class Recalibrated(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     has_rsample = False
 
     def __init__(
@@ -434,6 +435,7 @@ class RecalibratedJoint(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     has_rsample = False
 
     def __init__(

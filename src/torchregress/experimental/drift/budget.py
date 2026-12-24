@@ -45,6 +45,7 @@ import torch
 from scipy.special import betaincinv
 from torch import Tensor
 
+from torchregress._parameters import Shown
 from torchregress.conformal._thresholds import _ROUND_OFF, finite_sample_quantile
 
 __all__ = [
@@ -449,7 +450,7 @@ def _weight_diagnostics(weights: Optional[Tensor], n: int) -> Dict[str, float]:
     }
 
 
-class DriftRobustConformal:
+class DriftRobustConformal(Shown):
     """Split or weighted conformal threshold that keeps ``1 - alpha`` under a drift budget.
 
     The source procedure runs at level ``beta = g^{-1}(1 - alpha)``, where

@@ -9,13 +9,14 @@ import torch
 from torch import Tensor
 from torch.distributions import Normal, StudentT
 
+from .._parameters import Shown
 from .._rows import not_fitted
 from ..utils.numerics import to_f64
 
 __all__ = ["BayesianLinearHead"]
 
 
-class BayesianLinearHead:
+class BayesianLinearHead(Shown):
     r"""Bayesian linear regression on fixed features, with an exact posterior.
 
     A last layer for a frozen network, or a correction of its predictions that follows a stream

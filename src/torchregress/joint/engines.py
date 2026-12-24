@@ -13,6 +13,7 @@ import torch
 from torch import Tensor, nn
 from torch.distributions import Distribution
 
+from .._parameters import Shown
 from ..distributions import QuantileDistribution, marginal
 from ..losses.mdn import MixtureDensityLoss
 from ..models._residual import ResidualNetwork
@@ -23,7 +24,7 @@ from ._heads import bounded_means
 __all__ = ["MarginalEngine", "MixtureNetworkEngine", "QuantileNetworkEngine"]
 
 
-class MarginalEngine:
+class MarginalEngine(Shown):
     """Anything that predicts per-target distributions.
 
     Wrap a tabular foundation model, boosted quantiles or any other per-target

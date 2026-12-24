@@ -13,6 +13,7 @@ from ..distributions import tree_map
 from ..distributions.intervals import _level
 from ..distributions.masking import match_target
 from ..utils.reduction import effective_weights
+from ..utils.validation import carrier
 from ._common import point_of
 from .calibration import calibration_error, hpd_level, pit, pit_ks
 from .distribution import crps, energy_score, nll
@@ -71,7 +72,7 @@ def report(
         >>> sorted(report((y - 1.0, y + 1.0), y))
         ['alpha', 'coverage', 'interval_score', 'interval_width']
     """
-    row = {"mask": mask, "weights": weights}
+    pred, row = carrier(pred), {"mask": mask, "weights": weights}
 
     def levels() -> Tensor:
         """Probability levels of the observed targets, uniform for a calibrated prediction."""

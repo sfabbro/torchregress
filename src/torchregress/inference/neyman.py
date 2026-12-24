@@ -33,6 +33,7 @@ import torch.nn.functional as F
 from scipy.special import bdtr
 from torch import Tensor, nn
 
+from .._parameters import Shown
 from .._rows import not_fitted
 from ..conformal._thresholds import rank
 from ..joint._common import train
@@ -66,7 +67,7 @@ class _QuantileNetwork(nn.Module):
         return torch.cat([raw[:, :1], F.softplus(raw[:, 1:])], dim=1).cumsum(1)
 
 
-class CriticalValueRegressor:
+class CriticalValueRegressor(Shown):
     r"""Critical value :math:`C(\theta)` of a test statistic, learned from simulated pairs.
 
     Args:

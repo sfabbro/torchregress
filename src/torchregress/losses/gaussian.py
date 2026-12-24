@@ -235,8 +235,11 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         \ell = w\,(\mu - y)^2 + \frac{1}{2} \left[ \log(2\pi\sigma^2)
             + \frac{(y - \mathrm{sg}(\mu))^2}{\sigma^2} \right].
 
-    The mean trains as in plain least squares, whatever the variance head does, and the
-    variance fits the residuals of that mean (:math:`\mathrm{sg}` stops the gradient).
+    The gradient on the mean output is that of plain least squares, whatever the variance output
+    says, and the variance fits the residuals of that mean (:math:`\mathrm{sg}` stops the
+    gradient). Layers that both outputs share still learn from the variance term. For a mean
+    that trains as if it were alone, give each its own head and stop that gradient too:
+    ``torch.cat([mean_head(h), spread_head(h.detach())], -1)`` of the shared features ``h``.
 
     Args:
         mean_weight: Weight :math:`w \ge 0` of the mean term: one number, or one per target.

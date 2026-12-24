@@ -1,4 +1,4 @@
-"""The arguments of an estimator, as the tools of scikit-learn read and set them (private)."""
+"""The arguments of an object: in its ``repr``, and for the tools of scikit-learn (private)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,20 @@ import inspect
 from typing import Any, Self
 
 
-class Parameters:
+class Shown:
+    """Base of the objects whose ``repr`` is the call that makes them."""
+
+    def __repr__(self) -> str:
+        """The class, and the arguments that differ from their defaults."""
+        shown, kept = [], vars(self)
+        for name, param in inspect.signature(type(self)).parameters.items():
+            value = kept.get(name, kept.get(f"{name}_fn", param.default))
+            if type(value) is not type(param.default) or value != param.default:
+                shown.append(f"{name}={value!r}")
+        return f"{type(self).__name__}({', '.join(shown)})"
+
+
+class Parameters(Shown):
     """Base of the estimators: ``clone``, ``Pipeline`` and ``cross_val_score`` of scikit-learn
     work on them.
 
@@ -43,12 +56,3 @@ class Parameters:
 
         targets = TargetTags(required=True, multi_output=True)
         return Tags(estimator_type="regressor", target_tags=targets, regressor_tags=RegressorTags())
-
-    def __repr__(self) -> str:
-        """The arguments that differ from their defaults."""
-        shown = []
-        for name, param in inspect.signature(type(self)).parameters.items():
-            value = self.get_params(deep=False)[name]
-            if type(value) is not type(param.default) or value != param.default:
-                shown.append(f"{name}={value!r}")
-        return f"{type(self).__name__}({', '.join(shown)})"

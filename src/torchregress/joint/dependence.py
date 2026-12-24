@@ -75,6 +75,7 @@ from torch import Tensor, nn
 from torch.distributions import Distribution, Independent, MultivariateNormal
 from torch.types import _size
 
+from .._parameters import Shown
 from ..distributions._univariate import _from_normal_scores, _normal_scores
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
@@ -227,7 +228,7 @@ _register(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class Dependence(ABC):
+class Dependence(Shown, ABC):
     r"""A model of the score density :math:`q(z \mid x)`, fitted on training normal scores.
 
     ``fit(z, x)`` learns from scores ``z [N, d]`` (and optionally covariates
@@ -318,9 +319,6 @@ class Dependence(ABC):
             raise ValueError(f"x must be [N, p] with N = {z.shape[0]}, got {tuple(x.shape)}")
         self._event_dim = int(z.shape[1])
         self._like = z.new_empty(0)
-
-    def __repr__(self) -> str:
-        return f"{type(self).__name__}()"
 
 
 def _score_moments(z: Tensor) -> tuple[Tensor, Tensor]:

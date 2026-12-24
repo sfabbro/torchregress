@@ -292,9 +292,10 @@ class SkewT(_Skewed):
 
     @property
     def variance(self) -> Tensor:
-        """NaN for ``df <= 2``, where it is not finite."""
+        """Infinite for ``1 < df <= 2``, and NaN for ``df <= 1``, as for a ``StudentT``."""
         square = self.df / (self.df - 2.0).clamp_min(1e-6) - self._standard_mean.square()
-        return torch.where(self.df > 2.0, self.scale.square() * square, math.nan)
+        heavy = torch.where(self.df > 1.0, math.inf, math.nan)
+        return torch.where(self.df > 2.0, self.scale.square() * square, heavy)
 
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:

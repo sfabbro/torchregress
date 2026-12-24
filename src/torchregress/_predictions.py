@@ -61,9 +61,11 @@ def rows2d(t: Tensor) -> Tensor:
     return t.reshape(t.shape[0], -1)
 
 
-def _lacks(dist: Distribution, what: str, who: str) -> TypeError:
-    hint = "; propagate(transform, base) has it" if type(dist) is TransformedDistribution else ""
-    return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{hint}")
+def _lacks(dist: Distribution, what: str, who: str, err: Exception) -> TypeError:
+    why = f": {err}" if str(err) else ""
+    if type(dist) is TransformedDistribution:
+        why = "; propagate(transform, base) has it"
+    return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{why}")
 
 
 def center(pred: Prediction, who: str) -> Tensor:
@@ -72,7 +74,7 @@ def center(pred: Prediction, who: str) -> Tensor:
         try:
             return pred.mean
         except NotImplementedError as err:
-            raise _lacks(pred, "mean", who) from err
+            raise _lacks(pred, "mean", who, err) from err
     return torch.as_tensor(pred)
 
 
@@ -84,7 +86,7 @@ def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
             return base._moments()
         return dist.mean, dist.variance
     except NotImplementedError as err:
-        raise _lacks(dist, "mean and variance", who) from err
+        raise _lacks(dist, "mean and variance", who, err) from err
 
 
 def scalar_base(dist: Distribution) -> Distribution:

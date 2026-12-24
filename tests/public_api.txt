@@ -680,4 +680,4 @@ viz.plot_intervals(pred, y_true, *, x=None, alpha=None, ax=None)
 viz.plot_joint_diagnostics(pred, y_true, *, x=None, region=None, names=None, n_samples=256, max_targets=6, seed=0)
 viz.plot_pit(pred, y_true, *, bins=20, ax=None)
 viz.plot_uncertainty(pred, y_true, *, bins=10, label='Prediction', color='#4477AA', ax=None)
-top level: CQR, ConformalRegressor, GaussianNLLLoss, MultiQuantileLoss, SplitConformal, coverage, crps, interval, interval_score, mixture, nll, quantile, rmse
+top level: CQR, ConformalRegressor, GaussianNLLLoss, JointRegressor, MultiQuantileLoss, SplitConformal, coverage, crps, interval, interval_score, mixture, nll, quantile, rmse

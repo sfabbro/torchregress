@@ -27,6 +27,7 @@ import copy
 import math
 import os
 import warnings
+from functools import cached_property
 from typing import Any, Callable
 
 import torch
@@ -50,6 +51,7 @@ from ..distributions.pytree import (
     tree_map,
 )
 from ..utils.numerics import row_blocks, to_f64, traced
+from ..utils.validation import alpha_levels
 
 
 class ResidualLaw:
@@ -381,27 +383,22 @@ def _walk_out(
 class RegionSet:
     """A :class:`~torchregress.joint.JointRegion` as the set of a joint predictive."""
 
-    def __init__(self, region: Any, alphas: tuple[float, ...]) -> None:
+    def __init__(self, region: Any) -> None:
         self.region = region
-        self.alphas = tuple(float(a) for a in alphas)
+        self.alphas, self._scalar = alpha_levels(region.alpha)
 
     def contains(self, y: Tensor, alpha: float) -> Tensor:
         inside = self.region.contains(y)
-        if len(self.alphas) > 1:
-            inside = inside[..., self.alphas.index(alpha)]
-        return inside
+        return inside if self._scalar else inside[..., self.alphas.index(alpha)]
+
+    @cached_property
+    def _box(self) -> tuple[Tensor, Tensor]:
+        return self.region.bounding_box()
 
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
-        region = self.region
-        region._require_complete_rows("interval()")
-        closed = region.score._closed_box(region._state, region.threshold, region._masked)
-        if closed is None:
-            raise TypeError(
-                f"the bounding box of a {region.score!r} region has no closed form; test "
-                "membership with contains(out, y), or take a Monte Carlo inner estimate with "
-                "cp.region(pred).bounding_box()"
-            )
-        lower, upper = closed
+        lower, upper = self._box
+        if self._scalar:
+            return lower, upper
         level = self.alphas.index(alpha)
         return lower[:, level], upper[:, level]
 

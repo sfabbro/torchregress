@@ -11,6 +11,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Categorical, Distribution
 
+from .._parameters import Shown
 from .._predictions import scalar_base
 from .._rows import mark, not_fitted
 from ..distributions._recalibrated import Reweighted, log_bin_masses
@@ -21,7 +22,7 @@ __all__ = ["LabelShift"]
 _EM_STEPS, _EM_TOLERANCE = 2000, 1e-7
 
 
-class LabelShift:
+class LabelShift(Shown):
     r"""Correction of predictions for a shift of the labels.
 
     Under label shift the inputs of a given label have the same law in the source and in the

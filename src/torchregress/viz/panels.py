@@ -13,6 +13,7 @@ from torch.distributions import Distribution
 from torchregress.distributions import interval
 from torchregress.distributions.intervals import _level
 from torchregress.metrics import calibration_error, coverage, pit
+from torchregress.utils.validation import as_dist, carrier
 
 from ._common import ALERT, BAND, GREY, MAIN, as_numpy, panel
 
@@ -52,6 +53,7 @@ def plot_intervals(
         >>> ax.get_legend().get_texts()[0].get_text()
         '90% interval (covers 91%)'
     """
+    pred = carrier(pred)
     if isinstance(pred, Distribution):
         alpha = _level(pred, alpha, "plot_intervals", default=0.1)
         pred = interval(pred, alpha=alpha)
@@ -198,7 +200,7 @@ def plot_uncertainty(
         >>> len(ax.lines[-1].get_xdata())
         5
     """
-    y = as_numpy(y_true).reshape(-1)
+    pred, y = as_dist(pred, "plot_uncertainty"), as_numpy(y_true).reshape(-1)
     mean = np.broadcast_to(as_numpy(pred.mean).reshape(-1), y.shape)
     sd = np.broadcast_to(as_numpy(pred.stddev).reshape(-1), y.shape)
     groups = np.array_split(np.argsort(sd, kind="stable"), min(bins, y.size))

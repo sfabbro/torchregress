@@ -1213,6 +1213,36 @@ def test_marginal_rejects_what_it_cannot_do() -> None:
         marginal(D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)), 2)
 
 
+class _Rotation(D.Transform):
+    """A transform that mixes the targets, whose parameters torchregress does not know."""
+
+    domain = codomain = D.constraints.real_vector
+    bijective = True
+    matrix = torch.tensor([[0.8, -0.6], [0.6, 0.8]])
+
+    def _call(self, x: torch.Tensor) -> torch.Tensor:
+        return x @ self.matrix.mT
+
+    def _inverse(self, y: torch.Tensor) -> torch.Tensor:
+        return y @ self.matrix
+
+    def log_abs_det_jacobian(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return x.new_zeros(x.shape[:-1])
+
+
+@pytest.mark.parametrize("cls", [D.TransformedDistribution, propagate])
+def test_marginals_through_a_transform_that_mixes_the_targets(cls: Any) -> None:
+    torch.manual_seed(0)
+    base = D.Independent(D.Normal(torch.zeros(4, 2), torch.tensor([1.0, 2.0])), 1)
+    law = cls(_Rotation(), base) if cls is propagate else cls(base, [_Rotation()])
+    one = marginal(law, 0)
+    assert isinstance(one, Empirical) and one.batch_shape == (4,)
+    exact = math.hypot(0.8 * 1.0, 0.6 * 2.0)
+    torch.testing.assert_close(one.stddev, torch.full((4,), exact), rtol=0.1, atol=0.0)
+    lower, upper = interval(law, alpha=0.1)
+    assert lower.shape == (4, 2) and (lower < upper).all()
+
+
 def test_without_a_closed_form_the_marginal_is_that_of_kept_draws() -> None:
     torch.manual_seed(0)
     law = D.Dirichlet(torch.tensor([[1.0, 2.0, 3.0], [4.0, 0.5, 0.5]]))

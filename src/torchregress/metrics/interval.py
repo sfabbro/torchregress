@@ -18,6 +18,7 @@ from torch.distributions import Distribution
 from torchregress.distributions.intervals import _level, contains, interval
 from torchregress.distributions.pytree import _reference_tensor
 from torchregress.utils.numerics import traced
+from torchregress.utils.validation import carrier
 
 from ._common import as_float, reduce_scores
 
@@ -26,6 +27,7 @@ __all__ = ["coverage", "interval_score", "interval_width"]
 
 def _bounds(pred: Any, alpha: Optional[float]) -> tuple[Tensor, Tensor]:
     """``(lower, upper)`` of a tuple, or of a distribution at ``alpha``."""
+    pred = carrier(pred)
     if isinstance(pred, Distribution):
         return interval(pred, alpha=alpha)
     if not isinstance(pred, (tuple, list)) or len(pred) != 2:
@@ -73,6 +75,7 @@ def interval_score(
         >>> interval_score((torch.zeros(2), torch.ones(2)), torch.tensor([0.5, 2.0]), alpha=0.5)
         tensor(3.)
     """
+    pred = carrier(pred)
     alpha = _level(pred, alpha, "interval_score")
     lo, hi = _bounds(pred, alpha)
     y = _targets(y_true, lo)
@@ -114,6 +117,7 @@ def coverage(
         >>> coverage((torch.zeros(4), torch.ones(4)), torch.tensor([0.0, 0.5, 1.0, 2.0]))
         tensor(0.7500)
     """
+    pred = carrier(pred)
     if isinstance(pred, Distribution):
         inside = contains(pred, y_true, alpha=alpha)
         inside = inside.to(as_float(_reference_tensor(pred)).dtype)

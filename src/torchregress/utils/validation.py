@@ -34,8 +34,14 @@ def to_tensor(data: Any) -> torch.Tensor:
     return torch.as_tensor(data)
 
 
+def carrier(pred: Any) -> Any:
+    """``pred``, or the prediction that carries it if it is a joint region."""
+    return getattr(pred, "_carrier", pred)
+
+
 def as_dist(pred: Any, what: str) -> Distribution:
-    """``pred``, checked to be a distribution."""
+    """``pred``, checked to be a distribution. A joint region gives the one that carries it."""
+    pred = carrier(pred)
     if isinstance(pred, Distribution):
         return pred
     raise TypeError(

@@ -13,7 +13,7 @@ A smaller library in which every prediction is a `torch.distributions.Distributi
 a network, operators combine them, calibrators and conformal predictors take one and return one, and every metric scores
 one.
 
-- 216 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is gone,
+- 190 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is gone,
   and so are the methods without support in theory or in the literature.
 - Old names have no aliases. [Upgrade from 0.5.0](#upgrade-from-050) gives the replacement of each one.
 - There was no 0.6 release: this section covers everything since 0.5.0.
@@ -70,13 +70,14 @@ one.
   conformal predictor has a level of its own. It keeps its calibrated intervals when you select rows or change units,
   refuses another level, and loses them in an operator that changes its law, such as `truncate` or `mixture`.
   `censor(out, low=0.0)` cuts them at zero. Its intervals for several targets cover whole rows, and `coverage` counts
-  them so.
+  them so. `interval`, `coverage`, `report` and every other function of a prediction also take a joint region.
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
   can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
 - **scikit-learn**: `JointRegressor` and `ConformalRegressor` work in its pipelines, `cross_val_score` and `GridSearchCV`.
+- **Printing**: a composed prediction shows its parts, and a calibrator or a conformal predictor the call that makes it.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
   estimate, so `interval(estimate, alpha=0.1)` is its confidence interval.
 - **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
@@ -107,7 +108,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `hidden_features=`; `ensemble_size=`; `num_classes=`; `prior_sigma=` | `hidden_dims=`; `n_members=`; `n_classes=`; `prior_std=` |
 | `hidden=(128, 128)`, `embedding_hidden=`, `head_hidden=`, `activation=` of a network that the library builds | `hidden_dim=128, n_blocks=2`: these are residual networks now |
 | `q_hat`, `temperature`, ... | `threshold_`, `temperature_`, ...: what a fit learns ends in `_` |
-| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `interval`, `quantile`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor` |
+| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `interval`, `quantile`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor`, `JointRegressor` |
 
 #### Losses
 

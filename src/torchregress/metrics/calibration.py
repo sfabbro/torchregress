@@ -304,6 +304,7 @@ def calibration_error(
         >>> bool(calibration_error(right, y) < 0.02 < calibration_error(narrow, y))
         True
     """
+    pred = as_dist(pred, "calibration_error")
     value = pit(pred, y_true)
     if levels is None:
         base = pred.base_dist if isinstance(pred, Independent) else pred

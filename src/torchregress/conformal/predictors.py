@@ -11,6 +11,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from .. import _predictions as _pred
+from .._parameters import Shown
 from .._predictions import Prediction
 from .._rows import (
     check_fresh,
@@ -36,7 +37,7 @@ from ._thresholds import Calibration, rank, rows_needed
 __all__ = ["CQR", "CTI", "CVPlus", "DistributionalConformal", "SplitConformal"]
 
 
-class _Predictor:
+class _Predictor(Shown):
     """What the predictors share: calibration on held-out rows, and the call.
 
     A predictor says which predictions it takes (:meth:`_shape`), how it scores the targets of
@@ -785,7 +786,7 @@ class CTI(_Predictor):
         return _out.with_set(dist, _out.DensitySet(dist, threshold, self.alpha, self.grid_size))
 
 
-class CVPlus:
+class CVPlus(Shown):
     r"""CV+ and jackknife+: conformal intervals from the models of a cross-validation.
 
     No rows are set aside. Model :math:`k` of :math:`K` is trained without fold :math:`k`, each

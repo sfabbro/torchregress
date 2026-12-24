@@ -7,13 +7,14 @@ from typing import Optional
 import torch
 from torch import Tensor
 
+from .._parameters import Shown
 from .._rows import not_fitted
 from ..utils.numerics import to_f64, units_of
 
 __all__ = ["DensityRatio"]
 
 
-class DensityRatio:
+class DensityRatio(Shown):
     r"""Importance weights :math:`w(x) = p_t(x) / p_s(x)` between two samples of inputs.
 
     A logistic regression tells the target rows from the source rows. With both samples given

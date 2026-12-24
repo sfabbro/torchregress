@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any, Optional
 
 import torch
+import torch.utils._pytree as _pytree
 from torch import Tensor
 from torch.distributions import (
     AffineTransform,
@@ -32,10 +33,25 @@ from torch.distributions import (
 from . import _elementary
 
 
+def shown(dist: Distribution) -> str:
+    """The ``repr`` of a distribution made of others, or of a table: that of torch's families,
+    with the parts in place of parameters."""
+    keyed, _ = _pytree.tree_flatten_with_path(dist, is_leaf=lambda part: part is not dist)
+    parts = []
+    for (key,), part in keyed:
+        part = getattr(dist, key.name, part)
+        if isinstance(part, Tensor) and part.numel() != 1:
+            part = part.size()
+        parts.append(f"{key.name}: {part}")
+    return f"{type(dist).__name__}({', '.join(parts)})"
+
+
 class Transformed(TransformedDistribution):
     """torch's class with the density of this module, 0 outside the range of the transforms, and
     the CDF and quantiles of :mod:`._univariate`. A count or a limit keeps its probability, which
     a map does not change. The mean and the variance are integrals of the CDF."""
+
+    __repr__ = shown
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)

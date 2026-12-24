@@ -56,7 +56,7 @@ from torch.types import _size
 from ..utils.numerics import seeded, traced, work_dtype
 from ..utils.validation import as_dist
 from . import _elementary
-from ._quadrature import crps_by_quadrature, moments
+from ._quadrature import UNKNOWN_BEYOND, crps_by_quadrature, moments
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
@@ -77,6 +77,7 @@ from ._support import (
     nearest,
     origin,
     pooled,
+    shown,
     stacked,
     within,
 )
@@ -346,6 +347,7 @@ class Mixture(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
 
     def __init__(
         self,
@@ -788,6 +790,7 @@ class Convolved(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     support = constraints.real
 
     def __init__(
@@ -1053,6 +1056,7 @@ class _Bounded(Distribution):
     """Shared plumbing: a univariate base and optional per-row bounds."""
 
     arg_constraints: dict = {}
+    __repr__ = shown
     support = constraints.real
 
     def __init__(self, base: Distribution, low: _Bound, high: _Bound) -> None:
@@ -1192,6 +1196,14 @@ class Censored(_Bounded):
         validate_args: Optional[bool] = None,
     ) -> None:
         super().__init__(base, low, high)
+
+    @property
+    def mean(self) -> Tensor:
+        raise NotImplementedError(UNKNOWN_BEYOND)
+
+    @property
+    def variance(self) -> Tensor:
+        raise NotImplementedError(UNKNOWN_BEYOND)
 
     @property
     def _atoms(self) -> int:
@@ -1602,7 +1614,8 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     (:class:`Empirical`), the results of :func:`convolve` and :func:`mixture`, and any of
     these after transforms that act on one target at a time. Any other distribution, such as a
     flow over several targets, gives the marginal of 1,000 of its draws, which it keeps for the
-    next call. For a sequence, a :class:`~torchregress.joint.JointPredictive` returns its own
+    next call: 4 kB per row and target in single precision, so predict a million rows in parts.
+    For a sequence, a :class:`~torchregress.joint.JointPredictive` returns its own
     ``marginal(dims)``.
 
     Example:
@@ -1704,18 +1717,16 @@ def _marginal_empirical(d: Empirical, idx: list[int], squeeze: bool) -> Distribu
 @_register_marginal(TransformedDistribution)
 def _marginal_transformed(
     d: TransformedDistribution, idx: list[int], squeeze: bool
-) -> Distribution:
+) -> Optional[Distribution]:
     maps = elementwise(d)
     if maps is None or not d.base_dist.event_shape:
-        raise NotImplementedError(
-            "the marginal of a transformed distribution needs transforms of one target at a time"
-        )
+        return None  # a transform that mixes the targets, as in a flow
+    if any(not isinstance(p, Tensor) for p in _pytree.tree_leaves(maps)):
+        return None  # a transform whose parameters are not known
     axis = len(d.batch_shape)
     i = torch.as_tensor(idx, device=_ref(d.base_dist).device)
 
-    def pick(p: Any) -> Tensor:
-        if not isinstance(p, Tensor):
-            raise NotImplementedError(f"no marginal through a {type(p).__name__}")
+    def pick(p: Tensor) -> Tensor:
         return p.select(axis, idx[0]) if squeeze else p.index_select(axis, i)
 
     shape, transforms = d.batch_shape + d.event_shape, []

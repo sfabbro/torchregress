@@ -26,12 +26,13 @@ from torch import Tensor
 from torch.distributions import Distribution, MixtureSameFamily
 from torch.types import _size
 
+from .._parameters import Shown
 from .._rows import check_fresh, mark, not_fitted, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal._thresholds import Calibration, rank
 from ..distributions._special import _observed_terms
 from ..distributions.pytree import _draw, tree_map
-from ..utils.numerics import safe_cholesky, solve_root
+from ..utils.numerics import safe_cholesky, seeded, solve_root
 from ..utils.validation import alpha_levels, to_tensor
 from ._common import sample_shape_of
 from .predictive import (
@@ -40,6 +41,7 @@ from .predictive import (
     JointPredictive,
     MixtureJoint,
     as_joint,
+    kernel_centres,
     rescale,
     smoothed,
 )
@@ -59,6 +61,7 @@ __all__ = [
 _State = dict[str, Tensor]
 # How much wider than the prediction its copies are that propose points for a volume.
 _WIDTHS = (1.0, 2.0, 4.0, 8.0)
+_BOX_SEED = 0x2F6E2B1
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -139,7 +142,7 @@ def _like_input(out: Tensor, y: Tensor) -> Tensor:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class ConformalScore(ABC):
+class ConformalScore(Shown, ABC):
     """Conformity score :math:`s(x, y)`: small means typical under the predictive.
 
     Subclasses implement :meth:`_evaluate`, and :meth:`_prepare` when the score
@@ -220,9 +223,6 @@ class ConformalScore(ABC):
     ) -> Optional[tuple[Tensor, Tensor]]:
         """Exact bounding box ``([n, L, d], [n, L, d])``, if any."""
         return None
-
-    def __repr__(self) -> str:
-        return f"{type(self).__name__}()"
 
 
 class DensityScore(ConformalScore):
@@ -328,9 +328,6 @@ class HPDScore(ConformalScore):
         share = torch.where(high > low, (inner - low) / (high - low), 1.0)
         level = 1.0 - (above - 1 + share) / last
         return _like_input(level + (inner - lp), y)
-
-    def __repr__(self) -> str:
-        return f"HPDScore(n_samples={self.n_samples})"
 
 
 class LatentScore(ConformalScore):
@@ -540,7 +537,7 @@ def default_score(predictive: JointPredictive, masked: bool = False) -> Conforma
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class JointConformal:
+class JointConformal(Shown):
     r"""Conformal regions of several targets, from one score of the whole vector.
 
     A :class:`ConformalScore` :math:`s(x, y)` is small for targets that are typical under the
@@ -557,9 +554,8 @@ class JointConformal:
 
     A call returns the predictions carrying their regions:
     :func:`~torchregress.distributions.contains` tests joint membership, and
-    :func:`~torchregress.distributions.interval` gives the bounding boxes where they have a closed
-    form (:class:`MahalanobisScore`, :class:`MaxResidualScore`). :meth:`region` returns the
-    :class:`JointRegion` itself, for volumes and draws.
+    :func:`~torchregress.distributions.interval` gives the bounding boxes.
+    :meth:`region` returns the :class:`JointRegion` itself, for volumes and draws.
 
     Args:
         alpha: Miscoverage rate, or several (nested regions, in that order).
@@ -720,7 +716,7 @@ class JointConformal:
         """
         call = {"groups": groups, "test_weights": test_weights, "x": x}
         region = self._bounded_region(pred, **call)
-        return mark(_out.with_set(pred, _out.RegionSet(region, self._alphas)), pred, self, **call)
+        return mark(_out.with_set(pred, _out.RegionSet(region)), pred, self, **call)
 
     def _joint(self, pred: Any) -> JointPredictive:
         return as_joint(pred)
@@ -818,7 +814,9 @@ def _spread(law: JointPredictive) -> JointPredictive:
 class JointRegion:
     r"""Calibrated joint regions :math:`R_\alpha(x_i) = \{y : s(x_i, y) \le t_i\}`.
 
-    Built by :meth:`JointConformal.region`; one region per row and level.
+    Built by :meth:`JointConformal.region`; one region per row and level.  Every function
+    that takes a prediction takes a region in its place: ``coverage(region, y)`` counts the rows
+    whose targets are all inside, and ``interval(region)`` gives the :meth:`bounding_box`.
 
     **Targets of interest and nuisance targets.**  To obtain a region for a
     subset of targets only (integrating out the nuisance ones), calibrate and
@@ -888,6 +886,11 @@ class JointRegion:
     @property
     def n_levels(self) -> int:
         return int(self.threshold.shape[1])
+
+    @property
+    def _carrier(self) -> Distribution:
+        """The prediction that carries this region, for the functions that take predictions."""
+        return _out.with_set(self.predictive, _out.RegionSet(self))
 
     def _squeeze(self, out: Tensor, axis: int) -> Tensor:
         return out.select(axis, 0) if self._scalar else out
@@ -1117,9 +1120,10 @@ class JointRegion:
 
         Exact for the box and the ellipsoid.  Otherwise a search inside the region, for each
         target and side, from the outermost of ``n_samples`` draws (:meth:`sample`) outward in
-        ten rounds of 32 trial points.  The box is never too large.  It is 0.3% too small for
-        an ellipsoid in five dimensions, and 1.3% in 16.  ``-inf``/``+inf`` for an infinite
-        threshold.
+        ten rounds of 32 trial points.  For a prediction given as draws, it also starts from
+        these.  The box is never too large.  It is 0.3% too small for an ellipsoid in five
+        dimensions, and 1.3% in 16.  The search has a random stream of its own, so a region
+        always gets the same box.  ``-inf``/``+inf`` for an infinite threshold.
         """
         self._require_complete_rows("bounding_box()")
         closed = self.score._closed_box(self._state, self.threshold, self._masked)
@@ -1127,9 +1131,15 @@ class JointRegion:
             lower, upper = closed
         else:
             ends = []
-            for level in range(self.n_levels):
-                draws = self.sample((n_samples,), level=level)
-                ends.append(torch.stack([self._outermost(draws, level, s) for s in (-1, 1)]))
+            kernels = kernel_centres(self.predictive)
+            with seeded(_BOX_SEED):
+                for level in range(self.n_levels):
+                    draws = self.sample((n_samples,), level=level)
+                    if kernels is not None:  # a lone kernel far out hardly gives a draw
+                        inside = self._inside(kernels)[..., level].unsqueeze(-1)
+                        other = draws[torch.arange(len(kernels)) % len(draws)]
+                        draws = torch.cat([draws, torch.where(inside, kernels, other)])
+                    ends.append(torch.stack([self._outermost(draws, level, s) for s in (-1, 1)]))
             lower, upper = torch.stack(ends, dim=2)  # [2, n, L, d]
             infinite = (torch.isinf(self.threshold) & (self.threshold > 0)).unsqueeze(-1)
             infinite = infinite.to(lower.device)

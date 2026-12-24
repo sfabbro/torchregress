@@ -16,6 +16,7 @@ from torch.distributions import Distribution, constraints
 from torch.types import _size
 
 from ..utils.numerics import normal_icdf, traced
+from ._support import shown
 
 __all__ = ["Empirical", "Histogram", "QuantileDistribution"]
 
@@ -61,6 +62,7 @@ class Empirical(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     support = constraints.real
     has_rsample = True
 
@@ -195,6 +197,7 @@ class _LinearCDF(Distribution):
     beyond them. The parent of :class:`QuantileDistribution` and :class:`Histogram`."""
 
     arg_constraints: dict = {}
+    __repr__ = shown
     support = constraints.real
     has_rsample = True
 

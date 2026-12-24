@@ -56,9 +56,9 @@ class DensityWeights(nn.Module):
 
     Reference:
         Yang et al. (2021), "Delving into Deep Imbalanced Regression", ICML,
-        arXiv:2102.09554 (label distribution smoothing). Steininger et al. (2021),
-        "Density-based weighting for imbalanced regression", Machine Learning 110,
-        2187-2211.
+        arXiv:2102.09554: the inverse of a smoothed label density, or its root. Steininger et
+        al. (2021), "Density-based weighting for imbalanced regression", Machine Learning 110,
+        2187-2211, take weights that fall linearly with the density instead.
     """
 
     grid: Tensor

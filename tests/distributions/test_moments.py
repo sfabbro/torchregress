@@ -21,6 +21,7 @@ from torch.distributions import (
     StudentT,
 )
 
+from torchregress._predictions import center
 from torchregress.distributions import (
     GEV,
     SinhArcsinh,
@@ -200,5 +201,9 @@ def test_a_vector_after_a_map_and_a_limited_value() -> None:
     limited = mixture(
         [censor(Normal(torch.zeros(3), 1.0), low=0.0), Normal(torch.zeros(3), 1.0)], torch.zeros(2)
     )
-    with pytest.raises(NotImplementedError, match="limit"):
-        propagate(ExpTransform(), limited).mean  # noqa: B018
+    for law in (limited, limited.components[0], propagate(ExpTransform(), limited)):
+        for moment in ("mean", "variance"):
+            with pytest.raises(NotImplementedError, match="beyond a limit are not known"):
+                getattr(law, moment)
+    with pytest.raises(TypeError, match=r"needs the mean of Censored.*quantile\(dist, 0.5\)"):
+        center(limited.components[0], "this")

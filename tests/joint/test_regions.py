@@ -34,6 +34,15 @@ from torchregress.joint import (
     as_joint,
 )
 from torchregress.joint.predictive import smoothed
+from torchregress.metrics import (
+    calibration_error,
+    coverage,
+    interval_score,
+    interval_width,
+    nll,
+    report,
+    rmse,
+)
 
 F64 = torch.float64
 D = 3
@@ -421,14 +430,53 @@ def test_membership_of_a_region_does_not_change_between_calls():
     assert torch.equal(region.contains(probe), region.contains(probe))
 
 
-def test_intervals_are_the_bounding_boxes():
+@pytest.mark.parametrize("score", [MahalanobisScore, MaxResidualScore, LatentScore])
+def test_intervals_are_the_bounding_boxes(score):
     pred, y = _problem(300, 4)
-    for score in (MahalanobisScore(), MaxResidualScore()):
-        cp = JointConformal(0.1, score).fit(pred, y)
-        for got, box in zip(interval(cp(pred)), cp.region(pred).bounding_box()):
-            torch.testing.assert_close(got, box)
-    with pytest.raises(TypeError, match="closed form"):
-        interval(JointConformal(0.1, HPDScore()).fit(pred, y)(pred))
+    one, two = (JointConformal(a, score()).fit(pred, y) for a in (0.1, [0.5, 0.1]))
+    box = one.region(pred).bounding_box()
+    torch.testing.assert_close(interval(one(pred)), box, rtol=0, atol=0)  # the search as well
+    torch.testing.assert_close(interval(two(pred), alpha=0.1), box, rtol=0.02, atol=0.02)
+    assert (interval(two(pred), alpha=0.5)[1] < box[1]).all()
+
+
+def test_the_metrics_take_a_region():
+    pred, y = _problem(300, 4)
+    new, y_new = _problem(2000, 5)
+    cp = JointConformal([0.5, 0.1], HPDScore()).fit(pred, y)
+    region = cp.region(new)
+    inside = region.contains(y_new)
+    assert float(coverage(region, y_new, alpha=0.1)) == pytest.approx(_mean(inside[:, 1]))
+    assert torch.equal(contains(region, y_new, alpha=0.5), inside[:, 0])
+    lower, upper = region.bounding_box()
+    torch.testing.assert_close(interval(region, alpha=0.5), (lower[:, 0], upper[:, 0]))
+    assert float(interval_width(region, alpha=0.5)) == pytest.approx(
+        float((upper - lower)[:, 0].mean())
+    )
+    assert interval_score(region, y_new, alpha=0.1) > interval_width(region, alpha=0.1)
+    torch.testing.assert_close(nll(region, y_new), nll(new, y_new))
+    with pytest.raises(ValueError, match="several levels"):
+        coverage(region, y_new)
+    assert rmse(region, y_new) == rmse(new, y_new)
+    assert calibration_error(region, y_new) == calibration_error(new, y_new)
+    cp = JointConformal(0.1, HPDScore()).fit(pred, y)
+    torch.manual_seed(0)
+    carried = report(cp(new), y_new)
+    torch.manual_seed(0)
+    scores = report(cp.region(new), y_new)
+    assert scores == pytest.approx(carried)
+    assert scores["alpha"] == 0.1 and scores["coverage"] == pytest.approx(0.9, abs=0.05)
+
+
+def test_the_targets_of_one_target_may_come_without_an_axis():
+    pred = Independent(Normal(torch.zeros(300, 1), 1.0), 1)
+    y = pred.sample()
+    region = JointConformal(0.1).fit(pred, y[:, 0]).region(pred)
+    assert torch.equal(region.contains(y[:, 0]), region.contains(y))
+    draws = pred.sample((7,))
+    assert torch.equal(region.contains(draws[..., 0]), region.contains(draws))
+    with pytest.raises(ValueError, match="n = 300 and d = 1"):
+        region.contains(y[:299, 0])
 
 
 # -- missing targets -----------------------------------------------------------

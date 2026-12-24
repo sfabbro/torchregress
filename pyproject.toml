@@ -67,7 +67,7 @@ test = [
     "torchmetrics>=1.9",
 ]
 docs = [
-    "zensical>=0.0.73",
+    "zensical>=0.1.7",
     "mkdocstrings-python>=1.18",
 ]
 viz = [

@@ -12,7 +12,7 @@ from torchregress.distributions import Empirical, quantile
 from torchregress.distributions.pytree import _draw
 from torchregress.utils.numerics import traced
 from torchregress.utils.reduction import effective_weights, reduce_values
-from torchregress.utils.validation import match_shape, to_tensor
+from torchregress.utils.validation import carrier, match_shape, to_tensor
 
 
 def as_float(x: Any) -> Tensor:
@@ -23,6 +23,7 @@ def as_float(x: Any) -> Tensor:
 
 def point_of(pred: Any, middle: bool = False) -> Tensor:
     """Point predictions: a tensor as it is, or the mean of a distribution, or its median."""
+    pred = carrier(pred)
     if not isinstance(pred, Distribution):
         return as_float(pred)
     return quantile(pred, 0.5) if middle else pred.mean

@@ -19,6 +19,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from .._parameters import Shown
 from .numerics import to_f64
 
 
@@ -35,7 +36,7 @@ def _sorted_1d(values: Tensor, name: str, min_len: int) -> Tensor:
     return v
 
 
-class HistogramBasis:
+class HistogramBasis(Shown):
     """Bin indicators on ``edges`` ``[K + 1]``: bins ``[e_k, e_{k+1})``, the last one closed.
 
     ``E[h(Y)]`` is the vector of bin masses; the features sum to one on the support.
