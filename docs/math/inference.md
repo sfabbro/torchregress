@@ -103,6 +103,15 @@ The confidence region is \(\{\theta_0 : T(\theta_0) \le c\}\), with \(c\) a quan
 consistent point estimate, so it stays valid when \(\theta\) is hardly identified.
 Nuisance coordinates are profiled, and each takes one degree of freedom.
 
+An independent measurement that depends on \(\theta\), with residual \(r(\theta)\), zero on average
+at the truth, and Gaussian errors of covariance \(C = L L^\top\), adds the equations
+\(L^{-1} r(\theta) = 0\) with unit covariance (`external`). It may have parameters of its own. There
+are then more equations than parameters: \(\hat\theta\) minimises \(T\), as in least squares, and the
+minimum measures the misfit. The region leaves the misfit out. With \(H\) the derivative of all the
+equations \(\hat U\) by \(\theta\), it uses
+\(T = \hat U^\top \hat\Sigma^{-1} H (H^\top \hat\Sigma^{-1} H)^{-1} H^\top \hat\Sigma^{-1} \hat U\) with
+\(P\) degrees of freedom.
+
 [`DistributionPPI`][torchregress.inference.DistributionPPI] is the case
 \(\psi = h(y) - \theta\): bins of a histogram, values of a CDF or coefficients of a
 spline of the distribution of \(y\).

@@ -146,10 +146,10 @@ def test_exact_bootstrap_matches_resampling(predicted):
         unlabeled_blocks=ub,
     )
     theta = torch.tensor([0.9, 1.1], dtype=DT)
-    tot = ee.block_totals(theta)
+    tot = ee.block_totals(theta, jacobian=True)
     lam = 0.7
-    counts = ee._counts(5, seed=3)
-    u_fast, _ = ee._resampled_statistic(tot, lam, counts, None, tot.score(lam))
+    counts = ee._counts(5, torch.Generator().manual_seed(3))
+    u_fast, _ = ee._resampled_statistic(tot, lam, counts, torch.zeros(5, 0), ())
     for b in range(5):
         rows_g = torch.cat(
             [
@@ -348,6 +348,77 @@ def test_balance_has_its_level_with_few_blocks():
         ppi = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
         low += ppi.block_totals(torch.zeros(2)).balance()[1] < 0.1
     assert 0.05 < low / 200 < 0.16  # binomial sd 0.02
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-7, 1e7])
+def test_an_external_measurement_joins_with_its_inverse_variance(unit):
+    """A mean from rows and a Gaussian measurement of it, in any units of the score."""
+    y, f, fu = _mean_data()
+    alone = EstimatingEquationPPI(mean_score, y, f, fu, lam=0.8).fit([0.0])
+    value, var = 1.2, 0.003
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: unit * mean_score(theta, z),
+        y,
+        f,
+        fu,
+        lam=0.8,
+        external=[(lambda theta: theta - value, torch.tensor([[var]], dtype=DT))],
+    )
+    est = ppi.fit([0.0])
+    weight = 1 / alone.cov.item(), 1 / var
+    want = (weight[0] * alone.theta.item() + weight[1] * value) / sum(weight)
+    assert est.converged
+    assert est.theta.item() == pytest.approx(want)
+    assert est.cov.item() == pytest.approx(1 / sum(weight))
+    # The misfit of the two is one degree of freedom, and the test of theta does not count it.
+    misfit = (alone.theta.item() - value) ** 2 / (alone.cov.item() + var)
+    assert est.statistic == pytest.approx(misfit)
+    away = est.theta + 2 * est.se
+    stat, critical, _, _ = ppi.test(away, lam=0.8, critical="chi2")
+    assert stat == pytest.approx(4.0) and critical == pytest.approx(3.841, abs=1e-3)
+
+
+def test_an_external_measurement_may_bring_a_parameter_of_its_own():
+    """The rows give a mean, the measurement its product with a factor that the rows ignore."""
+    y, f, fu = _mean_data()
+    alone = EstimatingEquationPPI(mean_score, y, f, fu).fit([0.0])
+    value, var = 3.0, 0.004
+    product = (lambda theta: theta[:1] * theta[1:] - value, torch.tensor([[var]], dtype=DT))
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: mean_score(theta[:1], z), y, f, fu, external=[product]
+    )
+    est = ppi.fit([0.5, 1.0])
+    mean, factor = est.theta.tolist()
+    assert est.lam == pytest.approx(alone.lam)
+    assert mean == pytest.approx(alone.theta.item())
+    assert est.se[0].item() == pytest.approx(alone.se.item())
+    assert factor == pytest.approx(value / mean)
+    propagated = var / mean**2 + (factor / mean * alone.se.item()) ** 2
+    assert est.cov[1, 1].item() == pytest.approx(propagated)
+
+
+def test_region_with_external_measurements_has_the_chi2_critical_value():
+    """Two parameters from one mean and three measurements, with many blocks."""
+    y, f, fu = _mean_data(n=600, big_n=6000, seed=2)
+    design = torch.tensor([[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=DT)
+    value = design @ torch.tensor([1.0, 2.0], dtype=DT) + torch.tensor([0.05, -0.05, 0.02])
+    cov = 0.003 * (torch.eye(3, dtype=DT) + 0.3)
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: mean_score(theta[:1], z),
+        y,
+        f,
+        fu,
+        labeled_blocks=torch.arange(600) % 300,
+        unlabeled_blocks=torch.arange(6000) % 300,
+        external=[(lambda theta: design @ theta - value, cov)],
+    )
+    est = ppi.fit([0.0, 0.0])
+    grid = est.theta + torch.tensor([[0.0, 0.0], [0.04, 0.0], [0.0, 0.04]], dtype=DT)
+    region = ppi.region(est, grid, interest=[0, 1], n_boot=4000)
+    assert region.dof == 2
+    wald = [((x - est.theta) @ torch.linalg.solve(est.cov, x - est.theta)).item() for x in grid]
+    assert region.statistic.tolist() == pytest.approx(wald, abs=1e-6)
+    assert region.critical.tolist() == pytest.approx([5.99] * 3, rel=0.08)
 
 
 def test_input_validation():

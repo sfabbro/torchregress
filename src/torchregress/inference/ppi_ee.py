@@ -26,6 +26,8 @@ Lam = Union[float, Tensor]
 """A scalar power-tuning parameter, or one per score component ``[Q]``."""
 ScoreFn = Callable[[Tensor, Any], Tensor]
 """``score(theta: Tensor[P], batch) -> Tensor[rows, Q]``; twice differentiable in theta."""
+External = tuple[Callable[[Tensor], Tensor], Tensor]
+"""``residual(theta: Tensor[P]) -> Tensor[R]`` of a measurement, and its covariance ``[R, R]``."""
 
 _DTYPE = torch.float64
 # Above this many blocks the exact bootstrap is refused (it materialises [B, K] counts).
@@ -106,7 +108,8 @@ class PPIEstimate:
         lam: Power-tuning parameter used (a float, or ``[Q]`` for ``lam="auto_diag"``
             or a vector ``lam``).
         score_norm: ``||U(theta)||`` at the returned point.
-        statistic: Score statistic ``U^T Sigma^{-1} U`` (Hansen J for ``Q > P``).
+        statistic: Score statistic ``U^T Sigma^{-1} U``. With more equations (and external
+            measurements) than parameters it tests the model (Hansen's J).
         converged: Whether the Gauss-Newton iteration met its tolerance (for
             ``method="one_step"``, whether a second step would move less than it).
         n_iter: Iterations run.
@@ -168,7 +171,8 @@ class PPIRegion:
         pvalue: p-value at each point ``[G]``.
         contains: ``pvalue > alpha`` ``[G]``.
         theta: Full parameter at each point, nuisances profiled ``[G, P]``.
-        dof: ``Q - P_N`` (the chi-square degrees of freedom).
+        dof: ``Q - P_N`` (the chi-square degrees of freedom), or ``P - P_N`` with external
+            measurements.
         alpha: Level.
         critical_method: ``"chi2"`` or ``"block_bootstrap"``.
         lam: Power-tuning parameter used.
@@ -213,22 +217,28 @@ class _BlockTotals:
     n: Tensor  # [K]        sum b over gold rows
     n_pred: Tensor  # [K]   sum b over gold rows with a prediction
     big_n: Tensor  # [K]    sum a
+    external: Tensor  # [R] residuals of the external measurements in units of their errors
     jac_psi: Tensor | None = None  # [Q, P] d/dtheta of sum b * psi
     jac_mg: Tensor | None = None
     jac_mu: Tensor | None = None
+    jac_external: Tensor | None = None  # [R, P]
 
     def score(self, lam: Lam) -> Tensor:
+        """Score of the rows, then the external residuals ``[Q + R]``."""
         n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
-        return (self.psi.sum(0) - lam * self.mg.sum(0)) / n + lam * share * self.mu.sum(0) / big_n
+        gold = (self.psi.sum(0) - lam * self.mg.sum(0)) / n
+        return torch.cat([gold + lam * share * self.mu.sum(0) / big_n, self.external])
 
     def jacobian(self, lam: Lam) -> Tensor:
         assert self.jac_psi is not None and self.jac_mg is not None and self.jac_mu is not None
+        assert self.jac_external is not None
         n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
         col = lam.reshape(-1, 1) if isinstance(lam, Tensor) else lam
-        return (self.jac_psi - col * self.jac_mg) / n + col * share * self.jac_mu / big_n
+        gold = (self.jac_psi - col * self.jac_mg) / n
+        return torch.cat([gold + col * share * self.jac_mu / big_n, self.jac_external])
 
     def influence(self, lam: Lam) -> Tensor:
-        """Block influence ``[K, Q]`` of the score."""
+        """Block influence ``[K, Q]`` of the score of the rows."""
         n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
         e = self.psi - lam * self.mg
         r_bar = e.sum(0) / n
@@ -240,12 +250,18 @@ class _BlockTotals:
         )
 
     def covariance(self, lam: Lam) -> Tensor:
+        """Covariance ``[Q, Q]`` of the score of the rows."""
         return _block_covariance(self.influence(lam))
+
+    def precision(self, lam: Lam) -> Tensor:
+        """Inverse covariance ``[Q + R, Q + R]`` of the whole score."""
+        cov = _ridged(self.covariance(lam))
+        return torch.linalg.inv(_with_unit_errors(cov, len(self.external)))
 
     def balance(self) -> tuple[Tensor, float]:
         """What the predictions add to the score, zero on average if both samples have the same
         population: in standard errors ``[Q]``, and the p-value of zero."""
-        gap = self.score(1.0) - self.score(0.0)
+        gap = (self.score(1.0) - self.score(0.0))[: self.psi.shape[1]]
         cov = _block_covariance(self.influence(1.0) - self.influence(0.0))
         se = torch.sqrt(torch.diagonal(cov))
         some = se > 0  # a component without predictions has no difference
@@ -311,6 +327,10 @@ class EstimatingEquationPPI:
             variate, useful when components are predicted with unequal quality, such
             as histogram bins), a fixed float (``0`` is gold only, ``1`` classical
             PPI) or a fixed ``[Q]`` tensor.
+        external: Independent measurements that depend on ``theta``: pairs of a function
+            ``residual(theta) -> [R]``, zero on average at the truth, and the covariance
+            ``[R, R]`` of these Gaussian residuals.  They may bring parameters of their own,
+            which the score then ignores.
         chunk_size: Rows per score call.
 
     Example:
@@ -353,6 +373,7 @@ class EstimatingEquationPPI:
         labeled_blocks: Tensor | None = None,
         unlabeled_blocks: Tensor | None = None,
         lam: float | Tensor | Literal["auto", "auto_diag"] = "auto",
+        external: Sequence[External] = (),
         chunk_size: int = 65_536,
     ) -> None:
         self.score_fn = score
@@ -391,6 +412,10 @@ class EstimatingEquationPPI:
         if float(self.b.sum()) <= 0 or float(self.a.sum()) <= 0:
             raise ValueError("weights must not all be zero")
         self.lam_spec = lam
+        self.external = [
+            (residual, torch.linalg.cholesky(to_f64(cov).to(self.device)))
+            for residual, cov in external
+        ]
         self.chunk_size = int(chunk_size)
         self.gold_block, self.unlabeled_block, self.n_blocks = self._index_blocks(
             labeled_blocks, unlabeled_blocks
@@ -449,17 +474,20 @@ class EstimatingEquationPPI:
                 sums = torch.zeros(self.n_blocks, val.shape[1], dtype=_DTYPE, device=self.device)
             sums.index_add_(0, blocks[sl], val.detach())
             if jac:
-                total = val.sum(0)
-                rows_j = []
-                for q in range(total.numel()):
-                    (g,) = torch.autograd.grad(
-                        total[q], th, retain_graph=q + 1 < total.numel(), allow_unused=True
-                    )
-                    rows_j.append(torch.zeros_like(th) if g is None else g)
-                part = torch.stack(rows_j).to(_DTYPE)
+                part = _jacobian(val.sum(0), th)
                 jacobian = part if jacobian is None else jacobian + part
         assert sums is not None
         return sums, jacobian
+
+    def _external_residuals(self, theta: Tensor, jac: bool) -> tuple[Tensor, Tensor | None]:
+        th = theta.detach().clone().requires_grad_(jac)
+        with torch.set_grad_enabled(jac):
+            parts = [
+                torch.linalg.solve_triangular(chol, residual(th).to(_DTYPE)[:, None], upper=False)
+                for residual, chol in self.external
+            ]
+            values = torch.cat([th.new_zeros(0, 1), *parts])[:, 0]
+        return values.detach(), _jacobian(values, th) if jac else None
 
     def block_totals(self, theta: Tensor, *, jacobian: bool = False) -> _BlockTotals:
         """Per-block sums at ``theta`` (and the summed Jacobians if requested)."""
@@ -482,13 +510,14 @@ class EstimatingEquationPPI:
                 (self.unlabeled_block, self.a),
             )
         )
-        return _BlockTotals(psi, mg, mu, n_k, n_pred_k, big_n_k, jp, jg, ju)
+        external, je = self._external_residuals(theta, jacobian)
+        return _BlockTotals(psi, mg, mu, n_k, n_pred_k, big_n_k, external, jp, jg, ju, je)
 
     # -- power tuning ---------------------------------------------------------
 
     @staticmethod
     def _tuned_lambda(tot: _BlockTotals, diagonal: bool = False) -> Lam:
-        """PPI++ lambda minimising ``tr(S Var(U) S^T)``, S = inverse gold Jacobian.
+        """PPI++ lambda minimising ``tr(S Var(U) S^T)``, S = (pseudo-)inverse gold Jacobian.
 
         With ``diagonal`` one weight per component: the influence is affine,
         ``g + d diag(lam)``, so the objective ``||(g + d diag(lam)) S^T||_F^2`` is a
@@ -498,13 +527,13 @@ class EstimatingEquationPPI:
         g = tot.influence(0.0)
         d = tot.influence(1.0) - g  # influence is affine in lambda
         scale: Tensor | None = None
-        if tot.jac_psi is not None and tot.jac_psi.shape[0] == tot.jac_psi.shape[1]:
+        if tot.jac_psi is not None and tot.jac_psi.shape[0] <= tot.jac_psi.shape[1]:
             jpsi = tot.jac_psi / tot.n.sum()
             if (
                 bool(torch.isfinite(torch.linalg.cond(jpsi)))
                 and float(torch.linalg.cond(jpsi)) < 1e12
             ):
-                scale = torch.linalg.inv(jpsi)
+                scale = torch.linalg.pinv(jpsi)
         if diagonal:
             q = g.shape[1]
             sts = (
@@ -527,12 +556,6 @@ class EstimatingEquationPPI:
         return min(1.0, max(0.0, lam))
 
     # -- solving --------------------------------------------------------------
-
-    @staticmethod
-    def _weight_matrix(sigma: Tensor) -> Tensor:
-        jitter = 1e-12 * float(torch.diagonal(sigma).mean().clamp_min(1e-300))
-        eye = torch.eye(sigma.shape[0], dtype=sigma.dtype, device=sigma.device)
-        return torch.linalg.inv(sigma + jitter * eye)
 
     def _objective(self, theta: Tensor, lam: Lam, w: Tensor) -> float:
         """Half the squared score in the metric ``w``: infinite outside the domain of the score."""
@@ -565,7 +588,7 @@ class EstimatingEquationPPI:
         def gauss_newton_step(tot: _BlockTotals) -> tuple[Tensor, Tensor, Tensor]:
             u = tot.score(lam)
             h = tot.jacobian(lam)[:, free]
-            w = self._weight_matrix(tot.covariance(lam))
+            w = tot.precision(lam)
             hw = h.T @ w
             step = -torch.linalg.lstsq(hw @ h, (hw @ u).unsqueeze(-1)).solution.squeeze(-1)
             return step, u, w
@@ -618,8 +641,8 @@ class EstimatingEquationPPI:
     def _sandwich(self, tot: _BlockTotals, lam: Lam, free: Tensor) -> Tensor:
         p = free.numel()
         h = tot.jacobian(lam)[:, free]
-        sigma = tot.covariance(lam)
-        w = self._weight_matrix(sigma)
+        sigma = _with_unit_errors(tot.covariance(lam), len(tot.external))
+        w = tot.precision(lam)
         bread = torch.linalg.pinv(h.T @ w @ h)
         meat = h.T @ w @ sigma @ w @ h
         sub = bread @ meat @ bread.T
@@ -685,7 +708,7 @@ class EstimatingEquationPPI:
         )
         self._check_identified(tot, lam, free)
         u = tot.score(lam)
-        w = self._weight_matrix(tot.covariance(lam))
+        w = tot.precision(lam)
         cov = self._sandwich(tot, lam, free)
         balance, balance_pvalue = tot.balance()
         return PPIEstimate(
@@ -707,7 +730,7 @@ class EstimatingEquationPPI:
 
     # -- testing and regions -------------------------------------------------
 
-    def _counts(self, n_boot: int, seed: int) -> Tensor:
+    def _counts(self, n_boot: int, generator: torch.Generator) -> Tensor:
         """How often each resample draws each block, ``[n_boot, K]``: the same on every device."""
         k = self.n_blocks
         if k > _MAX_BOOTSTRAP_BLOCKS:
@@ -715,20 +738,36 @@ class EstimatingEquationPPI:
                 f"block bootstrap over {k} blocks is too large; pass coarser blocks "
                 "or use critical='chi2'"
             )
-        generator = torch.Generator().manual_seed(seed)
         counts = torch.zeros(n_boot, k, dtype=_DTYPE)
         for b in row_blocks(n_boot, k):
             drawn = torch.randint(k, counts[b].shape, generator=generator)
             counts[b].scatter_add_(1, drawn, torch.ones_like(counts[b]))
         return counts.to(self.device)
 
-    @staticmethod
-    def _resampled_statistic(
-        tot: _BlockTotals, lam: Lam, counts: Tensor, h_nuis: Tensor | None, centre: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        """Exact block-bootstrap score and studentized statistic for count rows ``[B, K]``.
+    def _statistic(self, u: Tensor, sigma: Tensor, h: Tensor, nuis: Sequence[int]) -> Tensor:
+        """``T`` of the scores ``u`` ``[B, Q + R]``: their squared length in standard errors,
+        without what a change of the nuisances explains. ``sigma`` ``[B, Q, Q]`` is the covariance
+        of the score of the rows.
 
-        Returns ``(U* [B, Q], T* [B])`` with ``T*`` centred at ``centre``.
+        External measurements make more equations than parameters. What no parameter explains is
+        then a misfit of the model, which is no evidence against one ``theta``: it is left out.
+        """
+        sigma = _with_unit_errors(_ridged(sigma), u.shape[1] - sigma.shape[-1])
+        stat = _quadratic_statistic(u, sigma, h[:, list(nuis)])
+        if not self.external:
+            return stat
+        return torch.where(stat.isinf(), stat, stat - _quadratic_statistic(u, sigma, h))
+
+    def _dof(self, tot: _BlockTotals, p: int, nuis: Sequence[int]) -> int:
+        return (p if self.external else tot.psi.shape[1]) - len(nuis)
+
+    def _resampled_statistic(
+        self, tot: _BlockTotals, lam: Lam, counts: Tensor, noise: Tensor, nuis: Sequence[int]
+    ) -> tuple[Tensor, Tensor]:
+        """Exact block-bootstrap score of the rows and studentized statistic.
+
+        For count rows ``[B, K]`` and draws ``[B, R]`` of the errors of the external
+        measurements. Returns ``(U* [B, Q], T* [B])`` with ``T*`` centred at the sample.
         """
         q = tot.psi.shape[1]
         e = tot.psi - lam * tot.mg  # [K, Q]
@@ -761,8 +800,8 @@ class EstimatingEquationPPI:
         )  # [B, Q, d]
         k_eff = counts.shape[1]
         sigma = gamma @ m2 @ gamma.transpose(1, 2) * (k_eff / max(k_eff - 1, 1))
-        delta = u_b - centre
-        stat = _quadratic_statistic(delta, sigma, h_nuis)
+        delta = torch.cat([u_b - tot.score(lam)[:q], noise], dim=1)
+        stat = self._statistic(delta, sigma, tot.jacobian(lam), nuis)
         bad = (n_b <= 0) | (bign_b <= 0)
         stat = torch.where(bad, torch.full_like(stat, math.inf), stat)
         return u_b, stat
@@ -797,22 +836,21 @@ class EstimatingEquationPPI:
         theta, tot, _, _ = self._gauss_newton(theta, lam, ~fixed, max_iter=max_iter, tol=tol)
         if nuis:
             self._check_identified(tot, lam, ~fixed)
-        u = tot.score(lam)
-        q = u.numel()
-        dof = q - len(nuis)
+        dof = self._dof(tot, p, nuis)
         if dof < 1:
-            raise ValueError(f"no degrees of freedom left: Q={q}, nuisances={len(nuis)}")
-        h_nuis = tot.jacobian(lam)[:, list(nuis)] if nuis else None
-        sigma = tot.covariance(lam)
-        stat = float(_quadratic_statistic(u[None], sigma[None], h_nuis)[0])
+            raise ValueError(f"no degrees of freedom left with {len(nuis)} nuisances")
+        u, sigma = tot.score(lam)[None], tot.covariance(lam)[None]
+        stat = float(self._statistic(u, sigma, tot.jacobian(lam), nuis)[0])
         if critical == "chi2":
             crit = float(chi2.isf(alpha, dof))
             pval = float(chi2.sf(stat, dof))
         elif critical == "block_bootstrap":
             if n_boot < 1:
                 raise ValueError("n_boot must be >= 1")
-            counts = self._counts(n_boot, int(seed))
-            _, boot = self._resampled_statistic(tot, lam, counts, h_nuis, u)
+            generator = torch.Generator().manual_seed(int(seed))
+            counts = self._counts(n_boot, generator)
+            noise = torch.randn(n_boot, len(tot.external), generator=generator, dtype=_DTYPE)
+            _, boot = self._resampled_statistic(tot, lam, counts, noise.to(self.device), nuis)
             boot_sorted = torch.sort(boot).values
             crit = float(boot_sorted[min(n_boot, rank(n_boot, alpha)) - 1])
             pval = float((1 + (boot >= stat).sum()) / (n_boot + 1))
@@ -875,7 +913,7 @@ class EstimatingEquationPPI:
             pvalue=pvalue,
             contains=pvalue > alpha,
             theta=torch.stack(thetas),
-            dof=self.block_totals(estimate.theta).psi.shape[1] - len(nuis),
+            dof=self._dof(self.block_totals(estimate.theta), p, nuis),
             alpha=float(alpha),
             critical_method=critical,
             lam=estimate.lam,
@@ -891,6 +929,32 @@ def _block_covariance(influence: Tensor) -> Tensor:
     """Covariance ``[Q, Q]`` of a sum from the contributions of its blocks ``[K, Q]``."""
     k = influence.shape[0]
     return influence.T @ influence * (k / max(k - 1, 1))
+
+
+def _with_unit_errors(cov: Tensor, r: int) -> Tensor:
+    """Covariances ``[..., Q, Q]`` with ``r`` independent unit variances appended."""
+    return torch.nn.functional.pad(cov, (0, r, 0, r)) + torch.diag_embed(
+        torch.nn.functional.pad(cov.new_ones(r), (cov.shape[-1], 0))
+    )
+
+
+def _ridged(cov: Tensor) -> Tensor:
+    """Covariances ``[..., Q, Q]`` with a ridge of 1e-12 of the mean variance."""
+    mean = torch.diagonal(cov, dim1=-2, dim2=-1).mean(-1).clamp_min(1e-300)
+    eye = torch.eye(cov.shape[-1], dtype=cov.dtype, device=cov.device)
+    return cov + 1e-12 * mean[..., None, None] * eye
+
+
+def _jacobian(values: Tensor, theta: Tensor) -> Tensor:
+    """``d values / d theta`` ``[Q, P]``, with zeros where a value does not depend on theta."""
+    out = torch.zeros(values.numel(), theta.numel(), dtype=_DTYPE, device=theta.device)
+    for q in range(len(out)):
+        (g,) = torch.autograd.grad(
+            values[q], theta, retain_graph=q + 1 < len(out), allow_unused=True
+        )
+        if g is not None:
+            out[q] = g
+    return out
 
 
 def _effective_rows(weights: Tensor) -> float:
@@ -914,17 +978,15 @@ def _null_space(h: Tensor) -> tuple[int, Tensor]:
     return rank, torch.nonzero(size > _RANK_TOL).reshape(-1)
 
 
-def _quadratic_statistic(delta: Tensor, sigma: Tensor, h_nuis: Tensor | None) -> Tensor:
+def _quadratic_statistic(delta: Tensor, sigma: Tensor, h_nuis: Tensor) -> Tensor:
     """``delta^T M delta`` with ``M`` the nuisance-projected inverse of ``sigma`` (batched)."""
-    q = delta.shape[-1]
-    eye = torch.eye(q, dtype=sigma.dtype, device=sigma.device)
-    scale = torch.diagonal(sigma, dim1=-2, dim2=-1).mean(-1).clamp_min(1e-300)
-    chol, info = torch.linalg.cholesky_ex(sigma + 1e-12 * scale[:, None, None] * eye)
+    eye = torch.eye(delta.shape[-1], dtype=sigma.dtype, device=sigma.device)
+    chol, info = torch.linalg.cholesky_ex(sigma)
     ok = info == 0
     chol = torch.where(ok[:, None, None], chol, eye.expand_as(chol))
     x = torch.cholesky_solve(delta.unsqueeze(-1), chol)  # [B, Q, 1]
     stat = (delta.unsqueeze(-2) @ x).reshape(-1)
-    if h_nuis is not None and h_nuis.shape[1] > 0:
+    if h_nuis.shape[1] > 0:
         hb = h_nuis.expand(delta.shape[0], -1, -1)
         xh = torch.cholesky_solve(hb, chol)  # Sigma^{-1} H
         a = hb.transpose(1, 2) @ x  # H^T Sigma^{-1} delta  [B, P_N, 1]
