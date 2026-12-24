@@ -74,7 +74,9 @@ $$
 $$
 
 A labelled row without a prediction has \(m_i = 0\), and the first term is then multiplied by the
-share of \(\sum_i b_i\) that has one (`labeled_pred_mask`).
+share of \(\sum_i b_i\) that has one (`labeled_pred_mask`). The default power minimises over
+\([0, 1]\) the mean of \(\Var_\lambda(\hat\theta_p) / \Var_0(\hat\theta_p)\) over the parameters
+\(p\), a quadratic in \(\lambda\) that does not depend on their units.
 
 The weights carry the design: \(b_i = a_i / \pi_i\) for a labelled sample drawn with
 probability \(\pi_i\), and \(b_i = a_i\, p_T(x_i) / p_G(x_i)\) when the labels come from

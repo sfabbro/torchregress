@@ -279,6 +279,65 @@ def test_covariance_is_that_of_refits_without_each_block(n_blocks, predicted):
         torch.testing.assert_close(est.cov_gold, est.cov)
 
 
+def logistic_score(theta, batch):
+    x, y = batch["x"], batch["y"]
+    return x * (y - torch.sigmoid(x @ theta)).unsqueeze(-1)
+
+
+@pytest.mark.parametrize("lam", ["auto", "auto_diag"])
+@pytest.mark.parametrize("score", [linear_score, logistic_score])
+def test_the_units_of_a_covariate_do_not_matter(score, lam):
+    """An intercept next to a covariate such as a mass of 1e11 or a length of 1e-9."""
+    g = torch.Generator().manual_seed(7)
+    x, xu = (torch.randn(m, 3, generator=g, dtype=DT) for m in (200, 2000))
+    x[:, 0] = xu[:, 0] = 1.0
+    beta = torch.tensor([0.5, -1.0, 0.8], dtype=DT)
+    y, yu = ((z @ beta + torch.randn(len(z), generator=g, dtype=DT)) for z in (x, xu))
+    f, fu = (0.7 * v + 0.2 * torch.randn(len(v), generator=g, dtype=DT) for v in (y, yu))
+    if score is logistic_score:
+        y, f, fu = (y > 0).to(DT), torch.sigmoid(2 * f), torch.sigmoid(2 * fu)
+
+    def run(unit):
+        ppi = EstimatingEquationPPI(
+            score,
+            {"x": x * unit, "y": y},
+            {"x": x * unit, "y": f},
+            {"x": xu * unit, "y": fu},
+            lam=lam,
+        )
+        est = ppi.fit(torch.zeros(3))
+        assert est.converged
+        grid = est.theta[1] + est.se[1] * torch.tensor([-2.0, 0.5, 1.0], dtype=DT)
+        kind = "block_bootstrap" if score is linear_score else "chi2"
+        region = ppi.region(est, grid, interest=[1], critical=kind, n_boot=99)
+        scaled = est.theta * unit, est.se * unit, est.cov_gold.diagonal().sqrt() * unit
+        return *scaled, torch.as_tensor(est.lam), region.statistic, region.pvalue
+
+    want = run(torch.ones(3, dtype=DT))
+    for a, b in ((1e11, 1.0), (1e-9, 1e4)):
+        got = run(torch.tensor([1.0, a, b], dtype=DT))
+        for value, right in zip(got, want, strict=True):
+            torch.testing.assert_close(value, right, rtol=1e-7, atol=1e-9)
+
+
+def test_the_power_has_the_smallest_mean_variance_ratio():
+    """Of all parameters, also of one that has a much smaller variance than the others."""
+    g = torch.Generator().manual_seed(8)
+    x, xu = (torch.randn(m, 2, generator=g, dtype=DT) for m in (3000, 9000))
+    x, xu = (z * torch.tensor([1.0, 100.0], dtype=DT) for z in (x, xu))
+    y = x.sum(1) + (1 + x[:, 0].abs()) * torch.randn(3000, generator=g, dtype=DT)
+    yu = xu.sum(1) + (1 + xu[:, 0].abs()) * torch.randn(9000, generator=g, dtype=DT)
+    rows = {"x": x, "y": y}, {"x": x, "y": y + x[:, 0].sin()}, {"x": xu, "y": yu + xu[:, 0].sin()}
+
+    def ratio(lam):
+        est = EstimatingEquationPPI(linear_score, *rows, lam=lam).fit(torch.zeros(2))
+        return est.variance_ratio.mean().item(), est.lam
+
+    best, lam = ratio("auto")
+    assert 0.2 < lam < 0.95 and best < 0.6
+    assert best < min(ratio(lam - 0.05)[0], ratio(lam + 0.05)[0])
+
+
 def test_a_row_that_alone_fixes_a_coefficient_leaves_a_finite_covariance():
     g = torch.Generator().manual_seed(6)
     x = torch.cat([torch.randn(30, 2, generator=g, dtype=DT), torch.zeros(30, 1, dtype=DT)], 1)
