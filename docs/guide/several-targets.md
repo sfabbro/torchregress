@@ -64,7 +64,7 @@ each = torch.cat(
 print(each.float().mean(0), each.all(1).float().mean())
 ```
 
-Each interval covers its own target in 90% of the rows, but all three hold together in only 76%. If
+Each interval covers its own target in 90% of the rows, but all three hold together in only 78%. If
 the claim is about the object, use a region.
 
 ## Your own network
@@ -114,8 +114,7 @@ The score decides the shape of the region, and the calibration its size:
 | Score | Region | Good for |
 |:--|:--|:--|
 | [`MahalanobisScore`][torchregress.joint.MahalanobisScore] | an ellipsoid | Gaussian predictions, missing targets (default for both) |
-| [`HPDScore`][torchregress.joint.HPDScore] | the densest set, in pieces if need be | mixtures and flows (default) |
-| [`SampleBallScore`][torchregress.joint.SampleBallScore] | balls around draws | predictions without a density (default) |
+| [`HPDScore`][torchregress.joint.HPDScore] | the densest set, in pieces if need be | mixtures, flows and draws (default) |
 | [`MaxResidualScore`][torchregress.joint.MaxResidualScore] | a box | reporting one interval per target that hold together |
 | [`LatentScore`][torchregress.joint.LatentScore], [`DensityScore`][torchregress.joint.DensityScore] | a ball in latent space, a density level set | flows, when `HPDScore` is too slow |
 
