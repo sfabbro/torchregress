@@ -211,8 +211,8 @@ class SLSConformal(JointConformal):
         super().__init__(loss.alpha if alpha is None else alpha, _FrontierScore(loss))
         self.loss = loss
 
-    def _joint(self, predictive: Any) -> JointPredictive:
-        context = to_tensor(predictive).to(next(self.loss.parameters()))
+    def _joint(self, pred: Any) -> JointPredictive:
+        context = to_tensor(pred).to(next(self.loss.parameters()))
         if context.dim() != 2 or context.shape[1] != self.loss.context_dim:
             raise ValueError(
                 f"SLSConformal takes contexts [n, {self.loss.context_dim}], "

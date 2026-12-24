@@ -136,7 +136,7 @@ class IVON(torch.optim.Optimizer):
         super().__init__(params, defaults)
 
     @torch.no_grad()
-    def step(self, closure: Callable[[], Any]) -> Any:  # ty: ignore[invalid-method-override]
+    def step(self, closure: Callable[[], Any]) -> Any:  # ty: ignore[incompatible-method-override]
         """One update of the posterior.
 
         Args:
