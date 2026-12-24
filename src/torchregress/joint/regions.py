@@ -673,7 +673,7 @@ class JointConformal:
                 regions of complete rows.
             groups: ``[n]`` integers, for one threshold per group.
             weights: ``[n]`` weights of the rows, for covariate shift: the density ratio of the
-                new inputs to these inputs, on any scale.
+                new inputs to these inputs, on any scale. The call then needs ``test_weights``.
             x: ``[n, p]`` features, for thresholds that count the rows near a new row more.
             bandwidth: Width of these neighbourhoods, in standard deviations of each feature.
                 Default: Scott's rule ``n ** (-1 / (p + 4))``, or what leaves about ``10 / alpha``
@@ -702,7 +702,7 @@ class JointConformal:
         pred: Distribution,
         *,
         groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
+        test_weights: Union[Tensor, float, None] = None,
         x: Optional[Tensor] = None,
     ) -> Distribution:
         """The predictions of new rows, carrying their calibrated regions.
@@ -710,8 +710,8 @@ class JointConformal:
         Args:
             pred: Predictions of ``m`` new rows.
             groups: ``[m]`` groups of the new rows, after a fit with ``groups``.
-            test_weights: ``[m]`` weights of the new rows, on the scale of ``weights``.
-                Default: the mean weight of the calibration rows.
+            test_weights: ``[m]`` weights of the new rows, or one number, on the scale of
+                ``weights``, after a fit with these.
             x: ``[m, p]`` features of the new rows, after a fit with ``x``.
 
         Raises:
@@ -720,10 +720,7 @@ class JointConformal:
         """
         call = {"groups": groups, "test_weights": test_weights, "x": x}
         region = self._bounded_region(pred, **call)
-        out = _out.with_set(pred, _out.RegionSet(region, self._alphas))
-        if self._scalar:
-            _out.set_level(out, self._alphas[0])
-        return mark(out, pred, self, **call)
+        return mark(_out.with_set(pred, _out.RegionSet(region, self._alphas)), pred, self, **call)
 
     def _joint(self, pred: Any) -> JointPredictive:
         return as_joint(pred)
@@ -745,7 +742,7 @@ class JointConformal:
         pred: Distribution,
         *,
         groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
+        test_weights: Union[Tensor, float, None] = None,
         x: Optional[Tensor] = None,
     ) -> JointRegion:
         """The regions themselves, for volumes, draws and bounding boxes. Takes the arguments of

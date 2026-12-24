@@ -10,8 +10,8 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from ..distributions import tree_map
+from ..distributions.intervals import _level
 from ..distributions.masking import match_target
-from ..distributions.pytree import _LEVEL, _SET
 from ..utils.reduction import effective_weights
 from ._common import point_of
 from .calibration import calibration_error, hpd_level, pit, pit_ks
@@ -20,14 +20,6 @@ from .interval import coverage, interval_score, interval_width
 from .point import bias, mae, nmad, r2, rmse
 
 __all__ = ["report"]
-
-
-def _level_of(pred: Any) -> float:
-    """The level that a conformal output carries, else 0.1."""
-    levels = getattr(getattr(pred, _SET, None), "alphas", (getattr(pred, _LEVEL, 0.1),))
-    if len(levels) > 1:
-        raise ValueError(f"this prediction carries sets at alpha={list(levels)}: pass one of them")
-    return float(levels[0])
 
 
 def report(
@@ -121,7 +113,7 @@ def report(
             scores["mae"] = lambda: mae(median, y_true, **row)
             scores["nmad"] = lambda: nmad(median, y_true, mask=mask)
     if interval or isinstance(pred, Distribution):
-        alpha = _level_of(pred) if alpha is None else alpha
+        alpha = _level(pred, alpha, "report", default=0.1)
         scores["alpha"] = lambda: torch.tensor(alpha, dtype=torch.float64)
         scores["coverage"] = lambda: coverage(pred, y_true, alpha=alpha, **row)
         scores["interval_width"] = lambda: interval_width(pred, alpha=alpha, **row)

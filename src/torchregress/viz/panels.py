@@ -11,6 +11,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import interval
+from torchregress.distributions.intervals import _level
 from torchregress.metrics import calibration_error, coverage, pit
 
 from ._common import ALERT, BAND, GREY, MAIN, as_numpy, panel
@@ -23,7 +24,7 @@ def plot_intervals(
     y_true: Tensor,
     *,
     x: Optional[Tensor] = None,
-    alpha: float = 0.1,
+    alpha: Optional[float] = None,
     ax: Optional[Axes] = None,
 ) -> Axes:
     r"""Prediction intervals with the observed values, misses in red.
@@ -33,7 +34,9 @@ def plot_intervals(
         y_true: Observed values, one per row.
         x: Horizontal position of the rows, such as a feature (default: rows sorted by
             interval centre).
-        alpha: Draws the central :math:`1 - \alpha` interval of a distribution.
+        alpha: Draws the central :math:`1 - \alpha` interval of a distribution, and names the
+            level of an interval. Default: the level of a conformal output, 0.1 for any other
+            distribution.
         ax: Axes to draw on (default: a new figure).
 
     Returns:
@@ -47,9 +50,13 @@ def plot_intervals(
         >>> x = torch.linspace(0, 1, 100)
         >>> ax = plot_intervals(Normal(x, 0.1), x + 0.1 * torch.randn(100), x=x)
         >>> ax.get_legend().get_texts()[0].get_text()
-        'Interval (covers 91%)'
+        '90% interval (covers 91%)'
     """
-    lower, upper = interval(pred, alpha) if isinstance(pred, Distribution) else pred
+    if isinstance(pred, Distribution):
+        alpha = _level(pred, alpha, "plot_intervals", default=0.1)
+        pred = interval(pred, alpha=alpha)
+    name = "Interval" if alpha is None else f"{100 * (1 - alpha):.4g}% interval"
+    lower, upper = pred
     covered = float(coverage((lower, upper), y_true))
     lo, hi, y = (as_numpy(v).reshape(-1) for v in (lower, upper, y_true))
     if x is None:
@@ -60,7 +67,7 @@ def plot_intervals(
         pos = as_numpy(x).reshape(-1)
     inside = (y >= lo) & (y <= hi)
     ax = panel(ax)
-    ax.vlines(pos, lo, hi, color=MAIN, alpha=0.3, lw=1.5, label=f"Interval (covers {covered:.0%})")
+    ax.vlines(pos, lo, hi, color=MAIN, alpha=0.3, lw=1.5, label=f"{name} (covers {covered:.0%})")
     ax.scatter(pos[inside], y[inside], s=9, color="#333333", lw=0, label="Observed", zorder=3)
     ax.scatter(pos[~inside], y[~inside], s=14, color=ALERT, lw=0, label="Missed", zorder=4)
     ax.set_xlabel("Row, sorted by interval centre" if x is None else "x")

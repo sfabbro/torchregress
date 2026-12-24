@@ -52,7 +52,7 @@ axes[1].legend(loc="lower left")
 
 ![Errors of the prediction with fixed and updated 90% intervals, and the share of weeks inside](../assets/gallery/time-series.png)
 
-- After the 1960s carbon dioxide rises twice as fast, so the prediction is too low, and the fixed 90% intervals hold 73% of the weeks.
+- After the 1960s carbon dioxide rises up to twice as fast, so the prediction is too low, and the fixed 90% intervals hold 73% of the weeks.
 - `update` moves the threshold after each week: up when the value was outside, a little down when it was inside. The share outside then returns to 10%, whatever the series does.
 - It widens the intervals and leaves the prediction alone. To correct that too, put a [`BayesianLinearHead`](../guide/shift.md#the-relation-drifts) before it.
 

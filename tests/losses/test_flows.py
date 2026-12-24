@@ -79,7 +79,7 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
     law = marginal(dist, 0)
     q = torch.tensor([0.01, 0.3, 0.9])[:, None]
     torch.testing.assert_close(law.cdf(law.icdf(q)), q.expand(3, 5), rtol=0, atol=1e-5)
-    low, high = interval(dist, 0.2)
+    low, high = interval(dist, alpha=0.2)
     torch.testing.assert_close(low[:, 0], law.icdf(torch.tensor(0.1)))
     grid = torch.linspace(-20, high[0].item(), 40001)
     mass = torch.trapezoid(law.expand((5,)).log_prob(grid[:, None].expand(-1, 5)).exp()[:, 0], grid)
@@ -207,7 +207,7 @@ def test_flow_matching_has_the_cdf_and_the_quantiles_of_one_target() -> None:
     q = torch.tensor([0.01, 0.3, 0.9])[:, None].expand(3, 2)
     torch.testing.assert_close(law.icdf(q), want.icdf(q), rtol=0, atol=2e-3)
     torch.testing.assert_close(law.cdf(want.icdf(q)), q, rtol=0, atol=1e-3)
-    low, high = interval(dist, 0.2)
+    low, high = interval(dist, alpha=0.2)
     torch.testing.assert_close((high - low)[:, 0], 2 * 1.2816 * std[:, 0], rtol=2e-3, atol=0)
 
 
@@ -320,6 +320,6 @@ def test_copula_marginals_are_those_of_its_draws() -> None:
     for j in range(3):
         pit = marginal(dist, j).cdf(draws[..., j])
         assert min(stats.kstest(u.numpy(), "uniform").pvalue for u in pit.T) > 1e-3
-    low, high = interval(dist, 0.1)
+    low, high = interval(dist, alpha=0.1)
     inside = ((draws >= low) & (draws <= high)).double().mean(0)
     torch.testing.assert_close(inside, torch.full((2, 3), 0.9).double(), rtol=0, atol=0.012)

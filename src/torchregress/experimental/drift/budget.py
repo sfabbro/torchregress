@@ -464,7 +464,9 @@ class DriftRobustConformal:
     Scores are any nonconformity scores (larger = worse); ``interval``
     assumes absolute residuals, optionally divided by a scale.  Test weights
     are on the same raw scale as the calibration weights (unit scale when
-    unweighted).
+    unweighted).  After a fit with weights, a new row without one gets the
+    largest of them (or of their upper bounds), which is safe for every row
+    that is no rarer among the calibration rows.
 
     Args:
         alpha: Requested miscoverage in ``(0, 1)``.
@@ -664,11 +666,11 @@ class DriftRobustConformal:
                 raise ValueError("calibration_conditional supports unweighted scores only")
             out = self._pac_threshold(1.0 - a_eff)
         else:
-            thr = finite_sample_quantile(
-                scores, a_eff, weights=self._weights, test_weights=test_upper
-            )
-            out = thr.reshape(-1).expand(m).clone() if thr.dim() == 0 else thr
-            out = out.to(scores.dtype)
+            own = test_upper
+            if own is None and self._weights is not None:
+                own = self._weights.max()
+            thr = finite_sample_quantile(scores, a_eff, weights=self._weights, test_weights=own)
+            out = thr.reshape(-1).to(scores.dtype)
         if budget.threshold_shift != 0.0:
             out = out + budget.threshold_shift
         return out
@@ -695,8 +697,8 @@ class DriftRobustConformal:
 
         Returns:
             ``[m]`` thresholds, ``[1]`` without test weights (then the test
-            weight is the mean calibration weight, or the largest upper bound
-            with a weight box).  ``+inf`` where nothing can be certified.
+            weight is the largest calibration weight, or the largest upper
+            bound with a weight box).  ``+inf`` where nothing can be certified.
         """
         upper = self._test_upper(test_weights, test_weight_box)
         return self._thresholds(self.budget, upper)
@@ -787,11 +789,7 @@ class DriftRobustConformal:
             w = self._weights.reshape(-1).to(device=s.device, dtype=torch.float64)
         w_mean = w.mean()
         w = w[scores.argsort()] / w_mean
-        wt = (
-            torch.ones(1, 1, dtype=torch.float64, device=s.device)
-            if test_upper is None
-            else (test_upper / w_mean).reshape(-1, 1)
-        )
+        wt = (w.max() if test_upper is None else test_upper / w_mean).reshape(-1, 1)
         cw = torch.cat([w.new_zeros(1), torch.cumsum(w, 0)])
         total = cw[-1] + wt
         return cw[k] / total, (cw[k] + wt) / total

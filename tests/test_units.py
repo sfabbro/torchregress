@@ -175,8 +175,8 @@ SCORES: dict[str, Callable[[Distribution, Tensor, Tensor], Any]] = {
     "crps": lambda d, y, c: metrics.crps(d, y, **each) / c,
     "pit": lambda d, y, c: metrics.pit(d, y),
     "stddev": lambda d, y, c: d.stddev / c,
-    "interval": lambda d, y, c: torch.stack(interval(d, 0.1)) / c,
-    "interval_score": lambda d, y, c: metrics.interval_score(d, y, **each) / c,
+    "interval": lambda d, y, c: torch.stack(interval(d, alpha=0.1)) / c,
+    "interval_score": lambda d, y, c: metrics.interval_score(d, y, alpha=0.1, **each) / c,
 }
 STEPS: dict[str, Callable[[], Any]] = {  # fitted on half of the rows
     "SplitConformal": lambda: SplitConformal(0.2),
@@ -235,7 +235,7 @@ def test_predictions_their_scores_and_post_hoc_steps(name: str, law: str) -> Non
         y = unit * TARGETS.get(law, torch.clone)(Y).to(dtype)
         if name in SCORES:
             return SCORES[name](pred, y, unit)
-        return torch.stack(interval(_after(name, pred, y), 0.2)) / unit
+        return torch.stack(interval(_after(name, pred, y), alpha=0.2)) / unit
 
     _assert_free_of_units(run)
 
@@ -263,7 +263,7 @@ def test_predictions_far_from_zero(name: str, law: str) -> None:
         pred, target = propagate(AffineTransform(zero, unit), output), zero + unit * y.to(unit)
         if name in SCORES and name != "interval":
             return SCORES[name](pred, target, unit)
-        ends = interval(pred if name == "interval" else _after(name, pred, target), 0.2)
+        ends = interval(pred if name == "interval" else _after(name, pred, target), alpha=0.2)
         return (torch.stack(ends) - zero) / unit
 
     # A miss of the interval counts tenfold. What is within ten steps of a zero counts as zero.
@@ -400,7 +400,7 @@ HIT = (OUTCOME - GUESS).abs() < 0.4
 
 
 def _numbers(law: Distribution) -> Tensor:
-    return torch.stack([*interval(law, 0.2), law.mean])
+    return torch.stack([*interval(law, alpha=0.2), law.mean])
 
 
 def _robust_line(x: Tensor, y: Tensor) -> Tensor:

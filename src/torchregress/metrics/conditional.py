@@ -34,9 +34,15 @@ __all__ = [
 ]
 
 
+def _indicators(covered: Any) -> Tensor:
+    """One per row, ``[N]``; ``[N, 1]`` is the same."""
+    hits = to_tensor(covered)
+    return hits.squeeze(1) if hits.dim() == 2 and hits.shape[1] == 1 else hits
+
+
 def _inputs(covered: Any, x: Any) -> tuple[Tensor, Tensor]:
     """Indicators ``[N]`` and features ``[N, P]`` in double precision."""
-    features, hits = to_tensor(x), to_tensor(covered)
+    features, hits = to_tensor(x), _indicators(covered)
     features = features.unsqueeze(1) if features.dim() == 1 else features
     if features.dim() != 2 or hits.shape != features.shape[:1] or len(features) < 2:
         raise ValueError(
@@ -111,7 +117,7 @@ def coverage_by_group(
         tensor([True, True, True, True])
     """
     _check_confidence(confidence)
-    labels, hits = to_tensor(group), to_tensor(covered)
+    labels, hits = to_tensor(group), _indicators(covered)
     if labels.dim() not in (1, 2) or hits.shape != labels.shape[:1] or not len(labels):
         raise ValueError(
             "covered must be [N] and group [N] or [N, K], got "

@@ -16,8 +16,8 @@ Every prediction is a :class:`torch.distributions.Distribution`. This package ad
   :func:`propagate`, :func:`censor`, :func:`truncate` and :func:`marginal`;
 - :func:`to_table` and :func:`from_table`, which store predictions as tensor
   columns plus string metadata (a FITS or Parquet table as it is);
-- :func:`interval`, the central prediction interval of any of them, and
-  :func:`contains`, membership in it (or in a calibrated conformal set).
+- :func:`quantile` and :func:`interval`, the central prediction interval, of any of them,
+  and :func:`contains`, membership in it (or in a calibrated conformal set).
 """
 
 # _affine and _recalibrated register the classes calibrators return as pytree nodes, so
@@ -34,7 +34,7 @@ from .families import (
     ZeroInflatedPoisson,
 )
 from .flow import FlowDistribution
-from .intervals import contains, interval
+from .intervals import contains, interval, quantile
 from .operators import censor, convolve, marginal, mixture, truncate
 from .propagation import propagate
 from .pytree import tree_map
@@ -62,6 +62,7 @@ __all__ = [
     "marginal",
     "mixture",
     "propagate",
+    "quantile",
     "to_table",
     "tree_map",
     "truncate",

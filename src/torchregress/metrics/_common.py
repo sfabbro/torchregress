@@ -8,10 +8,8 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress.distributions import Empirical
-from torchregress.distributions._univariate import _quantile
-from torchregress.distributions.operators import _per_target
-from torchregress.distributions.pytree import _draw, _reference_tensor
+from torchregress.distributions import Empirical, quantile
+from torchregress.distributions.pytree import _draw
 from torchregress.utils.numerics import traced
 from torchregress.utils.reduction import effective_weights, reduce_values
 from torchregress.utils.validation import match_shape, to_tensor
@@ -27,12 +25,7 @@ def point_of(pred: Any, middle: bool = False) -> Tensor:
     """Point predictions: a tensor as it is, or the mean of a distribution, or its median."""
     if not isinstance(pred, Distribution):
         return as_float(pred)
-    if not middle:
-        return pred.mean
-    base = _per_target(pred)
-    like = _reference_tensor(base)
-    level = torch.full(base.batch_shape, 0.5, dtype=like.dtype, device=like.device)
-    return _quantile(base, level, torch.zeros_like(level, dtype=torch.bool))
+    return quantile(pred, 0.5) if middle else pred.mean
 
 
 def point_pair(

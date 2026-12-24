@@ -14,6 +14,7 @@ from torch.distributions import (
     ExpTransform,
     Gamma,
     Independent,
+    Laplace,
     Normal,
     Poisson,
     SigmoidTransform,
@@ -25,10 +26,14 @@ from torchregress.distributions import (
     SinhArcsinh,
     SkewNormal,
     censor,
+    convolve,
+    interval,
     mixture,
+    operators,
     propagate,
     truncate,
 )
+from torchregress.metrics import crps
 
 F64 = torch.float64
 
@@ -122,6 +127,52 @@ def test_moments_from_the_cdf(name: str) -> None:
     law, (mean, variance) = make(), _moments(*reference)
     assert float((law.mean - mean).abs()) < 1e-4 * variance**0.5
     torch.testing.assert_close(law.variance, _t(variance), rtol=1e-3, atol=0.0)
+
+
+T0 = _t(0.0)
+HEAVY = {  # mean, variance
+    "exp(Student-t)": (lambda: propagate(ExpTransform(), StudentT(_t(3.0), T0, 1.0)), INF, INF),
+    "exp(Laplace)": (lambda: propagate(ExpTransform(), Laplace(T0, 0.5)), 4 / 3, INF),
+    "half of a Cauchy": (lambda: truncate(StudentT(_t(1.0), T0, 1.0), low=0.0), INF, INF),
+    "half of a t(2)": (lambda: truncate(StudentT(_t(2.0), T0, 1.0), low=0.0), 2**0.5, INF),
+    "half of a t(3)": (
+        lambda: truncate(StudentT(_t(3.0), T0, 1.0), low=0.0),
+        2 * 3**0.5 / math.pi,
+        3 - 12 / math.pi**2,
+    ),
+    "middle of a Cauchy": (
+        lambda: truncate(StudentT(_t(1.0), T0, 1.0), low=-1.0, high=1.0),
+        0.0,
+        4 / math.pi - 1,
+    ),
+    "Frechet": (lambda: propagate(ExpTransform(), GEV(T0, 1.0, T0)), INF, INF),
+    "exp(noisy Student-t)": (
+        lambda: propagate(ExpTransform(), convolve(StudentT(_t(3.0), T0, 1.0), Normal(T0, 0.1))),
+        INF,
+        INF,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HEAVY)
+def test_heavy_tails_count_to_the_end_or_are_infinite(name: str) -> None:
+    make, mean, variance = HEAVY[name]
+    law = make()
+    torch.testing.assert_close(law.mean, _t(mean), rtol=2e-4, atol=1e-9)
+    torch.testing.assert_close(law.variance, _t(variance), rtol=5e-4, atol=0.0)
+
+
+def test_a_score_needs_no_moments(monkeypatch) -> None:
+    """The mean of a truncated Student-t is an integral, which costs more than the score."""
+
+    def moments(law):
+        raise AssertionError("integrated")
+
+    law = truncate(StudentT(torch.full((50,), 3.0, dtype=F64), torch.randn(50), 1.0), low=-1.0)
+    want = crps(law, torch.ones(50))
+    monkeypatch.setattr(operators, "moments", moments)
+    assert crps(law, torch.ones(50)) == want
+    interval(law, alpha=0.1)
 
 
 def test_moments_of_truncated_counts() -> None:

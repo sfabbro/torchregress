@@ -52,8 +52,9 @@ def test_recovers_the_error_model_in_any_unit(unit):
     # A temperature alone leaves the sharpest predictions too narrow.
     sharp = pred.variance < pred.variance.quantile(0.1)
     plain = VarianceTemperatureScaler().fit(pred, y)
-    assert float(contains(cal(pred), y, 0.1)[sharp].double().mean()) == pytest.approx(0.9, abs=0.02)
-    assert float(contains(plain(pred), y, 0.1)[sharp].double().mean()) < 0.8
+    inside, before = (contains(p, y, alpha=0.1)[sharp] for p in (cal(pred), plain(pred)))
+    assert float(inside.double().mean()) == pytest.approx(0.9, abs=0.02)
+    assert float(before.double().mean()) < 0.8
 
 
 def test_fit_is_a_maximum_of_the_likelihood():
@@ -73,7 +74,7 @@ def test_student_t_covers_at_two_levels():
     cal = VarianceTemperatureScaler(student_t=True).fit(pred, y)
     assert cal.df_ == pytest.approx(4.0, abs=0.4) and isinstance(cal(pred), StudentT)
     for alpha in (0.32, 0.01):
-        assert float(contains(cal(pred), y, alpha).double().mean()) == pytest.approx(
+        assert float(contains(cal(pred), y, alpha=alpha).double().mean()) == pytest.approx(
             1 - alpha, abs=0.012
         )
     gaussian = _rows(5000, seed=1)

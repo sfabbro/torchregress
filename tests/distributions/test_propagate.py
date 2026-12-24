@@ -18,7 +18,7 @@ from torch.distributions.transforms import (
 )
 
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import interval, propagate
+from torchregress.distributions import contains, interval, propagate
 from torchregress.losses import GaussianNLLLoss, MixtureDensityLoss
 from torchregress.metrics import crps, nll, report, rmse
 
@@ -82,16 +82,25 @@ def test_exp_of_a_normal_is_a_lognormal_with_moments():
 def test_other_transforms_give_the_exact_transformed_distribution():
     base = D.Normal(torch.linspace(-1.0, 1.0, 5), 0.3)
     out = propagate(SigmoidTransform(), base)
-    low, high = interval(out, 0.1)
-    expected = interval(base, 0.1)
+    low, high = interval(out, alpha=0.1)
+    expected = interval(base, alpha=0.1)
     torch.testing.assert_close(low, expected[0].sigmoid())
     torch.testing.assert_close(high, expected[1].sigmoid())
     assert crps(out, torch.full((5,), 0.5)).isfinite()
 
 
-def test_decreasing_affine_transform_is_refused():
-    with pytest.raises(ValueError, match="positive scale"):
-        propagate(AffineTransform(0.0, torch.tensor([1.0, -1.0])), D.Normal(torch.zeros(2), 1.0))
+def test_calibrated_intervals_become_magnitudes():
+    """``25 - 2.5 log10(flux)``: the lower bound of a flux is the upper one of its magnitude."""
+    x = torch.randn(600, dtype=F64)
+    flux = D.LogNormal(x, 0.3)
+    y = flux.sample()
+    out = SplitConformal(alpha=0.2).fit(flux, y)(flux)
+    units = ComposeTransform([ExpTransform().inv, AffineTransform(25.0, -2.5 / math.log(10))])
+    magnitude = propagate(units, out)
+    low, high = interval(out)
+    torch.testing.assert_close(interval(magnitude), (units(high), units(low)))
+    assert contains(magnitude, units(y)).equal(contains(out, y))
+    torch.testing.assert_close(propagate(units, flux).mean, 25.0 - 2.5 * x / math.log(10))
 
 
 # ------------------------------------------------------------------- functions

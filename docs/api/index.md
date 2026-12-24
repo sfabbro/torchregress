@@ -9,7 +9,7 @@ One entry per public name: its signature, what it computes, its arguments and an
 | Package | What it holds | Names |
 |:--|:--|--:|
 | :lucide-waves: [Losses](losses.md) | Losses to predict a value, quantiles, a distribution, a region or a likelihood ratio. | 37 |
-| :lucide-chart-area: [Distributions](distributions.md) | Predictive distributions, and the operators that combine them. | 23 |
+| :lucide-chart-area: [Distributions](distributions.md) | Predictive distributions, and the operators that combine them. | 24 |
 | :lucide-ruler: [Metrics](metrics.md) | Scores for regression: point predictions, intervals and predictive distributions. | 38 |
 | :lucide-brackets: [Conformal prediction](conformal.md) | Conformal prediction: sets with a guaranteed coverage, for any model. | 6 |
 | :lucide-gauge: [Calibration](calibration.md) | Post-hoc calibration of predictive distributions. | 4 |
@@ -24,4 +24,6 @@ One entry per public name: its signature, what it computes, its arguments and an
 | :lucide-wrench: [Utilities](utils.md) | Bases for densities and features on an interval. | 2 |
 | :lucide-flask-conical: [Experimental](experimental.md) | Research-track methods: useful, tested, but their API and defaults may change. | 10 |
 
-The names of a first model are at the top level too: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`interval`][torchregress.distributions.interval], [`mixture`][torchregress.distributions.mixture], [`nll`][torchregress.metrics.nll], [`crps`][torchregress.metrics.crps], [`coverage`][torchregress.metrics.coverage], [`interval_score`][torchregress.metrics.interval_score], [`rmse`][torchregress.metrics.rmse], [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalRegressor`][torchregress.estimators.ConformalRegressor].
+The names of a first model are at the top level too: [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss], [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss], [`interval`][torchregress.distributions.interval], [`quantile`][torchregress.distributions.quantile], [`mixture`][torchregress.distributions.mixture], [`nll`][torchregress.metrics.nll], [`crps`][torchregress.metrics.crps], [`coverage`][torchregress.metrics.coverage], [`interval_score`][torchregress.metrics.interval_score], [`rmse`][torchregress.metrics.rmse], [`SplitConformal`][torchregress.conformal.SplitConformal], [`CQR`][torchregress.conformal.CQR], [`ConformalRegressor`][torchregress.estimators.ConformalRegressor].
+
+Before 1.0, a minor release can still rename or remove things. The names in the [quick start](../getting-started/quickstart.md) and the [guides](../guide/index.md) are the ones meant to stay.

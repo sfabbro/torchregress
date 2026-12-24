@@ -77,7 +77,7 @@ print(region.contains(targets[test]).float().mean())
 | Module | For |
 |:--|:--|
 | `losses` | distributions, quantiles, robust fits, limits, counts, ordered classes, noisy inputs, rare targets |
-| `distributions` | mixture, convolve, propagate, censor, truncate, marginal; intervals; more families; tables for files |
+| `distributions` | mixture, convolve, propagate, censor, truncate, marginal; quantiles and intervals; more families; tables for files |
 | `metrics` | point, interval, distribution and joint scores; calibration checks |
 | `conformal`, `estimators` | intervals with guaranteed coverage for any model, scikit-learn models included |
 | `calibration` | recalibration on held-out rows |
@@ -87,6 +87,9 @@ print(region.contains(targets[test]).float().mean())
 | `algorithms`, `test_time` | regression calibration, SIMEX, IRLS; covariate and label shift |
 | `models`, `utils`, `viz` | network parts, bases, plots |
 | `experimental` | younger methods; names may change in any release |
+
+Before 1.0, a minor release can still rename or remove things, and the changelog gives the replacement of each.
+The names in the quick start and the guides are the ones meant to stay.
 
 The [documentation](https://astroai.github.io/torchregress/) has a
 [quick start](https://astroai.github.io/torchregress/getting-started/quickstart/), one short guide per task,

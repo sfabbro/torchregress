@@ -352,16 +352,28 @@ def _bracket(
 def _centre_and_spread(d: Distribution, like: Tensor) -> tuple[Tensor, Tensor]:
     """The mean and the standard deviation of ``d``, or where a heavy tail leaves none another
     value and length in its units."""
-    try:
-        mean, std = d.mean, d.stddev
-    except NotImplementedError:
-        mean = std = like.new_tensor(math.nan)
+    mean = std = like.new_tensor(math.nan)
+    if not _integrated(d):
+        try:
+            mean, std = d.mean, d.stddev
+        except NotImplementedError:
+            pass
     known = torch.isfinite(mean) & torch.isfinite(std)
     if traced() or not bool(known.all()):
         centre, length = _location_and_scale(d, like)
         mean, std = torch.where(known, mean, centre), torch.where(known, std, length)
     mean, info = mean.to(like), torch.finfo(like.dtype)
     return mean, torch.maximum(std.to(like), info.eps * mean.abs()).clamp_min(info.tiny)
+
+
+def _integrated(d: Any) -> bool:
+    """Whether the mean of ``d`` is an integral of its CDF, which costs more than the search or the
+    score that asks where ``d`` has mass."""
+    parts = [getattr(d, name, None) for name in ("base", "noise", "base_dist")]
+    parts += [getattr(d, "component_distribution", None), *getattr(d, "components", [])]
+    return getattr(d, "_by_quadrature", False) or any(
+        _integrated(p) for p in parts if p is not None
+    )
 
 
 def _location_and_scale(d: Any, like: Tensor) -> tuple[Tensor, Tensor]:

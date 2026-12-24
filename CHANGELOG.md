@@ -23,17 +23,18 @@ one.
 - **Distributions** (`torchregress.distributions`): the families that torch lacks (`SkewNormal`, `SkewT`, `JohnsonSU`,
   `SinhArcsinh`, `GEV`, `AsymmetricLaplace`, `ZeroInflatedPoisson`, `StudentTMixture`), and predictions given as draws
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
-  `interval(dist, alpha)` and `contains(dist, y)` work on all of them. Densities, tails and quantiles keep their digits
-  far from the centre in single precision too, where some of PyTorch's own do not: the log density of a `Weibull` at a
-  small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7. Every
-  distribution of one target has a `mean` and a `variance`, also after a transform or a truncation.
+  `quantile(dist, q)`, `interval(dist, alpha=0.1)` and `contains(dist, y, alpha=0.1)` work on all of them. Densities,
+  tails and quantiles keep their digits far from the centre in single precision too, where some of PyTorch's own do not:
+  the log density of a `Weibull` at a small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or
+  a `Cauchy` below 1e-7. Every distribution of one target has a `mean` and a `variance`, also after a transform or a
+  truncation, and they are infinite where its tails are that heavy.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
-  elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that holds
-  one. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
-  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, and counts
-  and limits keep their probabilities under it. A distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the
-  device and the dtype of the others.
+  elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that
+  holds one. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
+  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, or a log
+  flux to a magnitude, whose scale is negative, and counts and limits keep their probabilities under it. A distribution
+  of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and
@@ -60,11 +61,16 @@ one.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
   level, not once per row. A million Student-t intervals with one `df` take a second.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
-  intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
+  intervals with exact marginal coverage, Hore and Barber 2025). `folds=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used. `SplitConformal` scales the
   intervals by the spread that a distribution predicts for each row. `update(pred, y)` follows a time series or
   another stream: the share of rows outside returns to `alpha`, however the data drift (Gibbs and Candès 2021;
   Angelopoulos, Candès and Tibshirani 2023).
+- **Levels**: `alpha` is the share outside, everywhere, and no function assumes one in silence. Only the output of a
+  conformal predictor has a level of its own. It keeps its calibrated intervals when you select rows or change units,
+  refuses another level, and loses them in an operator that changes its law, such as `truncate` or `mixture`.
+  `censor(out, low=0.0)` cuts them at zero. Its intervals for several targets cover whole rows, and `coverage` counts
+  them so.
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
   can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
@@ -72,7 +78,7 @@ one.
   `stacking_weights` for the weights of a mixture.
 - **scikit-learn**: `JointRegressor` and `ConformalRegressor` work in its pipelines, `cross_val_score` and `GridSearchCV`.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
-  estimate, so `interval(estimate, alpha)` is its confidence interval.
+  estimate, so `interval(estimate, alpha=0.1)` is its confidence interval.
 - **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
   (`labeled_pred_mask`), which count with their label alone, and independent Gaussian measurements that depend on the
   same parameters (`external`). `PPIEstimate` has the effective numbers of rows (`n_eff`) and a test that the gold and
@@ -101,7 +107,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `hidden_features=`; `ensemble_size=`; `num_classes=`; `prior_sigma=` | `hidden_dims=`; `n_members=`; `n_classes=`; `prior_std=` |
 | `hidden=(128, 128)`, `embedding_hidden=`, `head_hidden=`, `activation=` of a network that the library builds | `hidden_dim=128, n_blocks=2`: these are residual networks now |
 | `q_hat`, `temperature`, ... | `threshold_`, `temperature_`, ...: what a fit learns ends in `_` |
-| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `interval`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor` |
+| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `interval`, `quantile`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor` |
 
 #### Losses
 
@@ -182,7 +188,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `highest_posterior_density_level`, `sample_hpd_level`, `model_hpd_level` | `hpd_level(dist, y)` |
 | `highest_posterior_density_coverage`, `sample_hpd_coverage` | `hpd_coverage(dist, y, credibility=...)` |
 | `conditional_density_estimation_loss(support, density, y)` | `cde_loss(Histogram(edges, probs), y)` |
-| `interval_score(low, high, y)` | `interval_score((low, high), y)`, or `interval_score(dist, y, alpha=0.1)` |
+| `interval_score(low, high, y)` | `interval_score((low, high), y, alpha=0.1)`, or `interval_score(dist, y, alpha=0.1)` |
 | `prediction_interval_coverage_probability(low, high, y)`, `sharpness(intervals)` | `coverage((low, high), y)`, `interval_width((low, high))` |
 | `ensemble_interval_bounds`, `ensemble_interval_metrics`, `ensemble_mean`, `ensemble_std`, `ensemble_statistics` | The metrics, `interval`, `mean` and `stddev` of `mixture(members)` |
 | `uncertainty_decomposition(means, variances)`, `ensemble_variance_decomposition` | `uncertainty_decomposition(Normal(means, variances.sqrt()), dim=0)`: `aleatoric`, `epistemic`, `total` |
@@ -290,7 +296,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 
 | 0.5.0 | 0.7.0 |
 |:--|:--|
-| `ppi_mean_ci`, `ppi_pp_mean_ci`, `ppi_calibrated_mean_ci`, `PPIConfig` | `interval(ppi_mean(y, pred, pred_unlabeled), alpha)`; `power=1` gives plain PPI |
+| `ppi_mean_ci`, `ppi_pp_mean_ci`, `ppi_calibrated_mean_ci`, `PPIConfig` | `interval(ppi_mean(y, pred, pred_unlabeled), alpha=0.1)`; `power=1` gives plain PPI |
 | `ppi_quantile_ci(..., q=0.5)`, `ppi_ols_ci` | `ppi_quantile(y, pred, pred_unlabeled, 0.5)`, `EstimatingEquationPPI` with the score of least squares |
 | `ppi_diagnostics` | `ppi_mean(...).scale` against `ppi_mean(..., power=0).scale`, the standard error of the labels alone |
 | `orthogonal_partially_linear(y, x, z)`, `OrthogonalEstimate`, `random_fourier_features`, `median_heuristic_bandwidth`, `naive_linear_estimate` | `partially_linear_effect(y, t, z)`, the distribution of the estimate, with splines of each confounder, or any scikit-learn regressor as `model=` |
@@ -445,6 +451,9 @@ The names stay, but the numbers differ from 0.5.0.
   standard error.
 - `EstimatingEquationPPI` shortens a step that leaves the domain of the score, where the score raises a `ValueError` or
   returns NaN; the error ended the fit. `converged` is judged by the full step, not by the part of it that was taken.
+- A conformal fit with `weights=` needs the weight of each new row, or one bound for all of them, as `test_weights=`. It
+  took the mean weight of the calibration rows, with which 80% intervals covered 73% in our test.
+  `experimental.drift.DriftRobustConformal` takes their largest weight instead of the mean.
 
 ### Fixed
 

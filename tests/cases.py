@@ -269,10 +269,10 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     ),
     "truncate": lambda t, y: truncate(Normal(t, 1.0), -2.0, 3.0).log_prob(y),
     "marginal": lambda t, y: marginal(_plane(t), 0).log_prob(y),
-    "interval[closed form]": lambda t, y: interval(Normal(t, 1.0), 0.2),
-    "interval[bisection]": lambda t, y: interval(_two_bumps(t), 0.2),
-    "interval[LogNormal]": lambda t, y: interval(LogNormal(t, 1.0), 0.2),
-    "contains": lambda t, y: contains(Normal(t, 1.0), y, 0.2),
+    "interval[closed form]": lambda t, y: interval(Normal(t, 1.0), alpha=0.2),
+    "interval[bisection]": lambda t, y: interval(_two_bumps(t), alpha=0.2),
+    "interval[LogNormal]": lambda t, y: interval(LogNormal(t, 1.0), alpha=0.2),
+    "contains": lambda t, y: contains(Normal(t, 1.0), y, alpha=0.2),
     "crps": lambda t, y: _crps(Normal(t, 1.0), y),
     "crps[StudentT]": lambda t, y: _crps(StudentT(5.0, t, 1.0), y),
     "crps[censored]": lambda t, y: _crps(censor(Normal(t, 1.0), -0.5, 1.0), y),
@@ -347,10 +347,10 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "pinball": lambda t, y: metrics.pinball(_quantiles(t), y),
     "cde_loss": lambda t, y: metrics.cde_loss(_histogram(t), y),
     "reduced_chi2": lambda t, y: metrics.reduced_chi2(Normal(t, 1.0), y),
-    "interval_score": lambda t, y: metrics.interval_score(Normal(t, 1.0), y),
-    "interval_score[bounds]": lambda t, y: metrics.interval_score((t - 1.0, t + 1.0), y),
-    "interval_width": lambda t, y: metrics.interval_width(Normal(t, 1.0)),
-    "coverage": lambda t, y: metrics.coverage(Normal(t, 1.0), y),
+    "interval_score": lambda t, y: metrics.interval_score(Normal(t, 1.0), y, alpha=0.1),
+    "interval_score[bounds]": lambda t, y: metrics.interval_score((t - 1.0, t + 1.0), y, alpha=0.1),
+    "interval_width": lambda t, y: metrics.interval_width(Normal(t, 1.0), alpha=0.1),
+    "coverage": lambda t, y: metrics.coverage(Normal(t, 1.0), y, alpha=0.1),
     "pit": lambda t, y: metrics.pit(Normal(t, 1.0), y),
     "pit_ks": lambda t, y: metrics.pit_ks(metrics.pit(Normal(t, 1.0), y)),
     "hpd_level[histogram]": lambda t, y: metrics.hpd_level(_histogram(t), y),
@@ -454,7 +454,7 @@ def _after_scaling(rows: slice) -> Step:
 
     def fit(x: Tensor, y: Tensor) -> Any:
         scaler = VarianceTemperatureScaler().fit(_law(x), y)
-        return scaler, SplitConformal(0.2).fit(scaler(_law(x)), y, cv=4)
+        return scaler, SplitConformal(0.2).fit(scaler(_law(x)), y, folds=4)
 
     def call(steps: Any, x: Tensor, y: Tensor) -> Any:
         scaler, conformal = steps

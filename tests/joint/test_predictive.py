@@ -7,6 +7,7 @@ import math
 import pickle
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import pytest
 import torch
@@ -328,7 +329,7 @@ def test_moments(case: Case) -> None:
 
 def test_per_target_marginals(case: Case) -> None:
     family, _, joint = case
-    lower, upper = interval(joint, 0.2)
+    lower, upper = interval(joint, alpha=0.2)
     torch.manual_seed(3)
     draws = joint.sample((8000,) if family.density else (400,))
     inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
@@ -595,12 +596,12 @@ def test_every_function_takes_a_mixture_with_a_flow_in_it() -> None:
     )
     pred, y = mixture([as_joint(rows), flow], logits=torch.tensor([0.7, 0.3]).log()), rows.sample()
     draws = pred.sample((20_000,))
-    lower, upper = interval(pred)
+    lower, upper = interval(pred, alpha=0.1)
     inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
     assert float((inside - 0.9).abs().max()) < 0.04
-    assert torch.equal(interval(pred)[0], lower)  # from the same draws of the flow
+    assert torch.equal(interval(pred, alpha=0.1)[0], lower)  # from the same draws of the flow
     each = Empirical(draws)
-    for score in (crps, pinball, interval_score):
+    for score in (crps, pinball, partial(interval_score, alpha=0.1)):
         torch.testing.assert_close(score(pred, y), score(each, y), rtol=0.02, atol=0)
     torch.testing.assert_close(pit(pred, y), pit(each, y), rtol=0, atol=0.04)
     table = from_table(*to_table(pred, "quantiles", levels=[0.05, 0.5, 0.95]))

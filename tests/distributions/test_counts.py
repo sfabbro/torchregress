@@ -52,7 +52,7 @@ def test_cdf_and_intervals_match_scipy(name) -> None:
         got = _cdf(dist, torch.from_numpy(k + shift))
         torch.testing.assert_close(got, torch.from_numpy(ref.cdf(k)), rtol=1e-9, atol=1e-12)
     for alpha in (0.5, 0.1, 0.01):
-        low, high = interval(dist, alpha)
+        low, high = interval(dist, alpha=alpha)
         assert (low.item(), high.item()) == (ref.ppf(alpha / 2), ref.ppf(1 - alpha / 2))
         assert ref.cdf(high.item()) - ref.cdf(low.item() - 1) >= 1 - alpha
 
@@ -73,7 +73,7 @@ def test_an_interval_leaves_out_no_more_than_asked(alpha: float, dtype: torch.dt
         (Geometric(p), stats.nbinom(1, prob), 0.0),
         (ZeroInflatedPoisson(r, torch.logit(p)), stats.poisson(rate), prob),
     ):
-        low, high = (end.numpy() for end in interval(law, alpha))
+        low, high = (end.numpy() for end in interval(law, alpha=alpha))
         upto, before = (zero + (1.0 - zero) * exact.cdf(k) for k in (low, low - 1.0))
         above, more = ((1.0 - zero) * exact.sf(k) for k in (high, high - 1.0))
         least, most = 0.5 * alpha * (1.0 - 1e-4), 0.5 * alpha * (1.0 + 1e-4)
@@ -120,10 +120,10 @@ def test_zero_inflated_and_mixed_counts() -> None:
     mixed = MixtureSameFamily(
         Categorical(torch.tensor([0.3, 0.7])), Poisson(torch.tensor([1.0, 9.0]))
     )
-    low, high = interval(mixed, 0.1)
+    low, high = interval(mixed, alpha=0.1)
     assert low == low.round() and high == high.round()
     torch.manual_seed(0)
-    assert contains(mixed, mixed.sample((20_000,)), 0.1).float().mean() >= 0.9
+    assert contains(mixed, mixed.sample((20_000,)), alpha=0.1).float().mean() >= 0.9
 
 
 def test_a_batch_of_counts_keeps_its_gradient() -> None:
@@ -132,7 +132,7 @@ def test_a_batch_of_counts_keeps_its_gradient() -> None:
     _cdf(Poisson(rate), y).sum().backward()
     want = -torch.from_numpy(stats.poisson(rate.detach().numpy()).pmf(y.numpy()))
     torch.testing.assert_close(rate.grad, want)
-    low, high = interval(Independent(Poisson(rate.expand(2, 3)), 1), 0.1)
+    low, high = interval(Independent(Poisson(rate.expand(2, 3)), 1), alpha=0.1)
     assert low.shape == high.shape == (2, 3) and (low <= high).all()
 
 

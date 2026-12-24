@@ -97,6 +97,8 @@ the simulator, not that the simulator is right.
 
 - `reduction="none"` gives one score per row. Average those over batches with any running mean.
 - `alpha` is the miscoverage: 0.1 is a 90% interval.
+- The `nll` of `Independent(Normal(...), 1)`, one law per row, adds up its `d` targets: it is `d` times
+  that of the `Normal` of shape `[n, d]`, which counts each value. Compare models in the same form.
 - Scores are exact where a formula exists. [`crps`][torchregress.metrics.crps] integrates the CDF of
   any other distribution, one of your own included, with an error near 1e-5 of the score. The scores
   of several targets, and distributions without a CDF, use `n_samples=256` draws.

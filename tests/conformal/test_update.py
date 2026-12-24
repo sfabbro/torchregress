@@ -123,15 +123,15 @@ def test_targets_move_together_or_one_by_one(name: str, per_target: bool) -> Non
     inside = []
     for i in range(len(y)):
         row = _rows(pred, slice(i, i + 1))
-        inside.append(contains(cp(row), y[i : i + 1]).reshape(1, 2))
+        inside.append(contains(cp(row), y[i : i + 1]))
         cp.update(row, y[i : i + 1])
-    covered = torch.cat(inside)[300:].double()
+    covered = torch.cat(inside)[300:].double()  # per target, or of whole vectors
     factor = ((interval(cp(pred))[1] - interval(cp(pred))[0]) / before).mean(0)
     if per_target:
         assert ((covered.mean(0) - 0.9).abs() < 0.02).all()
         assert abs(factor[0] - 1) < 0.25 and factor[1] > 3
     else:
-        assert abs(covered.prod(-1).mean() - 0.9) < 0.02
+        assert abs(covered.mean() - 0.9) < 0.02
         assert factor.min() > 2 and factor[0] / factor[1] == pytest.approx(1, abs=0.15)
 
 
@@ -200,7 +200,7 @@ def test_the_rows_of_an_update_are_remembered() -> None:
     with pytest.raises(ValueError, match="already used"):
         SplitConformal(ALPHA).fit(cp(pred), y)
     with pytest.raises(ValueError, match="no record of its fit"):
-        SplitConformal(ALPHA).fit(cp(pred), y, cv=5)
+        SplitConformal(ALPHA).fit(cp(pred), y, folds=5)
 
 
 def test_errors_say_what_to_do() -> None:
@@ -217,7 +217,7 @@ def test_errors_say_what_to_do() -> None:
         cp.update(new, y_new * math.nan)
     scaled = VarianceTemperatureScaler().fit(pred, y)
     with pytest.raises(ValueError, match="no threshold to move"):
-        SplitConformal(ALPHA).fit(scaled(pred), y, cv=5).update(new, y_new)
+        SplitConformal(ALPHA).fit(scaled(pred), y, folds=5).update(new, y_new)
     with pytest.raises(ValueError, match="same score"):
         SplitConformal(ALPHA).fit(y, y).update(new.mean, y_new)
 

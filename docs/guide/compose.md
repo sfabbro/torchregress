@@ -11,7 +11,7 @@ object, so predictions compose as Python calls. Six operators make new distribut
 |:--|:--|
 | [`mixture`][torchregress.distributions.mixture]`(members)` | a draw from one of the members, such as an ensemble |
 | [`convolve`][torchregress.distributions.convolve]`(p, noise)` | \(Y + \varepsilon\), a measurement with a known error |
-| [`propagate`][torchregress.distributions.propagate]`(f, p)` | \(f(Y)\), such as a change of units |
+| [`propagate`][torchregress.distributions.propagate]`(f, p)` | \(f(Y)\), such as a change of units: `AffineTransform(273.15, 1.0)` to kelvin, `AffineTransform(22.5, -2.5)` from the log10 of a flux to a magnitude |
 | [`censor`][torchregress.distributions.censor]`(p, low, high)` | \(Y\) reported at the limit when it is beyond it |
 | [`truncate`][torchregress.distributions.truncate]`(p, low, high)` | \(Y\), given that it is between the limits |
 | [`marginal`][torchregress.distributions.marginal]`(p, dims)` | some of several targets |
@@ -173,14 +173,14 @@ try:
 except ValueError as error:
     print(error)  # the rows were already used upstream
 
-cqr = CQR(alpha=0.1).fit(vts(measured(x[cal], err[cal])), y[cal], cv=5)
+cqr = CQR(alpha=0.1).fit(vts(measured(x[cal], err[cal])), y[cal], folds=5)
 lo, hi = interval(cqr(vts(measured(x[test], err[test]))))
 coverage = ((y[test] >= lo) & (y[test] <= hi)).float().mean()  # about 0.9
 ```
 
 A fitted object takes a prediction and returns one, so a chain is nested calls. A
 conformal fit refuses rows that a step upstream was fitted on: its guarantee needs
-fresh rows. With `cv=5` it cross-fits the temperature instead (CV+), so both steps
+fresh rows. With `folds=5` it cross-fits the temperature instead (CV+), so both steps
 use all 500 rows ([intervals](intervals.md)).
 
 ## Tables

@@ -8,7 +8,9 @@ icon: lucide/lightbulb
 
 For an input \(x\), the library predicts the distribution \(p(y \given x)\), as a
 [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html) object. A point
-prediction, a quantile and an interval are read off it:
+prediction, a quantile and an interval are read off it, with `pred.mean`,
+[`quantile`][torchregress.distributions.quantile]`(pred, tau)` and
+[`interval`][torchregress.distributions.interval]`(pred, alpha=0.1)`:
 
 $$
 \E[y \given x], \qquad F^{-1}(\tau \given x), \qquad
@@ -63,9 +65,9 @@ not a promise for each \(x\), and when the data change it needs [weights](../gui
 | `mask=` | `True` where the target was observed; the entries left out may be NaN |
 | `weights=` | one per row or per entry; the result is the weighted mean |
 | `reduction=` | `"mean"` by default; `"none"` keeps the values apart |
-| `alpha=` | the share of targets that may fall outside: `alpha=0.1` is a 90% interval |
+| `alpha=` | the share of targets that may fall outside: `alpha=0.1` is a 90% interval. Only the output of a conformal step has a level of its own |
 | Draws | first axis, as in `Distribution.sample((S,))`: `[S, n, d]` |
 | Network output | unconstrained numbers: the loss makes spreads positive and weights sum to one; `loss_fn.n_outputs` is the width it needs, `None` if that depends on the target |
-| Rows for a post-hoc step | not the training rows; a chain of steps needs fresh rows or `cv=` |
+| Rows for a post-hoc step | not the training rows; a chain of steps needs fresh rows or `folds=` |
 | Units | those of the target; [`propagate`][torchregress.distributions.propagate] with a torch `Transform` changes them |
-| Randomness | training uses torch's global generator (`torch.manual_seed`); metrics that draw take `seed=` |
+| Randomness | training, draws and the metrics that need draws use torch's global generator (`torch.manual_seed`); random splits, ties and resamples take `seed=` |

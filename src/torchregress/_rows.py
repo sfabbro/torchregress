@@ -7,12 +7,11 @@ its finite-sample guarantee.
 
 A row's key mixes a hash of the row's base prediction (the prediction that entered the
 first post-hoc object of the chain) with a hash of its target, so the same rows give the
-same keys at every step of a chain. Explicit ``rows=`` ids, when given, are kept as well
-and compared with the ids of upstream fits. Keys are 64-bit; two different rows collide
-with probability about ``2**-63``. Values are compared in single precision, so a step
-that passes the same targets as float64 and another as float32 sees the same rows, and
-rows that agree to single precision (the same prediction and the same target) share a
-key: they hold the same calibration information.
+same keys at every step of a chain. Explicit ``rows=`` ids, when both fits were given some,
+are compared instead: rows with equal predictions and targets (a tree and counts, say) may
+well be different ones. Keys are 64-bit; two different rows collide with probability about
+``2**-63``. Values are compared in single precision, so a step that passes the same targets
+as float64 and another as float32 sees the same rows.
 
 What carries the keys is an attribute of the returned prediction.
 :func:`torchregress.distributions.tree_map` carries it, mapping the base prediction and
@@ -22,7 +21,7 @@ operators, ``to_table``) drop it, and the check then sees no upstream fit.
 
 The prediction also carries the chain of steps that made it from its base: each fitted
 object, how it was fitted (:class:`FitRecord`, kept by :func:`records_fit`) and the
-per-row arguments of the call. A conformal fit with ``cv=`` refits copies of those steps
+per-row arguments of the call. A conformal fit with ``folds=`` refits copies of those steps
 on folds of its rows (``torchregress.conformal._crossfit``).
 """
 
@@ -30,7 +29,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, TypeVar, Union, cast
 
 import torch
@@ -64,10 +63,6 @@ _FIT = "_torchregress_fit"
 _MASK64 = (1 << 64) - 1
 
 
-def _empty() -> Tensor:
-    return torch.zeros(0, dtype=torch.long)
-
-
 class _Shared:
     """Immutable records are shared, never copied, by ``copy.deepcopy`` (a refitted
     copy of a post-hoc object must not duplicate the calibration data it points to)."""
@@ -84,8 +79,9 @@ def _no_record() -> None:
 class FitRecord(_Shared):
     """How a post-hoc object was fitted: enough to refit a copy on fewer rows.
 
-    It refers to the arguments of the fit (no copy). It is not pickled, so that a saved
-    object does not carry its calibration data; a loaded object keeps no record.
+    It refers to the arguments of the fit (no copy), without the graph of the network that made
+    them, which would keep the activations of that network in memory. It is not pickled, so that
+    a saved object does not carry its calibration data; a loaded object keeps no record.
     """
 
     pred: Any  # the prediction passed to fit; it carries its own provenance
@@ -112,8 +108,7 @@ class Provenance(_Shared):
     """What a returned prediction carries: its base prediction and the upstream fits."""
 
     base: Prediction  # rows correspond one to one with the carrying prediction's rows
-    fitted: Tensor = field(default_factory=_empty)  # keys of rows used by upstream fits
-    fitted_ids: Tensor = field(default_factory=_empty)  # explicit ids used upstream
+    fitted: tuple[tuple[Optional[Tensor], Optional[Tensor]], ...] = ()  # keys and ids per fit
     steps: tuple[Step, ...] = ()  # the objects that made the prediction from base
 
 
@@ -236,20 +231,22 @@ def check_fresh(
     what: str,
     cross_fits: bool = True,
 ) -> None:
-    """Raise when calibration rows were already used by an object upstream of ``pred``.
+    """Raise when calibration rows were already used by an object upstream of ``pred``: rows with
+    the same id where both fits were given ids, else with the same key.
 
-    ``cross_fits``: whether the caller takes ``cv=``, which the error then suggests.
+    ``cross_fits``: whether the caller takes ``folds=``, which the error then suggests.
     """
-    upstream = provenance(pred)
-    reused = 0
-    if keys is not None and upstream.fitted.numel():
-        reused = int(torch.isin(keys, upstream.fitted.to(keys.device)).sum())
-    if ids is not None and upstream.fitted_ids.numel():
-        reused = max(reused, int(torch.isin(ids, upstream.fitted_ids.to(ids.device)).sum()))
+    n = _n_rows(pred)
+    used = torch.zeros(n, dtype=torch.bool)
+    for their_keys, their_ids in provenance(pred).fitted:
+        by_id = ids is not None and their_ids is not None
+        ours, theirs = (ids, their_ids) if by_id else (keys, their_keys)
+        if ours is not None and theirs is not None:
+            used |= torch.isin(ours, theirs.to(ours.device)).cpu()
+    reused = int(used.sum())
     if reused:
-        n = _n_rows(pred)
         fix = (
-            "Fit each post-hoc step on its own rows, or cross-fit them with cv=."
+            "Fit each post-hoc step on its own rows, or cross-fit them with folds=."
             if cross_fits
             else "Fit each post-hoc step on its own rows."
         )
@@ -272,16 +269,10 @@ def mark(out: _Out, source: Prediction, obj: Any, **call: Any) -> _Out:
     ``out`` keeps the rows of ``source``.
     """
     upstream = provenance(source)
-    keys, ids = getattr(obj, "_rows", (None, None))
-    fitted, fitted_ids = upstream.fitted, upstream.fitted_ids
-    # Keys are never written in place, so a step with nothing upstream shares its own.
-    if keys is not None:
-        fitted = keys if not fitted.numel() else torch.cat([fitted.to(keys.device), keys])
-    if ids is not None:
-        fitted_ids = ids if not fitted_ids.numel() else torch.cat([fitted_ids.to(ids.device), ids])
+    fitted = upstream.fitted + (getattr(obj, "_rows", (None, None)),)
     step = Step(obj, getattr(obj, _FIT, None), {k: v for k, v in call.items() if v is not None})
     try:
-        setattr(out, _ATTR, Provenance(upstream.base, fitted, fitted_ids, upstream.steps + (step,)))
+        setattr(out, _ATTR, Provenance(upstream.base, fitted, upstream.steps + (step,)))
     except AttributeError:  # an object that takes no attributes keeps no provenance
         pass
     return out
@@ -325,12 +316,21 @@ def carry_provenance(fn: Callable[..., Any], src: Prediction) -> Optional[Proven
         )
     except (TypeError, ValueError, IndexError, RuntimeError, AttributeError):
         return None
-    return Provenance(base, prov.fitted, prov.fitted_ids, steps)
+    return Provenance(base, prov.fitted, steps)
+
+
+def _without_graph(value: Any) -> Any:
+    """``value`` without the graph of the network that made it."""
+    if not isinstance(value, (Tensor, Distribution)):
+        return value
+    from torchregress.distributions.pytree import tree_map
+
+    return tree_map(lambda t: t.detach() if isinstance(t, Tensor) else t, value)
 
 
 def records_fit(fit: _F) -> _F:
     """Decorate the ``fit(pred, y, ...)`` of a post-hoc object so that it keeps a
-    :class:`FitRecord` of its arguments, which ``cv=`` needs to refit copies of it.
+    :class:`FitRecord` of its arguments, which ``folds=`` needs to refit copies of it.
 
     The record is taken after a successful fit (whose rows are then in ``obj._rows``).
     """
@@ -348,6 +348,8 @@ def records_fit(fit: _F) -> _F:
             for name in var_kw:
                 named.update(named.pop(name, {}))
             keys, ids = getattr(self, "_rows", (None, None))
+            pred, y = _without_graph(pred), _without_graph(y)
+            named = {name: _without_graph(value) for name, value in named.items()}
             try:
                 setattr(self, _FIT, FitRecord(pred, y, named, keys, ids))
             except AttributeError:

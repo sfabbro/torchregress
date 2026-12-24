@@ -759,8 +759,8 @@ def _noisy_counts(d: Any, e: Distribution) -> Optional[Distribution]:
         return _conv_mixture(d, e)
     if isinstance(d, AffineTransformed):
         t = d._affine
-        inner = convolve(d.base_dist, _apply(e, _Map(k=1.0 / t.scale)))
-        return _apply(inner, _Map(0.0, t.scale, t.loc))
+        inner = convolve(d.base_dist, _apply(e, _Map(k=1.0 / t.scale, flips=True)))
+        return _apply(inner, _Map(k=t.scale, delta=t.loc, flips=True))
     if type(d) is ZeroInflatedPoisson:
         parts = [e, convolve(Poisson(d.rate, validate_args=False), e)]
         return mixture(parts, torch.stack([d.gate_logits, torch.zeros_like(d.gate_logits)], -1))
@@ -1042,10 +1042,11 @@ for _noise_type in (Normal, MultivariateNormal, LowRankMultivariateNormal, Indep
 
 
 def _bound(value: _Bound, base: Distribution) -> Optional[Tensor]:
+    """A limit in the layout, the dtype and on the device of the values of ``base``."""
     if value is None:
         return None
-    ref = _ref(base)
-    return _per_row(torch.as_tensor(value, dtype=ref.dtype, device=ref.device), base.batch_shape)
+    ref, shape = _ref(base), base.batch_shape + base.event_shape
+    return _per_row(torch.as_tensor(value, dtype=ref.dtype, device=ref.device), shape)
 
 
 class _Bounded(Distribution):
@@ -1158,7 +1159,9 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
     a change of units may miss its targets by a rounding error.
     ``log_prob`` is the censored log-likelihood: the log density between the
     bounds and the log mass at them. ``Independent`` distributions are censored
-    component by component.
+    component by component. The calibrated intervals of a conformal output are cut at
+    the limits, and keep their coverage: ``interval(censor(out, low=0.0))`` for a target that
+    cannot be negative.
 
     Example:
         >>> import torch
@@ -1168,7 +1171,14 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
         >>> d.log_prob(torch.tensor([0.0, 0.0]))  # log 0.5, then the log density at 0
         tensor([-0.6931, -0.9189])
     """
-    return _bounded(Censored, dist, low, high)
+    dist = as_dist(dist, "censor(dist, low, high)")
+    least, most = (_bound(limit, dist) for limit in (low, high))
+
+    def cut(end: Tensor) -> Tensor:
+        end = end if least is None else torch.maximum(end, least.to(end))
+        return end if most is None else torch.minimum(end, most.to(end))
+
+    return _carry_bounds(dist, _bounded(Censored, dist, low, high), cut)
 
 
 class Censored(_Bounded):
@@ -1413,9 +1423,13 @@ class Truncated(_Bounded):
         start = torch.maximum(a - mode, -torch.full_like(a, 2.0 * _DROP).sqrt())
         return torch.where(flip, -1.0, 1.0), mode, start, torch.minimum(b - mode, reach)
 
+    @property
+    def _by_quadrature(self) -> bool:
+        return type(self.base) is not Normal
+
     def _moments(self) -> tuple[Tensor, Tensor]:
         """Mean and variance by quadrature: the closed form of a Normal cancels in the tails."""
-        if type(self.base) is not Normal:
+        if self._by_quadrature:
             return moments(self)
         sign, mode, start, end = self._core()
         mass = first = second = torch.zeros_like(mode)

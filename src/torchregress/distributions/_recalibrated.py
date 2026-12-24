@@ -324,6 +324,8 @@ class Recalibrated(Distribution):
         with torch.no_grad():
             return _from_normal_scores(self, torch.randn(shape, device=self._device))
 
+    _by_quadrature = True
+
     def _moments(self) -> tuple[Tensor, Tensor]:
         law, loc, scale, back = self, 0.0, 1.0, ...
         parts = None if traced() or type(self) is not Recalibrated else _standardized(self.base)

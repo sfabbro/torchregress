@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import torch
 from torch import Tensor
@@ -42,7 +42,7 @@ def finite_sample_quantile(
     alpha: float,
     *,
     weights: Optional[Tensor] = None,
-    test_weights: Optional[Tensor] = None,
+    test_weights: Union[Tensor, float, None] = None,
 ) -> Tensor:
     r"""The threshold of split conformal prediction, for a score of your own.
 
@@ -62,11 +62,11 @@ def finite_sample_quantile(
         scores: ``[n]``, or ``[n, ...]`` for one threshold per column.
         alpha: Miscoverage rate.
         weights: ``[n]`` non-negative weights of the rows, on any scale.
-        test_weights: ``[m]`` weights :math:`w_{n+1}` of new rows, on the scale of ``weights``
-            (1 without them), for one threshold per new row. Default: the mean weight.
+        test_weights: The weight :math:`w_{n+1}` of a new row, on the scale of ``weights``, with
+            which it is needed (1 without them), or ``[m]`` for one threshold per new row.
 
     Returns:
-        ``[...]``, or ``[m, ...]`` with ``test_weights``.
+        ``[...]``, or ``[m, ...]`` with ``test_weights [m]``.
 
     Example:
         >>> import torch
@@ -91,11 +91,10 @@ def finite_sample_quantile(
     if not scores.is_floating_point():
         scores = scores.to(torch.get_default_dtype())
     cal = Calibration(scores, (alpha,), "finite_sample_quantile", weights=weights)
-    shape = scores.shape[1:]
-    if test_weights is None:
-        return cal.table[0, 0].reshape(shape)
-    m = to_tensor(test_weights).numel()
-    return cal.at(m, test_weights=test_weights)[:, 0].reshape((m,) + shape)
+    own = None if test_weights is None else to_tensor(test_weights)
+    m = 1 if own is None else own.numel()
+    out = cal.at(m, test_weights=own)[:, 0].reshape((m,) + scores.shape[1:])
+    return out if own is not None and own.dim() else out[0]
 
 
 def _order_statistics(scores: Tensor, alphas: Sequence[float]) -> Tensor:
@@ -228,7 +227,7 @@ class Calibration:
         if x is not None:
             size = n if self.group is None else int(self.group.bincount().min())
             self.local = _LocalWeights(x, bandwidth, n, who, size=size, alpha=min(self.alphas))
-        table, mean = [], []
+        table = []
         for rows in self._members():
             s = self.scores[rows]
             if self.weights is None:
@@ -237,10 +236,8 @@ class Calibration:
             w = self.weights[rows]
             if not float(w.sum()) > 0:
                 raise ValueError(f"{who}: the weights of the calibration rows sum to zero")
-            mean.append(w.mean())
             table.append(_weighted(s, self.alphas, w, w.mean().unsqueeze(0))[0])
         self.table = torch.stack(table)
-        self.mean_weight = torch.stack(mean) if mean else None
 
     def _members(self) -> list[Any]:
         """The calibration rows of each group."""
@@ -250,6 +247,8 @@ class Calibration:
 
     def _weights(self, weights: Any, n: int, name: str) -> Tensor:
         w = to_tensor(weights)
+        if name == "test_weights" and not w.dim():  # one number for all rows
+            w = w.expand(n)
         if w.numel() != n:
             raise ValueError(f"{self.who}: {name} must be [{n}], got {tuple(w.shape)}")
         w = w.detach().reshape(-1).to(self.scores.device).to(work_dtype(self.scores.device))
@@ -288,15 +287,14 @@ class Calibration:
         for name, given, fitted in (("groups", groups, self.group_ids), ("x", x, self.local)):
             if (given is None) != (fitted is None):
                 raise ValueError(f"{self.who}: pass {name}= to fit and to the call, or to neither")
+        if self.weights is not None and test_weights is None:
+            raise ValueError(
+                f"{self.who}: weights= in the fit needs test_weights=, the weights of the new rows"
+            )
         index = None if groups is None else self._index(groups, n)
         if test_weights is None and self.local is None:
             return self.table.expand(n, -1, -1) if index is None else self.table[index]
-        if test_weights is not None:
-            own = self._weights(test_weights, n, "test_weights")
-        elif self.mean_weight is None:
-            own = torch.ones(n, device=self.scores.device, dtype=work_dtype(self.scores.device))
-        else:
-            own = self.mean_weight.expand(n) if index is None else self.mean_weight[index]
+        own = self._weights(1.0 if test_weights is None else test_weights, n, "test_weights")
         if self.local is not None:
             x = self.local._features(x, n, self.who).to(self.scores.device)
         if index is None and self.local is None:

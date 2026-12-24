@@ -60,7 +60,7 @@ def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor
     return out, torch.vmap(pull)(seeds.expand(m, *out.shape))[0].movedim(0, -2)
 
 
-def _in_units(dist: Distribution, loc: Any, scale: Any) -> Distribution:
+def _in_units(dist: Distribution, loc: Any, scale: Any, flips: bool) -> Distribution:
     """The distribution of ``loc + scale * Y``, in the precision of the units if theirs is higher:
     a network works in single precision, which has not enough digits for a date or a position."""
     shape = dist.batch_shape + dist.event_shape
@@ -76,9 +76,8 @@ def _in_units(dist: Distribution, loc: Any, scale: Any) -> Distribution:
         loc, scale = (
             v.expand(shape) if isinstance(v, Tensor) and not v.dim() else v for v in (loc, scale)
         )
-    return _carry_bounds(
-        dist, _apply(dist, _Map(k=scale, delta=loc)), lambda bound: loc + scale * bound
-    )
+    out = _apply(dist, _Map(k=scale, delta=loc, flips=flips))
+    return _carry_bounds(dist, out, lambda bound: loc + scale * bound)
 
 
 def _through(transform: Transform, dist: Distribution) -> Distribution:
@@ -92,12 +91,11 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
             dist = _through(part, dist)
         return dist
     if type(transform) is AffineTransform:
-        if not traced() and not bool((torch.as_tensor(transform.scale) > 0).all()):
-            raise ValueError(
-                "propagate needs an AffineTransform with a positive scale; for a decreasing map "
-                "use TransformedDistribution(dist, transform)"
-            )
-        return _in_units(dist, transform.loc, transform.scale)
+        scale = torch.as_tensor(transform.scale)
+        if not traced() and not bool((scale.abs() > 0).all()):
+            raise ValueError("propagate: the scale of an AffineTransform cannot be zero or NaN")
+        flips = traced() or bool((scale < 0).any())
+        return _in_units(dist, transform.loc, transform.scale, flips)
     return _carry_bounds(dist, _transformed(transform, dist), transform)
 
 
@@ -126,7 +124,7 @@ def _transformed(transform: Transform, dist: Any) -> Distribution:
 
 def _follows(carried: Any, transform: Transform) -> bool:
     """Whether the calibrated set of a prediction, if any, has an image under ``transform``: an
-    interval has, under an increasing function of each value."""
+    interval has, under an affine or an increasing function of each value."""
     if carried is None:
         return True
     parts = transform.parts if isinstance(transform, ComposeTransform) else [transform]
@@ -150,8 +148,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     their units: with ``units = AffineTransform(mean, std)``, train on ``units.inv(y)`` and predict
     with ``propagate(units, dist)``. Units in double precision give a prediction in double
     precision: the single precision of a network has not the digits of a date. An affine transform
-    keeps the family of ``dist``, whichever it is, and ``ExpTransform`` turns a ``Normal`` into a
-    ``LogNormal``. Any other gives a
+    keeps the family of ``dist``, whichever it is (with a negative scale, if the family is
+    symmetric), and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``. Any other gives a
     :class:`~torch.distributions.transformed_distribution.TransformedDistribution`, for one target
     with its CDF, quantiles, mean and variance. The values of a count and the bounds of
     :func:`censor` keep their probabilities.
@@ -175,9 +173,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     errors ignored. See :func:`~torchregress.algorithms.simex` for curved functions.
 
     Args:
-        fn: A ``Transform`` (with positive scales if it is affine), or a function of one row at a
-            time, such as a network without batch normalization, from ``[..., D]`` to ``[...]``,
-            ``[..., 1]`` or ``[..., M]``.
+        fn: A ``Transform``, or a function of one row at a time, such as a network without batch
+            normalization, from ``[..., D]`` to ``[...]``, ``[..., 1]`` or ``[..., M]``.
         dist: For a ``Transform``, any distribution. For a function, the distribution of its
             input: a scalar family such as ``Normal`` with batch shape ``[..., D]`` for independent
             features, an ``Independent`` of one, or a ``MultivariateNormal`` or

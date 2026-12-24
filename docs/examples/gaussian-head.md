@@ -41,7 +41,7 @@ order = pred.mean[:, 0].argsort()
 
 fig, ax = plt.subplots(figsize=(7, 3.6))
 for alpha, shade in [(0.1, 0.2), (0.5, 0.35)]:  # 90% and 50% intervals
-    low, high = interval(pred, alpha)
+    low, high = interval(pred, alpha=alpha)
     ax.fill_between(range(102), low[order, 0], high[order, 0], color="C0", alpha=shade, lw=0)
 ax.plot(pred.mean[order], c="C1", lw=1.5, label="predicted mean, 50% and 90% intervals")
 ax.scatter(range(102), y[340:][order], s=10, c="k", label="observed")

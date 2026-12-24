@@ -33,7 +33,7 @@ into this MIT library.
 
 | Package | Holds |
 |:--|:--|
-| `distributions/` | families, the six operators, `interval`, `to_table`; `pytree.py` registers every distribution |
+| `distributions/` | families, the six operators, `quantile`, `interval`, `to_table`; `pytree.py` registers every distribution |
 | `losses/`, `metrics/`, `models/` | what trains, what scores, and the networks that some losses need |
 | `conformal/`, `calibration/`, `ensemble/`, `test_time/` | steps after training; `estimators.py` is the scikit-learn interface |
 | `joint/` | several targets: `JointPredictive`, copulas, regions, recalibration, `JointRegressor` |

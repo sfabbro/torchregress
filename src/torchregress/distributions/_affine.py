@@ -1,4 +1,4 @@
-"""Increasing affine maps of a distribution's outcome (private).
+"""Affine maps of a distribution's outcome (private).
 
 ``shift(dist, delta)`` is the law of ``Y + delta`` and ``scale_about(dist, center, k)``
 the law of ``center + k * (Y - center)``, for ``Y ~ dist`` and ``k > 0``; ``delta``,
@@ -9,7 +9,8 @@ in their family (``loc`` and ``scale`` move, shape parameters stay), wrappers ap
 map to what they wrap, and any other distribution becomes an affine
 :class:`~torch.distributions.TransformedDistribution` that keeps ``mean`` and
 ``variance``. The post-hoc calibrators and the conformal predictors build their outputs
-with these.
+with these. A map with negative factors (:func:`~torchregress.distributions.propagate`) keeps the
+families that are symmetric.
 """
 
 from __future__ import annotations
@@ -47,17 +48,26 @@ _Num = Union[Tensor, float]
 
 @dataclass(frozen=True)
 class _Map:
-    """``y -> center + k * (y - center) + delta`` for locations, ``s -> k * s`` for scales."""
+    """``y -> center + k * (y - center) + delta`` for locations, ``s -> |k| * s`` for scales."""
 
     center: _Num = 0.0
     k: _Num = 1.0
     delta: _Num = 0.0
+    flips: bool = False  # whether some k may be negative
 
     def loc(self, t: Tensor) -> Tensor:
         return self.center + self.k * (t - self.center) + self.delta
 
     def scale(self, t: Tensor) -> Tensor:
-        return self.k * t
+        return (abs(self.k) if self.flips else self.k) * t
+
+    def rows(self, t: Tensor) -> Tensor:
+        """For the rows (targets) of a triangular factor, whose diagonal stays positive."""
+        k = self.k
+        if not isinstance(k, Tensor) or not k.dim():
+            return self.scale(t)
+        out = k.unsqueeze(-1) * t
+        return out * k.sign().unsqueeze(-2) if self.flips else out
 
     def insert_axis(self, event_ndims: int) -> _Map:
         """The same map for values with one more axis just before the ``event_ndims``
@@ -68,11 +78,27 @@ class _Map:
                 return v.unsqueeze(-(event_ndims + 1))
             return v
 
-        return _Map(pad(self.center), pad(self.k), pad(self.delta))
+        return _Map(pad(self.center), pad(self.k), pad(self.delta), self.flips)
 
 
 _Rule = Callable[[Any, _Map], Distribution]
 _RULES: dict[type, _Rule] = {}
+# The classes whose rule holds for k < 0 as well: symmetric ones, and wrappers that apply the map
+# to what they wrap.
+_FLIPS = {
+    D.Normal,
+    D.Laplace,
+    D.Cauchy,
+    D.StudentT,
+    D.Independent,
+    D.MultivariateNormal,
+    D.LowRankMultivariateNormal,
+    D.MixtureSameFamily,
+    Mixture,
+    StudentTMixture,
+    Empirical,
+    Transformed,
+}
 
 # Location-scale families, with their constructor arguments in order.
 _LOC_SCALE: dict[type, Sequence[str]] = {
@@ -122,29 +148,26 @@ def _independent(d: D.Independent, f: _Map) -> Distribution:
     return D.Independent(_apply(d.base_dist, f), ndims, validate_args=False)
 
 
-def _rows(k: _Num) -> _Num:
-    """``k`` for a matrix whose rows are the targets."""
-    return k.unsqueeze(-1) if isinstance(k, Tensor) and k.dim() else k
-
-
 @_rule(D.MultivariateNormal)
 def _mvn(d: D.MultivariateNormal, f: _Map) -> Distribution:
-    tril = _rows(f.k) * d.scale_tril
-    return D.MultivariateNormal(f.loc(d.loc), scale_tril=tril, validate_args=False)
+    return D.MultivariateNormal(f.loc(d.loc), scale_tril=f.rows(d.scale_tril), validate_args=False)
 
 
 @_rule(D.LowRankMultivariateNormal)
 def _low_rank(d: D.LowRankMultivariateNormal, f: _Map) -> Distribution:
-    factor, diag = _rows(f.k) * d.cov_factor, f.k * f.k * d.cov_diag
+    factor, diag = _Map(k=f.k).rows(d.cov_factor), f.k * f.k * d.cov_diag
     return D.LowRankMultivariateNormal(f.loc(d.loc), factor, diag, validate_args=False)
 
 
 @_rule(StudentTMixture)
 def _student_t_mixture(d: StudentTMixture, f: _Map) -> Distribution:
     f = f.insert_axis(1)
-    k = f.k if d._form == "diag" else _rows(f.k)
-    # A precision factor T has scale matrix T^-T T^-1.
-    factor = d._factor / k if d._form == "precision_tril" else k * d._factor
+    if d._form == "diag":
+        factor = f.scale(d._factor)
+    elif d._form == "precision_tril":  # T with the scale matrix T^-T T^-1
+        factor = _Map(k=1.0 / f.k, flips=f.flips).rows(d._factor)
+    else:
+        factor = f.rows(d._factor)
     form: Any = {{"diag": "scale_diag"}.get(d._form, d._form): factor}
     return StudentTMixture(d.log_weights, f.loc(d.loc), df=d.df, validate_args=False, **form)
 
@@ -203,7 +226,7 @@ def _recalibrated_joint(d: RecalibratedJoint, f: _Map) -> Distribution:
 
 
 class AffineTransformed(Transformed):
-    """``loc + scale * Y`` for ``Y ~ base_dist`` (``scale > 0``), with ``mean`` and ``variance``.
+    """``loc + scale * Y`` for ``Y ~ base_dist``, with ``mean`` and ``variance``.
 
     torch's :class:`~torch.distributions.TransformedDistribution` has neither, which
     chained calibrators need.
@@ -226,6 +249,14 @@ class AffineTransformed(Transformed):
         return cast(AffineTransform, self.transforms[0])
 
     @property
+    def _by_quadrature(self) -> bool:
+        return bool(getattr(self.base_dist, "_by_quadrature", False))
+
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        t, (mean, variance) = self._affine, cast(Any, self.base_dist)._moments()
+        return t.loc + t.scale * mean, t.scale * t.scale * variance
+
+    @property
     def mean(self) -> Tensor:
         t = self._affine
         return t.loc + t.scale * self.base_dist.mean
@@ -244,12 +275,14 @@ class AffineTransformed(Transformed):
         return cov * k.unsqueeze(-1) * k.unsqueeze(-2)
 
 
+_FLIPS.add(AffineTransformed)
+
+
 @_rule(Transformed, AffineTransformed)
 def _transformed(d: Any, f: _Map) -> Distribution:
     if type(d) is AffineTransformed:
         t = d._affine
-        t = AffineTransform(f.loc(t.loc), f.scale(t.scale), event_dim=t.event_dim)
-        return AffineTransformed(d.base_dist, t, validate_args=False)
+        return _apply(d.base_dist, _Map(k=f.k * t.scale, delta=f.loc(t.loc), flips=True))
     return Transformed(d.base_dist, [*d.transforms, _transform(d, f)], validate_args=False)
 
 
@@ -257,7 +290,7 @@ def _transformed(d: Any, f: _Map) -> Distribution:
 def _marginal_affine(d: AffineTransformed, idx: list[int], squeeze: bool) -> Distribution:
     part = cast(D.TransformedDistribution, _marginal_transformed(d, idx, squeeze))
     t = cast(AffineTransform, part.transforms[0])
-    return _apply(part.base_dist, _Map(k=t.scale, delta=t.loc))
+    return _apply(part.base_dist, _Map(k=t.scale, delta=t.loc, flips=True))
 
 
 def _transform(d: Distribution, f: _Map) -> AffineTransform:
@@ -267,7 +300,8 @@ def _transform(d: Distribution, f: _Map) -> AffineTransform:
 
 def _apply(d: Distribution, f: _Map) -> Distribution:
     rule = _RULES.get(type(d))
-    if rule is None or (counts(d) and type(d) is not D.Independent):  # counts stay whole numbers
+    whole = counts(d) and type(d) is not D.Independent  # counts stay whole numbers
+    if rule is None or whole or (f.flips and type(d) not in _FLIPS):
         return AffineTransformed(d, _transform(d, f), validate_args=False)
     return rule(d, f)
 

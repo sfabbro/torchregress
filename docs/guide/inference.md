@@ -5,7 +5,7 @@ icon: lucide/sigma
 # Averages and effects
 
 A model is often a means to one number: a mean, a slope, the effect of a treatment. These functions
-return that number as a distribution, so `interval(est, alpha)` is its confidence interval.
+return that number as a distribution, so `interval(est, alpha=0.1)` is its 90% confidence interval.
 
 | You want | Function |
 | --- | --- |

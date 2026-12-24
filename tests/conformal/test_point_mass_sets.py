@@ -99,7 +99,7 @@ def test_distributional_sets_are_those_of_their_score(kind: str) -> None:
 
 def test_a_symmetric_interval_needs_a_mean() -> None:
     old, y_old, new, y = _problem("limited", 1.0)
-    with pytest.raises(TypeError, match="needs the mean of Censored, which has none"):
+    with pytest.raises(TypeError, match="needs the mean and variance of Censored"):
         SplitConformal(alpha=0.1).fit(old, y_old)
     old, y_old, new, y = _problem("often zero", 1.0)
     out = SplitConformal(alpha=0.1).fit(old, y_old)(new)

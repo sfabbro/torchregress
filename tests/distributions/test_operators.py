@@ -35,6 +35,7 @@ from torchregress.distributions import (
     marginal,
     mixture,
     propagate,
+    quantile,
     tree_map,
     truncate,
 )
@@ -1168,8 +1169,8 @@ def test_marginal_of_student_t_and_gaussian_components_together() -> None:
     torch.testing.assert_close(one.log_prob(y[:, 1]), want)
     torch.testing.assert_close(one.mean, joint.mean[:, 1])
     torch.testing.assert_close(one.variance, joint.variance[:, 1])
-    low, high = interval(joint, 0.2)
-    torch.testing.assert_close(low[:, 1], interval(one, 0.2)[0])
+    low, high = interval(joint, alpha=0.2)
+    torch.testing.assert_close(low[:, 1], interval(one, alpha=0.2)[0])
     torch.testing.assert_close(M.pit(one, high[:, 1]), torch.full((3,), 0.9, dtype=F64))
     draws = one.sample((40_000,))
     torch.testing.assert_close(draws.quantile(0.9, 0), high[:, 1], atol=0.05, rtol=0.03)
@@ -1193,8 +1194,9 @@ def test_operators_name_what_is_not_a_distribution() -> None:
         "mixture(components)": lambda: mixture([y, y]),
         "truncate(dist, low, high)": lambda: truncate(y, 0.0),
         "marginal(dist, dims)": lambda: marginal(y, 0),
-        "interval(dist, alpha)": lambda: interval(y),
-        "contains(dist, y)": lambda: contains(interval(law), y),
+        "interval(dist, alpha=)": lambda: interval(y, alpha=0.1),
+        "quantile(dist, q)": lambda: quantile(y, 0.5),
+        "contains(dist, y, alpha=)": lambda: contains(interval(law, alpha=0.1), y),
     }
     for call, slip in slips.items():
         with pytest.raises(TypeError) as error:

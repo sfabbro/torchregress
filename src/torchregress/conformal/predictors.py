@@ -24,7 +24,7 @@ from .._rows import (
 from ..distributions._support import log_density
 from ..distributions._univariate import _from_normal_scores, _score_ends
 from ..distributions.empirical import Empirical
-from ..distributions.intervals import interval
+from ..distributions.intervals import _central
 from ..distributions.operators import _per_target, mixture
 from ..distributions.pytree import _reference_tensor, tree_map
 from ..utils.numerics import to_f64, traced
@@ -73,7 +73,7 @@ class _Predictor:
         weights: Optional[Tensor] = None,
         x: Optional[Tensor] = None,
         bandwidth: Optional[float] = None,
-        cv: Union[int, Tensor, None] = None,
+        folds: Union[int, Tensor, None] = None,
         rows: Optional[Tensor] = None,
     ) -> Self:
         """Calibrate on held-out rows.
@@ -85,21 +85,23 @@ class _Predictor:
             y: Their targets.
             groups: ``[n]`` integers, for one threshold per group.
             weights: ``[n]`` weights of the rows, for covariate shift: the density ratio of the
-                new inputs to these inputs, on any scale.
+                new inputs to these inputs, on any scale. The call then needs ``test_weights``.
             x: ``[n, p]`` features, for thresholds that count the rows near a new row more.
             bandwidth: Width of these neighbourhoods, in standard deviations of each feature.
                 Default: Scott's rule ``n ** (-1 / (p + 4))``, or what leaves about ``10 / alpha``
                 rows in each if that is wider.
-            cv: Folds, a number or one label per row, to cross-fit the post-hoc steps that made
-                ``pred`` and were fitted on these same rows (interval predictors, without
+            folds: To cross-fit the post-hoc steps that made ``pred`` and were fitted on these same
+                rows: a number of folds, or the fold of each row (interval predictors, without
                 ``groups``, ``weights`` or ``x``). There is then no single threshold, and
-                ``threshold_`` is ``None``.
+                ``threshold_`` is ``None``. It cannot make up for a model that was trained on these
+                rows: that takes :class:`CVPlus`.
             rows: Integer ids of the rows, if these are what tells a repeated row, rather than
                 equal predictions and targets.
 
         Raises:
-            ValueError: If a step upstream of ``pred`` was fitted on some of these rows (and
-                ``cv`` is not given), or if they are too few for ``alpha``.
+            ValueError: If a step upstream of ``pred`` was fitted on some of these rows and
+                ``folds`` is not given, if it is given and there is no such step, or if the rows are
+                too few for ``alpha``.
         """
         who = self._who
         shape = self._shape(pred)
@@ -107,17 +109,22 @@ class _Predictor:
         keys, ids = row_keys(pred, target, rows)
         self._calibration = self._cv = self._law = self.threshold_ = self.groups_ = None
         self._moved = cross = None
-        if cv is not None:
+        if folds is not None:
             if not self._cross_fits:
-                raise TypeError(f"{who} takes no cv=; the interval predictors do")
+                raise TypeError(f"{who} takes no folds=; the interval predictors do")
             if not (groups is None and weights is None and x is None):
-                raise ValueError(f"{who}: cv= does not combine with groups=, weights= or x=")
-            folds = _crossfit.fold_ids(cv, int(shape[0]), who)
-            cross = _crossfit.CrossFit(pred, keys, ids, folds, who)
-        if cross is not None and cross.active:
+                raise ValueError(f"{who}: folds= does not combine with groups=, weights= or x=")
+            labels = _crossfit.fold_ids(folds, int(shape[0]), who)
+            cross = _crossfit.CrossFit(pred, keys, ids, labels, who)
+            if not cross.active:
+                raise ValueError(
+                    f"{who}: folds= has nothing to refit: no step that made this prediction was "
+                    "fitted on these rows. Leave it out if they are new to the model too; if the "
+                    "model was trained on them, use CVPlus or ConformalRegressor(cv=)"
+                )
             self._cv = cross, self._fold_scores(cross, target)
             cross.freeze()
-        else:  # nothing upstream saw these rows: split conformal
+        else:
             check_fresh(pred, keys, ids, who, cross_fits=self._cross_fits)
             scores = self._scores(pred, target)
             self._calibration = Calibration(
@@ -136,7 +143,7 @@ class _Predictor:
         pred: Prediction,
         *,
         groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
+        test_weights: Union[Tensor, float, None] = None,
         x: Optional[Tensor] = None,
     ) -> Distribution:
         """The calibrated predictions of new rows.
@@ -144,8 +151,9 @@ class _Predictor:
         Args:
             pred: Predictions of ``m`` new rows, of the kind that was fitted.
             groups: ``[m]`` groups of the new rows, after a fit with ``groups``.
-            test_weights: ``[m]`` weights of the new rows, on the scale of ``weights``.
-                Default: the mean weight of the calibration rows.
+            test_weights: ``[m]`` weights of the new rows, on the scale of ``weights``, after a fit
+                with these; or a single number, such as the largest weight where that of a new row
+                is not known (label shift).
             x: ``[m, p]`` features of the new rows, after a fit with ``x``.
 
         Returns:
@@ -159,7 +167,7 @@ class _Predictor:
         call = {"groups": groups, "test_weights": test_weights, "x": x}
         if self._cv is not None:
             if any(value is not None for value in call.values()):
-                raise ValueError(f"{self._who}: a fit with cv= takes no {', '.join(call)}")
+                raise ValueError(f"{self._who}: a fit with folds= takes no {', '.join(call)}")
             out = self._cross_output(pred)
         elif self._calibration is None:
             raise not_fitted(self)
@@ -168,7 +176,7 @@ class _Predictor:
             if self._moved is not None:
                 q = q + self._offset(groups, q)
             out = self._output(pred, q, _out.UNBOUNDED_HINT if x is None else _out.LOCAL_HINT)
-        return mark(_out.set_level(out, self.alpha), pred, self, **call)
+        return mark(out, pred, self, **call)
 
     def update(
         self,
@@ -177,7 +185,7 @@ class _Predictor:
         *,
         rate: float = 0.1,
         groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
+        test_weights: Union[Tensor, float, None] = None,
         x: Optional[Tensor] = None,
     ) -> Self:
         r"""Follow a stream: learn from new rows once their targets are known.
@@ -230,7 +238,7 @@ class _Predictor:
         """
         who = self._who
         if self._cv is not None:
-            raise ValueError(f"{who}: a fit with cv= has no threshold to move; fit without it")
+            raise ValueError(f"{who}: a fit with folds= has no threshold to move; fit without it")
         if self._calibration is None:
             raise not_fitted(self)
         if not rate > 0:
@@ -338,6 +346,7 @@ class _IntervalPredictor(_Predictor):
     """Nested intervals ``[l(q), u(q)]`` per target, from a score that is ``q`` on their edge."""
 
     _cross_fits = True
+    _hint = _out.UNBOUNDED_HINT  # why sets may be infinite though their thresholds are not
 
     def __init__(self, alpha: float, per_target: bool) -> None:
         super().__init__(alpha)
@@ -389,7 +398,8 @@ class _IntervalPredictor(_Predictor):
         return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
 
     def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:
-        return self._pinned(pred, *self._limits(pred, q), hint)
+        finite = not traced() and bool(torch.isfinite(q).all())
+        return self._pinned(pred, *self._limits(pred, q), self._hint if finite else hint)
 
     def _pinned(
         self, pred: Prediction, lower: Tensor, upper: Tensor, hint: str = _out.UNBOUNDED_HINT
@@ -399,7 +409,7 @@ class _IntervalPredictor(_Predictor):
             if self._law is None:
                 raise TypeError(f"{self._who} was fitted on distributions, got a tensor")
             pred = self._law.distribution(pred, self._who)
-        return _out.pin(pred, self.alpha, lower, upper, self._who, hint)
+        return _out.pin(pred, self.alpha, lower, upper, self._who, hint, joint=not self.per_target)
 
     def _enough_rows(self, n: int) -> None:
         if rank(n, self.alpha) > n:
@@ -455,6 +465,9 @@ class SplitConformal(_IntervalPredictor):
     :math:`s_j`, and one factor :math:`\lambda` widens all until they do (Rousseau & Messoudi
     2026). With ``per_target``, :math:`\lambda = 1`.
 
+    The mean and the standard deviation have to be finite: a Cauchy or a Student-t with
+    :math:`\nu \le 2` needs :class:`CQR` or :class:`DistributionalConformal`, which take quantiles.
+
     Points become a distribution in the output: the points plus the law of the residuals of the
     calibration rows, with a random sign.
 
@@ -493,18 +506,36 @@ class SplitConformal(_IntervalPredictor):
     def __init__(self, alpha: float = 0.1, *, per_target: bool = False) -> None:
         super().__init__(alpha, per_target)
 
-    def _scale(self, pred: Prediction) -> Union[Tensor, float]:
+    _hint = _out.SPREAD_HINT
+
+    def _center_and_scale(self, pred: Prediction) -> tuple[Tensor, Tensor]:
+        """The scale is infinite where a distribution has no finite mean or standard deviation."""
         if not isinstance(pred, Distribution):
-            return 1.0
-        scale = _pred.spread(pred, self._who)
-        return scale.clamp_min(torch.finfo(scale.dtype).tiny)
+            center = torch.as_tensor(pred)
+            return center, torch.ones((), device=center.device)
+        center, variance = _pred.mean_and_variance(pred, self._who)
+        known = torch.isfinite(center) & torch.isfinite(variance)
+        scale = variance.sqrt().clamp_min(torch.finfo(variance.dtype).tiny)
+        return torch.where(known, center, 0.0), torch.where(known, scale, math.inf)
 
     def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
-        score = (y - _pred.center(pred, self._who)).abs() / self._scale(pred)
+        center, scale = self._center_and_scale(pred)  # below every threshold if there is none
+        score = torch.where(scale == math.inf, -math.inf, (y - center).abs() / scale)
         return score, score
 
+    def _columns(self, scores: Tensor, distance: Tensor) -> Tensor:
+        unknown = scores == -math.inf
+        if bool(unknown.any()):
+            raise ValueError(
+                f"{self._who}: {int(unknown.sum())} of {unknown.numel()} predictions have no "
+                "finite mean or standard deviation; use CQR or DistributionalConformal, which "
+                "take quantiles"
+            )
+        return super()._columns(scores, distance)
+
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
-        center, half = _pred.center(pred, self._who), q * self._scale(pred)
+        center, scale = self._center_and_scale(pred)
+        half = torch.where(scale == math.inf, math.inf, q * scale)
         return center - half, center + half
 
 
@@ -578,7 +609,7 @@ class CQR(_IntervalPredictor):
         return super()._shape(pred)
 
     def _band(self, pred: Prediction) -> tuple[Tensor, Tensor, Union[Tensor, float]]:
-        lower, upper = interval(cast(Distribution, pred), self.alpha)
+        lower, upper = _central(cast(Distribution, pred), self.alpha)
         return lower, upper, upper - lower if self.normalize else 1.0
 
     def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
@@ -639,6 +670,8 @@ class DistributionalConformal(_IntervalPredictor):
         Regression. *COPA*. https://arxiv.org/abs/2609.17091
     """
 
+    _hint = _out.TAIL_HINT
+
     def __init__(self, alpha: float = 0.1, *, per_target: bool = False) -> None:
         super().__init__(alpha, per_target)
 
@@ -667,10 +700,6 @@ class DistributionalConformal(_IntervalPredictor):
             torch.where(_score_ends(base, lower)[0] < -q, lower, -math.inf),
             torch.where(_score_ends(base, upper)[1] > q, upper, math.inf),
         )
-
-    def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:
-        finite = not traced() and bool(torch.isfinite(q).all())
-        return super()._output(pred, q, _out.TAIL_HINT if finite else hint)
 
 
 class CTI(_Predictor):
@@ -771,7 +800,7 @@ class CVPlus:
     Coverage is at least :math:`1 - 2\alpha`, minus a term that vanishes with the size of the
     folds, and in practice near :math:`1 - \alpha`. With one row per fold this is the jackknife+.
 
-    To cross-fit a calibrator, not the model, pass ``cv=`` to the ``fit`` of the predictor.
+    To cross-fit a calibrator, not the model, pass ``folds=`` to the ``fit`` of the predictor.
 
     Args:
         predictor: The predictor that scores and builds the intervals:
@@ -884,8 +913,8 @@ class CVPlus:
             pooled = self._law.distribution(points, who)
         else:
             raise TypeError(f"{who}: the members must be of the kind that was fitted")
-        out = _out.pin(pooled, self.alpha, lower, upper, who)
-        return mark(_out.set_level(out, self.alpha), pooled, self)
+        out = _out.pin(pooled, self.alpha, lower, upper, who, joint=not spec.per_target)
+        return mark(out, pooled, self)
 
 
 def _member_list(members: Any, dim: Optional[int], who: str) -> list[Prediction]:

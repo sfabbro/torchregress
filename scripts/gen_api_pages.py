@@ -129,7 +129,14 @@ def _index() -> str:
             f"| :{icon.replace('/', '-')}: [{title}]({package}.md) | {_cell(_doc(path), {})} "
             f"| {count} |"
         )
-    lines += ["", f"The names of a first model are at the top level too: {top}.", ""]
+    lines += [
+        "",
+        f"The names of a first model are at the top level too: {top}.\n",
+        "Before 1.0, a minor release can still rename or remove things. The names in the "
+        "[quick start](../getting-started/quickstart.md) and the [guides](../guide/index.md) are "
+        "the ones meant to stay.",
+        "",
+    ]
     return "\n".join(lines)
 
 

@@ -12,6 +12,7 @@ from matplotlib.contour import ContourSet
 from matplotlib.patches import StepPatch
 from torch.distributions import MultivariateNormal, Normal, StudentT
 
+from torchregress.conformal import SplitConformal
 from torchregress.distributions import Empirical, interval, mixture
 from torchregress.experimental.sls import SLSConformal, SLSLoss
 from torchregress.joint import (
@@ -71,17 +72,30 @@ def test_panels_take_any_one_target_distribution(plot):
 
 def test_plot_intervals_separates_covered_and_missed_targets():
     x, pred, y = _rows()
-    lower, upper = interval(pred, 0.2)
+    lower, upper = interval(pred, alpha=0.2)
     inside = ((y >= lower) & (y <= upper)).sum().item()
     for given in (pred, (lower, upper)):
         ax = plot_intervals(given, y, x=x, alpha=0.2)
         observed, missed = ax.collections[1:]
         assert len(observed.get_offsets()) == inside
         assert len(missed.get_offsets()) == 400 - inside
-        assert ax.get_legend().get_texts()[0].get_text() == f"Interval (covers {inside / 400:.0%})"
+        label = ax.get_legend().get_texts()[0].get_text()
+        assert label == f"80% interval (covers {inside / 400:.0%})"
     ax = plot_intervals(pred, y)  # no x: rows sorted by interval centre
     rows = np.sort(np.concatenate([c.get_offsets()[:, 0] for c in ax.collections[1:]]))
     assert np.array_equal(rows, np.arange(400))
+
+
+def test_plot_intervals_names_the_level():
+    x, pred, y = _rows()
+
+    def label(p, **kwargs):
+        return plot_intervals(p, y, x=x, **kwargs).get_legend().get_texts()[0].get_text()
+
+    assert label(pred).startswith("90% interval (covers ")
+    assert label(pred, alpha=0.32).startswith("68% interval (covers ")
+    assert label(SplitConformal(alpha=0.05).fit(pred, y)(pred)).startswith("95% interval")
+    assert label(interval(pred, alpha=0.1)).startswith("Interval (covers ")
 
 
 def test_plot_pit_bars_are_the_density_of_the_pit():

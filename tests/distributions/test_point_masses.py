@@ -104,8 +104,8 @@ def test_counts_under_a_map(name: str, units: str, dtype: torch.dtype) -> None:
     for got, exact in zip(_cdf_ends(image, y), want, strict=True):
         torch.testing.assert_close(got, exact, rtol=0.0, atol=3e-6)
 
-    low, high = (f(end) for end in interval(base, 0.1))
-    got = interval(image, 0.1)
+    low, high = (f(end) for end in interval(base, alpha=0.1))
+    got = interval(image, alpha=0.1)
     torch.testing.assert_close(got, (high, low) if down else (low, high), rtol=1e-6, atol=0.0)
 
     if units == "exp" and name not in LIGHT_TAILS:
@@ -133,7 +133,7 @@ def test_limits_in_the_units_of_the_image(operator: Any, cut: float, units: str)
         after = operator(propagate(f, base), **{other if "/" in units else side: f(cut)})
         torch.testing.assert_close(after.log_prob(f(x)), log_density(inner, x))
         torch.testing.assert_close(first.log_prob(f(x)), log_density(inner, x))
-        torch.testing.assert_close(interval(after, 0.2), interval(first, 0.2))
+        torch.testing.assert_close(interval(after, alpha=0.2), interval(first, alpha=0.2))
 
 
 def test_maps_in_a_row() -> None:
@@ -188,8 +188,8 @@ def test_limits_of_a_continuous_distribution_under_a_map(
     want = (1.0 - upto, 1.0 - below) if down else (below, upto)
     torch.testing.assert_close(_cdf_ends(image, y), want, **close)
 
-    ends = tuple(f(end) for end in interval(base, 0.1))
-    torch.testing.assert_close(interval(image, 0.1), ends[::-1] if down else ends, **close)
+    ends = tuple(f(end) for end in interval(base, alpha=0.1))
+    torch.testing.assert_close(interval(image, alpha=0.1), ends[::-1] if down else ends, **close)
 
     torch.manual_seed(0)
     draws = f(base.sample((100,)))
@@ -221,7 +221,8 @@ def test_a_mixture_takes_the_slope_of_the_map_only_between_its_limits() -> None:
         zero, one = torch.zeros_like(loc), torch.ones_like(loc)
         torch.testing.assert_close(_cdf_ends(image, one), _cdf_ends(base, zero))
         torch.testing.assert_close(image.log_prob(one), base.log_prob(zero))  # slope 1 at x = 0
-        torch.testing.assert_close(interval(image, 0.1)[1], interval(base, 0.1)[1].exp())
+        ends = interval(image, alpha=0.1)[1], interval(base, alpha=0.1)[1].exp()
+        torch.testing.assert_close(*ends)
 
 
 def test_limits_of_several_targets() -> None:
@@ -444,5 +445,5 @@ def test_a_zero_far_from_zero() -> None:
     d = propagate(units, _often_zero(LogNormal(LOC, 0.5)))
     q = torch.linspace(0.02, 0.98, 24, dtype=F64)[:, None].expand(-1, 3)
     assert torch.equal(_quantile(d, q) == 2.0**21, q < P0)
-    low, _ = interval(d, 0.1)
+    low, _ = interval(d, alpha=0.1)
     assert torch.equal(low == 2.0**21, 0.05 < P0)

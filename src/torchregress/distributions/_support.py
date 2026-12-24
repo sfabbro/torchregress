@@ -50,6 +50,10 @@ class Transformed(TransformedDistribution):
 
         return _quantile(self, value) if _is_transformed(self) else super().icdf(value)
 
+    @property
+    def _by_quadrature(self) -> bool:
+        return _is_transformed(self)
+
     def _moments(self) -> tuple[Tensor, Tensor]:
         from ._quadrature import moments
 

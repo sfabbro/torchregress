@@ -24,7 +24,8 @@ pixi run ci           # what the CI runs: all of the above and the timings
   operators of `torchregress.distributions` already gives: a recipe in the docs is enough.
 - **No training loops, dataset downloaders or file formats.** Recipes show them with other packages.
 - **No aliases before 1.0.** A better design replaces the old one, and the changelog maps the old names to the
-  new ones.
+  new ones. `tests/public_api.txt` lists every name, argument and default, and a test fails when one changes:
+  `pixi run python scripts/public_api.py` prints the difference, and `--write` accepts it.
 
 ## Conventions
 
@@ -34,7 +35,7 @@ pixi run ci           # what the CI runs: all of the above and the timings
 | Loss | a module, `loss(y_pred, target, mask=None, weights=None)`; the parameters are on the last axis of `y_pred`, `loss.n_outputs` is its width and `loss.distribution(y_pred)` the prediction |
 | Metric | a function, `metric(pred, y, *, mask=None, weights=None, reduction="mean")`; several results come as a dict |
 | Post-hoc step | an object with its options in the constructor: `step.fit(pred, y)`, then `step(pred)` returns a distribution; fitted attributes end in `_` |
-| Estimate | the distribution of its uncertainty, so `interval(estimate, alpha)` is the confidence interval |
+| Estimate | the distribution of its uncertainty, so `interval(estimate, alpha=0.1)` is the confidence interval |
 | Mask | `True` = observed; a masked entry counts for nothing, even if it is NaN |
 | Mean | the weighted mean over the observed entries, `sum(w * loss) / sum(w)` |
 | Names | `alpha` is a miscoverage; counts are `n_outputs`, `n_targets`, `n_components`; layer widths are `hidden_dims` |
