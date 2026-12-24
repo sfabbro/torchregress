@@ -32,6 +32,8 @@ _MAX_BOOTSTRAP_BLOCKS = 200_000
 # The step and the covariance invert H^T W H, whose condition number is the square of that of H.
 # Below this ratio of singular values of H it is singular in double precision.
 _RANK_TOL = math.sqrt(torch.finfo(_DTYPE).eps)
+# How a score refuses a parameter outside its domain; NaN is the other way.
+_OUT_OF_DOMAIN = (ValueError, ArithmeticError, torch.linalg.LinAlgError)
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +263,8 @@ class EstimatingEquationPPI:
             only on row ``i`` of ``batch``; differentiable in ``theta``.  The same
             callable is applied to true and to predicted batches.  It is called in float64,
             whatever the dtype of the rows, and on the CPU if they are on an Apple GPU.
+            Outside its domain it may raise a ``ValueError`` or return NaN: the solver then
+            shortens its step.
         labeled: Gold rows with their true labels (a Tensor or a mapping of
             row-aligned Tensors).
         labeled_pred: The same gold rows with the label replaced by its out-of-fold
@@ -486,8 +490,13 @@ class EstimatingEquationPPI:
         return torch.linalg.inv(sigma + jitter * eye)
 
     def _objective(self, theta: Tensor, lam: Lam, w: Tensor) -> float:
-        u = self.block_totals(theta).score(lam)
-        return float(0.5 * u @ w @ u)
+        """Half the squared score in the metric ``w``: infinite outside the domain of the score."""
+        try:
+            u = self.block_totals(theta).score(lam)
+        except _OUT_OF_DOMAIN:
+            return math.inf
+        value = float(0.5 * u @ w @ u)
+        return value if math.isfinite(value) else math.inf
 
     def _gauss_newton(
         self,
@@ -519,23 +528,21 @@ class EstimatingEquationPPI:
         for it in range(1, max_iter + 1):
             step, u, w = gauss_newton_step(tot)
             q0 = float(0.5 * u @ w @ u)
-            t = 1.0
-            candidate = theta.clone()
-            for _ in range(30):
+            moved = False
+            for halvings in range(30):
                 candidate = theta.clone()
-                candidate[free] = theta[free] + t * step
-                if single_step or self._objective(candidate, lam, w) <= q0:
+                candidate[free] = theta[free] + 0.5**halvings * step
+                moved = single_step or self._objective(candidate, lam, w) <= q0
+                if moved:
+                    theta, tot = candidate, self.block_totals(candidate, jacobian=True)
                     break
-                t *= 0.5
-            moved = float((t * step).abs().max())
-            theta = candidate
-            tot = self.block_totals(theta, jacobian=True)
-            scale = float(theta[free].abs().max().clamp_min(1.0))
             if single_step:  # converged if a second step would not move
-                converged = float(gauss_newton_step(tot)[0].abs().max()) <= tol * scale
-                break
-            if moved <= tol * scale:
-                converged = True
+                step = gauss_newton_step(tot)[0]
+            # The full step counts, not the part of it that was taken: a step that the domain of
+            # the score cuts short is no sign of a solution.
+            scale = float(theta[free].abs().max().clamp_min(1.0))
+            converged = float(step.abs().max()) <= tol * scale
+            if converged or single_step or not moved:
                 break
         return theta, tot, converged, it
 

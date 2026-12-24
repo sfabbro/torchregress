@@ -372,6 +372,8 @@ The names stay, but the numbers differ from 0.5.0.
 - `EstimatingEquationPPI` raises an error if the rows do not identify every free parameter, and names those that they
   leave open. It returned one of the solutions, which one depended on the start, with `converged=True` and a small
   standard error.
+- `EstimatingEquationPPI` shortens a step that leaves the domain of the score, where the score raises a `ValueError` or
+  returns NaN; the error ended the fit. `converged` is judged by the full step, not by the part of it that was taken.
 
 ### Fixed
 

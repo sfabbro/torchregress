@@ -284,6 +284,36 @@ def test_one_step_reports_convergence_from_the_tolerance():
     assert not far.converged
 
 
+@pytest.mark.parametrize("outside", ["raises", "is NaN"])
+def test_a_step_out_of_the_domain_of_the_score_is_shortened(outside):
+    # The rate 1 of an exponential, from a start at 5: the first full step goes to -15.
+    g = torch.Generator().manual_seed(6)
+    y, yu = (-torch.log(torch.rand(m, 1, generator=g, dtype=DT)) for m in (400, 4000))
+
+    def score(rate, z):
+        if outside == "raises" and bool((rate <= 0).any()):
+            raise ValueError("a rate is positive")
+        return z - torch.exp(-torch.log(rate))
+
+    est = EstimatingEquationPPI(score, y, 0.5 * y, 0.5 * yu, lam=1.0).fit([5.0])
+    assert est.converged
+    mean = float(0.5 * yu.mean() + 0.5 * y.mean())
+    assert est.theta.item() == pytest.approx(1 / mean, rel=1e-9)
+
+
+def test_an_equation_without_a_solution_in_the_domain_does_not_converge():
+    y, f, fu = _mean_data()
+
+    def score(theta, z):
+        if bool((theta >= 0.5).any()):
+            raise ValueError("outside")
+        return z - theta  # solved by the mean, near 1
+
+    est = EstimatingEquationPPI(score, y, f, fu).fit([0.0], tol=1e-6)
+    assert not est.converged
+    assert 0.4 < est.theta.item() < 0.5
+
+
 def _regression(columns, seed=5, n=400, big_n=4000):
     """Rows of a linear model whose design is ``columns(u)`` for two standard normals ``u``."""
     g = torch.Generator().manual_seed(seed)
