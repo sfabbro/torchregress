@@ -55,7 +55,8 @@ class Integrated(Distribution):
         return True
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        from .operators import moments, several_moments
+        from ._quadrature import moments
+        from .operators import several_moments
 
         return several_moments(self)[:2] if self.event_shape else moments(self)
 

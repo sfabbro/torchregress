@@ -31,12 +31,12 @@ from torchregress.distributions import (
     FlowDistribution,
     SinhArcsinh,
     SkewNormal,
+    _quadrature,
     censor,
     convolve,
     interval,
     marginal,
     mixture,
-    operators,
     propagate,
     truncate,
 )
@@ -179,7 +179,7 @@ def test_a_score_needs_no_moments(monkeypatch) -> None:
 
     law = truncate(StudentT(torch.full((50,), 3.0, dtype=F64), torch.randn(50), 1.0), low=-1.0)
     want = crps(law, torch.ones(50))
-    monkeypatch.setattr(operators, "moments", moments)
+    monkeypatch.setattr(_quadrature, "moments", moments)
     assert crps(law, torch.ones(50)) == want
     interval(law, alpha=0.1)
 

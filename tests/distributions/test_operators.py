@@ -595,6 +595,33 @@ def test_noise_around_limits_of_a_base_and_in_other_units(sigma: float) -> None:
         torch.testing.assert_close(convolve(law, noise).log_prob(y), exact, atol=1e-4, rtol=0)
 
 
+@pytest.mark.parametrize("scale", [2.0, -2.0])
+@pytest.mark.parametrize(
+    "law",
+    [
+        D.Gamma(2.0, 1.0),
+        D.Gamma(0.5, 1.0),
+        D.Beta(2.0, 5.0),
+        D.Exponential(1.0),
+        D.HalfNormal(1.0),
+        D.Weibull(1.0, 1.5),
+    ],
+    ids=lambda law: type(law).__name__,
+)
+def test_noise_does_not_depend_on_the_units(law, scale: float) -> None:
+    """Densities near a limit were up to 5% off for a prediction in other units."""
+    levels = torch.linspace(0.001, 0.999, 41, dtype=F64)
+    law = tree_map(lambda t: t.to(F64), law.expand(levels.shape))
+    one, units = torch.ones_like(levels), D.AffineTransform(3.0, scale)
+    own = convolve(law, D.Normal(0.0 * one, 0.1))
+    both = convolve(propagate(units, law), D.Normal(0.0 * one, 0.2))
+    y = own.icdf(levels)
+    torch.testing.assert_close(both.log_prob(units(y)) + math.log(2.0), own.log_prob(y))
+    torch.testing.assert_close(both.cdf(units(y)), levels if scale > 0 else 1.0 - levels)
+    score = M.crps(both, units(y), reduction="none")
+    torch.testing.assert_close(score, 2.0 * M.crps(own, y, reduction="none"))
+
+
 @pytest.mark.parametrize("count", [9, 19])
 def test_gradients_of_noisy_quantile_predictions(count: int) -> None:
     """Whether or not a level of the prediction is one of those of the marks."""

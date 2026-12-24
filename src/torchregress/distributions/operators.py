@@ -55,10 +55,11 @@ from ..utils.numerics import row_blocks, traced, work_dtype
 from ..utils.validation import as_dist
 from . import _elementary
 from ._draws import drawn_moments, kept_draws
-from ._quadrature import UNKNOWN_BEYOND, _limited, crps_by_quadrature, moments
+from ._quadrature import UNKNOWN_BEYOND, _limited, crps_by_quadrature
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
+    Integrated,
     Transformed,
     _all,
     _bounds,
@@ -681,12 +682,10 @@ def _limits(d: Any) -> list[Any]:
             for a, b, within in ends
         ]
     if _is_transformed(d):
-        found = _limits(d.base_dist)
-        if any(isinstance(end, Tensor) for end in found):
-            found = [
-                (-1) ** (1 - i) * math.inf if end is None else end for i, end in enumerate(found)
-            ]
-            ends = [_push(d, torch.as_tensor(end).to(_ref(d))) for end in found]
+        low, high = _limits(d.base_dist)
+        if low is not None or high is not None:
+            ends = (-math.inf if low is None else low, math.inf if high is None else high)
+            ends = [_push(d, torch.as_tensor(end).to(_ref(d))) for end in ends]
             return list(torch.stack(torch.broadcast_tensors(*ends)).sort(0).values)
     return list(_bounds(_constraint(d)))
 
@@ -1572,7 +1571,7 @@ def _log_interval_mass(
     return torch.where(below_hi < above_lo, left, right)
 
 
-class Truncated(_Bounded):
+class Truncated(Integrated, _Bounded):
     """A univariate ``base`` truncated to ``[low, high]`` (built by :func:`truncate`)."""
 
     def __init__(
@@ -1669,7 +1668,7 @@ class Truncated(_Bounded):
     def _moments(self) -> tuple[Tensor, Tensor]:
         """Mean and variance by quadrature: the closed form of a Normal cancels in the tails."""
         if self._by_quadrature:
-            return moments(self)
+            return super()._moments()
         sign, mode, start, end = self._core()
         mass = first = second = torch.zeros_like(mode)
         for node, weight in zip(*_RULE[:2]):
@@ -1679,14 +1678,6 @@ class Truncated(_Bounded):
         t = first / mass
         mean = self.base.loc + self.base.scale * sign * (mode + t)
         return self._clamp(mean), self.base.scale.square() * (second / mass - t.square())
-
-    @property
-    def mean(self) -> Tensor:
-        return self._moments()[0]
-
-    @property
-    def variance(self) -> Tensor:
-        return self._moments()[1]
 
 
 _RULE = _gauss_legendre(32)
