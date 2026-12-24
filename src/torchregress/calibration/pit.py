@@ -10,12 +10,12 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent
 
-from .._predictions import continuous, target_like
+from .._predictions import target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
-from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, score_map
+from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, range_map
 from ..distributions._support import density
-from ..distributions._univariate import _normal_scores
+from ..distributions._univariate import _score_ends
 from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
@@ -33,8 +33,7 @@ def _univariate(
 ) -> tuple[Distribution, Optional[Tensor]]:
     """The marginals of ``dist`` as one univariate distribution, and draws
     ``[S, *batch, *event]`` of it where those have no density in closed form."""
-    continuous(dist, who)
-    if len(dist.event_shape) > 1:
+    if len(as_dist(dist, who).event_shape) > 1:
         raise TypeError(
             f"{who} recalibrates one target or a vector of targets, not an event of shape "
             f"{tuple(dist.event_shape)}. Elements on batch axes share one map: pass "
@@ -48,12 +47,28 @@ def _univariate(
     return base, base.samples if isinstance(base, Empirical) else None
 
 
-def _smoothed(draws: Tensor) -> QuantileDistribution:
-    """The law whose quantiles at levels ``(k + 1/2) / S`` are the sorted ``draws [S, ...]``."""
-    values = draws.to(work_dtype(draws.device)).sort(dim=0).values.movedim(0, -1)
-    s = values.shape[-1]
-    levels = (torch.arange(s, dtype=values.dtype, device=values.device) + 0.5) / s
-    return QuantileDistribution(levels, values)
+class _Smoothed(QuantileDistribution):
+    """The law whose quantiles at the levels ``k / (S + 1)`` are the sorted ``draws [S, ...]``: a
+    target that is one more draw falls between any two neighbours equally often. The scale of a
+    tail is the mean excess of the :math:`\\sqrt S` outer draws."""
+
+    def __init__(self, draws: Tensor) -> None:
+        values = draws.to(work_dtype(draws.device)).movedim(0, -1)
+        s = values.shape[-1]
+        levels = torch.arange(1, s + 1, dtype=values.dtype, device=values.device) / (s + 1)
+        super().__init__(levels, values)
+
+    def _tail_scales(self) -> tuple[Tensor, Tensor]:
+        x = self._x
+        k = round(math.sqrt(x.shape[-1]))
+        return (x[..., k:][..., :1] - x[..., :k]).mean(-1), (
+            x[..., -k:] - x[..., -k - 1 : -k]
+        ).mean(-1)
+
+
+def _whole(draws: Tensor) -> Tensor:
+    """Which elements of ``draws [S, ...]`` have draws of counts, which stay counts."""
+    return (draws == draws.round()).all(0)
 
 
 @torch.no_grad()
@@ -74,25 +89,30 @@ def _fit_maps(
         raise ValueError(f"{who}: y holds NaN; drop those rows, or mask missing targets")
     y = fill_masked(base, y, cell >= 0)
     if draws is None:
-        w = _normal_scores(base, y)
+        low, high = _score_ends(base, y, equal=True)
         lp, inside = density(base, y)
-        possible = torch.isfinite(w) & torch.isfinite(lp)
+        possible = torch.isfinite(lp) & (torch.isfinite(high) | (low < high))
         possible = possible if inside is None else possible & inside
     else:
         event = tuple(dist.event_shape)
         draws, rows = draws.reshape((draws.shape[0], -1) + event), y.reshape((-1,) + event)
-        blocks = row_blocks(len(rows), draws[:, :1].numel())
-        parts = [_normal_scores(_smoothed(draws[:, b]), rows[b]) for b in blocks]
-        w = torch.cat(parts).reshape(y.shape)
-        possible = torch.isfinite(w)
+        parts = []
+        for b in row_blocks(len(rows), draws[:, :1].numel()):
+            law = _Smoothed(draws[:, b])
+            low, high = _score_ends(law, rows[b], equal=True)
+            before = torch.minimum(low, _score_ends(law, rows[b] - 1.0, equal=True)[1])
+            parts.append((torch.where(_whole(draws[:, b]), before, low), high))
+        low, high = (torch.cat(ends).reshape(y.shape) for ends in zip(*parts, strict=True))
+        possible = torch.isfinite(high) | (low < high)
     maps = []
     for c in range(n_cells):
         mine = cell == c
-        seen = w[mine & possible]
-        if seen.numel() == 0:
+        ends, ok = torch.stack([low[mine], high[mine]]), possible[mine]
+        if not bool(ok.any()):
             raise ValueError(f"{who}: no calibration target has a density under its prediction")
         # A target at or beyond an end of the prediction counts as the most extreme of the others.
-        maps.append(score_map(w[mine].clamp(*seen.aminmax()), n_knots))
+        others = ends[:, ok].nan_to_num(0.0, 0.0, 0.0).aminmax()
+        maps.append(range_map(*torch.where(ok, ends, ends.clamp(*others)), n_knots))
     return tuple(maps)
 
 
@@ -113,9 +133,10 @@ def _apply_maps(
     old = draws.reshape((draws.shape[0], -1) + event)
     cell, out = cell.expand(base.batch_shape).reshape(old.shape[1:]), torch.empty_like(old)
     for b in row_blocks(len(cell), old[:, :1].numel()):
-        law = _smoothed(old[:, b])
+        law = _Smoothed(old[:, b])
         levels = law.levels.reshape((-1,) + (1,) * (old.dim() - 1)).expand(old[:, b].shape)
-        moved = Recalibrated(law, maps, cell[b]).icdf(levels)
+        moved = law._settled(Recalibrated(law, maps, cell[b]).icdf(levels))
+        moved = torch.where(_whole(old[:, b]), moved.round(), moved)
         out[:, b] = out[:, b].scatter(0, old[:, b].argsort(dim=0), moved.to(old))
     return Empirical(out.reshape(draws.shape), 0, len(event), validate_args=False)
 

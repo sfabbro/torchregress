@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 import torch
 from torch.distributions import (
+    Bernoulli,
     Distribution,
     Independent,
     Laplace,
     MultivariateNormal,
     Normal,
-    Poisson,
     StudentT,
     Uniform,
 )
@@ -270,8 +270,8 @@ def test_errors() -> None:
     cal = PITCalibrator()
     with pytest.raises(RuntimeError, match="fitted before use"):
         cal(Normal(0.0, 1.0))
-    with pytest.raises(TypeError, match="discrete"):
-        cal.fit(Poisson(torch.ones(10)), torch.ones(10))
+    with pytest.raises(NotImplementedError, match="Bernoulli has no cdf"):
+        cal.fit(Bernoulli(torch.full((10,), 0.5)), torch.ones(10))
     with pytest.raises(ValueError, match="y has shape"):
         cal.fit(Normal(torch.zeros(10), 1.0), torch.zeros(9))
     with pytest.raises(TypeError, match="Distribution"):

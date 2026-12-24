@@ -16,8 +16,9 @@ its calibrated set: an object with ``alphas``, ``contains(y, alpha)`` and
 A set can be unbounded on some rows (a test weight too large, too little weight near a row):
 those rows get an infinite interval and a warning, and the rest of the batch is calibrated as
 usual. An interval predictor then leaves their distributions as given and carries the exact
-bounds (:class:`BoundsSet`). Where the interval of the input is a point (trees that all predict
-no claim), it carries the exact bounds too, and the distribution moves to their middle.
+bounds (:class:`BoundsSet`). It does so for counts and censored predictions too, whose values
+with a probability a map would move. Where the interval of the input is a point (trees that all
+predict no claim), it carries the exact bounds, and the distribution moves to their middle.
 """
 
 from __future__ import annotations
@@ -151,8 +152,8 @@ def pin(
     ``[lower, upper]`` (value shape), and carrying these bounds (:class:`BoundsSet`).
 
     Where no such map exists, the distribution only comes close: it stays as it is where the
-    set is unbounded, with a warning, and it moves to the middle of the set where the interval
-    of ``base`` is a point."""
+    set is unbounded, with a warning, and if it has point masses, and it moves to the middle of
+    the set where the interval of ``base`` is a point."""
     q_lo, q_hi = interval(base, alpha)
     width = q_hi - q_lo
     if not traced() and not bool((width >= 0).all()):
@@ -173,6 +174,8 @@ def pin(
         hint,
         "their intervals are infinite and their distributions stay as given",
     )
+    if atoms(base):
+        return with_set(base, carried)
     lower, upper = torch.where(unbounded, q_lo, lower), torch.where(unbounded, q_hi, upper)
     # a sliver of width keeps the map invertible
     upper = torch.maximum(upper, lower + torch.finfo(width.dtype).eps * width)
@@ -292,8 +295,9 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
         return lower.reshape(batch), upper.reshape(batch)
     every = t == math.inf  # the set holds every value
 
-    def possible(v: Tensor) -> Tensor:  # the closest value for a distribution with point masses
-        return nearest(base, v.reshape(v.shape + event)).reshape(v.shape) if atoms(base) else v
+    def possible(v: Tensor, masses: bool = False) -> Tensor:  # the closest value, or point mass
+        near = nearest(base, v.reshape(v.shape + event), masses) if atoms(base) else v
+        return near.reshape(v.shape)
 
     def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
         return -log_density(dist, possible(v).reshape(v.shape + event))
@@ -301,12 +305,15 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     def outside(v: Tensor) -> Tensor:
         return score_of(v) > t
 
+    def scores(v: Tensor) -> Tensor:
+        if torch.compiler.is_compiling():
+            return score_of(v)
+        # a density may hold dozens of numbers for each value, such as those of a mixture
+        return torch.cat([score_of(v[b]) for b in row_blocks(len(v), 32 * batch.numel())])
+
     grid = _search_grid(dist, ref, grid_size)
     top = len(grid) - 1
-    if torch.compiler.is_compiling():
-        score = score_of(grid)
-    else:  # a density may hold dozens of numbers for each value, such as those of a mixture
-        score = torch.cat([score_of(grid[b]) for b in row_blocks(top + 1, 32 * batch.numel())])
+    score = scores(grid)
     inside = score <= t
     has = inside.any(0)
     first = inside.to(torch.uint8).argmax(0, keepdim=True)
@@ -333,7 +340,13 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     last_lo, last_hi = possible(in_lo), possible(in_hi)
     out_lo = torch.where(last_lo == in_lo, possible(out_lo), last_lo)
     out_hi = torch.where(last_hi == in_hi, possible(out_hi), last_hi)
-    lower, upper = torch.where(has, out_lo, best), torch.where(has, out_hi, best)
+    lower, upper = torch.where(has, out_lo, math.inf), torch.where(has, out_hi, -math.inf)
+    if atoms(base) == 1:  # single values with a probability, which a grid passes by
+        mass = possible(grid, masses=True)
+        held = scores(mass) <= t
+        lower = torch.minimum(lower, torch.where(held, mass, math.inf).amin(0))
+        upper = torch.maximum(upper, torch.where(held, mass, -math.inf).amax(0))
+    lower, upper = (torch.where(lower > upper, best, end) for end in (lower, upper))
     return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
 
 

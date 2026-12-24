@@ -311,8 +311,8 @@ def _student_t_log_cdf_vec(x: Tensor, df: Tensor) -> Tensor:
     log_factor = -h * torch.log1p(z2 / nu) - a.log() - log_beta
 
     # Values of the other branch are replaced, so that no inf or NaN reaches the backward pass.
-    factor = torch.where(central, log_factor, 0.0).exp()
-    log_central = torch.log1p(z / total.sqrt() * factor * series) - math.log(2.0)
+    centre = torch.where(central, z / total.sqrt() * log_factor.exp() * series, 0.0)
+    log_central = torch.log1p(centre) - math.log(2.0)
     log_u = torch.where(central, 1.0, u).log()
     half_log = log_factor + 0.5 * log_u + series.log() - math.log(2.0)
     above = torch.log1p(-torch.where(z > 0.0, half_log, -1.0).exp())
@@ -365,11 +365,11 @@ def _reg_inc_gamma(
     fixed level, :math:`\partial_a P = -p(x)\, \partial_a x`, to first order.
     """
     dtype, device = torch.promote_types(a.dtype, x.dtype), x.device
-    a, x = to_f64(a), to_f64(x)
+    a, x = to_f64(a), to_f64(x) + torch.finfo(torch.float64).tiny  # its slope at 0 is NaN
     p = (torch.special.gammaincc if upper else torch.special.gammainc)(a.detach(), x)
     if shape_gradient:
         with torch.no_grad():
-            at, y = torch.broadcast_tensors(a, x.clamp_min(torch.finfo(torch.float64).tiny))
+            at, y = torch.broadcast_tensors(a, x)
             slope = torch._standard_gamma_grad(at, y)
             slope = slope * ((at - 1.0) * y.log() - y - torch.lgamma(at)).exp()
         p = p + (slope if upper else -slope) * (a - a.detach())
@@ -377,5 +377,5 @@ def _reg_inc_gamma(
 
 
 def _tail(p: Tensor, log: bool, dtype: torch.dtype) -> Tensor:
-    p = p.clamp(0.0, 1.0)
-    return (p.clamp_min(torch.finfo(p.dtype).tiny).log() if log else p).to(dtype)
+    p = p.clamp(0.0, 1.0)  # and its logarithm has no slope where it is 0
+    return (p.clamp_min(2.0 * torch.finfo(p.dtype).tiny).log() if log else p).to(dtype)

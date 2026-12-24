@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import pytest
 import torch
 import torch.distributions as D
 
 from torchregress.distributions import (
+    GEV,
     Empirical,
+    SkewNormal,
+    _recalibrated,
     from_table,
     interval,
     marginal,
@@ -26,6 +30,7 @@ from torchregress.distributions._recalibrated import (
     _Spline,
     score_map,
 )
+from torchregress.distributions._univariate import _cdf_ends
 
 F64 = torch.float64
 
@@ -165,6 +170,115 @@ def test_far_tails_stay_finite_in_float32() -> None:
     torch.testing.assert_close(out.stddev, torch.ones(4), rtol=0.1, atol=0)
     assert out.icdf(torch.zeros(4)).eq(-torch.inf).all()
     assert out.icdf(torch.ones(4)).eq(torch.inf).all()
+
+
+def _gaps(m: torch.Tensor, s: torch.Tensor) -> D.Distribution:
+    """Two narrow peaks far apart, and nothing between them."""
+    loc = torch.stack([m, m + 9.0 * s], -1)
+    return D.MixtureSameFamily(D.Categorical(logits=loc), D.Normal(loc, 0.1 * s[..., None]))
+
+
+# Name -> a prediction with a location and a scale for each row.
+_MOMENTS: dict[str, Callable[[torch.Tensor, torch.Tensor], D.Distribution]] = {
+    "normal": D.Normal,
+    "student": lambda m, s: D.StudentT(3.0 + s, m, s),
+    "gev": lambda m, s: GEV(m, s, 0.1 * m),
+    "skew-normal": lambda m, s: SkewNormal(m, s, 2.0 * m),
+    "log-normal": D.LogNormal,
+    "gamma": lambda m, s: D.Gamma(s, m.exp()),
+    "gaps": _gaps,
+    "two families": lambda m, s: mixture([D.Normal(m, s), D.LogNormal(m, 0.5 * s)]),
+    "often zero": lambda m, s: mixture([D.Poisson(0.0 * m), D.LogNormal(m, 0.5 * s)]),
+    "counts and noise": lambda m, s: mixture([D.Poisson(m.exp()), D.Normal(m, s)]),
+}
+
+
+def _rows(name: str, n: int = 6) -> tuple[torch.Tensor, torch.Tensor, Recalibrated]:
+    """Locations, scales and predictions, each with one of two skewed maps."""
+    m, s = _randn(n, seed=5), 0.5 + _randn(n, seed=6).sigmoid()
+    maps = tuple(score_map(torch.where(r > 0, 0.7 * r, r)) for r in _randn(2, 800, seed=7))
+    return m, s, Recalibrated(_MOMENTS[name](m, s), maps, torch.arange(n) % 2)
+
+
+@pytest.mark.parametrize("name", _MOMENTS)
+def test_moments_are_those_of_a_dense_sum(name: str) -> None:
+    _, _, out = _rows(name)
+    low, high = out._from_normal(torch.tensor([-8.0, 8.0], dtype=F64)[:, None].expand(-1, 6))
+    v = torch.linspace(-1.0, 1.0, 20_001, dtype=F64)[:, None]  # denser near 0
+    x = torch.where(v < 0, low * v.abs() ** 3, high * v**3)
+    counts = torch.arange(100.0, dtype=F64)[:, None]
+    x = torch.cat([x, counts.expand(-1, 6).clamp(low, high)]).sort(0).values
+    before, upto = _cdf_ends(out, x)
+    cdf, width, middle = 0.5 * (upto[:-1] + before[1:]), x.diff(dim=0), 0.5 * (x[1:] + x[:-1])
+    mean = x[-1] - (cdf * width).sum(0)
+    square = (x[-1] - mean).square() - (2.0 * (middle - mean) * cdf * width).sum(0)
+    assert float(((out.mean - mean) / square.sqrt()).abs().max()) < 3e-4
+    torch.testing.assert_close(out.stddev, square.sqrt(), rtol=5e-4, atol=0.0)
+
+
+@pytest.mark.parametrize("name", _MOMENTS)
+def test_moments_of_rows_alone_and_in_single_precision(name: str) -> None:
+    _, _, out = _rows(name)
+    std = out.stddev
+    for i in range(0, 6, 2):  # without a batch axis, and with panels of its own
+        row = tree_map(lambda t: t[i], out)
+        assert row.mean.shape == () and float((row.mean - out.mean[i]).abs() / std[i]) < 3e-4
+        torch.testing.assert_close(row.stddev, std[i], rtol=5e-4, atol=0.0)
+    single = tree_map(lambda t: t.float() if t.is_floating_point() else t, out)
+    assert single.mean.dtype == torch.float32
+    assert float(((single.mean - out.mean) / std).abs().max()) < 3e-4
+    torch.testing.assert_close(single.stddev.double(), std, rtol=5e-4, atol=0.0)
+
+
+def test_rows_of_one_shape_share_their_integral(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen, integral = [], _recalibrated.moments_by_quadrature
+
+    def counted(d: D.Distribution) -> tuple[torch.Tensor, torch.Tensor]:
+        seen.append(d.batch_shape)
+        return integral(d)
+
+    monkeypatch.setattr(_recalibrated, "moments_by_quadrature", counted)
+    maps = (score_map(0.6 * _randn(300)), score_map(0.7 * _randn(300, seed=1)))
+    loc, df = _randn(600, seed=2), 5.0 + torch.arange(600, dtype=F64) % 2
+    for base, size in (
+        (D.Normal(loc, 2.0), 2),
+        (D.StudentT(df, loc, 2.0), 4),
+        (SkewNormal(loc, 2.0, 1.5), 2),
+    ):
+        out = Recalibrated(base, maps, torch.arange(600) // 300)
+        mean = out.mean
+        assert seen.pop() == (size,)
+        two = tree_map(lambda t: t[299:301], out)  # with one map each
+        torch.testing.assert_close(mean[299:301], two.mean, rtol=0.0, atol=1e-3)
+        seen.clear()
+
+
+@pytest.mark.parametrize("name", ["normal", "student", "gamma", "gaps", "often zero"])
+def test_gradients_of_the_moments(name: str) -> None:
+    m, s, out = _rows(name)
+    make, step = _MOMENTS[name], 1e-4 * _randn(2, 6, seed=8)
+
+    def total(m: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+        d = Recalibrated(make(m, s), out.maps, out.cell)
+        return d.mean.sum() + d.stddev.sum()
+
+    m, s = m.requires_grad_(), s.requires_grad_()
+    grads = torch.autograd.grad(total(m, s), (m, s))
+    slope = sum((g * h).sum() for g, h in zip(grads, step, strict=True)) / 1e-4
+    with torch.no_grad():
+        change = total(m + step[0], s + step[1]) - total(m - step[0], s - step[1])
+    torch.testing.assert_close(slope, change / 2e-4, rtol=3e-3, atol=1e-3)
+
+
+def test_moments_of_a_reweighted_prediction_are_those_of_its_bins() -> None:
+    base = D.Normal(_randn(4), torch.tensor(1.5, dtype=F64))
+    out = Reweighted.by_bin(base, _EDGES, _LOG_RATIO)
+    x = torch.linspace(-12.0, 12.0, 240_001, dtype=F64)[:, None].expand(-1, 4)
+    p = out.log_prob(x).exp()
+    mean = torch.trapezoid(p * x, x, dim=0)
+    torch.testing.assert_close(out.mean, mean, rtol=0.0, atol=5e-4)
+    variance = torch.trapezoid(p * (x - mean).square(), x, dim=0)
+    torch.testing.assert_close(out.variance, variance, rtol=1e-3, atol=0.0)
 
 
 _EDGES = torch.tensor([-1.5, -0.4, 0.3, 0.9, 2.5], dtype=F64)

@@ -9,7 +9,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal, StudentT
 
-from .._predictions import continuous, mean_and_variance, target_like
+from .._predictions import mean_and_variance, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
 from ..distributions._affine import scale_about
@@ -176,7 +176,6 @@ class VarianceTemperatureScaler(_Saved):
         if self.temperature_ is None:
             raise not_fitted(self)
         who = "VarianceTemperatureScaler"
-        continuous(pred, who)
         mean, var = mean_and_variance(pred, who)
         new = self.temperature_ * var * (var / self.unit_) ** self.power_ + self.floor_
         base = pred.base_dist if isinstance(pred, Independent) else pred

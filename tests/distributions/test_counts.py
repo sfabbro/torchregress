@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from functools import partial
+
 import numpy as np
 import pytest
 import scoringrules
@@ -13,6 +16,7 @@ from torch.distributions import (
     Categorical,
     Chi2,
     Gamma,
+    Geometric,
     Independent,
     MixtureSameFamily,
     NegativeBinomial,
@@ -51,6 +55,30 @@ def test_cdf_and_intervals_match_scipy(name) -> None:
         low, high = interval(dist, alpha)
         assert (low.item(), high.item()) == (ref.ppf(alpha / 2), ref.ppf(1 - alpha / 2))
         assert ref.cdf(high.item()) - ref.cdf(low.item() - 1) >= 1 - alpha
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("alpha", [0.3, 0.05, 2e-9])
+def test_an_interval_leaves_out_no_more_than_asked(alpha: float, dtype: torch.dtype) -> None:
+    """Its ends are the first count with enough mass up to it and the first with little enough
+    above it: also where the range of the counts is a power of two, and for a tiny ``alpha``."""
+    torch.manual_seed(0)
+    n, r, p = 2.0 ** torch.randint(0, 6, (500,)), 60.0 * torch.rand(500).square(), torch.rand(500)
+    n, r, p = n.to(dtype), r.to(dtype), p.to(dtype).clamp(0.02, 0.98)
+    rate, prob = r.double().numpy(), p.double().numpy()
+    for law, exact, zero in (
+        (Binomial(n, probs=p), stats.binom(n.numpy(), prob), 0.0),
+        (Poisson(r), stats.poisson(rate), 0.0),
+        (NegativeBinomial(n, probs=p), stats.nbinom(n.numpy(), 1.0 - prob), 0.0),
+        (Geometric(p), stats.nbinom(1, prob), 0.0),
+        (ZeroInflatedPoisson(r, torch.logit(p)), stats.poisson(rate), prob),
+    ):
+        low, high = (end.numpy() for end in interval(law, alpha))
+        upto, before = (zero + (1.0 - zero) * exact.cdf(k) for k in (low, low - 1.0))
+        above, more = ((1.0 - zero) * exact.sf(k) for k in (high, high - 1.0))
+        least, most = 0.5 * alpha * (1.0 - 1e-4), 0.5 * alpha * (1.0 + 1e-4)
+        assert (upto >= least).all() and ((before < most) | (low == 0)).all()
+        assert (above <= most).all() and ((more > least) | (high == 0)).all()
 
 
 @pytest.mark.parametrize("size", [100.0, 1e5, 1e7])
@@ -106,6 +134,23 @@ def test_a_batch_of_counts_keeps_its_gradient() -> None:
     torch.testing.assert_close(rate.grad, want)
     low, high = interval(Independent(Poisson(rate.expand(2, 3)), 1), 0.1)
     assert low.shape == high.shape == (2, 3) and (low <= high).all()
+
+
+def test_a_probability_of_zero_or_one_has_no_undefined_slope() -> None:
+    """A rate of 0 and a certain success, where a network's output underflows or saturates."""
+    y = torch.tensor([0.0, 1.0, 4.0], dtype=F64)
+    for make, slope in (
+        (Poisson, -1.0),
+        (lambda t: ZeroInflatedPoisson(t, _t(0.0)), -0.5),
+        (lambda t: Geometric(1.0 - t), -1.0),
+    ):
+        t = torch.zeros(3, dtype=F64, requires_grad=True)
+        (grad,) = torch.autograd.grad(log_density(make(t), y)[0], t)
+        assert log_density(make(t), y).tolist() == [0.0, -math.inf, -math.inf]
+        assert grad.tolist() == [slope, 0.0, 0.0]
+        for of in (_cdf, partial(_log_tail, upper=True), partial(_log_tail, upper=False)):
+            (grad,) = torch.autograd.grad(of(make(t), y).sum(), t)
+            assert grad.isfinite().all()
 
 
 def test_the_randomized_pit_is_uniform() -> None:

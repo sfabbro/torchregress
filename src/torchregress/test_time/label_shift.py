@@ -11,7 +11,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Categorical, Distribution
 
-from .._predictions import continuous, scalar_base
+from .._predictions import scalar_base
 from .._rows import mark, not_fitted
 from ..distributions._recalibrated import Reweighted, log_bin_masses
 from ..utils.numerics import seeded, to_f64
@@ -110,8 +110,6 @@ class LabelShift:
         self.edges_ = None
         kernel = torch.empty(0)
         if not _is_classes(source):
-            continuous(source, "LabelShift.fit")
-            continuous(target, "LabelShift.fit")
             labels = []
             for pred in (source, target):
                 with seeded(0):
@@ -183,7 +181,6 @@ class LabelShift:
             raise TypeError(f"{who} was fitted on {kind}, got a {type(pred).__name__}")
         if self.edges_ is None:
             return
-        continuous(pred, who)
         if scalar_base(pred).event_shape or pred.event_shape:
             raise ValueError(
                 f"{who} corrects one target per prediction, got event shape "

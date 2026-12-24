@@ -8,6 +8,7 @@ outputs return their own prediction set.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 import torch.distributions as D
@@ -36,6 +37,10 @@ F64 = torch.float64
 
 def _r(*shape: int, seed: int = 0) -> torch.Tensor:
     return torch.randn(*shape, generator=torch.Generator().manual_seed(seed), dtype=F64)
+
+
+def _of_draws(draws: torch.Tensor, level: float) -> torch.Tensor:
+    return torch.from_numpy(np.quantile(draws.numpy(), level, axis=0, method="weibull"))
 
 
 def _mixture(loc: torch.Tensor, log_scale: torch.Tensor, logits: torch.Tensor) -> D.Distribution:
@@ -128,7 +133,7 @@ def test_draws_with_equal_weights_are_pooled() -> None:
     draws = _r(3, 50, 4)
     pooled = mixture([Empirical(x) for x in draws])
     assert isinstance(pooled, Empirical) and pooled.batch_shape == (4,)
-    torch.testing.assert_close(pooled.icdf(torch.tensor(0.3)), draws.flatten(0, 1).quantile(0.3, 0))
+    torch.testing.assert_close(pooled.icdf(torch.tensor(0.3)), _of_draws(draws.flatten(0, 1), 0.3))
     stacked = Empirical(draws.movedim(0, -1))  # the members along the last axis
     assert torch.equal(mixture(stacked, dim=-1).samples.sort(0)[0], pooled.samples.sort(0)[0])
     joint = mixture([Empirical(x, event_dims=1) for x in draws])
@@ -185,8 +190,8 @@ def test_vector_events_give_marginal_intervals() -> None:
     draws = _r(400, 4, 2, seed=3)  # Empirical draws of two targets: sample quantiles
     for d in (Empirical(draws, event_dims=1), Empirical(draws[:, None], event_dims=2)):
         lo, hi = interval(d, alpha=0.2)
-        torch.testing.assert_close(lo.reshape(4, 2), torch.quantile(draws, 0.1, dim=0))
-        torch.testing.assert_close(hi.reshape(4, 2), torch.quantile(draws, 0.9, dim=0))
+        torch.testing.assert_close(lo.reshape(4, 2), _of_draws(draws, 0.1))
+        torch.testing.assert_close(hi.reshape(4, 2), _of_draws(draws, 0.9))
 
 
 def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:

@@ -393,9 +393,9 @@ def test_errors_say_what_to_do() -> None:
     with pytest.raises(TypeError, match="DistributionalConformal needs a torch.distributions"):
         DistributionalConformal().fit(pred.mean, y)
     coin = Bernoulli(probs=torch.full((200,), 0.5, dtype=F64))
-    with pytest.raises(TypeError, match="continuous"):
+    with pytest.raises(NotImplementedError, match="Bernoulli has no cdf"):
         DistributionalConformal().fit(coin, (y > 0).double())
-    with pytest.raises(TypeError, match="that of draws has steps; use CQR"):
+    with pytest.raises(TypeError, match="needs the tails of a CDF, and draws have none; use CQR"):
         DistributionalConformal().fit(Empirical(pred.sample((9,))), y)
     with pytest.raises(ValueError, match="y has shape"):
         SplitConformal().fit(pred, y[:100])

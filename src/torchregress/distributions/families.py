@@ -39,6 +39,7 @@ from ._special import (
     _lgamma_ratio,
     _log1mexp,
     _nodes_at_once,
+    _reg_inc_gamma,
     _student_t_log_cdf_vec,
     _t_log_density,
 )
@@ -677,10 +678,16 @@ class ZeroInflatedPoisson(_Family):
         count = log_density(Poisson(rate, validate_args=False), value)
         return torch.where(value == 0, zero, log_1m_pi + cast(Tensor, count))
 
-    def cdf(self, value: Tensor) -> Tensor:
+    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
         k = value.floor()
-        below = torch.special.gammaincc(k.clamp_min(0.0) + 1.0, self.rate)
-        return torch.where(k < 0, 0.0, self.gate + (1.0 - self.gate) * below)
+        log_pi, log_1m_pi = F.logsigmoid(self.gate_logits), F.logsigmoid(-self.gate_logits)
+        count = _reg_inc_gamma(k.clamp_min(0.0) + 1.0, self.rate, upper=not upper, log=True)
+        if upper:
+            return torch.where(k < 0, 0.0, log_1m_pi + count)
+        return torch.where(k < 0, -math.inf, torch.logaddexp(log_pi, log_1m_pi + count))
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return self._log_tail(value, upper=False).exp()
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = self._extended_shape(torch.Size(sample_shape))

@@ -16,6 +16,7 @@ those of the residuals.
 References:
 - Gneiting, Balabdaoui & Raftery (2007), JRSS B 69, 243-268 (probabilistic and marginal
   calibration).
+- Hamill (2001), Mon. Weather Rev. 129, 550-560 (ranks among draws).
 - Talts et al. (2018), arXiv:1804.06788 (simulation-based calibration).
 - Lemos et al. (2023), ICML, arXiv:2302.03026 (TARP).
 - Thorarinsdottir, Scheuerer & Heinz (2016), J. Comput. Graph. Stat. 25, 105-122, and
@@ -84,8 +85,13 @@ def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
     drawn from ``seed``, which is exactly uniform if the quantiles are right.
 
     So is the PIT at a point mass, uniform between :math:`P(Y < y)` and :math:`P(Y \le y)`: for
-    counts (Czado, Gneiting & Held 2009) and at the limits of a censored distribution, where a
-    test of uniformity is the D-calibration of survival analysis (Haider et al. 2020).
+    counts (Czado, Gneiting & Held 2009), for a value that several quantiles share, such as an
+    amount of zero, and at the limits of a censored distribution, where a test of uniformity is
+    the D-calibration of survival analysis (Haider et al. 2020).
+
+    Of :math:`S` draws only the rank of the target counts (Hamill 2001). With :math:`b` draws below
+    it and :math:`e` equal to it, the PIT is uniform between :math:`b / (S + 1)` and
+    :math:`(b + e + 1) / (S + 1)`, which is exactly uniform for a target that is one more draw.
 
     Example:
         >>> import torch
@@ -96,18 +102,18 @@ def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
     """
     dist = _per_target(as_dist(pred, "pit"))
     y = match_target(dist, y_true)
-    below, value = _cdf_ends(dist, y)
-    if below is not value:
-        u = _uniform(value.shape, _generator(seed)).to(value)
-        return torch.lerp(below, value, u).clamp(0.0, 1.0)
-    value = value.clamp(0.0, 1.0)
+    below, upto = _cdf_ends(dist, y)
     if isinstance(dist, QuantileDistribution):
-        u = _uniform(value.shape, _generator(seed)).to(value)
-        lo, hi = dist.values[..., 0], dist.values[..., -1]
-        tau_lo, tau_hi = dist.levels[..., 0], dist.levels[..., -1]
-        value = torch.where(y < lo, u * tau_lo, value)
-        value = torch.where(y > hi, tau_hi + u * (1.0 - tau_hi), value)
-    return value
+        lo, hi = y < dist.values[..., 0], y > dist.values[..., -1]
+        below = torch.where(lo, 0.0, torch.where(hi, dist.levels[..., -1], below))
+        upto = torch.where(hi, 1.0, torch.where(lo, dist.levels[..., 0], upto))
+    elif isinstance(dist, Empirical):
+        s = dist.n_samples
+        below, upto = below * s / (s + 1), (upto * s + 1) / (s + 1)
+    if below is not upto:
+        u = _uniform(upto.shape, _generator(seed)).to(upto)
+        upto = torch.lerp(below, upto, u)
+    return upto.clamp(0.0, 1.0)
 
 
 def _generator(seed: int) -> torch.Generator:

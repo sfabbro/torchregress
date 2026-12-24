@@ -62,6 +62,7 @@ from ._support import (
     _bounds,
     _constraint,
     _is_transformed,
+    _sum,
     atoms,
     closest,
     density,
@@ -69,6 +70,7 @@ from ._support import (
     is_discrete,
     log_density,
     log_sum,
+    massive,
     nearest,
     origin,
     pooled,
@@ -78,9 +80,7 @@ from ._support import (
 from ._univariate import (
     _cdf,
     _cdf_ends,
-    _log_before,
     _log_cdf,
-    _log_sf,
     _log_tail,
     _quantile,
     _quantile_exp,
@@ -394,8 +394,13 @@ class Mixture(Distribution):
         return 2 if min(kinds) > 1 else min(1, max(kinds))
 
     def _nearest(self, x: Tensor, masses: bool) -> Tensor:
-        near = self._stack([nearest(c, x, masses) for c in self.components])
-        return closest(near, x, _event_axis(self))
+        near = [nearest(c, x, masses) for c in self.components]
+        if masses and self._atoms == 1:  # none of them where a component is cut
+            near = [
+                torch.where(log_density(_per_target(c), v) > -math.inf, v, math.nan)
+                for c, v in zip(self.components, near, strict=True)
+            ]
+        return closest(self._stack(near), x, _event_axis(self))
 
     @property
     def mean(self) -> Tensor:
@@ -410,7 +415,11 @@ class Mixture(Distribution):
 
     def _density(self, value: Tensor) -> Density:
         lp, inside = stacked([density(c, value) for c in self.components])
-        return pooled(self.logits + lp, inside, -1)
+        sure = None
+        if self._atoms == 1:
+            n = len(self.event_shape)
+            sure = torch.stack([_sum(massive(c, value), n) for c in self.components], -1)
+        return pooled(self.logits + lp, inside, -1, sure)
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
@@ -426,10 +435,9 @@ class Mixture(Distribution):
         cdfs = torch.stack([_cdf(c, value) for c in self.components], -1)
         return (self.probs * cdfs).sum(-1)
 
-    def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
-        return log_sum(
-            self.logits + self._stack([_log_tail(c, x, upper) for c in self.components]), -1
-        )
+    def _log_tail(self, x: Tensor, upper: bool, before: bool = False) -> Tensor:
+        each = [_log_tail(c, x, upper, before) for c in self.components]
+        return log_sum(self.logits + self._stack(each), -1)
 
     def _tail_quantile(self, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
         return _solve(self, q, upper)
@@ -1081,6 +1089,18 @@ class _Bounded(Distribution):
     def _nearest(self, x: Tensor, masses: bool) -> Tensor:
         return nearest(self.base, x, masses)
 
+    def _between(self, x: Tensor, log_tail: Tensor, upper: bool, before: bool) -> Tensor:
+        """``log_tail``, that of :func:`_log_tail`, for ``x`` between the limits; beyond them the
+        probability is 0 or 1."""
+        masses = atoms(self) > 0
+        if self.low is not None:
+            none = x < self.low if masses and not before else x <= self.low
+            log_tail = torch.where(none, 0.0 if upper else -math.inf, log_tail)
+        if self.high is not None:
+            every = x > self.high if masses and before else x >= self.high
+            log_tail = torch.where(every, -math.inf if upper else 0.0, log_tail)
+        return log_tail
+
 
 def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distribution:
     """``cls(dist, low, high)``, target by target for an ``Independent`` distribution and for
@@ -1185,13 +1205,18 @@ class Censored(_Bounded):
             inside = None if inside is None else inside | at
         if self.high is not None:
             at = value >= self.high
-            rest = _log_before(self.base, torch.where(at, self.high, value), upper=True)
+            rest = _log_tail(self.base, torch.where(at, self.high, value), True, before=True)
             lp = torch.where(at, rest, lp)
             inside = None if inside is None else inside | at
         return lp, inside
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
+
+    def _log_tail(self, x: Tensor, upper: bool, before: bool = False) -> Tensor:
+        x = self._value(x)
+        inside = _log_tail(self.base, self._clamp(x), upper, before)
+        return self._between(x, inside, upper, before)
 
     def cdf(self, value: Tensor) -> Tensor:
         value = self._value(value)
@@ -1254,10 +1279,13 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
 
 
 def _tails(
-    d: Distribution, low: Optional[Tensor], high: Optional[Tensor], closed: bool
+    d: Distribution,
+    low: Optional[Tensor],
+    high: Optional[Tensor],
+    before: tuple[bool, bool] = (True, False),
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """``log F`` at ``low`` and ``high``, then ``log(1 - F)``, where a point mass at ``low`` lies
-    above it if ``closed``. A missing or infinite bound gets a finite stand-in, so that no
+    """``log F`` at ``low`` and ``high``, then ``log(1 - F)``, where a point mass at each of the two
+    lies above it if ``before``. A missing or infinite bound gets a finite stand-in, so that no
     gradient passes through ``F(inf)``."""
     ref = low if low is not None else high
     assert ref is not None
@@ -1266,21 +1294,23 @@ def _tails(
     no_lo, no_hi = torch.isinf(lo), torch.isinf(hi)
     lo = torch.where(no_lo, torch.where(no_hi, 0.0, hi - 1.0), lo)
     hi = torch.where(no_hi, lo + 1.0, hi)
-    start = _log_before if closed else _log_tail
     return (
-        torch.where(no_lo, -math.inf, start(d, lo, False)),
-        torch.where(no_hi, 0.0, _log_cdf(d, hi)),
-        torch.where(no_lo, 0.0, start(d, lo, True)),
-        torch.where(no_hi, -math.inf, _log_sf(d, hi)),
+        torch.where(no_lo, -math.inf, _log_tail(d, lo, False, before[0])),
+        torch.where(no_hi, 0.0, _log_tail(d, hi, False, before[1])),
+        torch.where(no_lo, 0.0, _log_tail(d, lo, True, before[0])),
+        torch.where(no_hi, -math.inf, _log_tail(d, hi, True, before[1])),
     )
 
 
 def _log_interval_mass(
-    d: Distribution, low: Optional[Tensor], high: Optional[Tensor], closed: bool = True
+    d: Distribution,
+    low: Optional[Tensor],
+    high: Optional[Tensor],
+    before: tuple[bool, bool] = (True, False),
 ) -> Tensor:
-    """``log P(low <= Y <= high)``, or without ``low`` itself unless ``closed``, from whichever
-    tail keeps the precision."""
-    below_lo, below_hi, above_lo, above_hi = _tails(d, low, high, closed)
+    """``log P(low <= Y <= high)`` from whichever tail keeps the precision; the interval starts and
+    ends just before these values where ``before`` is true, and just after them elsewhere."""
+    below_lo, below_hi, above_lo, above_hi = _tails(d, low, high, before)
 
     def difference(log_a: Tensor, log_b: Tensor) -> Tensor:  # log(a - b)
         log_ratio = torch.where(log_a == -math.inf, -1.0, log_b - log_a)
@@ -1326,20 +1356,15 @@ class Truncated(_Bounded):
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
-        """``log F(x)``, or ``log(1 - F(x))`` if ``upper``, from masses of the base."""
+    def _log_tail(self, x: Tensor, upper: bool, before: bool = False) -> Tensor:
         x = self._value(x)
         x = x.floor() if is_discrete(self.base) else x
         inside = self._clamp(x)
-        ends = (inside, self.high) if upper else (self.low, inside)
-        out = _log_interval_mass(self.base, *ends, closed=not upper) - self.log_mass
-        out = out.clamp_max(0.0)
-        if self.low is not None:
-            none = x < self.low if atoms(self.base) else x <= self.low
-            out = torch.where(none, 0.0 if upper else -math.inf, out)
-        if self.high is not None:
-            out = torch.where(x >= self.high, -math.inf if upper else 0.0, out)
-        return out
+        if upper:
+            out = _log_interval_mass(self.base, inside, self.high, (before, False))
+        else:
+            out = _log_interval_mass(self.base, self.low, inside, (True, before))
+        return self._between(x, (out - self.log_mass).clamp_max(0.0), upper, before)
 
     def cdf(self, value: Tensor) -> Tensor:
         return self._log_tail(value, upper=False).exp()
@@ -1347,7 +1372,7 @@ class Truncated(_Bounded):
     def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
         """The value with mass ``q`` below it, or above it where ``upper``. Solved in the tail of
         the base on whose side the interval lies, where levels do not round to 1."""
-        ends = _tails(self.base, self.low, self.high, closed=True)
+        ends = _tails(self.base, self.low, self.high)
         below_lo, below_hi, above_lo, above_hi = ends
         right = above_lo < below_hi
         share = torch.where(right == upper, q, 1.0 - q).log() + self.log_mass

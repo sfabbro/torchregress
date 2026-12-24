@@ -14,7 +14,7 @@ from .. import _predictions as _pred
 from .._predictions import Prediction
 from .._rows import check_fresh, mark, not_fitted, provenance, records_fit, row_keys
 from ..distributions._support import log_density
-from ..distributions._univariate import _from_normal_scores, _normal_scores
+from ..distributions._univariate import _from_normal_scores, _score_ends
 from ..distributions.empirical import Empirical
 from ..distributions.intervals import interval
 from ..distributions.operators import _per_target, mixture
@@ -453,20 +453,16 @@ class DistributionalConformal(_IntervalPredictor):
         super().__init__(alpha, per_target)
 
     def _univariate(self, pred: Prediction) -> Distribution:
-        """One continuous univariate distribution per target."""
-        dist = as_dist(pred, self._who)
-        _pred.continuous(dist, self._who)
-        base = _per_target(dist)
+        """One univariate distribution per target."""
+        base = _per_target(as_dist(pred, self._who))
         if isinstance(base, Empirical):
-            raise TypeError(
-                f"{self._who} needs a continuous CDF, and that of draws has steps; use CQR"
-            )
+            raise TypeError(f"{self._who} needs the tails of a CDF, and draws have none; use CQR")
         return base
 
     def _score(self, pred: Prediction, y: Tensor) -> Tensor:
         base = self._univariate(pred)
-        y = y.to(_reference_tensor(base).dtype)
-        return _normal_scores(base, y).abs()  # infinite outside the support
+        below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype))
+        return torch.maximum(below, -upto).clamp_min(0.0)  # infinite outside the support
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)
@@ -477,8 +473,8 @@ class DistributionalConformal(_IntervalPredictor):
         # Values outside the interval must score more than q. Where the bound does not, the tail
         # is too thin for a number, all values beyond it score the same, and the set holds them.
         return (
-            torch.where(_normal_scores(base, lower) < -q, lower, -math.inf),
-            torch.where(_normal_scores(base, upper) > q, upper, math.inf),
+            torch.where(_score_ends(base, lower)[0] < -q, lower, -math.inf),
+            torch.where(_score_ends(base, upper)[1] > q, upper, math.inf),
         )
 
     def _output(self, pred: Prediction, q: Tensor, hint: str) -> Distribution:

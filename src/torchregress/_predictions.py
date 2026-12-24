@@ -89,7 +89,8 @@ def spread(dist: Distribution, who: str) -> Tensor:
 
 
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
-    as_dist(dist, who)
+    """Those of a prediction whose values a calibrator moves."""
+    continuous(dist, who)
     try:
         return dist.mean, dist.variance
     except NotImplementedError as err:
@@ -104,7 +105,10 @@ def scalar_base(dist: Distribution) -> Distribution:
 
 
 def continuous(dist: Distribution, who: str) -> None:
-    """Refuse counts, in any units, which calibration would take off their values."""
+    """Refuse counts and limits, which a map of the values would move."""
     base = scalar_base(as_dist(dist, who))
-    if atoms(base) > 1:
-        raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
+    if atoms(base):
+        raise TypeError(
+            f"{who} moves the values of a prediction, and those of {type(base).__name__} with a "
+            "probability (counts, or a limit) must stay; use PITCalibrator, which leaves them"
+        )

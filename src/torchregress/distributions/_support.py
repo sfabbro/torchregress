@@ -108,13 +108,27 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
         x = x.round()
         low, high = _bounds(_constraint(dist))
         x = x if low is None else x.clamp(min=low)
-        return x if high is None else x.clamp(max=high)
+        x = x if high is None else x.clamp(max=high)
+        if masses:  # Poisson(0) is a mass at zero, and at no other count
+            x = torch.where(log_density(dist, x) > -math.inf, x, dist.mean.round())
+        return x
     if isinstance(dist, TransformedDistribution) and atoms(dist):
         start = origin(dist, x)
         near = nearest(dist.base_dist, start, masses)
         image = _push(dist, near)
         return image if atoms(dist) > 1 else torch.where(near == start, x, image)
     return torch.full_like(x, math.nan) if masses else x
+
+
+def massive(dist: Any, y: Tensor) -> Tensor:
+    """Whether ``dist`` gives ``y`` a probability and not a density: a point mass, or a value
+    beyond a limit."""
+    if isinstance(dist, TransformedDistribution) and atoms(dist):
+        return _masses(dist, y, _endless(*_back(dist.transforms, y)))[2]
+    same = nearest(dist, y, masses=True) == y
+    while not hasattr(dist, "_beyond") and hasattr(dist, "base"):  # recalibrated, truncated
+        dist = dist.base
+    return same | dist._beyond(y) if hasattr(dist, "_beyond") else same
 
 
 def closest(near: Tensor, x: Tensor, axis: int) -> Tensor:
@@ -196,16 +210,17 @@ def _endless(x: Tensor, sign: Any, outside: Optional[Tensor]) -> Tensor:
 
 def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     """For ``y`` that comes from ``x`` in the base of a transformed ``d``: the closest value of the
-    base with a probability, whether ``y`` is its image, up to rounding and 0.1% of a step of
-    counts, and whether ``y`` has a probability: there, and also beyond a limit."""
+    base with a probability, whether ``y`` is its image, up to rounding, and whether ``y`` has a
+    probability: there, and also beyond a limit."""
     base = d.base_dist.base_dist if isinstance(d.base_dist, Independent) else d.base_dist
     mass, eps = nearest(base, x, masses=True), 8.0 * torch.finfo(y.dtype).eps
     image = _push(d, mass)
     slack = eps * y.abs() + (_push(d, mass * (1.0 + eps)) - image).abs().nan_to_num(0.0)
-    if counts(base):
-        slack = slack + 1e-3 * (_push(d, mass + 1.0) - image).abs()
+    if counts(base):  # images of counts that were once rounded to single precision
+        step = (_push(d, mass + 1.0) - image).abs()
+        slack = slack + torch.minimum(1e-6 * y.abs(), 1e-3 * step)
     same = mass.isfinite() & ((image == y) | ((image - y).abs() < slack))
-    return mass, same, same | base._beyond(x) if hasattr(base, "_beyond") else same
+    return mass, same, same | massive(base, x)
 
 
 def _pull(d: Any, y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
@@ -290,9 +305,11 @@ def density(dist: Distribution, y: Tensor) -> Density:
         n = dist.reinterpreted_batch_ndims
         return _sum(lp, n), _all(None, inside, n)
     if isinstance(dist, MixtureSameFamily):
-        lp, inside = density(dist.component_distribution, y.unsqueeze(-1 - len(dist.event_shape)))
+        parts, event = dist.component_distribution, len(dist.event_shape)
+        lp, inside = density(parts, y := y.unsqueeze(-1 - event))
         log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
-        return pooled(log_w + lp, inside, -1)
+        sure = _sum(massive(parts, y), event) if atoms(dist) == 1 else None
+        return pooled(log_w + lp, inside, -1, sure)
     if (
         isinstance(dist, TransformedDistribution)
         and type(dist).log_prob in (TransformedDistribution.log_prob, Transformed.log_prob)
@@ -340,9 +357,15 @@ def log_sum(parts: Tensor, dim: int) -> Tensor:
     return torch.where(total < 0.5 * least, -math.inf, total)
 
 
-def pooled(parts: Tensor, inside: Optional[Tensor], dim: int) -> Density:
+def pooled(
+    parts: Tensor, inside: Optional[Tensor], dim: int, sure: Optional[Tensor] = None
+) -> Density:
     """The density of a mixture from the weighted ones of its components on axis ``dim``, of
-    which only those whose support holds the value count."""
+    which only those whose support holds the value count. Where some of them give a probability
+    to the value (to ``sure`` many of its numbers), densities do not count."""
+    if sure is not None:
+        sure = torch.where(within(parts, inside) > -math.inf, sure, 0)
+        parts = torch.where(sure == sure.amax(dim, keepdim=True), parts, -math.inf)
     if inside is None:
         return log_sum(parts, dim), None
     some = inside.any(dim, keepdim=True)

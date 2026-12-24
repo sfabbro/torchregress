@@ -23,6 +23,7 @@ from torch.distributions import (
     Gamma,
     Gumbel,
     Laplace,
+    LogNormal,
     MixtureSameFamily,
     MultivariateNormal,
     Normal,
@@ -248,6 +249,11 @@ def _two_bumps(t: Tensor) -> MixtureSameFamily:
     return MixtureSameFamily(equal, Normal(torch.stack([t, t + 1.0], -1), 1.0))
 
 
+def _often_zero(t: Tensor) -> Distribution:
+    """An amount that is zero in half of the cases."""
+    return mixture([Poisson(0.0 * t), LogNormal(t, 0.5)])
+
+
 _crps = partial(metrics.crps, reduction="none")
 
 # Name -> f(loc, y), one Gaussian-like prediction per row.
@@ -255,6 +261,7 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "mixture": lambda t, y: mixture([Normal(t, 1.0), Laplace(-t, 0.5)]).log_prob(y),
     "mixture[dim]": lambda t, y: mixture(Normal(torch.stack([t, -t], -1), 1.0), dim=-1).cdf(y),
     "mixture[numbers]": lambda t, y: mixture([Normal(t, 1.0), Normal(0.0, 9.0)]).log_prob(y),
+    "mixture[often zero]": lambda t, y: _often_zero(t).log_prob(y.clamp(min=0.0)),
     "convolve[closed form]": lambda t, y: convolve(Normal(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
     "convolve[mixture]": lambda t, y: convolve(_two_bumps(t), Normal(0.0, 0.5)).log_prob(y),
     "convolve[quadrature]": lambda t, y: convolve(Laplace(t, 1.0), Normal(0.0, 0.5)).log_prob(y),
@@ -277,6 +284,7 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "marginal": lambda t, y: marginal(_plane(t), 0).log_prob(y),
     "interval[closed form]": lambda t, y: interval(Normal(t, 1.0), 0.2),
     "interval[bisection]": lambda t, y: interval(_two_bumps(t), 0.2),
+    "interval[LogNormal]": lambda t, y: interval(LogNormal(t, 1.0), 0.2),
     "contains": lambda t, y: contains(Normal(t, 1.0), y, 0.2),
     "crps": lambda t, y: _crps(Normal(t, 1.0), y),
     "crps[StudentT]": lambda t, y: _crps(StudentT(5.0, t, 1.0), y),
@@ -423,19 +431,39 @@ def _classes(x: Tensor) -> Categorical:
     return Categorical(logits=torch.stack([2 - 4 * x, 0.0 * x, 4 * x - 2], -1))
 
 
-def _calibrator(make: Callable[[], Any]) -> Step:
+def _counts(x: Tensor) -> Poisson:
+    return Poisson(0.5 + x)
+
+
+def _limited(x: Tensor) -> Distribution:
+    return censor(_law(x), low=0.5)
+
+
+def _rounded(y: Tensor) -> Tensor:
+    return y.abs().round()
+
+
+def _calibrator(
+    make: Callable[[], Any],
+    law: Callable[[Tensor], Any] = _law,
+    target: Callable[[Tensor], Tensor] = torch.clone,
+) -> Step:
     return Step(
-        lambda x, y: make().fit(_law(x), y),
-        lambda step, x, y: step(_law(x)).log_prob(y),
+        lambda x, y: make().fit(law(x), target(y)),
+        lambda step, x, y: step(law(x)).log_prob(target(y)),
     )
 
 
-def _conformal(make: Callable[[], Any], law: Callable[[Tensor], Any] = _law, **fit: Any) -> Step:
+def _conformal(
+    make: Callable[[], Any],
+    law: Callable[[Tensor], Any] = _law,
+    target: Callable[[Tensor], Tensor] = torch.clone,
+) -> Step:
     def call(step: Any, x: Tensor, y: Tensor) -> Any:
         out = step(law(x))
-        return interval(out), contains(out, y)
+        return interval(out), contains(out, target(y))
 
-    return Step(lambda x, y: make().fit(law(x), y, **fit), call)
+    return Step(lambda x, y: make().fit(law(x), target(y)), call)
 
 
 def _folds(x: Tensor) -> Tensor:
@@ -464,6 +492,11 @@ def _after_scaling(rows: slice) -> Step:
 STEPS: dict[str, Step] = {
     "VarianceTemperatureScaler": _calibrator(VarianceTemperatureScaler),
     "PITCalibrator": _calibrator(PITCalibrator),
+    "PITCalibrator[counts]": _calibrator(PITCalibrator, _counts, _rounded),
+    "PITCalibrator[limits]": _calibrator(PITCalibrator, _limited, lambda y: y.clamp(min=0.5)),
+    "PITCalibrator[draws]": Step(
+        lambda x, y: PITCalibrator().fit(_draws(x), y), lambda step, x, y: step(_draws(x)).samples
+    ),
     "BinnedPITCalibrator": Step(
         lambda x, y: BinnedPITCalibrator(n_bins=2, min_count=40).fit(_law(x), y, x[:, None]),
         lambda step, x, y: step(_law(x), x[:, None]).cdf(y),
@@ -478,6 +511,9 @@ STEPS: dict[str, Step] = {
     "SplitConformal[cv, fewer rows]": _after_scaling(slice(3)),
     "CQR": _conformal(lambda: CQR(0.2)),
     "DistributionalConformal": _conformal(lambda: DistributionalConformal(0.2)),
+    "DistributionalConformal[limits]": _conformal(
+        lambda: DistributionalConformal(0.2), _limited, lambda y: y.clamp(min=0.5)
+    ),
     "CTI": _conformal(lambda: CTI(0.2)),
     "CTI[histogram]": _conformal(lambda: CTI(0.2), _bars),
     "CTI[fewer rows]": Step(
@@ -493,6 +529,10 @@ STEPS: dict[str, Step] = {
     "LabelShift": Step(
         lambda x, y: LabelShift().fit(_bars(x + 0.5), _bars(x)),
         lambda step, x, y: step(_bars(x)).cdf(y),
+    ),
+    "LabelShift[limits]": Step(
+        lambda x, y: LabelShift(n_bins=4).fit(_limited(x + 0.5), _limited(x)),
+        lambda step, x, y: step(_limited(x)).cdf(y),
     ),
     "LabelShift[classes]": Step(
         lambda x, y: LabelShift().fit(_classes(x + 0.5), _classes(x)),

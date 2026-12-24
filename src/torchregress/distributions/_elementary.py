@@ -74,7 +74,8 @@ def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
     """``d.log_prob(y)``."""
     if type(d) in _LARGE_TERMS:  # in single precision, 0.2 nats are lost at 100,000 counts
         work = work_dtype(y.device)
-        lp = _pytree.tree_map(lambda t: t.to(work), d).log_prob(y.to(work))
+        wide, k = _pytree.tree_map(lambda t: t.to(work), d), y.to(work)
+        lp = _poisson(wide.rate, k) if type(d) is Poisson else wide.log_prob(k)
         return lp.to(torch.promote_types(y.dtype, _pytree.tree_leaves(d)[0].dtype))
     if type(d) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
         z = (y - d.loc) / d.scale
@@ -94,11 +95,24 @@ def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
         log_y, a, b = y.log(), d.concentration1, d.concentration0
         return a.log() + b.log() + (a - 1.0) * log_y + (b - 1.0) * _log1mexp(a * log_y)
     if type(d) is Geometric:
-        return y * torch.log1p(-d.probs) + d.probs.log()
+        return torch.where(y == 0.0, 0.0, y * _log_failure(d)) + d.probs.log()
     if type(d) is GeneralizedPareto:  # torch's own takes no parameters in double precision
         lp = (1.0 + d.concentration) * cast(Tensor, log_tail(d, y, upper=True))
         return torch.where(d.concentration == -1.0, 0.0, lp) - d.scale.log()
     return None
+
+
+def _poisson(rate: Tensor, k: Tensor) -> Tensor:
+    """Log probabilities, with a slope also at a rate of 0, where only the count 0 has one."""
+    zero = rate == 0.0
+    lp = k * torch.where(zero, 1.0, rate).log() - rate - torch.lgamma(k + 1.0)
+    return torch.where(zero & (k > 0.0), -math.inf, lp)
+
+
+def _log_failure(d: Geometric) -> Tensor:
+    """``log(1 - probs)``, without a slope where it is infinite."""
+    sure = d.probs == 1.0
+    return torch.log1p(-torch.where(sure, 0.0, d.probs)).masked_fill(sure, -math.inf)
 
 
 def _symmetric_log_cdf(d: Any, z: Tensor) -> Tensor:
@@ -133,7 +147,7 @@ def log_tail(d: Any, x: Tensor, upper: bool) -> Optional[Tensor]:
     if type(d) is Exponential:
         log_sf = -d.rate * x
     elif type(d) is Geometric:
-        log_sf = (x + 1.0) * torch.log1p(-d.probs)
+        log_sf = (x + 1.0) * _log_failure(d)
     elif type(d) is Kumaraswamy:
         log_sf = d.concentration0 * _log1mexp(d.concentration1 * x.log())
         log_sf = log_sf.clamp(max=-tiny)  # where the power of x underflows

@@ -24,7 +24,7 @@ from tests.cases import (
     loss_call,
 )
 
-RANDOM = {"FlowMatchingLoss", "LabelShift"}  # they draw on the device
+RANDOM = {"FlowMatchingLoss", "LabelShift", "LabelShift[limits]"}  # they draw on the device
 F64 = torch.float64
 DTYPES = {"f32": torch.float32} | ({"f64": F64} if DEVICE != "mps" else {})  # MPS has no float64
 every_dtype = pytest.mark.parametrize("dtype", DTYPES.values(), ids=DTYPES)

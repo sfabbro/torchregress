@@ -1,4 +1,4 @@
-"""Counts and limits in other units, on other scales and in mixtures.
+"""Counts, limits and amounts that are often zero, in other units, on other scales and in mixtures.
 
 A map moves a value and keeps its probability, so everything about the image follows from the
 distribution of ``x``: only the density between two limits takes the slope of the map.
@@ -6,6 +6,7 @@ distribution of ``x``: only the density between two limits takes the slope of th
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -14,10 +15,14 @@ import torch
 from torch import Tensor
 from torch.distributions import (
     Binomial,
+    Categorical,
     Distribution,
+    Gamma,
     Geometric,
     Independent,
     Laplace,
+    LogNormal,
+    MixtureSameFamily,
     NegativeBinomial,
     Normal,
     Poisson,
@@ -33,7 +38,7 @@ from torch.distributions.transforms import (
     Transform,
 )
 
-from torchregress.calibration import PITCalibrator
+from torchregress.calibration import IsotonicMeanCalibrator, VarianceTemperatureScaler
 from torchregress.distributions import (
     ZeroInflatedPoisson,
     censor,
@@ -42,8 +47,8 @@ from torchregress.distributions import (
     propagate,
     truncate,
 )
-from torchregress.distributions._support import atoms, log_density
-from torchregress.distributions._univariate import _cdf_ends, _quantile
+from torchregress.distributions._support import atoms, log_density, nearest
+from torchregress.distributions._univariate import _cdf_ends, _log_tail, _quantile
 from torchregress.metrics import crps, nll
 
 F64 = torch.float64
@@ -286,8 +291,158 @@ def test_gradients_at_counts_and_limits() -> None:
         torch.testing.assert_close(got, want)
 
 
-def test_calibration_refuses_counts_in_any_units() -> None:
+def test_calibrators_that_move_values_refuse_counts_and_limits() -> None:
     rate = torch.full((50,), 3.0)
-    for units in (AffineTransform(1.0, 2.0), LOG1P):
-        with pytest.raises(TypeError, match="needs a continuous distribution"):
-            PITCalibrator().fit(propagate(units, Poisson(rate)), units(rate))
+    limited = censor(Normal(rate, 1.0), low=2.0)
+    for cal in (VarianceTemperatureScaler(), IsotonicMeanCalibrator()):
+        for units in (AffineTransform(1.0, 2.0), LOG1P):
+            for dist in (Poisson(rate), limited):
+                with pytest.raises(TypeError, match="must stay; use PITCalibrator"):
+                    cal.fit(propagate(units, dist), units(rate))
+
+
+# ── a value with a probability among those with a density ────────────
+
+P0 = torch.tensor([0.15, 0.5, 0.8], dtype=F64)
+LOC = torch.tensor([-0.4, 0.2, 1.0], dtype=F64)
+AMOUNTS: dict[str, Callable[[Tensor], Distribution]] = {
+    "LogNormal": lambda t: LogNormal(t, 0.5),
+    "Gamma": lambda t: Gamma(torch.full_like(t, 0.7), t.exp()),  # infinite density at zero
+    "Normal": lambda t: Normal(t, 0.5),  # which has a density at zero, too
+}
+
+
+def _often_zero(part: Distribution, p0: Tensor = P0) -> Distribution:
+    return mixture([Poisson(torch.zeros_like(p0)), part], torch.stack([p0, 1.0 - p0], -1).log())
+
+
+@pytest.mark.parametrize("units", ["1", "1e-17", "log(1 + y)"])
+@pytest.mark.parametrize("name", AMOUNTS)
+def test_an_amount_that_is_often_zero(name: str, units: str) -> None:
+    if name == "Normal" and units == "log(1 + y)":
+        pytest.skip("a Normal has values below -1")
+    f = LOG1P if units == "log(1 + y)" else AffineTransform(0.0, float(units))
+    part = AMOUNTS[name](LOC)
+    d, zero = propagate(f, _often_zero(part)), torch.zeros(3, dtype=F64)
+    assert atoms(d) == 1
+    assert torch.equal(nearest(d, f(zero + 3.0), masses=True), zero)  # 3 is not a count of this one
+
+    y = torch.tensor([0.2, 0.7, 2.5], dtype=F64)
+    want = torch.log1p(-P0) + part.log_prob(y) - f.log_abs_det_jacobian(y, f(y))
+    torch.testing.assert_close(d.log_prob(f(y)), want)
+    torch.testing.assert_close(d.log_prob(zero), P0.log())
+
+    under = (1.0 - P0) * (Normal(LOC, 0.5).cdf(zero) if name == "Normal" else 0.0)
+    torch.testing.assert_close(_cdf_ends(d, zero), (under, under + P0))
+    q = torch.linspace(0.02, 0.98, 24, dtype=F64)[:, None].expand(-1, 3)
+    rest = torch.where(q < under, q, q - P0) / (1.0 - P0)
+    on = (q > under) & (q < under + P0)
+    exact = _quantile(part, rest.clamp(1e-9, 1.0 - 1e-9))
+    got = _quantile(d, q)
+    assert torch.equal(got == 0.0, on) and 0.4 < on.double().mean() < 0.6
+    torch.testing.assert_close(got, torch.where(on, 0.0, f(exact)), rtol=1e-9, atol=0.0)
+
+    torch.manual_seed(0)
+    share = (d.sample((4000,)) == 0.0).double().mean(0)
+    torch.testing.assert_close(share, P0, rtol=0.0, atol=0.03)
+    if units == "log(1 + y)":
+        return
+    mean = (1.0 - P0) * part.mean
+    second = (1.0 - P0) * (part.variance + part.mean.square())
+    torch.testing.assert_close(d.mean, f(mean))
+    torch.testing.assert_close(d.variance, f(f(second - mean.square())))
+
+
+@pytest.mark.parametrize("name", AMOUNTS)
+def test_the_crps_of_an_amount_that_is_often_zero(name: str) -> None:
+    part = AMOUNTS[name](LOC)
+    grid = torch.linspace(-5.0 if name == "Normal" else 0.0, 30.0, 400_001, dtype=F64)[:, None]
+    cdf = (1.0 - P0) * _cdf_ends(part, grid.expand(-1, 3))[1] + P0 * (grid >= 0.0)
+    for y in (0.0, 0.7, 2.5):
+        size = (cdf - (grid >= y).double()).square()
+        want = torch.trapezoid(size, grid, dim=0)
+        got = crps(_often_zero(part), torch.full((3,), y, dtype=F64), reduction="none")
+        torch.testing.assert_close(got, want, rtol=2e-3, atol=1e-4)
+
+
+def test_quantiles_at_a_value_with_a_probability_carry_no_gradient() -> None:
+    loc = LOC.clone().requires_grad_()
+    level = torch.tensor([0.1, 0.9, 0.5], dtype=F64)  # a zero, an amount and a zero
+    quantile = _quantile(_often_zero(LogNormal(loc, 0.5)), level)
+    (got,) = torch.autograd.grad(quantile.sum(), loc)
+    rest = LogNormal(loc, 0.5).icdf((0.9 - P0) / (1.0 - P0))
+    (want,) = torch.autograd.grad(rest[1], loc)
+    torch.testing.assert_close(got, want)
+
+
+def test_components_of_one_family_with_their_own_limits() -> None:
+    """The second component has a density at the limit of the first one."""
+    loc, zero = torch.stack([LOC, -LOC], -1), torch.zeros(3, dtype=F64)
+    logits = torch.tensor([[0.3, -0.2]], dtype=F64).expand(3, -1)
+    parts = censor(Normal(loc, 1.0), low=torch.tensor([0.0, -torch.inf], dtype=F64))
+    same = MixtureSameFamily(Categorical(logits=logits), parts)
+    apart = mixture([censor(Normal(LOC, 1.0), low=0.0), Normal(-LOC, 1.0)], logits)
+    log_w = logits.log_softmax(-1)
+    for d in (same, apart):
+        torch.testing.assert_close(
+            log_density(d, zero), log_w[:, 0] + Normal(LOC, 1.0).cdf(zero).log()
+        )
+        torch.testing.assert_close(log_density(d, zero + 1.0), log_density(apart, zero + 1.0))
+        step = _cdf_ends(d, zero)
+        torch.testing.assert_close((step[1] - step[0]).log(), log_density(d, zero))
+        assert torch.equal(_quantile(d, step[0] + 0.5 * (step[1] - step[0])), zero)
+
+
+def test_probabilities_on_either_side_of_a_value() -> None:
+    """``P(Y < y)`` and ``P(Y >= y)`` keep their digits where the other one rounds to 1."""
+
+    def t(*v: float) -> Tensor:
+        return torch.tensor(v, dtype=F64)
+
+    normal, counts = Normal(t(0.0), t(1.0)), Poisson(t(3.0))
+    amounts = _often_zero(LogNormal(t(0.0), 0.5), t(0.3))
+    minus = TransformedDistribution(amounts, AffineTransform(0.0, -1.0))
+    tail = 0.35 * math.erfc(2.0 * math.log(200.0) / math.sqrt(2.0))  # of the amounts above 200
+    cases: list[tuple[Distribution, list[float], list[float], list[float]]] = [
+        (censor(normal, high=10.0), [10.0, 11.0], [1.0, 1.0], [7.61985302416047e-24, 0.0]),
+        (censor(normal, low=-10.0), [-10.0, -9.0], [0.0, 1.1285884059538324e-19], [1.0, 1.0]),
+        # A limit between two counts: P(Y < 3) includes what is reported as 2.5.
+        (
+            censor(counts, low=2.5),
+            [2.0, 2.5, 3.0, 4.0],
+            [0.0, 0.0, 0.42319008112684353, 0.6472318887822312],
+            [1.0, 1.0, 0.5768099188731565, 0.35276811121776874],
+        ),
+        (amounts, [-1.0, 0.0, 1e-9, 200.0], [0.0, 0.0, 0.3, 1.0], [1.0, 1.0, 0.7, tail]),
+        (minus, [-200.0, -1e-9, 0.0, 1.0], [tail, 0.7, 0.7, 1.0], [1.0, 0.3, 0.3, 0.0]),
+        (
+            truncate(amounts, high=1.0),
+            [0.0, 1e-9, 2.0],
+            [0.0, 0.3 / 0.65, 1.0],
+            [1.0, 0.35 / 0.65, 0.0],
+        ),
+    ]
+    for d, at, below, above in cases:
+        for upper, want in ((False, below), (True, above)):
+            got = _log_tail(d, t(*at), upper, before=True).exp()
+            torch.testing.assert_close(got, t(*want), rtol=1e-6, atol=0.0)
+        torch.testing.assert_close(_cdf_ends(d, t(*at))[0], t(*below), rtol=1e-6, atol=1e-15)
+
+
+def test_exact_values_of_mixtures_of_counts_in_other_units() -> None:
+    rate, tenth = torch.tensor([0.4, 2.5, 6.0], dtype=F64), AffineTransform(0.0, 0.1)
+    parts = [Poisson(rate), Geometric(1.0 / (1.0 + rate))]
+    counts, image = mixture(parts), mixture([propagate(tenth, p) for p in parts])
+    for level in (0.1, 0.5, 0.9):
+        q = torch.full((3,), level, dtype=F64)
+        assert torch.equal(image.icdf(q), tenth(counts.icdf(q)))
+
+
+def test_a_zero_far_from_zero() -> None:
+    """Quantiles of a mixture are exact at a value with a probability, whatever its size."""
+    units = AffineTransform(torch.tensor(2.0**21, dtype=F64), torch.tensor(2.0**-16, dtype=F64))
+    d = propagate(units, _often_zero(LogNormal(LOC, 0.5)))
+    q = torch.linspace(0.02, 0.98, 24, dtype=F64)[:, None].expand(-1, 3)
+    assert torch.equal(_quantile(d, q) == 2.0**21, q < P0)
+    low, _ = interval(d, 0.1)
+    assert torch.equal(low == 2.0**21, 0.05 < P0)

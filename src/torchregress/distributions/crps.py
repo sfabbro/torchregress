@@ -33,19 +33,14 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import row_blocks, traced, work_dtype
+from ..utils.numerics import work_dtype
+from ._quadrature import crps_by_quadrature
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import (
     _is_transformed,
-    _push,
-    atoms,
-    counts,
-    is_discrete,
     log_density,
-    nearest,
-    origin,
 )
-from ._univariate import _cdf, _cdf_ends, _quantile, landmarks
+from ._univariate import _cdf
 from .empirical import Empirical, _LinearCDF
 
 _INV_SQRT_PI = 1.0 / math.sqrt(math.pi)
@@ -79,92 +74,6 @@ def exact_crps(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     except NotImplementedError:
         return None
     return torch.where(finite, score, y.abs())
-
-
-#: The inner nodes of the Lobatto rule of four nodes, from either end of a panel.
-_NODE = 0.5 - 0.5 / math.sqrt(5.0)
-
-
-def crps_by_quadrature(dist: Any, y: Tensor) -> Tensor:
-    r"""The integral of :math:`F^2` below ``y`` and of :math:`(1 - F)^2` above, for a ``dist`` with
-    a CDF ``F``.
-
-    The panels end at ``y`` and at a few :func:`landmarks`. As ``F`` never decreases, the error
-    of a panel is at most its length times the change of the integrand. Rounds of halving the
-    eight with the largest such bounds go on until none is above 1% of the score, whatever the
-    shape of ``F``. Then comes a Lobatto rule with four nodes in every panel, and the limits of
-    ``F`` from inside at its ends: a point mass between two panels costs nothing. For counts, also
-    on another scale or with limits, a panel is a sum over whole numbers, exact for up to four of
-    them. Panels of any other distribution of single values are split at the value that halves
-    their probability.
-    """
-    y = y.expand(torch.broadcast_shapes(dist.batch_shape, y.shape))
-    image = _is_transformed(dist) and counts(dist.base_dist)
-    d = dist.base_dist if image else dist
-    whole, steps = counts(d), atoms(d) == 2
-    t, at = landmarks(d, y), y
-    if whole:
-        t = torch.cat([t.floor(), t[-1:].floor() + 1.0]).clamp_min(0.0)
-        at = (origin(dist, y) if image else y).floor()
-        at = torch.where(at == math.inf, t[-1], at).clamp_min(0.0)
-    elif steps:
-        t = nearest(d, t)
-
-    def place(t: Tensor) -> Tensor:  # a whole number, or the limit that it is beyond
-        return nearest(d, t) if whole and not is_discrete(d) else t
-
-    def value(t: Tensor) -> Tensor:  # of the target
-        return _push(dist, place(t)) if image else place(t)
-
-    def ends(t: Tensor) -> Tensor:  # P(Y < t) and P(Y <= t)
-        return torch.stack(_cdf_ends(d, place(t)))
-
-    def in_blocks(fn: Callable[[Tensor], Tensor], t: Tensor, dim: int) -> Tensor:
-        """``fn`` of panels ``t [P, *shape]``; a CDF may hold dozens of numbers for each value."""
-        if torch.compiler.is_compiling():
-            return fn(t)
-        return torch.cat([fn(t[b]) for b in row_blocks(len(t), 32 * y.numel())], dim)
-
-    t = torch.stack([v.expand(y.shape) for v in (*t, at)]).sort(dim=0).values
-    f, fixed, enough = in_blocks(ends, t, 1), traced(), 1e-3 if steps else 1e-2
-    for _ in range(6 if fixed else 40):
-        width, first, last, above = value(t).diff(dim=0).abs(), f[1, :-1], f[0, 1:], t[:-1] >= at
-        size = torch.where(above, 1.0 - 0.5 * (first + last), 0.5 * (first + last))
-        least = 4.0 if whole else 4.0 * torch.finfo(t.dtype).eps * t[1:].abs()
-        split = t.diff(dim=0) > least  # else exact, or as short as the numbers allow
-        bound = torch.where(split, 2.0 * width * (last - first) * size, 0.0)
-        bound = bound.topk(min(8, len(width)), dim=0)
-        if not fixed and not bool((bound.values[0] > enough * (width * size**2).sum(0)).any()):
-            break
-        if steps:
-            middle = nearest(d, _quantile(d, 0.5 * (first + last).gather(0, bound.indices)))
-        else:
-            middle = 0.5 * (t.gather(0, bound.indices) + t.gather(0, bound.indices + 1))
-            middle = middle.floor() if whole else middle
-        t, order = torch.cat([t, middle]).sort(dim=0)
-        f = torch.cat([f, in_blocks(ends, middle, 1)], 1).gather(1, order.expand(2, *order.shape))
-
-    width, above = t.diff(dim=0), t[:-1] >= at
-    if whole:  # `width` whole numbers from the start of the panel; exact for cubics
-        most = (width - 1.0).clamp_min(0.0)
-        gap = (_NODE * most).round()
-        inner = width * most * (width - 2.0) / (gap * (most - gap)).clamp_min(1.0) / 12.0
-        inside = (t[:-1] + gap, t[:-1] + most - gap)
-    else:
-        inner, inside = width * 5.0 / 12.0, (t[:-1] + _NODE * width, t[1:] - _NODE * width)
-    middle = in_blocks(lambda t: _cdf(d, place(t)), torch.cat(inside), 0)
-    f = torch.stack([f[1, :-1], f[0, 1:], *middle.reshape(2, *width.shape)])
-    f = torch.where(above, 1.0 - f, f).square()
-    weight = torch.stack([0.5 * width - inner, inner]).repeat_interleave(2, 0)
-    if not whole:
-        return (weight * f).sum((0, 1))
-    # The weight of a whole number is the step after it, and those of a panel sum to its length.
-    nodes = torch.stack([t[:-1], t[:-1] + most, *inside])
-    weight = weight * (value(nodes + 1.0) - value(nodes)).abs()
-    total = weight.sum(0)
-    share = value(t).diff(dim=0).abs() / torch.where(total > 0, total, 1.0)
-    out = ((weight * f).sum(0) * share).sum(0)
-    return out + (y - value(at)) * (2.0 * _cdf_ends(dist, y)[0] - 1.0)
 
 
 def ensemble_crps(draws: Tensor, y: Tensor) -> Tensor:

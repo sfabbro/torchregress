@@ -24,10 +24,12 @@ from torch.distributions import (
     Gamma,
     Independent,
     Laplace,
+    LogNormal,
     LowRankMultivariateNormal,
     MixtureSameFamily,
     MultivariateNormal,
     Normal,
+    Poisson,
     StudentT,
 )
 
@@ -52,6 +54,7 @@ from torchregress.distributions import (
     SkewNormal,
     SkewT,
     StudentTMixture,
+    censor,
     convolve,
     interval,
     mixture,
@@ -59,6 +62,7 @@ from torchregress.distributions import (
     tree_map,
     truncate,
 )
+from torchregress.distributions._support import massive
 from torchregress.ensemble import stacking_weights
 from torchregress.inference import (
     CriticalValueRegressor,
@@ -142,10 +146,29 @@ LAWS: dict[str, Callable[[Any, Tensor, Tensor, Tensor, Tensor], Distribution]] =
     "histogram": lambda c, m, s, z, q: Histogram(
         c * torch.linspace(-8, 8, 33).to(q), (z[:, :1] * torch.linspace(0, 1, 32).to(q)).exp()
     ),
+    "counts": lambda c, m, s, z, q: propagate(AffineTransform(0 * c, c), Poisson((m + 1).exp())),
+    "limited": lambda c, m, s, z, q: censor(Normal(c * m, c * s), low=-c / 2),
+    "often zero": lambda c, m, s, z, q: propagate(
+        AffineTransform(0 * c, c), mixture([Poisson(0 * m), LogNormal(m, s)], z[:, :2])
+    ),
+}
+# Name -> the targets of a prediction that cannot take every value.
+TARGETS: dict[str, Callable[[Tensor], Tensor]] = {
+    "Gamma": lambda y: y.abs(),
+    "counts": lambda y: y.abs().round(),
+    "limited": lambda y: y.clamp_min(-0.5),
+    "often zero": lambda y: torch.where(y < 0.2, 0.0, y),
 }
 each = {"reduction": "none"}
+
+
+def _nll(d: Distribution, y: Tensor, c: Tensor) -> Tensor:
+    """Only a density has units, and not the probability of a count or of what is at a limit."""
+    return metrics.nll(d, y, **each) - torch.where(massive(d, y), 0.0, c.log())
+
+
 SCORES: dict[str, Callable[[Distribution, Tensor, Tensor], Any]] = {
-    "nll": lambda d, y, c: metrics.nll(d, y, **each) - c.log(),
+    "nll": _nll,
     "crps": lambda d, y, c: metrics.crps(d, y, **each) / c,
     "pit": lambda d, y, c: metrics.pit(d, y),
     "stddev": lambda d, y, c: d.stddev / c,
@@ -163,12 +186,18 @@ STEPS: dict[str, Callable[[], Any]] = {  # fitted on half of the rows
     "VarianceTemperatureScaler": lambda: VarianceTemperatureScaler(floor=True),
     "LabelShift": lambda: LabelShift(n_bins=10),
 }
-NO_MEAN = {"SkewT", "SinhArcsinh", "mixture of heavy tails", "known noise, heavy tails"}
+NO_MEAN = {"SkewT", "SinhArcsinh", "mixture of heavy tails", "known noise, heavy tails", "limited"}
+MASSES = {"counts", "limited", "often zero"}
 REFUSED = (
     {("nll", "draws"), ("CTI", "draws"), ("DistributionalConformal", "draws")}
-    | {("IsotonicMeanCalibrator", law) for law in NO_MEAN - {"SkewT"}}
+    | {("IsotonicMeanCalibrator", law) for law in NO_MEAN - {"SkewT"} | MASSES}
     | {("SplitConformal", law) for law in NO_MEAN | {"GEV"}}
-    | {(name, law) for name in ("VarianceTemperatureScaler", "stddev") for law in NO_MEAN | {"GEV"}}
+    | {("VarianceTemperatureScaler", law) for law in NO_MEAN | {"GEV"} | MASSES}
+    | {("stddev", law) for law in NO_MEAN | {"GEV"}}
+    # A density set would compare a probability with a density, and two cells of targets do not
+    # work where half of the targets are equal.
+    | {("CTI", "limited"), ("CTI", "often zero")}
+    | {("BinnedPITCalibrator", "counts"), ("BinnedPITCalibrator", "often zero")}
 )
 
 
@@ -201,7 +230,7 @@ def test_predictions_their_scores_and_post_hoc_steps(name: str, law: str) -> Non
     def run(c: float, dtype: torch.dtype) -> Any:
         unit = torch.tensor(c, dtype=dtype)
         pred = LAWS[law](unit, *(t.to(dtype) for t in (LOC, SCALE, Z, LEVELS)))
-        y = unit * (Y.abs() if law == "Gamma" else Y).to(dtype)
+        y = unit * TARGETS.get(law, torch.clone)(Y).to(dtype)
         if name in SCORES:
             return SCORES[name](pred, y, unit)
         return torch.stack(interval(_after(name, pred, y), 0.2)) / unit
@@ -226,7 +255,7 @@ def test_predictions_far_from_zero(name: str, law: str) -> None:
         pytest.skip("a rounding of the values moves a row across a step")
     m, s, z, y = ((t * 1024).round().float() / 1024 for t in (LOC, SCALE, Z, Y))
     output = LAWS[law](torch.tensor(1.0), m, s, z, LEVELS.float())
-    y = y.abs() if law == "Gamma" else y
+    y = TARGETS.get(law, torch.clone)(y)
 
     def run(zero: Tensor, unit: Tensor) -> Any:
         pred, target = propagate(AffineTransform(zero, unit), output), zero + unit * y.to(unit)
@@ -235,7 +264,8 @@ def test_predictions_far_from_zero(name: str, law: str) -> None:
         ends = interval(pred if name == "interval" else _after(name, pred, target), 0.2)
         return (torch.stack(ends) - zero) / unit
 
-    tol = 1e-2 if name == "interval_score" else 5e-3  # a miss of the interval counts tenfold
+    # A miss of the interval counts tenfold. What is within ten steps of a zero counts as zero.
+    tol = 1e-2 if name == "interval_score" or law == "often zero" else 5e-3
     for dtype, units in FAR.items():
         near, far = (run(*torch.tensor(at, dtype=dtype)) for at in ((0.0, 1.0), units))
         assert far.dtype == dtype

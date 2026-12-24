@@ -10,7 +10,7 @@ from scipy.optimize import isotonic_regression
 from torch import Tensor
 from torch.distributions import Distribution
 
-from .._predictions import center, continuous, target_like
+from .._predictions import Prediction, center, continuous, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
 from ..distributions._affine import shift
@@ -65,7 +65,7 @@ class IsotonicMeanCalibrator(_Saved):
         """Fit :math:`g` on held-out rows; ``rows`` are optional integer ids, for the check that
         conformal predictors make."""
         who = "IsotonicMeanCalibrator.fit"
-        point = center(pred, who)
+        point = _mean(pred, who)
         y = target_like(y, point.shape, point.device, who)
         x, inverse, counts = np.unique(_numpy(point), return_inverse=True, return_counts=True)
         mean = np.bincount(inverse, weights=_numpy(y)) / counts  # equal predictions share a step
@@ -79,13 +79,19 @@ class IsotonicMeanCalibrator(_Saved):
         """``g(pred)`` for a tensor, or the distribution with mean ``g(pred.mean)``."""
         if self.x_ is None or self.y_ is None:
             raise not_fitted(self)
-        point = center(pred, "IsotonicMeanCalibrator")
+        point = _mean(pred, "IsotonicMeanCalibrator")
         x = to_f64(point)
         new = interp(x, self.x_.to(x.device), self.y_.to(x.device)).to(point)
         if isinstance(pred, Distribution):
-            continuous(pred, "IsotonicMeanCalibrator")
             return cast(_P, mark(shift(pred, new - point), pred, self))
         return cast(_P, mark(new, point, self))
+
+
+def _mean(pred: Prediction, who: str) -> Tensor:
+    """The mean of a prediction whose values can move, or the tensor of points."""
+    if isinstance(pred, Distribution):
+        continuous(pred, who)
+    return center(pred, who)
 
 
 def _numpy(t: Tensor) -> np.ndarray:
