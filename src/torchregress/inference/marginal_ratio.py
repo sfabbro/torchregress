@@ -11,9 +11,10 @@ import torch
 from torch import Tensor, nn
 from torch.types import _size
 
-from ..joint._common import TrainResult, flat_draws, mlp, train
+from ..joint._common import TrainResult, flat_draws, train
 from ..joint.predictive import JointPredictive
 from ..losses.nre import NeuralRatioLoss, in_batch_negative_index
+from ..models._residual import ResidualNetwork
 from ..models.ratio import RatioClassifier
 from ..utils.numerics import row_blocks, seeded
 
@@ -66,11 +67,10 @@ class MarginalRatioEstimator(nn.Module):
         observation_dim: Width of ``x`` (``[N, D]``) for the default embedding;
             ignored when ``embedding`` is given.
         embedding: Network mapping ``x [N, ...]`` to ``[N, embedding_dim]``
-            (for structured observations: a CNN, a set encoder).  Default: an
-            MLP ``observation_dim -> embedding_hidden -> embedding_dim``.
+            (for structured observations: a CNN, a set encoder).  Default: a
+            residual network of the size of the heads.
         embedding_dim: Output width of the embedding.
-        embedding_hidden: Hidden widths of the default embedding.
-        head_hidden: Hidden widths of every ratio head.
+        hidden_dim, n_blocks: Width of every ratio head, and its number of residual blocks.
         criterion: ``"cnre"`` (default), ``"bce"`` or ``"multiclass"``, as in
             :class:`~torchregress.losses.NeuralRatioLoss`.  ``"multiclass"``
             (NRE-B) leaves the normalisation of the ratio free, so the density
@@ -110,8 +110,8 @@ class MarginalRatioEstimator(nn.Module):
         *,
         embedding: Optional[nn.Module] = None,
         embedding_dim: int = 32,
-        embedding_hidden: Sequence[int] = (64, 64),
-        head_hidden: Sequence[int] = (64, 64),
+        hidden_dim: int = 64,
+        n_blocks: int = 2,
         criterion: str = "cnre",
         gamma: float = 1.0,
         n_negatives: Optional[int] = None,
@@ -132,7 +132,9 @@ class MarginalRatioEstimator(nn.Module):
             if observation_dim is None:
                 raise ValueError("pass observation_dim for the default embedding, or an embedding")
             observation_dim = int(observation_dim)
-            embedding = mlp(observation_dim, embedding_hidden, embedding_dim)
+            embedding = ResidualNetwork(
+                observation_dim, embedding_dim, hidden_dim, n_blocks, normalize=False
+            )
             self.register_buffer("x_loc", torch.zeros(observation_dim))
             self.register_buffer("x_scale", torch.ones(observation_dim))
         else:
@@ -147,7 +149,7 @@ class MarginalRatioEstimator(nn.Module):
         self.n_negatives = None if n_negatives is None else int(n_negatives)
         self.ratio_losses = nn.ModuleList(
             NeuralRatioLoss(
-                RatioClassifier(len(key), embedding_dim, hidden_dims=head_hidden),
+                RatioClassifier(len(key), embedding_dim, hidden_dim=hidden_dim, n_blocks=n_blocks),
                 criterion=criterion,
                 gamma=gamma,
             )

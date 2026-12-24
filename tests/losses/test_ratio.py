@@ -64,7 +64,7 @@ def test_classifier_recovers_the_likelihood_ratio(criterion) -> None:
     The multiclass criterion leaves a function of x undetermined, the other two do not.
     """
     torch.manual_seed(0)
-    net = RatioClassifier(1, 1, hidden_dims=(32, 32))
+    net = RatioClassifier(1, 1, hidden_dim=32)
     loss = NeuralRatioLoss(net, criterion)
     optimizer = torch.optim.Adam(net.parameters(), lr=3e-3)
     for _ in range(500):

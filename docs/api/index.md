@@ -14,11 +14,11 @@ One entry per public name: its signature, what it computes, its arguments and an
 | :lucide-brackets: [Conformal prediction](conformal.md) | Conformal prediction: sets with a guaranteed coverage, for any model. | 6 |
 | :lucide-gauge: [Calibration](calibration.md) | Post-hoc calibration of predictive distributions. | 4 |
 | :lucide-layers: [Ensembles](ensemble.md) | Posteriors over the weights of a network, layers that hold several members, and mixture weights. | 7 |
-| :lucide-chart-scatter: [Several targets](joint.md) | Joint predictions of several targets: dependence, recalibration and conformal regions. | 29 |
+| :lucide-chart-scatter: [Several targets](joint.md) | Joint predictions of several targets: dependence, recalibration and conformal regions. | 28 |
 | :lucide-sigma: [Inference](inference.md) | Estimates of a parameter with their uncertainty. | 22 |
 | :lucide-cog: [Algorithms](algorithms.md) | Algorithms around a fit: robust reweighting, noisy inputs, and many small problems at once. | 12 |
 | :lucide-radar: [Shift](test_time.md) | Shifts between training and use: of the labels, of the inputs, and drifts over time. | 3 |
-| :lucide-network: [Models](models.md) | Networks for the losses that need more than a linear output layer. | 7 |
+| :lucide-network: [Models](models.md) | Networks for the losses that need more than a linear output layer. | 6 |
 | :lucide-box: [Estimators](estimators.md) | Conformal prediction for models with the interface of scikit-learn. | 1 |
 | :lucide-chart-line: [Plots](viz.md) | Plots of predictive distributions (needs matplotlib: ``torchregress[viz]``). | 6 |
 | :lucide-wrench: [Utilities](utils.md) | Bases for densities and features on an interval. | 2 |

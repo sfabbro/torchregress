@@ -164,6 +164,19 @@ $$
 \tag{L9}
 $$
 
+[`create_flow_model`][torchregress.models.create_flow_model] stacks autoregressive layers, which
+send target \(j\) through an increasing function that depends on \(x\) and on the targets before
+it. The default ones are rational-quadratic splines on \([-5, 5]\)
+([Durkan et al. 2019](https://arxiv.org/abs/1906.04032)). Before them, a learned centre and spread
+and a fixed function that makes heavy tails light bring each target into that range:
+
+$$
+u_j = 2 \operatorname{arsinh} \Big( \frac{y_j - m_j(y_{<j}, x)}{2\, s_j(y_{<j}, x)} \Big) .
+$$
+
+The splines reach 12 spreads to each side of the centre. Beyond, the density falls like that
+of a log-normal.
+
 ## Counts and positive targets
 
 For counts with rate \(\lambda(x) > 0\)
@@ -279,6 +292,8 @@ whatever the other rows are, and the error falls as \(n^{-2}\).
   [publications.aston.ac.uk/id/eprint/373](https://publications.aston.ac.uk/id/eprint/373/)
 - Papamakarios, G. et al. (2021). Normalizing flows for probabilistic modeling
   and inference. *JMLR* 22. [arXiv:1912.02762](https://arxiv.org/abs/1912.02762)
+- Durkan, C. et al. (2019). Neural spline flows. *NeurIPS*.
+  [arXiv:1906.04032](https://arxiv.org/abs/1906.04032)
 - McCullagh, P. and Nelder, J. A. (1989). *Generalized Linear Models*, 2nd ed. Chapman
   and Hall. [doi:10.1007/978-1-4899-3242-6](https://doi.org/10.1007/978-1-4899-3242-6)
 - Jørgensen, B. (1987). Exponential dispersion models. *JRSS B* 49, 127-145.

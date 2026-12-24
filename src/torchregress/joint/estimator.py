@@ -39,7 +39,6 @@ import math
 import warnings
 from collections import Counter
 from collections.abc import Callable, Sequence
-from functools import partial
 from typing import Any, Literal, NamedTuple, Optional, Union, cast, get_args
 
 import torch
@@ -52,10 +51,9 @@ from ..distributions.empirical import Empirical
 from ..distributions.student_t_mixture import StudentTMixture
 from ..ensemble.stacking import _em_mixture_weights
 from ..metrics.distribution import energy_score
-from ..models.flows import recommended_tail_bound
 from ..utils.numerics import median, seeded
 from ..utils.validation import alpha_levels, to_tensor
-from ._common import mlp, target_index, train
+from ._common import target_index, train
 from ._heads import VALIDATION_DRAWS, EnergyHead, FlowHead, GaussianHead, Head, MixtureHead
 from .calibration import ScaleRecalibrator
 from .dependence import (
@@ -98,8 +96,6 @@ _AUTO_FLOW_MAX_TARGETS = 32
 _DEFENSIVE_DF = 3.0
 #: Default defensive weight of ``method="auto"``.
 _DEFENSIVE_AUTO = 1e-3
-#: Folds of the cross-fitted point model of ``location="mse"`` (fewer on tiny data).
-_LOCATION_FOLDS = 5
 #: Rows evaluated at once: a whole fold of a 10^7-row fit ran a 12 GB GPU out of memory.
 _CHUNK = 65_536
 
@@ -237,24 +233,6 @@ class _Split(NamedTuple):
         """The ``rows`` with every target observed."""
         return rows[self.observed[rows].all(1)]
 
-    def squared_error(self, net: nn.Module, rows: Tensor) -> Tensor:
-        """Mean squared error of ``net`` over the observed targets of the ``rows``."""
-        weight = self.observed[rows].to(self.y.dtype)
-        error = (net(self.x[rows]) - self.y[rows]).square()
-        return (error * weight).sum() / weight.sum().clamp_min(1.0)
-
-
-class _PointModel(nn.Module):
-    """Average of the fold networks of ``location="mse"``."""
-
-    def __init__(self, nets: Sequence[nn.Module]) -> None:
-        super().__init__()
-        self.nets = nn.ModuleList(nets)
-
-    def forward(self, xs: Tensor) -> Tensor:
-        parts = [torch.stack([net(x) for net in self.nets]).mean(0) for x in xs.split(_CHUNK)]
-        return torch.cat(parts)
-
 
 class _SklarHead:
     """The Sklar route: a marginal engine and a dependence model, chosen on validation rows."""
@@ -308,7 +286,8 @@ class _SklarHead:
         if est.marginals is not None:
             return {type(est.marginals).__name__: est.marginals}
         budget: dict[str, Any] = {
-            "hidden": est.hidden,
+            "hidden_dim": est.hidden_dim,
+            "n_blocks": est.n_blocks,
             "max_epochs": est.max_epochs,
             "patience": est.patience,
             "batch_size": batch_size,
@@ -379,9 +358,8 @@ def _scores(marginals: Distribution, y: Tensor) -> Tensor:
 class _Stack:
     """The heads fitted on one training split, the units they work in and their weights.
 
-    Heads see standardised features, clamped to the range of the training rows, and model
-    ``(y - loc) / y_scale``: ``loc`` is the training mean or, with ``location="mse"``, the
-    prediction of the point model, and ``y_scale`` the spread of what it leaves.
+    Heads see standardised features, clamped to the range of the training rows, and
+    standardised targets.
 
     Attributes:
         heads: The copies of each head, by name.
@@ -421,10 +399,8 @@ class _Stack:
         if est.clip_features:
             xs = self.features(x)
             self.x_range = xs.amin(0), xs.amax(0)
-        y_mean = y.sum(0) / count
-        self.y_mean = y_mean.to(dev)
-        self.y_scale = self.y_std = _rms(y - y_mean, observed).to(dev)
-        self.location: Optional[_PointModel] = None
+        loc = y.sum(0) / count
+        self.y_units = loc.to(dev), _rms(y - loc, observed).to(dev)
         self.defensive = est.defensive
         if self.defensive is None:
             self.defensive = _DEFENSIVE_AUTO if est.method == "auto" else 0.0
@@ -434,17 +410,13 @@ class _Stack:
         held_in = data.rows(torch.cat([train_rows, val_rows]))
         xs = self.features(held_in.x)
         train, val = torch.arange(len(xs), device=dev).split([self.n_train, self.n_val])
-        split = _Split(
-            xs, self.targets(xs, held_in), held_in.observed.to(dev), train, val, generator
-        )
-        if est.location is not None:
-            split = split._replace(y=self._fit_location(est, split))
+        split = _Split(xs, self.targets(held_in), held_in.observed.to(dev), train, val, generator)
         copies = est.n_members or (3 if est.method == "auto" and est.cv is None else 1)
         self.heads: dict[str, list[Union[Head, _SklarHead]]] = {}
         for offset, name in enumerate(names):
             if name == "sklar":
                 torch.manual_seed(seed + offset)
-                log_units = float(self.y_scale.log().sum())
+                log_units = float(self.y_units[1].log().sum())
                 self.heads[name] = [_SklarHead(est, split, self.batch_size, seed, log_units)]
             else:
                 self.heads[name] = [
@@ -463,17 +435,10 @@ class _Stack:
             xs = xs.clamp(*self.x_range)
         return xs
 
-    def loc(self, xs: Tensor) -> Tensor:
-        """Where the heads place their origin, in data units: ``[d]``, or ``[n, d]`` with a
-        point model."""
-        if self.location is None:
-            return self.y_mean
-        return self.y_mean + self.y_std * self.location(xs)
-
-    def targets(self, xs: Tensor, data: _Table) -> Tensor:
-        """Targets of the rows in the units of the heads, zero where missing."""
-        observed = data.observed.to(xs.device)
-        return torch.where(observed, (data.y.to(xs) - self.loc(xs)) / self.y_scale, 0.0)
+    def targets(self, data: _Table) -> Tensor:
+        """Targets of the rows as the heads see them, zero where missing."""
+        loc, scale = self.y_units
+        return torch.where(data.observed.to(loc.device), (data.y.to(loc) - loc) / scale, 0.0)
 
     # ------------------------------------------------------------- fit
     def _train(
@@ -508,19 +473,19 @@ class _Stack:
     ) -> Head:
         """One copy of a network head, with early stopping on the validation rows."""
         torch.manual_seed(self.seed + offset + 7919 * copy_id)
-        p, d = split.x.shape[1], split.y.shape[1]
+        d = split.y.shape[1]
+        size = split.x.shape[1], d, est.hidden_dim, est.n_blocks
         rows, val = split.train, split.val
         head: Head
         if name == "gaussian":
-            head = GaussianHead(p, d, est.hidden, est.rank if est.rank or d <= 32 else 8)
+            head = GaussianHead(*size, est.rank if est.rank or d <= 32 else 8)
         elif name == "mixture":
-            bound = recommended_tail_bound(split.y[rows][split.observed[rows]].cpu())
-            head = MixtureHead(p, d, est.hidden, est.n_components, max_std=bound)
+            largest = float(split.y[rows].abs().max())
+            head = MixtureHead(*size, est.n_components, max_std=min(max(1.25 * largest, 5.0), 25.0))
         elif name == "flow":
-            bound = recommended_tail_bound(split.y[split.complete(rows)].cpu())
-            head = FlowHead(p, d, est.hidden, bound, n_transforms=3)
+            head = FlowHead(*size, n_transforms=3)
         else:
-            head = EnergyHead(p, d, est.hidden, est.noise_dim or d, est.energy_draws)
+            head = EnergyHead(*size, est.noise_dim or d, est.energy_draws)
         head = head.to(split.x.device)
         if not head.supports_missing:
             rows, val = split.complete(rows), split.complete(val)
@@ -540,39 +505,6 @@ class _Stack:
         )
         return head
 
-    def _fit_location(self, est: JointRegressor, split: _Split) -> Tensor:
-        """Fit the point model of ``location="mse"``; return what the heads model instead of ``y``.
-
-        ``K`` networks are trained by squared error on the training rows, each without one
-        fold.  A training row is predicted by the network that did not see it, and every
-        other row by the average of the ``K`` networks, none of which saw it: in-sample
-        residuals would be too small, and a density fitted to them overconfident.
-        """
-        n_train, seed = len(split.train), self.seed + 7411
-        n_folds = max(2, min(_LOCATION_FOLDS, n_train // 8))
-        generator = torch.Generator().manual_seed(seed)
-        order = split.train[torch.randperm(n_train, generator=generator).to(split.train.device)]
-        folds = [order[k::n_folds] for k in range(n_folds)]
-        nets, location = [], torch.zeros_like(split.y)
-        for k, held in enumerate(folds):
-            rest = torch.cat([fold for j, fold in enumerate(folds) if j != k])
-            val, rows = rest.tensor_split([max(1, round(est.val_fraction * len(rest)))])
-            torch.manual_seed(seed + k)
-            net = mlp(split.x.shape[1], est.hidden, split.y.shape[1]).to(split.x.device)
-            loss = partial(split.squared_error, net)
-            self._train(
-                est, net, loss, rows, partial(loss, val), generator, f"location network {k}"
-            )
-            with torch.no_grad():
-                location[held] = net(split.x[held])
-            nets.append(net)
-        self.location = _PointModel(nets)
-        location[split.val] = self.location(split.x[split.val])
-        residual = torch.where(split.observed, split.y - location, 0.0)
-        spread = _rms(residual[split.train], split.observed[split.train])
-        self.y_scale = self.y_std * spread
-        return residual / spread
-
     # ------------------------------------------------------------- predict
     @torch.no_grad()
     def row_scores(self, data: _Table) -> Tensor:
@@ -586,12 +518,12 @@ class _Stack:
             chunks = torch.arange(len(data.x)).split(_CHUNK)
             return torch.cat([self.row_scores(data.rows(rows)) for rows in chunks])
         xs = self.features(data.x)
-        ys, observed = self.targets(xs, data), data.observed.to(xs.device)
-        log_units = (observed * self.y_scale.log()).sum(-1)
+        ys, observed, scale = self.targets(data), data.observed.to(xs.device), self.y_units[1]
+        log_units = (observed * scale.log()).sum(-1)
         out = torch.full((len(xs), len(self.heads)), math.nan, dtype=torch.float64)
         for h, copies in enumerate(self.heads.values()):
             if isinstance(copies[0], EnergyHead):
-                scores = copies[0].row_scores(xs, ys, observed, self.y_scale, self.seed + h)
+                scores = copies[0].row_scores(xs, ys, observed, scale, self.seed + h)
                 out[:, h] = scores.cpu().double()
                 continue
             keep = observed.all(1) | copies[0].supports_missing
@@ -610,13 +542,12 @@ class _Stack:
         ``weights`` replaces the ``weights`` of this stack.
         """
         xs = self.features(x)
-        loc = self.loc(xs)
         parts, shares = [], []
         for copies, weight in zip(
             self.heads.values(), (self.weights if weights is None else weights).tolist()
         ):
             if weight > 1e-4:
-                parts += [rescale(head.predictive(xs), loc, self.y_scale) for head in copies]
+                parts += [rescale(head.predictive(xs), *self.y_units) for head in copies]
                 shares += [weight / len(copies)] * len(copies)
         assert self.defensive is not None
         if self.defensive > 0.0:
@@ -632,9 +563,8 @@ class _Stack:
 
     @property
     def n_parameters(self) -> int:
-        """Network parameters of every head and of the point model."""
-        heads = (head for copies in self.heads.values() for head in copies)
-        return sum(map(_n_parameters, (self.location, *heads)))
+        """Network parameters of every head."""
+        return sum(_n_parameters(head) for copies in self.heads.values() for head in copies)
 
 
 def _n_parameters(part: object) -> int:
@@ -751,11 +681,12 @@ class JointRegressor:
             rows the dependence ladder is selected on).  Only the chosen engine is
             refitted out of fold to produce the normal scores the dependence model is
             trained on.
-        hidden: Hidden-layer widths of the heads.
+        hidden_dim, n_blocks: Width of the residual networks of the heads, and their number of
+            blocks.
         n_components: Mixture components of the mixture head and, per target, of the
             built-in :class:`MixtureNetworkEngine` of the Sklar route.
         rank: Rank of the Gaussian head's low-rank covariance; ``None`` uses a full
-            Cholesky factor up to 32 targets and rank 8 beyond.
+            covariance up to 32 targets and rank 8 beyond.
         max_epochs, patience, lr, weight_decay: Training budget per head (and per
             marginal engine of the Sklar route).  The network dependence rungs of the
             Sklar route keep their own epochs and patience (200/20 or 300/25), capped
@@ -773,10 +704,6 @@ class JointRegressor:
         cv: ``None`` (default): one split, as described below.  An integer
             :math:`K \ge 2`: cross-fitting for small data sets, see
             **Cross-fitting** below.  ``K`` fits instead of one.
-        location: ``None`` (default): the heads model the targets directly.  ``"mse"``:
-            a point model is fitted first by squared error and the heads model its
-            residuals, see **Location model** below.  Five more network fits of the
-            same ``hidden`` size (per fold model with ``cv``).
         recalibrate: Fit the per-target scale recalibration.
         clip_features: Clamp every feature to the range seen in the training rows
             before it enters the networks (default).  A network has no information
@@ -809,14 +736,11 @@ class JointRegressor:
             than one copy the head's predictive is a mixture of its copies (a Gaussian
             head is then no longer a single Gaussian); stacking is across head types.
             The Sklar and energy heads always have one copy.
-        noise_dim: Dimension :math:`k` of the Gaussian noise of the energy head,
-            concatenated to the features at the input layer.  ``None`` (default) uses
-            :math:`k = d`, the least noise for a predictive that is not confined to a
-            lower-dimensional set (:math:`k < d` confines it to a :math:`k`-dimensional
-            manifold; :math:`k > d` is allowed).  The engression Python package
-            defaults to 100; on the tests of this head (``d = 3``, two features) 100
-            gave a worse held-out energy score and marginal calibration than
-            :math:`k = d` at the same budget.
+        noise_dim: Dimension :math:`k` of the Gaussian noise of the energy head, which
+            enters every block of its network.  ``None`` (default) uses :math:`k = d`,
+            the least noise for a predictive that is not confined to a lower-dimensional
+            set (:math:`k < d` confines it to a :math:`k`-dimensional manifold;
+            :math:`k > d` is allowed).
         energy_draws: Draws :math:`m \ge 2` per row in the energy-score loss (2,
             the choice of Shen and Meinshausen 2024; the estimate is unbiased for
             every :math:`m`, larger :math:`m` only lowers its variance).
@@ -827,30 +751,6 @@ class JointRegressor:
     mixture heads.  The flow head needs complete rows, so ``"auto"`` leaves it out when
     targets are missing; it also leaves it out beyond 32 targets, where its cost has not
     been measured (``method="flow"`` has no such limit).
-
-    **Location model** (``location="mse"``).  A head trained by likelihood fits scale
-    and shape together with the centre, and with early stopping its centre can end
-    up less accurate than a squared-error network's (on a 16-target real set the
-    Gaussian head's predictive mean had a root mean square error of 0.63 standard
-    deviations against 0.37).  With ``location="mse"`` the predictive is
-
-    .. math:: Y = m(x) + s \odot R, \qquad R \mid x \sim \hat p_R(\cdot \mid x),
-
-    where :math:`m` is the average of five networks trained by squared error on
-    the training rows, each without one fifth of them (a ``val_fraction`` of the
-    rest stops its training early; fewer networks below 40 training rows, with the
-    same ``batch_size_`` as the heads), :math:`s` the per-target spread
-    of their out-of-fold residuals, and :math:`\hat p_R` whatever ``method`` fits,
-    to the residuals.  A training row's residual uses the network that did not see
-    it (a density fitted to in-sample residuals is overconfident on new rows); the
-    validation, recalibration and conformal rows and every row at ``predict`` use
-    the average of the five, none of which saw them, so the stacking weights, the
-    recalibration and the coverage statement of :meth:`region` hold as without it.
-    It is not always a gain: it helped where the heads' centres were poor (that
-    16-target set: energy score 413 to 241 for the Gaussian head) and hurt on a set
-    with 308 training rows, where networks trained on four fifths of the rows are
-    worse than the heads' own centres (default log score 1.73 to 2.57).  Compare
-    ``validation_log_score_`` with and without it.
 
     **The energy head** (``method="energy"``, engression; Shen and Meinshausen 2024)
     is a network :math:`g(x, \varepsilon)`, :math:`\varepsilon \sim \mathcal N(0, I_k)`,
@@ -863,8 +763,8 @@ class JointRegressor:
 
     It assumes no density family and draws in one forward pass, but has no density:
     its predictive is draws only (``has_density`` is ``False``), so there is no log
-    score, no HPD or latent region (the default is the sample-ball score) and
-    recalibration uses the variance objective.  With missing targets the norms run
+    score and no latent region, and recalibration uses the variance objective.
+    :meth:`region` smooths the draws.  With missing targets the norms run
     over the observed coordinates of each row: that is the energy score of the
     predictive marginal of the observed sub-vector, a proper score for that marginal
     (not for the joint), so the head is fitted on every row in that sense.  Early
@@ -946,7 +846,7 @@ class JointRegressor:
         >>> e = torch.randn(400, 2)
         >>> noise = 0.3 * torch.stack([e[:, 0], 0.8 * e[:, 0] + 0.6 * e[:, 1]], -1)  # correlated
         >>> y = x + noise
-        >>> model = JointRegressor("gaussian", hidden=(32,), max_epochs=20, device="cpu")
+        >>> model = JointRegressor("gaussian", hidden_dim=32, max_epochs=20, device="cpu")
         >>> model = model.fit(x, y)
         >>> dist = model.predict(x[:5])  # a joint predictive per row
         >>> dist.sample((100,)).shape  # draws first: [S, n, d]
@@ -961,7 +861,8 @@ class JointRegressor:
         method: Method = "auto",
         *,
         marginals: Optional[MarginalEngine] = None,
-        hidden: Sequence[int] = (128, 128),
+        hidden_dim: int = 128,
+        n_blocks: int = 2,
         n_components: int = 5,
         rank: Optional[int] = None,
         max_epochs: int = 300,
@@ -974,7 +875,6 @@ class JointRegressor:
         conformal_fraction: float = 0.1,
         max_holdout: int = 20_000,
         cv: Optional[int] = None,
-        location: Optional[Literal["mse"]] = None,
         recalibrate: bool = True,
         clip_features: bool = True,
         defensive: Optional[float] = None,
@@ -1003,21 +903,19 @@ class JointRegressor:
             whole = isinstance(value, (int, float)) and not isinstance(value, bool)
             if value is not None and not (whole and value == int(value) and value >= low):
                 raise ValueError(f"{name} must be an integer of at least {low}, got {value!r}")
-        if location not in (None, "mse"):
-            raise ValueError(f"location must be None or 'mse', got {location!r}")
         if defensive is not None and not 0.0 <= defensive < 0.5:
             raise ValueError(f"defensive must be None or in [0, 0.5), got {defensive!r}")
         if not (score is None or isinstance(score, ConformalScore)):
             raise TypeError(f"score must be a ConformalScore, got {score!r}")
         self.method: Method = method
         self.marginals = marginals
-        self.hidden = tuple(int(h) for h in hidden)
+        self.hidden_dim, self.n_blocks = int(hidden_dim), int(n_blocks)
         self.n_components, self.rank = n_components, rank
         self.max_epochs, self.patience, self.batch_size = max_epochs, patience, batch_size
         self.lr, self.weight_decay = lr, weight_decay
         self.val_fraction, self.recal_fraction = val_fraction, recal_fraction
         self.conformal_fraction, self.max_holdout = conformal_fraction, max_holdout
-        self.cv, self.location, self.recalibrate = cv, location, recalibrate
+        self.cv, self.recalibrate = cv, recalibrate
         self.clip_features, self.defensive, self.score = clip_features, defensive, score
         self.n_folds, self.n_members = n_folds, n_members
         self.noise_dim, self.energy_draws = noise_dim, energy_draws
@@ -1285,15 +1183,14 @@ class JointRegressor:
 
         **Score.**  Unless the estimator was given one, a Gaussian predictive gets
         :class:`~torchregress.joint.MahalanobisScore`, whose ellipsoids are the
-        highest-density regions, computed exactly.  Every other predictive with a
-        density (mixture, flow, Sklar, stack) gets
+        highest-density regions, computed exactly.  Every other predictive
+        (mixture, flow, Sklar, stack, draws) gets
         :class:`~torchregress.joint.HPDScore`: the highest-density set, the
         smallest region at a given coverage when the model is right, which follows
         multimodal predictives (a latent ball pulled back through a flow can be
         several times larger).  HPD costs ``n_samples`` draws and densities per
         row; pass ``score=LatentScore()`` to the estimator for the fast choice on
-        flows.  Draws-only predictives get
-        :class:`~torchregress.joint.SampleBallScore`.  ``region.score`` is the score used.
+        flows.  ``region.score`` is the score used.
 
         With missing targets in the conformal rows, two calibrations are kept:
 

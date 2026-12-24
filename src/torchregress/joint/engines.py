@@ -7,7 +7,6 @@ A :class:`MarginalEngine` predicts each target on its own;
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from typing import Optional
 
 import torch
@@ -16,8 +15,9 @@ from torch.distributions import Distribution
 
 from ..distributions import QuantileDistribution, marginal
 from ..losses.mdn import MixtureDensityLoss
+from ..models._residual import ResidualNetwork
 from ..utils.numerics import inverse_softplus, normal_icdf, pinball, seeded
-from ._common import mlp, train
+from ._common import train
 from ._heads import bounded_means
 
 __all__ = ["MarginalEngine", "MixtureNetworkEngine", "QuantileNetworkEngine"]
@@ -79,7 +79,8 @@ class _NetworkEngine(MarginalEngine):
 
     def __init__(
         self,
-        hidden: Sequence[int],
+        hidden_dim: int,
+        n_blocks: int,
         max_epochs: int,
         patience: int,
         batch_size: int,
@@ -88,11 +89,11 @@ class _NetworkEngine(MarginalEngine):
         val_fraction: float,
         seed: int,
     ) -> None:
-        self.hidden = tuple(int(h) for h in hidden)
+        self.hidden_dim, self.n_blocks = int(hidden_dim), int(n_blocks)
         self.max_epochs, self.patience, self.batch_size = max_epochs, patience, batch_size
         self.lr, self.weight_decay = lr, weight_decay
         self.val_fraction, self.seed = val_fraction, seed
-        self._net: Optional[nn.Sequential] = None
+        self._net: Optional[ResidualNetwork] = None
 
     def _initial_bias(self) -> Tensor:
         """Output-layer bias of one target ``[_width]`` (float64)."""
@@ -120,12 +121,11 @@ class _NetworkEngine(MarginalEngine):
     def _fit(self, x: Tensor, y: Tensor, observed: Tensor) -> None:
         gen = torch.Generator().manual_seed(self.seed)
         n, d = y.shape
-        net = mlp(x.shape[1], self.hidden, d * self._width).to(x.device, x.dtype)
-        last = net[-1]
-        assert isinstance(last, nn.Linear)
+        net = ResidualNetwork(x.shape[1], d * self._width, self.hidden_dim, self.n_blocks)
+        net.to(x.device, x.dtype)
         with torch.no_grad():
-            last.weight.zero_()
-            last.bias.copy_(self._initial_bias().repeat(d).to(last.bias))
+            net.last.weight.zero_()
+            net.last.bias.copy_(self._initial_bias().repeat(d))
         self._net = net
         perm = torch.randperm(n, generator=gen).to(x.device)
         val, rows = perm.tensor_split([max(1, int(round(self.val_fraction * n)))])
@@ -168,7 +168,7 @@ class QuantileNetworkEngine(_NetworkEngine):
 
     Args:
         n_quantiles: Size of the quantile grid (levels ``k / (K + 1)``).
-        hidden: Hidden-layer widths.
+        hidden_dim, n_blocks: Width of the residual network, and its number of blocks.
         max_epochs, patience, batch_size, lr, weight_decay: Training budget.
         val_fraction: Rows held out for early stopping.
         seed: Seed of the initialisation, the split and the shuffling.
@@ -178,7 +178,7 @@ class QuantileNetworkEngine(_NetworkEngine):
         >>> from torchregress.joint import QuantileNetworkEngine
         >>> _ = torch.manual_seed(0)
         >>> x, y = torch.randn(300, 2), torch.randn(300, 3)
-        >>> engine = QuantileNetworkEngine(n_quantiles=9, hidden=(16,), max_epochs=5).fit(x, y)
+        >>> engine = QuantileNetworkEngine(n_quantiles=9, hidden_dim=16, max_epochs=5).fit(x, y)
         >>> engine.predict(x[:4]).batch_shape  # one distribution per row and target
         torch.Size([4, 3])
     """
@@ -188,8 +188,9 @@ class QuantileNetworkEngine(_NetworkEngine):
     def __init__(
         self,
         n_quantiles: int = 31,
-        hidden: Sequence[int] = (128, 128),
         *,
+        hidden_dim: int = 128,
+        n_blocks: int = 2,
         max_epochs: int = 300,
         patience: int = 30,
         batch_size: int = 256,
@@ -202,7 +203,15 @@ class QuantileNetworkEngine(_NetworkEngine):
             raise ValueError("n_quantiles must be at least 3")
         self.n_quantiles = self._width = int(n_quantiles)
         super().__init__(
-            hidden, max_epochs, patience, batch_size, lr, weight_decay, val_fraction, seed
+            hidden_dim,
+            n_blocks,
+            max_epochs,
+            patience,
+            batch_size,
+            lr,
+            weight_decay,
+            val_fraction,
+            seed,
         )
 
     def _levels(self, like: Tensor) -> Tensor:
@@ -255,7 +264,7 @@ class MixtureNetworkEngine(_NetworkEngine):
 
     Args:
         n_components: Mixture components per target, ``K``.
-        hidden: Hidden-layer widths.
+        hidden_dim, n_blocks: Width of the residual network, and its number of blocks.
         min_std: Floor on the component standard deviations.
         max_epochs, patience, batch_size, lr, weight_decay: Training budget.
         val_fraction: Rows held out for early stopping.
@@ -266,7 +275,7 @@ class MixtureNetworkEngine(_NetworkEngine):
         >>> from torchregress.joint import MixtureNetworkEngine
         >>> _ = torch.manual_seed(0)
         >>> x, y = torch.randn(300, 2), torch.randn(300, 3)
-        >>> engine = MixtureNetworkEngine(n_components=2, hidden=(16,), max_epochs=5).fit(x, y)
+        >>> engine = MixtureNetworkEngine(n_components=2, hidden_dim=16, max_epochs=5).fit(x, y)
         >>> engine.predict(x[:4]).cdf(torch.zeros(4, 3)).shape
         torch.Size([4, 3])
     """
@@ -276,8 +285,9 @@ class MixtureNetworkEngine(_NetworkEngine):
     def __init__(
         self,
         n_components: int = 5,
-        hidden: Sequence[int] = (128, 128),
         *,
+        hidden_dim: int = 128,
+        n_blocks: int = 2,
         min_std: float = 1e-2,
         max_epochs: int = 300,
         patience: int = 30,
@@ -296,7 +306,15 @@ class MixtureNetworkEngine(_NetworkEngine):
         self._width = self._mdn.n_outputs
         self._range: Optional[tuple[Tensor, Tensor]] = None  # of the means, [d, 1] each
         super().__init__(
-            hidden, max_epochs, patience, batch_size, lr, weight_decay, val_fraction, seed
+            hidden_dim,
+            n_blocks,
+            max_epochs,
+            patience,
+            batch_size,
+            lr,
+            weight_decay,
+            val_fraction,
+            seed,
         )
 
     def _initial_bias(self) -> Tensor:

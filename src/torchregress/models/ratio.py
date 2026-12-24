@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-
 import torch
 from torch import Tensor, nn
+
+from ._residual import ResidualNetwork
 
 __all__ = ["RatioClassifier"]
 
 
 class RatioClassifier(nn.Module):
-    r"""MLP over ``(context, x)`` pairs that returns one logit per pair.
+    r"""A residual network over ``(context, x)`` pairs that returns one logit per pair.
 
     Trained with :class:`~torchregress.losses.NeuralRatioLoss`, the logit estimates
     :math:`\log p(x \mid \theta) - \log p(x)` for the context :math:`\theta`. It is a score
@@ -20,8 +20,8 @@ class RatioClassifier(nn.Module):
     Args:
         context_dim: Size ``C`` of the context.
         x_dim: Size ``D`` of the observation.
-        hidden_dims: Widths of the hidden layers; ``()`` gives a linear classifier.
-        activation: Class of the activation.
+        hidden_dim: Width of the network.
+        n_blocks: Number of residual blocks.
 
     Shapes:
         ``context`` is ``[..., C]`` and ``x`` is ``[..., D]``; their leading axes broadcast.
@@ -39,18 +39,16 @@ class RatioClassifier(nn.Module):
         self,
         context_dim: int,
         x_dim: int,
-        hidden_dims: Sequence[int] = (64, 64),
-        activation: Callable[[], nn.Module] = nn.SiLU,
+        *,
+        hidden_dim: int = 64,
+        n_blocks: int = 2,
     ) -> None:
         super().__init__()
         self.context_dim, self.x_dim = int(context_dim), int(x_dim)
-        widths = [self.context_dim + self.x_dim, *(int(w) for w in hidden_dims)]
-        if min(self.context_dim, self.x_dim, *widths) < 1:
-            raise ValueError("context_dim, x_dim and hidden_dims must be positive")
-        layers: list[nn.Module] = []
-        for before, after in zip(widths, widths[1:]):
-            layers += [nn.Linear(before, after), activation()]
-        self.net = nn.Sequential(*layers, nn.Linear(widths[-1], 1))
+        if min(self.context_dim, self.x_dim) < 1:
+            raise ValueError("context_dim and x_dim must be positive")
+        size = self.context_dim + self.x_dim, 1, hidden_dim, n_blocks
+        self.net = ResidualNetwork(*size, normalize=False)
 
     def forward(self, context: Tensor, x: Tensor) -> Tensor:
         pair = [
@@ -59,4 +57,4 @@ class RatioClassifier(nn.Module):
         ]
         lead = torch.broadcast_shapes(pair[0].shape[:-1], pair[1].shape[:-1])
         joined = torch.cat([t.expand(*lead, t.shape[-1]) for t in pair], dim=-1)
-        return self.net(joined).squeeze(-1)
+        return self.net(joined).squeeze(-1)  # type: ignore[no-any-return]

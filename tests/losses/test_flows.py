@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import torch
+import zuko
 from scipy import stats
 from torch import Tensor, nn
 from torch.distributions import Independent, MultivariateNormal, Normal
@@ -19,9 +20,12 @@ from torchregress.losses import FlowMatchingLoss, GaussianCopulaSplineLoss, Norm
 from torchregress.models import FlowMatchingMLP, create_flow_model
 
 
-def _flow_loss(n_targets: int, context: int = 4, flow_type: str = "nsf") -> NormalizingFlowLoss:
+def _flow_loss(
+    n_targets: int, context: int = 4, flow_type: str = "nsf", **options: Any
+) -> NormalizingFlowLoss:
     torch.manual_seed(0)
-    flow = create_flow_model(n_targets, context, flow_type, n_transforms=2, hidden_dims=[16, 16])
+    size: Any = {"n_transforms": 2, "hidden_dims": [16, 16]}
+    flow = create_flow_model(n_targets, context, flow_type, **size, **options)
     with torch.no_grad():
         for param in flow.parameters():
             param.add_(0.1 * torch.randn_like(param))
@@ -54,17 +58,20 @@ def test_flow_loss_refuses_a_row_with_only_some_targets_missing() -> None:
 
 
 def test_flow_loss_warns_once_about_targets_beyond_the_splines() -> None:
-    c, inside, outside = torch.zeros(2, 4), torch.tensor([[4.9], [0]]), torch.tensor([[6.0], [0]])
-    loss = _flow_loss(1)
+    c, inside, outside = torch.zeros(2, 4), torch.tensor([[6.9], [0]]), torch.tensor([[8.0], [0]])
+    loss = _flow_loss(1, bound=7.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         loss(c, inside)
-        _flow_loss(1, flow_type="maf")(c, 10 * outside)  # affine: no bound
-    with pytest.warns(UserWarning, match=r"beyond 5, .*bound=recommended_tail_bound"):
+        for flow_type in ("nsf", "bpf", "maf"):  # without a bound of the caller
+            _flow_loss(1, flow_type=flow_type)(c, 10 * outside)
+    with pytest.warns(UserWarning, match="beyond 7, .*without a bound"):
         loss(c, outside)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         loss(c, outside)
+    with pytest.warns(UserWarning, match="beyond 5"):  # zuko's own
+        NormalizingFlowLoss(zuko.flows.NSF(1, 4))(c, outside)
 
 
 def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
@@ -89,6 +96,7 @@ def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws
     assert stats.kstest(z.detach().flatten().numpy(), "norm").pvalue > 1e-3
 
 
+@pytest.mark.parametrize("flow_type", ["nsf", "maf"])
 @pytest.mark.parametrize(
     "batch, value",
     [
@@ -100,8 +108,8 @@ def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws
         ((9,), (4, 1)),
     ],
 )
-def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value) -> None:
-    dist = _flow_loss(2).distribution(torch.randn(*batch, 4))
+def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value, flow_type) -> None:
+    dist = _flow_loss(2, flow_type=flow_type).distribution(torch.randn(*batch, 4))
     y = torch.randn(*value, 2)
 
     def results() -> list[Tensor]:

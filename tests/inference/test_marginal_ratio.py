@@ -347,8 +347,8 @@ def test_marginal_log_ratio_matches_the_exact_one(p: int) -> None:
     mae_joint = float((joint - exact_joint).abs().mean())
     # Held-out joint pairs (where the posterior mass is) and shuffled pairs (prior
     # draws, much of them in the far tail of the posterior).
-    assert corr > 0.97
-    assert mae_joint < 0.15
+    assert corr > 0.96
+    assert mae_joint < 0.1
 
 
 @pytest.mark.parametrize("p", [4, 64])

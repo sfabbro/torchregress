@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Optional
 
 import torch
@@ -17,9 +17,9 @@ from ..distributions.pytree import _register
 from ..losses.gaussian import LowRankGaussianLoss, MultivariateGaussianLoss
 from ..losses.mdn import MixtureDensityLoss
 from ..metrics.distribution import energy_score
+from ..models._residual import ResidualNetwork
 from ..models.flows import create_flow_model
 from ..utils.numerics import row_blocks
-from ._common import mlp
 from .predictive import JointPredictive, as_joint
 
 VALIDATION_DRAWS = 16  # fixed draws per validation row for the energy head
@@ -57,18 +57,22 @@ class GaussianHead(Head):
 
     supports_missing = True
 
-    def __init__(self, in_dim: int, d: int, hidden: Sequence[int], rank: Optional[int]) -> None:
+    def __init__(
+        self, in_dim: int, d: int, hidden_dim: int, n_blocks: int, rank: Optional[int]
+    ) -> None:
         super().__init__()
         self.nll = (
             MultivariateGaussianLoss(d, min_std=1e-4)
             if rank is None
             else LowRankGaussianLoss(d, rank, min_std=1e-4)
         )
-        self.net = mlp(in_dim, hidden, self.nll.n_outputs, zero_last=True)
+        self.net = ResidualNetwork(in_dim, self.nll.n_outputs, hidden_dim, n_blocks)
+        last = self.net.last
+        nn.init.zeros_(last.weight)
+        nn.init.zeros_(last.bias)
         if rank is not None:
-            last, factor = self.net[-1], slice(d, d * (1 + rank))
-            assert isinstance(last, nn.Linear)
-            nn.init.normal_(last.weight.data[factor], 0.0, 1e-2 / math.sqrt(last.in_features))
+            factor = slice(d, d * (1 + rank))
+            nn.init.normal_(last.weight.data[factor], 0.0, 1e-2 / math.sqrt(hidden_dim))
             nn.init.normal_(last.bias.data[factor], 0.0, 1e-2)
 
     def distribution(self, x: Tensor) -> Distribution:
@@ -104,14 +108,20 @@ class MixtureHead(Head):
     supports_missing = True
 
     def __init__(
-        self, in_dim: int, d: int, hidden: Sequence[int], n_components: int, max_std: float
+        self,
+        in_dim: int,
+        d: int,
+        hidden_dim: int,
+        n_blocks: int,
+        n_components: int,
+        max_std: float,
     ) -> None:
         super().__init__()
         self.bound = float(max_std)
         self.mdn = MixtureDensityLoss(
             n_components, d, "full" if d <= 8 else "diagonal", max_std=max_std
         )
-        self.net = mlp(in_dim, hidden, self.mdn.n_outputs)
+        self.net = ResidualNetwork(in_dim, self.mdn.n_outputs, hidden_dim, n_blocks)
 
     def distribution(self, x: Tensor) -> Distribution:
         return self.mdn.distribution(bounded_means(self.mdn, self.net(x), -self.bound, self.bound))
@@ -121,12 +131,16 @@ class FlowHead(Head):
     """Conditional neural spline flow on the standardised targets."""
 
     def __init__(
-        self, in_dim: int, d: int, hidden: Sequence[int], bound: float, n_transforms: int
+        self,
+        in_dim: int,
+        d: int,
+        hidden_dim: int,
+        n_blocks: int,
+        n_transforms: int,
     ) -> None:
         super().__init__()
-        context = int(hidden[-1]) if hidden else in_dim
-        self.net = mlp(in_dim, hidden[:-1], context) if hidden else nn.Identity()
-        self.flow = create_flow_model(d, context, n_transforms=n_transforms, bound=bound)
+        self.net = ResidualNetwork(in_dim, hidden_dim, hidden_dim, n_blocks)
+        self.flow = create_flow_model(d, hidden_dim, n_transforms=n_transforms)
 
     def distribution(self, x: Tensor) -> FlowDistribution:
         return FlowDistribution(self.flow, self.net(x))
@@ -155,27 +169,27 @@ class EnergyHead(Head):
     r"""Engression generator :math:`\hat y = g(x, \varepsilon)`, trained by the energy score.
 
     Gaussian noise :math:`\varepsilon \sim \mathcal N(0, I_k)`, ``k = noise_dim``,
-    is concatenated to the standardised features at the input layer (Shen and
-    Meinshausen 2024).  The loss is :func:`masked_energy_score` of ``n_draws``
-    draws per row, averaged over the rows with at least one observed target.
+    enters every block of the network (Shen and Meinshausen 2024), but not its
+    linear input layer: from there it is an additive noise that ignores ``x``, where
+    training can stay for a long time.  The loss is :func:`masked_energy_score` of
+    ``n_draws`` draws per row, averaged over the rows with at least one observed target.
     There is no density: the predictive has draws only.
     """
 
     supports_missing = True
 
     def __init__(
-        self, in_dim: int, d: int, hidden: Sequence[int], noise_dim: int, n_draws: int
+        self, in_dim: int, d: int, hidden_dim: int, n_blocks: int, noise_dim: int, n_draws: int
     ) -> None:
         super().__init__()
         self.d, self.noise_dim, self.n_draws = d, int(noise_dim), int(n_draws)
-        self.net = mlp(in_dim + self.noise_dim, hidden, d)
+        self.net = ResidualNetwork(in_dim, d, hidden_dim, n_blocks, extra_dim=self.noise_dim)
         # Widest activation of one draw (input, hidden layers, output).
-        self._width = in_dim + self.noise_dim + max([d, *(int(h) for h in hidden)])
+        self._width = in_dim + self.noise_dim + max(d, hidden_dim)
 
     def generate(self, x: Tensor, eps: Tensor) -> Tensor:
         """Draws ``[n, s, d]`` for features ``x [n, p]`` and noise ``eps [n, s, k]``."""
-        inputs = torch.cat([x.unsqueeze(1).expand(-1, eps.shape[1], -1), eps.to(x)], dim=-1)
-        return self.net(inputs)  # type: ignore[no-any-return]
+        return self.net(x.unsqueeze(1).expand(-1, eps.shape[1], -1), eps.to(x))  # type: ignore[no-any-return]
 
     def _noise(self, x: Tensor, n_draws: int, seed: Optional[int] = None) -> Tensor:
         shape = (x.shape[0], n_draws, self.noise_dim)

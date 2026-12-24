@@ -284,7 +284,7 @@ def test_every_model_runs_with_few_and_many_targets(d):
         GaussianCopula().fit(z),
         GaussianCopula(rank=2).fit(z),
         ConditionalGaussianCopula(max_epochs=5).fit(z, x),
-        FlowDependence(max_epochs=2, hidden=(32, 32)).fit(z, x),
+        FlowDependence(max_epochs=2, hidden_dims=(32, 32)).fit(z, x),
         SchaakeShuffle(n_neighbors=50).fit(z, x),
     ]
     for model in models:

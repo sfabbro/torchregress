@@ -38,8 +38,14 @@ from torchregress.joint.predictive import DistributionJoint, GaussianJoint, Mixt
 from torchregress.metrics import energy_score
 
 METHODS = ("gaussian", "mixture", "flow", "sklar", "energy", "auto")
-TINY: dict[str, Any] = {"hidden": (8,), "max_epochs": 4, "patience": 2, "device": "cpu"}
-SHORT: dict[str, Any] = {"hidden": (48, 48), "max_epochs": 50, "patience": 10, "device": "cpu"}
+TINY: dict[str, Any] = {
+    "hidden_dim": 8,
+    "n_blocks": 1,
+    "max_epochs": 4,
+    "patience": 2,
+    "device": "cpu",
+}
+SHORT: dict[str, Any] = {"hidden_dim": 48, "max_epochs": 50, "patience": 10, "device": "cpu"}
 
 
 def _data(n: int, seed: int) -> tuple[Tensor, Tensor]:
@@ -72,11 +78,10 @@ def _covers(inside: Tensor, level: float, n_cal: int) -> bool:
 # ═════════════════════════════════════════════════════════════════ every method
 
 
-@pytest.mark.parametrize("location", [None, "mse"])
 @pytest.mark.parametrize("method", METHODS)
-def test_every_method_gives_predictions_and_regions(method: str, location: str | None) -> None:
+def test_every_method_gives_predictions_and_regions(method: str) -> None:
     x, y = _data(200, 0)
-    model = JointRegressor(method, location=location, n_members=1, **TINY).fit(x, y)
+    model = JointRegressor(method, n_members=1, **TINY).fit(x, y)
     pred = model.predict(x[:7])
     assert isinstance(pred, JointPredictive)
     assert pred.batch_shape == (7,) and pred.event_shape == (3,)
@@ -142,7 +147,7 @@ def test_one_target_and_a_constant_target(method: str) -> None:
 
 @pytest.fixture(scope="module")
 def stack() -> JointRegressor:
-    return JointRegressor(**{**SHORT, "hidden": (32, 32)}).fit(*_data(1600, 3))
+    return JointRegressor(**{**SHORT, "hidden_dim": 32}).fit(*_data(1600, 3))
 
 
 def test_the_stack_beats_a_constant_gaussian_and_its_regions_cover(stack: JointRegressor) -> None:
@@ -212,7 +217,7 @@ def test_the_energy_head_learns_a_skewed_joint_distribution() -> None:
     x, x_new = torch.randn(8000, 2, generator=gen), torch.randn(1500, 2, generator=gen)
     y, y_new = draw(x, gen), draw(x_new, gen)
     # Energy-score training has long plateaus: a smaller step and more patience.
-    budget = {"hidden": (64, 64), "lr": 1e-3, "max_epochs": 100, "patience": 30, "device": "cpu"}
+    budget = {"hidden_dim": 64, "lr": 1e-3, "max_epochs": 100, "patience": 30, "device": "cpu"}
     model = JointRegressor("energy", **budget).fit(x, y)
     torch.manual_seed(1)
     draws = model.predict(x_new).sample((200,))
@@ -295,8 +300,9 @@ def test_copies_of_a_head_are_averaged() -> None:
     x, y = _data(200, 10)
     one = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
     assert isinstance(one.predict(x[:5]), GaussianJoint)
-    # (4 -> 8), then 3 means and the 6 entries of a Cholesky factor
-    assert one.n_parameters_ == (4 * 8 + 8) + (8 * 9 + 9)
+    # (4 -> 8), a normalization and two layers, then 3 means, 3 scales and 3 regressions
+    block = 2 * 8 + 2 * (8 * 8 + 8)
+    assert one.n_parameters_ == (4 * 8 + 8) + block + (8 * 9 + 9)
     three = JointRegressor("gaussian", n_members=3, recalibrate=False, **TINY).fit(x, y)
     assert three.n_parameters_ == 3 * one.n_parameters_
     pred = three.predict(x[:30])
@@ -328,7 +334,7 @@ def test_draws_of_a_mixture_stay_in_range_far_outside_the_features(d: int) -> No
     gen = torch.Generator().manual_seed(d)
     x = torch.randn(400, 4, generator=gen)
     y = x @ torch.randn(4, d, generator=gen) + 0.3 * torch.randn(400, d, generator=gen)
-    budget = {**TINY, "hidden": (16,), "max_epochs": 30, "patience": 5}
+    budget = {**TINY, "hidden_dim": 16, "max_epochs": 30, "patience": 5}
     model = JointRegressor("mixture", clip_features=False, **budget).fit(x, y)
     bound = model._stacks[0].heads["mixture"][0].bound
     assert 5.0 <= bound <= 25.0
@@ -483,66 +489,7 @@ def test_a_target_needs_two_training_values() -> None:
         JointRegressor("gaussian", **TINY).fit(x, sparse)
     sparse[train[1], 1] = 5.5
     model = JointRegressor("gaussian", **TINY).fit(x, sparse)
-    torch.testing.assert_close(model._stacks[0].y_mean[1], torch.tensor(5.25))
-
-
-# ═════════════════════════════════════════════════════════════════ point model
-
-
-def test_training_rows_get_out_of_fold_residuals(monkeypatch: pytest.MonkeyPatch) -> None:
-    x, y = _data(500, 20)
-    seen = {}
-    original = estimator_module._Stack._fit_location
-
-    def recording(self: Any, est: Any, split: Any) -> Tensor:
-        seen["split"], seen["stack"] = split, self
-        seen["targets"] = original(self, est, split)
-        return seen["targets"]
-
-    monkeypatch.setattr(estimator_module._Stack, "_fit_location", recording)
-    budget = {**SHORT, "max_epochs": 40}
-    model = JointRegressor("gaussian", location="mse", recalibrate=False, **budget)
-    model.fit(x, _holes(y, 0.1))
-    split, stack = seen["split"], seen["stack"]
-    spread = stack.y_scale / stack.y_std
-    nets = torch.stack([net(split.x) for net in stack.location.nets])  # [K, n, d]
-    assert len(nets) == 5
-    residual = torch.where(split.observed, split.y - nets, 0.0)
-    ours = seen["targets"] * spread
-    # Validation rows: the average of the networks, none of which saw them.
-    torch.testing.assert_close(ours[split.val], residual.mean(0)[split.val], atol=1e-5, rtol=0)
-    # Training rows: exactly one network, the one that did not see the row ...
-    match = (residual - ours).abs().amax(-1)[:, split.train] < 1e-6
-    assert bool((match.sum(0) == 1).all()) and match.sum(1).tolist() == [75] * 5
-    # ... and which fits it worse than the others do.
-    error = residual.square().sum(-1)[:, split.train]
-    own, rest = (error * match).sum(0).mean(), (error * ~match).sum(0).mean() / 4
-    assert float(own) > 1.1 * float(rest)
-    # The unit of the heads is the spread of those residuals over the observed targets.
-    seen_rows = split.observed[split.train]
-    rms = (ours[split.train].square().sum(0) / seen_rows.sum(0)).sqrt()
-    torch.testing.assert_close(spread, rms)
-    # The prediction is the average of the networks plus what the head adds.
-    pred, xs = model.predict(x[:20]), stack.features(x[:20])
-    head = stack.heads["gaussian"][0].predictive(xs)
-    torch.testing.assert_close(pred.mean, stack.loc(xs) + stack.y_scale * head.mean)
-    torch.testing.assert_close(pred.stddev, stack.y_scale * head.stddev)
-
-
-def test_a_point_model_improves_the_centres_and_keeps_the_coverage() -> None:
-    gen = torch.Generator().manual_seed(21)
-    x = torch.randn(4500, 5, generator=gen)
-    mean = torch.stack([torch.sin(2 * x[:, 0]) + x[:, 1] ** 2, x[:, 2] * x[:, 3]], 1)
-    y = mean + (0.2 + 0.2 * x[:, :1].abs()) * torch.randn(4500, 2, generator=gen)
-    fits = [
-        JointRegressor("gaussian", location=location, **SHORT).fit(x[:1500], y[:1500])
-        for location in (None, "mse")
-    ]
-    errors = [float((m.predict(x[1500:]).mean - mean[1500:]).square().mean()) for m in fits]
-    assert errors[1] < 0.9 * errors[0], errors
-    assert _covers(fits[1].region(x[1500:], alpha=0.2).contains(y[1500:]), 0.8, 150)
-    few = JointRegressor("gaussian", location="mse", **TINY).fit(x[:52], y[:52])
-    assert len(few._stacks[0].location.nets) == few.n_train_ // 8 == 3
+    torch.testing.assert_close(model._stacks[0].y_units[0][1], torch.tensor(5.25))
 
 
 # ═══════════════════════════════════════════════════════════════ cross-fitting
@@ -754,11 +701,9 @@ def test_a_refit_forgets_the_previous_one() -> None:
 
 def test_the_representation_shows_what_is_not_a_default() -> None:
     assert repr(JointRegressor(device="cpu")) == "JointRegressor(device='cpu')"
-    model = JointRegressor("flow", hidden=[64, 64], cv=3, location="mse", device="cpu")
-    assert repr(model) == (
-        "JointRegressor(method='flow', hidden=(64, 64), cv=3, location='mse', device='cpu')"
-    )
-    assert "hidden" not in repr(JointRegressor(hidden=[128, 128], device="cpu"))
+    model = JointRegressor("flow", hidden_dim=64, cv=3, device="cpu")
+    assert repr(model) == "JointRegressor(method='flow', hidden_dim=64, cv=3, device='cpu')"
+    assert "hidden" not in repr(JointRegressor(hidden_dim=128, device="cpu"))
 
 
 @pytest.mark.parametrize(
@@ -775,7 +720,6 @@ def test_the_representation_shows_what_is_not_a_default() -> None:
         ({"n_members": 0}, "n_members must be an integer of at least 1"),
         ({"noise_dim": 0}, "noise_dim must be an integer of at least 1"),
         ({"energy_draws": 1}, "energy_draws must be an integer of at least 2"),
-        ({"location": "median"}, "location must be None or 'mse'"),
         ({"defensive": 0.5}, r"defensive must be None or in \[0, 0.5\)"),
     ],
 )

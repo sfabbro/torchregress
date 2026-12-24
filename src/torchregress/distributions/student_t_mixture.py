@@ -938,9 +938,8 @@ def _mixture_tail_quantile(
     ``tol * (|x| + w·scale)`` or after ``max_iter`` iterations.  When every ``df`` is
     infinite and every scale positive (a Gaussian mixture) the bracket is the range of
     the components' own quantiles and the CDF and density are evaluated in closed
-    Gaussian form.  Shared by :meth:`StudentTMixture.marginal_quantile` and
-    the per-target Gaussian mixtures of the joint package (``mixture`` of
-    :class:`~torchregress.joint.GaussianMarginals`).
+    Gaussian form.  Shared by :meth:`StudentTMixture.marginal_quantile` and the
+    quantiles of mixtures of Normals or Student-t's.
     """
     q = torch.where(upper, 1.0 - tail, tail).unsqueeze(-1)
     zq = normal_icdf(q)

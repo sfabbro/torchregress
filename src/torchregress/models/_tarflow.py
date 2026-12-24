@@ -22,11 +22,10 @@ from zuko.flows import Flow, LazyTransform  # type: ignore[import-untyped]
 from zuko.transforms import (  # type: ignore[import-untyped]
     AutoregressiveTransform,
     DependentTransform,
-    MonotonicAffineTransform,
     MonotonicRQSTransform,
 )
 
-from ._flow_layers import soft_clip, standard_normal
+from ._flow_layers import AffineTransform, soft_clip, standard_normal
 
 _UNIVARIATES = ("spline", "affine")
 
@@ -96,7 +95,6 @@ class TransformerAutoregressiveTransform(LazyTransform):  # type: ignore[misc]
             raise ValueError("slope must lie in (0, 1)")
         self.features = int(features)
         self.context = int(context)
-        self.univariate_name = univariate
         self.conditioner_bound = float(conditioner_bound)
         if order is None:
             order = torch.arange(features)
@@ -111,7 +109,7 @@ class TransformerAutoregressiveTransform(LazyTransform):  # type: ignore[misc]
             self.univariate: Any = partial(MonotonicRQSTransform, bound=bound, slope=slope)
         else:
             self.shapes = [(), ()]
-            self.univariate = partial(MonotonicAffineTransform, slope=slope)
+            self.univariate = partial(AffineTransform, slope=slope)
         self.total = sum(math.prod(s) for s in self.shapes)
 
         self.value_embed = nn.Sequential(nn.Linear(1, hidden), nn.GELU(), nn.Linear(hidden, hidden))
@@ -221,6 +219,3 @@ class TransformerFlow(Flow):  # type: ignore[misc]
             for i, depth in enumerate(depths)
         ]
         super().__init__(blocks, standard_normal(features))
-        self.univariate = blocks[0].univariate_name
-        if self.univariate == "spline":
-            self.tail_bound = float(kwargs.get("bound", 5.0))

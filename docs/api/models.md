@@ -16,9 +16,8 @@ icon: lucide/network
 | [`FTTransformer`][torchregress.models.FTTransformer] | Feature-tokenizer Transformer for tabular regression/classification. |
 | [`FeatureTokenizer`][torchregress.models.FeatureTokenizer] | Map each numeric feature to a token with its own scale and bias. |
 | [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] | Velocity field \(v(y, t, c)\) for `FlowMatchingLoss`. |
-| [`RatioClassifier`][torchregress.models.RatioClassifier] | MLP over ``(context, x)`` pairs that returns one logit per pair. |
+| [`RatioClassifier`][torchregress.models.RatioClassifier] | A residual network over ``(context, x)`` pairs that returns one logit per pair. |
 | [`create_flow_model`][torchregress.models.create_flow_model] | A flow over ``n_targets`` targets given a context, such as the output of a network. |
-| [`recommended_tail_bound`][torchregress.models.recommended_tail_bound] | Half-width of the spline domain that covers standardized training targets ``y``. |
 
 ::: torchregress.models.CORALHead
     options:
@@ -41,9 +40,5 @@ icon: lucide/network
       heading_level: 2
 
 ::: torchregress.models.create_flow_model
-    options:
-      heading_level: 2
-
-::: torchregress.models.recommended_tail_bound
     options:
       heading_level: 2

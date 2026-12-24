@@ -95,7 +95,7 @@ def _matching(**kwargs: Any) -> BaseLoss:
 
 def _ratio(**kwargs: Any) -> BaseLoss:
     torch.manual_seed(1)
-    return losses.NeuralRatioLoss(RatioClassifier(3, D, hidden_dims=(8,)), **kwargs)
+    return losses.NeuralRatioLoss(RatioClassifier(3, D, hidden_dim=8, n_blocks=1), **kwargs)
 
 
 def _sls(**kwargs: Any) -> BaseLoss:

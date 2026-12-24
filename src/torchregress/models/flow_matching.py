@@ -4,24 +4,10 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
-from torch.nn.functional import silu
+
+from ._residual import ResidualNetwork
 
 __all__ = ["FlowMatchingMLP"]
-
-
-class _Block(nn.Module):
-    """``h + W a(V [norm(h), time])``, the identity before training (private)."""
-
-    def __init__(self, hidden_dim: int, time_embedding: int) -> None:
-        super().__init__()
-        self.norm = nn.LayerNorm(hidden_dim)
-        self.inner = nn.Linear(hidden_dim + time_embedding, hidden_dim)
-        self.outer = nn.Linear(hidden_dim, hidden_dim)
-        nn.init.zeros_(self.outer.weight)
-        nn.init.zeros_(self.outer.bias)
-
-    def forward(self, h: Tensor, time: Tensor) -> Tensor:
-        return h + self.outer(silu(self.inner(torch.cat([self.norm(h), time], dim=-1))))
 
 
 class FlowMatchingMLP(nn.Module):
@@ -59,22 +45,17 @@ class FlowMatchingMLP(nn.Module):
         context_dim: int,
         *,
         hidden_dim: int = 64,
-        n_blocks: int = 3,
+        n_blocks: int = 4,
         time_embedding: int = 16,
     ) -> None:
         super().__init__()
         self.time_embedding = int(time_embedding)
-        self.first = nn.Linear(int(n_targets) + int(context_dim), hidden_dim)
-        self.blocks = nn.ModuleList(_Block(hidden_dim, time_embedding) for _ in range(n_blocks))
-        self.norm = nn.LayerNorm(hidden_dim)
-        self.last = nn.Linear(hidden_dim, int(n_targets))
+        size = int(n_targets) + int(context_dim), int(n_targets), hidden_dim, n_blocks
+        self.net = ResidualNetwork(*size, extra_dim=self.time_embedding)
         k = torch.arange(1, (self.time_embedding + 1) // 2 + 1)
         self.register_buffer("frequencies", torch.pi * k)
 
     def forward(self, y: Tensor, t: Tensor, context: Tensor) -> Tensor:
         phase = t.unsqueeze(-1) * self.frequencies.to(y.dtype)
         time = torch.cat([phase.sin(), phase.cos()], dim=-1)[..., : self.time_embedding]
-        h = self.first(torch.cat([y, context], dim=-1))
-        for block in self.blocks:
-            h = block(h, time)
-        return self.last(silu(self.norm(h)))
+        return self.net(torch.cat([y, context], dim=-1), time)  # type: ignore[no-any-return]

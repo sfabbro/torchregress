@@ -83,9 +83,9 @@ On this run:
 
 | Head | NLL | CRPS |
 |:--|--:|--:|
-| Gaussian | 0.673 | 0.270 |
-| sinh-arcsinh | 0.593 | 0.269 |
-| mixture of 3 | 0.591 | 0.269 |
+| Gaussian | 0.672 | 0.270 |
+| sinh-arcsinh | 0.595 | 0.268 |
+| mixture of 3 | 0.614 | 0.270 |
 | spline flow | 0.614 | 0.271 |
 
 The heads that can be skewed win. The CRPS barely sees the difference, since it scores the
@@ -142,9 +142,9 @@ print(report(tree_map(lambda t: t[far], pred), y_test[far])["crps"])
 - **Missing targets.** Every loss takes `mask=` (`True` for observed) and `weights=`. A row of a
   multivariate target with some entries missing is scored by the exact marginal of the others;
   a flow has no closed form for it and drops the row.
-- **Flows** need standardised targets: beyond their bound (5 by default) a spline flow is the
-  identity. [`recommended_tail_bound(y)`][torchregress.models.recommended_tail_bound] gives a bound
-  that covers the training targets. In one dimension a family or a histogram is cheaper.
+- **Flows** need standardised targets. A spline flow learns the centre and the spread of each
+  target, has its splines there and heavy tails beyond. In one dimension a family or a histogram
+  is cheaper.
 - **[`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss]** returns an
   uncertainty of the mean from one network. The data do not identify it, so use it to rank
   predictions, not as a variance. An [ensemble](ensembles.md) measures it.
