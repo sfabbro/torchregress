@@ -35,9 +35,17 @@ from torch.distributions import (
     Poisson,
     StudentT,
     TransformedDistribution,
+    Uniform,
 )
 
-from ..utils.numerics import mills_ratio, normal_icdf, normal_log_cdf, row_blocks, work_dtype
+from ..utils.numerics import (
+    mills_ratio,
+    normal_cdf,
+    normal_icdf,
+    normal_log_cdf,
+    row_blocks,
+    work_dtype,
+)
 from ._special import (
     _icdf_by_bisection,
     _implicit_gradient,
@@ -45,6 +53,7 @@ from ._special import (
     _reg_inc_beta,
     _reg_inc_gamma,
     _student_t_log_cdf_vec,
+    _traced,
 )
 from ._support import _constraint, into_support
 from .families import SkewNormal, SkewT
@@ -278,7 +287,7 @@ def _standard_quantile(
     shape parameters and level: predictions often share theirs, however many rows there are."""
     batch = torch.broadcast_shapes(q.shape, shapes[0].shape)
     with torch.no_grad():
-        if torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
+        if _traced():
             z = _solved_quantile(family(*shapes), q, upper, wide)  # no shape may depend on values
         else:
             rows = [None if t is None else t.expand(batch).reshape(-1) for t in (q, upper, wide)]
@@ -325,7 +334,7 @@ def _solve_mixture(d: Distribution, q: Tensor, upper: Optional[Tensor]) -> Optio
     part: Any = d.component_distribution if mixed else d
     if type(part) not in ((Normal, StudentT) if mixed else (StudentT,)):
         return None
-    if torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
+    if _traced():
         return None
     if mixed:
         log_w = torch.log_softmax(cast(Tensor, d.mixture_distribution.logits), dim=-1)
@@ -361,6 +370,8 @@ def _ndtri_exp(log_p: Tensor) -> Tensor:
     log_p = torch.where(none, -1.0, log_p)
     floor = math.log(info.tiny)
     near = normal_icdf(log_p.clamp_min(floor).exp())
+    if not _traced() and not bool((none | (log_p < floor)).any()):
+        return near  # no tail to solve
     fixed = log_p.detach()
     t = (-2.0 * fixed).clamp_min(-floor)
     z = -(t - (2.0 * math.pi * t).log()).sqrt()  # from the tail expansion of Phi
@@ -395,6 +406,8 @@ def _normal_scores(d: Distribution, y: Tensor, eps: float = 0.0) -> Tensor:
     maps = _normal_maps(d)
     if maps is not None:
         z = maps[0](y)
+    elif type(d) is Uniform:  # stored PIT values
+        z = normal_icdf(((y - d.low) / (d.high - d.low)).clamp(0.0, 1.0))
     else:
         below, above = _log_tail(d, y, upper=False), _log_tail(d, y, upper=True)
         z = _ndtri_exp(torch.minimum(below, above))
@@ -407,6 +420,8 @@ def _from_normal_scores(d: Distribution, z: Tensor, eps: float = 0.0) -> Tensor:
     if type(d) is Normal:
         return d.loc + d.scale * z
     z = _clip(z, eps)
+    if type(d) is Uniform:
+        return d.low + (d.high - d.low) * normal_cdf(z)
     maps = _normal_maps(d)
     if maps is not None:
         return maps[1](z)

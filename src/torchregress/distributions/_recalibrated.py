@@ -28,6 +28,7 @@ from ..utils.numerics import (
     to_f64,
     work_dtype,
 )
+from ._special import _traced
 from ._support import Density, density, log_density, within
 from ._univariate import _from_normal_scores, _ndtri_exp, _normal_scores
 from .masking import _observed, exact_marginals
@@ -169,12 +170,19 @@ class Recalibrated(Distribution):
         r""":math:`\tilde G`, or its inverse, of ``w [*S, *batch]``, and the log slope there."""
         if len(self.maps) == 1:
             return self.maps[0](w, inverse)
-        w = w.expand(torch.broadcast_shapes(w.shape, self.cell.shape))
+        shape = torch.broadcast_shapes(w.shape, self.cell.shape)
+        w = w.expand(shape).reshape(-1, self.cell.numel())
         out, log_slope = torch.zeros_like(w), torch.zeros_like(w)
-        for c, spline in enumerate(self.maps):
-            mine = self.cell == c
-            out[..., mine], log_slope[..., mine] = spline(w[..., mine], inverse)
-        return out, log_slope
+        for spline, rows in zip(self.maps, self._cells(), strict=True):
+            out[:, rows], log_slope[:, rows] = spline(w[:, rows], inverse)
+        return out.reshape(shape), log_slope.reshape(shape)
+
+    def _cells(self) -> Sequence[Tensor]:
+        """Which elements of the flat batch each map is for."""
+        cell, n = self.cell.reshape(-1), len(self.maps)
+        if _traced():  # a list of sizes would depend on the values
+            return [(cell == c).nonzero()[:, 0] for c in range(n)]
+        return cell.argsort(stable=True).split(torch.bincount(cell, minlength=n).tolist())
 
     def _to_normal(self, y: Tensor) -> Tensor:
         """The normal scores of ``y``."""
