@@ -195,9 +195,9 @@ $$
 In practice coverage is usually close to \(1 - \alpha\).
 
 The same holds for any score whose sets \(\{y : s(x, y) \le t\}\) are nested
-intervals \([\ell_t(x), u_t(x)]\) (Gupta et al. 2022): take the order statistics of
-\(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where \(R_i\) is the score of row
-\(i\) under the fit without its fold. The CQR score and the normalized residual
+intervals \([\ell_t(x), u_t(x)]\) ([Gupta et al. 2022](https://arxiv.org/abs/1910.10562)):
+take the order statistics of \(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where
+\(R_i\) is the score of row \(i\) under the fit without its fold. The CQR score and the normalized residual
 \(|y - \mu|/\sigma\) are of this kind. `fit(..., folds=K)` uses this to cross-fit the
 post-hoc steps upstream of a conformal predictor (a recalibrator, say) instead of the
 model: each step is refit without each fold, and a test row is predicted by the
@@ -265,6 +265,8 @@ rows move by the same amount. For several targets \(e_t = 1\) if any target is o
   *NeurIPS*. [arXiv:2106.00170](https://arxiv.org/abs/2106.00170)
 - Angelopoulos, A. N., Candès, E. J. and Tibshirani, R. J. (2023). Conformal PID control for time
   series prediction. *NeurIPS*. [arXiv:2307.16895](https://arxiv.org/abs/2307.16895)
+- Rousseau, S. and Messoudi, S. (2026). Scaling-score conformal prediction for multi-target
+  regression. [arXiv:2609.17091](https://arxiv.org/abs/2609.17091)
 - Angelopoulos, A. N. and Bates, S. (2023). Conformal prediction: a gentle
   introduction. *Foundations and Trends in ML* 16, 494-591.
   [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)
