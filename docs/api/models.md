@@ -13,7 +13,7 @@ icon: lucide/network
 | Name | What it is |
 |:--|:--|
 | [`CORALHead`][torchregress.models.CORALHead] | Cumulative logits of ``K`` ordered classes that share one slope. |
-| [`FTTransformer`][torchregress.models.FTTransformer] | Feature-tokenizer Transformer for tabular regression/classification. |
+| [`FTTransformer`][torchregress.models.FTTransformer] | Feature-tokenizer Transformer for tables (Gorishniy et al. 2021, arXiv:2106.11959). |
 | [`FeatureTokenizer`][torchregress.models.FeatureTokenizer] | Map each numeric feature to a token with its own scale and bias. |
 | [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] | Velocity field \(v(y, t, c)\) for `FlowMatchingLoss`. |
 | [`RatioClassifier`][torchregress.models.RatioClassifier] | A residual network over ``(context, x)`` pairs that returns one logit per pair. |

@@ -28,7 +28,7 @@ from ..utils.numerics import (
     traced,
     work_dtype,
 )
-from ._quadrature import moments_by_quadrature
+from ._quadrature import moments
 from ._support import Density, atoms, density, log_density, nearest, within
 from ._univariate import (
     _distinct,
@@ -39,7 +39,7 @@ from ._univariate import (
     _standardized,
 )
 from .masking import _observed, exact_marginals
-from .operators import Censored, _log_interval_mass, _register_marginal, marginal
+from .operators import _log_interval_mass, _register_marginal, marginal
 from .pytree import _map_params, _reference_tensor, _register
 
 _END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
@@ -196,13 +196,6 @@ def range_map(
     return spline
 
 
-def _limited(d: Any) -> bool:
-    """Whether some values of ``d`` are censored."""
-    parts = [getattr(d, name, None) for name in ("base", "base_dist", "component_distribution")]
-    parts += getattr(d, "components", [])
-    return isinstance(d, Censored) or any(_limited(p) for p in parts if p is not None)
-
-
 class Recalibrated(Distribution):
     r"""The univariate distribution with CDF :math:`\Phi(\tilde G(\Phi^{-1}(F(y))))`.
 
@@ -332,8 +325,6 @@ class Recalibrated(Distribution):
             return _from_normal_scores(self, torch.randn(shape, device=self._device))
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        if _limited(self.base):
-            raise NotImplementedError("values beyond a limit are not known, nor is their mean")
         law, loc, scale, back = self, 0.0, 1.0, ...
         parts = None if traced() or type(self) is not Recalibrated else _standardized(self.base)
         if parts is not None and not any(shape.requires_grad for shape in parts[3]):
@@ -343,10 +334,8 @@ class Recalibrated(Distribution):
             one, back = _distinct([cell, *own])
             rows = family(*(shape[one] for shape in own), validate_args=False).expand((len(one),))
             law = Recalibrated(rows, self.maps, cell[one])
-        law = _map_params(lambda t: self._work(t) if t.is_floating_point() else t, law)
-        mean, variance = (t[back].reshape(self.batch_shape) for t in moments_by_quadrature(law))
-        mean, variance = loc + scale * mean, scale * scale * variance
-        return mean.to(self._dtype), variance.to(self._dtype)
+        mean, variance = (t[back].reshape(self.batch_shape).to(self._dtype) for t in moments(law))
+        return loc + scale * mean, scale * scale * variance
 
     @property
     def mean(self) -> Tensor:

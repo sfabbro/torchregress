@@ -8,6 +8,8 @@ outputs return their own prediction set.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 import torch
@@ -53,6 +55,26 @@ def test_normal_matches_scipy(alpha: float) -> None:
     lo, hi = interval(D.Normal(loc, scale), alpha)
     torch.testing.assert_close(lo, torch.as_tensor(stats.norm.ppf(alpha / 2, loc, scale)))
     torch.testing.assert_close(hi, torch.as_tensor(stats.norm.ppf(1 - alpha / 2, loc, scale)))
+
+
+@pytest.mark.parametrize(
+    "pred",
+    [
+        lambda p: D.Gamma(p, 1.0, validate_args=False),
+        lambda p: D.Poisson(p, validate_args=False),
+        lambda p: D.NegativeBinomial(p, 0.5, validate_args=False),
+        lambda p: D.InverseGamma(p, torch.ones(2), validate_args=False),
+        lambda p: SkewT(p, 1.0, 2.0, 5.0, validate_args=False),
+        lambda p: convolve(D.Gamma(p, 1.0, validate_args=False), D.Normal(0.0, 1.0)),
+        lambda p: convolve(D.Poisson(p, validate_args=False), D.Normal(0.0, 1.0)),
+        lambda p: Empirical(p + torch.arange(1.0, 20.0)[:, None]),
+    ],
+)
+def test_a_parameter_that_is_nan_gives_no_interval(pred) -> None:
+    """A network that has diverged must not look like a sharp prediction."""
+    d, y = pred(torch.tensor([math.nan, 2.0])), torch.ones(2)
+    for out in (*interval(d, 0.2), M.pit(d, y), M.crps(d, y, reduction="none")):
+        assert out[0].isnan() and out[1].isfinite()
 
 
 def test_student_t_matches_scipy() -> None:

@@ -56,7 +56,11 @@ __all__ = [
 
 _SQRT2 = math.sqrt(2.0)
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
-_EULER_GAMMA = 0.5772156649015329
+#: The first terms in the shape of the mean and of the variance of a GEV.
+_GEV_NEAR_0 = {
+    1: (0.5772156649015329, 0.989055995327973, 0.907479076080886),
+    2: (1.6449340668482264, 4.30307722854915, 11.7183391772189),
+}
 
 _Param = Union[Tensor, float]
 
@@ -412,6 +416,16 @@ class JohnsonSU(_NormalMap):
         return self.loc + self.scale * torch.sinh((z - self.gamma) / self.delta)
 
 
+@lru_cache
+def _asinh_rule() -> tuple[list[float], list[float]]:
+    """Nodes ``a`` and the logarithms of the weights for the mean of an even function of
+    ``asinh(Z)``, with ``Z`` a standard normal: a sum over equal steps, exact in double precision
+    because the density of ``a`` falls like ``exp(-exp(2 a) / 8)``."""
+    a = 0.1 * np.arange(41)
+    weight = np.where(a > 0, 0.2, 0.1) * np.cosh(a) / math.sqrt(2.0 * math.pi)
+    return a.tolist(), (np.log(weight) - 0.5 * np.sinh(a) ** 2).tolist()
+
+
 class SinhArcsinh(_NormalMap):
     r"""Jones-Pewsey sinh-arcsinh distribution.
 
@@ -458,6 +472,31 @@ class SinhArcsinh(_NormalMap):
         validate_args: Optional[bool] = None,
     ) -> None:
         super().__init__(loc, scale, skewness, tailweight, validate_args=validate_args)
+
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        r"""The mean and the variance for ``loc = 0`` and ``scale = 1``. With ``A = tailweight *
+        asinh(Z)``, the value is ``sinh(A) cosh(skewness) + cosh(A) sinh(skewness)``, and the two
+        terms are not correlated."""
+        ref = self.tailweight
+        nodes, log_weights = (
+            torch.tensor(v, dtype=ref.dtype, device=ref.device) for v in _asinh_rule()
+        )
+        a = ref.unsqueeze(-1) * nodes
+        once, twice = (a + log_weights).exp(), (2.0 * a + log_weights).exp()
+        near = 0.5 * torch.expm1(-a).square()  # exp(-a) (cosh(a) - 1)
+        above = (once * near).sum(-1)
+        cosh_variance = (twice * near.square()).sum(-1) - above.square()
+        sinh_variance = (twice * (0.5 * torch.expm1(-2.0 * a)).square()).sum(-1)
+        s, c = self.skewness.sinh(), self.skewness.cosh()
+        return s * (1.0 + above), c.square() * sinh_variance + s.square() * cosh_variance
+
+    @property
+    def mean(self) -> Tensor:
+        return self.loc + self.scale * self._moments()[0]
+
+    @property
+    def variance(self) -> Tensor:
+        return self.scale.square() * self._moments()[1]
 
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:
@@ -510,15 +549,28 @@ class GEV(_Family):
     ) -> None:
         super().__init__(loc, scale, shape, validate_args=validate_args)
 
+    def _moment(self, order: int) -> Tensor:
+        """The mean (1) or the variance (2) for ``loc = 0`` and ``scale = 1``."""
+        xi = self.shape.to(work_dtype(self.shape.device))
+        small = xi.abs() < torch.finfo(xi.dtype).eps ** 0.25
+        far = torch.where(small | (order * xi >= 1.0), 0.25, xi)
+        log_first = torch.lgamma(1.0 - far)
+        if order == 1:
+            out = log_first.expm1() / far
+        else:
+            spread = torch.lgamma(1.0 - 2.0 * far) - 2.0 * log_first
+            out = (2.0 * log_first).exp() * spread.expm1() / far.square()
+        a, b, c = _GEV_NEAR_0[order]
+        out = torch.where(small, a + xi * (b + xi * c), out)
+        return torch.where(order * xi < 1.0, out, math.inf).to(self.loc.dtype)
+
     @property
     def mean(self) -> Tensor:
-        xi = self.shape.to(work_dtype(self.shape.device))
-        small = xi.abs() < 1e-5
-        far = torch.where(small, 0.5, xi)
-        m = torch.where(
-            small, _EULER_GAMMA + 0.98905599533 * xi, torch.expm1(torch.lgamma(1.0 - far)) / far
-        )
-        return self.loc + self.scale * torch.where(xi < 1.0, m, math.inf).to(self.loc.dtype)
+        return self.loc + self.scale * self._moment(1)
+
+    @property
+    def variance(self) -> Tensor:
+        return self.scale.square() * self._moment(2)
 
     def _score(self, value: Tensor) -> tuple[Tensor, Tensor]:
         """``w`` with ``F(y) = exp(-exp(-w))``, and whether ``y`` is in the support."""

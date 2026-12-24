@@ -455,6 +455,7 @@ def _search(
     cannot stop on a value, and always take the middle.
     """
     a, b, fa, fb = _bracket(d, cdf, q, q)
+    unknown = fa.isnan() | fb.isnan()  # a parameter is NaN: no value, not the end of the search
     fa, fb = fa - q, fb - q
     eps, fixed = torch.finfo(q.dtype).eps, traced()
     low, close = _bounds(_constraint(d))[0], None
@@ -511,7 +512,7 @@ def _search(
         t = torch.where(fit, root, 0.5).clamp(0.5 * tight, 1.0 - 0.5 * tight)
         t = torch.where(done, 0.0, t)
     if whole:
-        return torch.where(left, b, a)
+        return torch.where(left, b, a).masked_fill(unknown, math.nan)
     a, b = value(a), value(b)
     x = torch.where(fa.abs() < fb.abs(), a, b)
     after = left if upper is None else left == upper  # whether b is on the side to take
@@ -520,7 +521,7 @@ def _search(
     if single:
         mass, found = on_mass(x)
         x = torch.where(found, mass, x)
-    return x
+    return x.masked_fill(unknown, math.nan)
 
 
 @torch.no_grad()

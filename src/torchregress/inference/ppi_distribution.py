@@ -44,14 +44,15 @@ def cross_fit_density_ratio(
     *,
     target_weights: Tensor | None = None,
     gold_weights: Tensor | None = None,
-    l2: float = 0.0,
+    l2: float = 1e-3,
 ) -> Tensor:
     r"""Out-of-fold density ratio :math:`r(x) = p_T(x) / p_G(x)` ``[n]`` at the gold rows.
 
     Each fold gets the ratio of a :class:`~torchregress.test_time.DensityRatio` fitted on the
     gold and target rows of the other folds: a logistic regression, so :math:`\log r` is linear
-    in the features you pass. Use folds that share the block labels of the PPI step
-    (:func:`block_folds`). Samples that a plane separates raise an error unless ``l2 > 0``.
+    in the features you pass, with the ridge penalty ``l2``. Use folds that share the block
+    labels of the PPI step (:func:`block_folds`). With ``l2=0``, samples that a plane separates
+    raise an error.
 
     Examples:
         >>> import torch

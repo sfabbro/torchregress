@@ -320,10 +320,9 @@ class BatchedIRLSFitResult:
 
     Attributes:
         theta: ``[B, n]`` parameters.
-        standard_errors: ``[B, n]`` errors of the last weighted least-squares solve. Under
-            Student-t noise they are too small by about ``√((ν+3)/(ν+1))``, because the weights
-            average 1: for asymptotic errors invert
-            ``student_t_efficiency(ν) · Jᵀ diag(effective_precision) J``.
+        standard_errors: ``[B, n]`` errors from the curvature of the objective at ``theta``:
+            those of ``problem.solve`` with the weights ``c λ_eff``, where ``c`` is the mean of
+            ``ψ'(u)`` over the observations of the row. They hold when the precisions are right.
         model: ``[B, N]`` model at ``theta``.
         weights: ``[B, N]`` weights ``λ_eff ψ(u)/u``, zero for entries out of the likelihood.
         effective_precision: ``[B, N]`` precision ``λ_eff = 1/(1/λ + η² m²)``.
@@ -404,6 +403,15 @@ class _Family:
             # (λ_eff (ν+1)) / (ν + z²): the operation order of the reference implementation.
             weights = torch.mul(prec_eff, self.nu + 1.0, out=out).div_(z2.add_(self.nu))
         return weights.masked_fill_(unused, 0.0)
+
+    def curvature(self, residual: Tensor, prec_eff: Tensor, use: Tensor) -> Tensor:
+        """Mean of ``ψ'(u)`` over the observations of each row, at least 0.1."""
+        u, h = (residual.square() * prec_eff).sqrt(), 1e-3
+        above, below = (
+            (v * robust_weights(v, self.weight, self.params)).masked_fill_(~use, 0.0).sum(-1)
+            for v in (u + h, u - h)
+        )
+        return ((above - below) / (2.0 * h * use.sum(-1).clamp_min(1))).clamp_min(0.1)
 
     def objective(self, residual: Tensor, prec_eff: Tensor, use: Tensor) -> Tensor:
         if self.nu is not None:
@@ -891,8 +899,20 @@ def _result(
         pen = _penalty(problem, theta_safe[b], rows)
         penalty[b] = pen
         objective[b] = family.objective(residual, prec_eff, use_c) + pen
+        curvature = None if family.nu == math.inf else family.curvature(residual, prec_eff, use_c)
         family.weights_at(residual, prec_eff, unused_c, out=weights[b])
-        del model_c, residual, prec_eff, prec_c, y_c, use_c, unused_c
+        del model_c, residual, prec_c, use_c, unused_c
+        if curvature is not None and (some := fitted[b].nonzero().squeeze(-1)).numel() > 0:
+            # The weights ψ(u)/u of the last solve overstate what the data say: the information
+            # of a robust likelihood has ψ'(u) in their place.
+            whole = some.numel() == b.stop - b.start
+            here, at = (None, rows) if whole else (some, some + b.start)
+            prec_eff = _take(prec_eff.mul_(curvature[:, None]), here)
+            start = _take(theta_safe[b], here)
+            _, se, ok = _checked_step(problem.solve(start, prec_eff, _take(y_c, here), at), start)
+            last = _take(standard_errors[b], here)
+            _put(standard_errors[b], here, torch.where(ok[:, None], se, last))
+        del prec_eff, y_c
     finite = (
         torch.isfinite(objective)
         & model_ok

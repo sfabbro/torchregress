@@ -187,5 +187,6 @@ def test_fail_closed():
         DistributionPPI(basis, torch.tensor([0.5, 1.5, 0.2, 3.0], dtype=DT), pred, pred)
     xg = torch.tensor([0.0, 0.1, 0.2, 0.3], dtype=DT)
     xt = torch.tensor([5.0, 5.1, 5.2, 5.3], dtype=DT)  # separable
+    folds = torch.tensor([0, 1, 0, 1])
     with pytest.raises(RuntimeError, match="separated"):
-        cross_fit_density_ratio(xg, xt, torch.tensor([0, 1, 0, 1]), torch.tensor([0, 1, 0, 1]))
+        cross_fit_density_ratio(xg, xt, folds, folds, l2=0.0)

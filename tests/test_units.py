@@ -136,6 +136,9 @@ LAWS: dict[str, Callable[[Any, Tensor, Tensor, Tensor, Tensor], Distribution]] =
         Cauchy(c * m, c * s), Laplace(0 * c, c / 2)
     ),
     "truncated": lambda c, m, s, z, q: truncate(Normal(c * m, c * s), low=-5 * c),
+    "truncated heavy tails": lambda c, m, s, z, q: truncate(
+        StudentT(3 * c / c, c * m, c * s), low=-5 * c, high=6 * c
+    ),
     "propagated": lambda c, m, s, z, q: propagate(
         AffineTransform(2 * c, 4 * c), Laplace(m / 4 - 0.5, s / 4)
     ),
@@ -186,14 +189,13 @@ STEPS: dict[str, Callable[[], Any]] = {  # fitted on half of the rows
     "VarianceTemperatureScaler": lambda: VarianceTemperatureScaler(floor=True),
     "LabelShift": lambda: LabelShift(n_bins=10),
 }
-NO_MEAN = {"SkewT", "SinhArcsinh", "mixture of heavy tails", "known noise, heavy tails", "limited"}
+NO_VARIANCE = {"SkewT", "mixture of heavy tails", "known noise, heavy tails", "limited"}
 MASSES = {"counts", "limited", "often zero"}
 REFUSED = (
     {("nll", "draws"), ("CTI", "draws"), ("DistributionalConformal", "draws")}
-    | {("IsotonicMeanCalibrator", law) for law in NO_MEAN - {"SkewT"} | MASSES}
-    | {("SplitConformal", law) for law in NO_MEAN | {"GEV"}}
-    | {("VarianceTemperatureScaler", law) for law in NO_MEAN | {"GEV"} | MASSES}
-    | {("stddev", law) for law in NO_MEAN | {"GEV"}}
+    | {("IsotonicMeanCalibrator", law) for law in NO_VARIANCE - {"SkewT"} | MASSES}
+    | {(name, law) for name in ("SplitConformal", "stddev") for law in NO_VARIANCE}
+    | {("VarianceTemperatureScaler", law) for law in NO_VARIANCE | MASSES}
     # A density set would compare a probability with a density, and two cells of targets do not
     # work where half of the targets are equal.
     | {("CTI", "limited"), ("CTI", "often zero")}

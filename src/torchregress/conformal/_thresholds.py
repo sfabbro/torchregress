@@ -122,6 +122,29 @@ def _weighted(scores: Tensor, alphas: Sequence[float], weights: Tensor, own: Ten
     return torch.stack(columns, dim=-1)
 
 
+def _bandwidth(n: int, p: int, alpha: float) -> float:
+    r"""Scott's rule :math:`n^{-1 / (p + 4)}` for the kernel width :math:`h`, or, where that is
+    wider, the one that leaves :math:`10 / \alpha` effective rows of ``n`` around a new row, for
+    ``p`` features that are independent standard normal variables.
+
+    With the weights :math:`\mathcal N(x_i; c, h^2)` around a typical centre,
+    :math:`\|c\|^2 = p (1 + h^2)`, the effective number of rows (Kish) is
+
+    .. math::
+        n \left(\frac{h^2 (2 + h^2)}{(1 + h^2)^2}\right)^{p / 2} e^{-p / (2 + h^2)} .
+
+    Dependent features leave more rows. A width that depends on the values of the features would
+    cost the exact coverage.
+    """
+    goal = math.log(min(10.0 / (alpha * n), 0.95)) / p
+    low, high = 1e-9, 1e9  # of h^2
+    for _ in range(60):
+        h2 = math.sqrt(low * high)
+        log_share = 0.5 * math.log(h2 * (2.0 + h2)) - math.log1p(h2) - 1.0 / (2.0 + h2)
+        low, high = (h2, high) if log_share < goal else (low, h2)
+    return max(n ** (-1.0 / (p + 4)), math.sqrt(high))
+
+
 class _LocalWeights:
     r"""Random weights that favour the calibration rows near a new row (Hore & Barber 2025).
 
@@ -129,13 +152,16 @@ class _LocalWeights:
     the new row, and row :math:`i` gets the weight :math:`\mathcal N(x_i; \tilde x, h^2 D^2)`:
     given the centre and the set of the ``n + 1`` rows, these are the odds that row :math:`i` is
     the new one, so the weighted quantile keeps its exact coverage. The scales :math:`D` are the
-    standard deviations of the features over the same ``n + 1`` rows.
+    standard deviations of the features over the same ``n + 1`` rows. ``size`` is the number of
+    rows that a new row is compared with, the smallest group.
     """
 
-    def __init__(self, x: Tensor, bandwidth: Optional[float], n: int, who: str) -> None:
+    def __init__(
+        self, x: Tensor, bandwidth: Optional[float], n: int, who: str, *, size: int, alpha: float
+    ) -> None:
         x = self._features(x, n, who)
         if bandwidth is None:
-            bandwidth = n ** (-1.0 / (x.shape[1] + 4))
+            bandwidth = _bandwidth(size, x.shape[1], alpha)
         elif not bandwidth > 0:
             raise ValueError(f"{who}: bandwidth must be positive, got {bandwidth}")
         self.bandwidth = float(bandwidth)
@@ -198,7 +224,10 @@ class Calibration:
             self.group_ids, self.group = torch.unique(self._groups(groups, n), return_inverse=True)
         if bandwidth is not None and x is None:
             raise ValueError(f"{who}: bandwidth= is for local weights: pass x= too")
-        self.local = None if x is None else _LocalWeights(x, bandwidth, n, who)
+        self.local = None
+        if x is not None:
+            size = n if self.group is None else int(self.group.bincount().min())
+            self.local = _LocalWeights(x, bandwidth, n, who, size=size, alpha=min(self.alphas))
         table, mean = [], []
         for rows in self._members():
             s = self.scores[rows]

@@ -148,12 +148,13 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     **A torch** :class:`~torch.distributions.transforms.Transform` acts on the values of ``Y``
     and gives the exact distribution. This is how a prediction for standardized targets returns to
     their units: with ``units = AffineTransform(mean, std)``, train on ``units.inv(y)`` and predict
-    with ``propagate(units, dist)``. An affine transform keeps the family of ``dist``, whichever it
-    is, and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``; both keep the mean and the
-    variance. Units in double precision give a prediction in double precision: the single precision
-    of a network has not the digits of a date. Any other transform gives a
-    :class:`~torch.distributions.transformed_distribution.TransformedDistribution`. The values of
-    a count and the bounds of :func:`censor` keep their probabilities under each of them.
+    with ``propagate(units, dist)``. Units in double precision give a prediction in double
+    precision: the single precision of a network has not the digits of a date. An affine transform
+    keeps the family of ``dist``, whichever it is, and ``ExpTransform`` turns a ``Normal`` into a
+    ``LogNormal``. Any other gives a
+    :class:`~torch.distributions.transformed_distribution.TransformedDistribution`, for one target
+    with its CDF, quantiles, mean and variance. The values of a count and the bounds of
+    :func:`censor` keep their probabilities.
 
     **A function of a row**, such as a network, is linearized around the mean :math:`\mu` of the
     row, with :math:`\Sigma` its covariance:

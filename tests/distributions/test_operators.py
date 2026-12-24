@@ -1157,6 +1157,24 @@ def test_marginal_of_student_t_mixture(form: str) -> None:
     torch.testing.assert_close(cdf, (draws[..., 1] <= y).to(F64).mean(0), atol=4e-3, rtol=0)
 
 
+def test_marginal_of_student_t_and_gaussian_components_together() -> None:
+    """Some components have finite ``df``: which ones may change from row to row."""
+    df = torch.tensor([[4.0, 8.0, math.inf], [math.inf, 5.0, math.inf], [3.0, 6.0, 9.0]])
+    logits, loc, scale = _r(3, 3), _r(3, 3, 2, seed=1), _pos(3, 3, 2, seed=2)
+    joint = StudentTMixture(logits, loc, scale_diag=scale, df=df.to(F64))
+    y = _r(3, 2, seed=3)
+    one = marginal(joint, 1)
+    want = joint.log_prob(y, mask=torch.tensor([False, True]))
+    torch.testing.assert_close(one.log_prob(y[:, 1]), want)
+    torch.testing.assert_close(one.mean, joint.mean[:, 1])
+    torch.testing.assert_close(one.variance, joint.variance[:, 1])
+    low, high = interval(joint, 0.2)
+    torch.testing.assert_close(low[:, 1], interval(one, 0.2)[0])
+    torch.testing.assert_close(M.pit(one, high[:, 1]), torch.full((3,), 0.9, dtype=F64))
+    draws = one.sample((40_000,))
+    torch.testing.assert_close(draws.quantile(0.9, 0), high[:, 1], atol=0.05, rtol=0.03)
+
+
 def test_marginal_of_convolution_and_mixture_wrapper() -> None:
     base = D.MultivariateNormal(_r(4, 3), scale_tril=_tril(4))
     noise = D.Independent(D.Laplace(torch.zeros(4, 3, dtype=F64), _pos(4, 3)), 1)

@@ -62,11 +62,7 @@ def rows2d(t: Tensor) -> Tensor:
 
 
 def _lacks(dist: Distribution, what: str, who: str) -> TypeError:
-    hint = (
-        ": for a change of units, propagate(AffineTransform(loc, scale), dist) keeps it"
-        if isinstance(dist, TransformedDistribution)
-        else ""
-    )
+    hint = "; propagate(transform, base) has it" if type(dist) is TransformedDistribution else ""
     return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{hint}")
 
 

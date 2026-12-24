@@ -101,6 +101,18 @@ def test_local_thresholds_follow_the_scores_nearby() -> None:
     assert wide.at(1, x=torch.zeros(1)).item() == finite_sample_quantile(s, 0.1).item()
 
 
+@pytest.mark.parametrize(("n", "p"), [(150, 8), (900, 4), (900, 40)])
+def test_the_default_bandwidth_leaves_enough_rows(n: int, p: int) -> None:
+    torch.manual_seed(0)
+    x = torch.randn(n, p, dtype=F64)
+    cal = Calibration(_scores(n)[:, None], (0.1,), "test", x=x)
+    assert cal.local is not None
+    near, own = cal.local.near(torch.randn(400, p, dtype=F64))
+    rows = near.sum(-1).square() / near.square().sum(-1)
+    assert 80 < rows.median() < 150  # 10 / alpha = 100
+    assert (own < 0.1 * (near.sum(-1) + own)).double().mean() > 0.93  # finite thresholds
+
+
 def test_a_constant_feature_says_nothing() -> None:
     s = _scores(100)[:, None]
     cal = Calibration(s, (0.1,), "test", x=torch.ones(100, 2))

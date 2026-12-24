@@ -119,6 +119,16 @@ def test_quantiles_match_icdf_and_rebuild() -> None:
     torch.testing.assert_close(back.icdf(torch.tensor(0.5, dtype=torch.float64)), d.mean)
 
 
+def test_default_levels_and_draws() -> None:
+    d = D.Normal(torch.randn(5), 1.0)
+    columns, _ = to_table(d, "quantiles")
+    assert list(columns) == [f"q{k / 20:g}" for k in range(1, 20)]
+    torch.testing.assert_close(columns["q0.95"], d.icdf(torch.tensor(0.95)))
+    own = QuantileDistribution([0.1, 0.4], torch.randn(2, 3, 2).sort(-1).values)
+    assert list(to_table(own, "quantiles")[0]) == ["q0.1", "q0.4"]
+    assert to_table(d, "samples")[0]["samples"].shape == (5, 1000)
+
+
 def test_quantiles_by_bisection() -> None:
     # A mixture has no icdf; a Student t with df < 2 has an infinite variance,
     # so the bracket cannot start at the mean +/- 10 standard deviations.
@@ -224,7 +234,6 @@ def test_unregistered_distributions() -> None:
     ("dist", "kind", "kw", "error", "match"),
     [
         (D.Normal(0.0, 1.0), "moments", {}, ValueError, "kind must be one of"),
-        (D.Normal(0.0, 1.0), "quantiles", {}, ValueError, "needs levels"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.5]}, ValueError, "two levels"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.5, 0.1]}, ValueError, "increasing"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.0, 0.5]}, ValueError, "inside"),
@@ -235,7 +244,6 @@ def test_unregistered_distributions() -> None:
             ValueError,
             "six significant",
         ),
-        (D.Normal(0.0, 1.0), "samples", {}, ValueError, "needs n_samples"),
         (D.Normal(0.0, 1.0), "histogram", {}, ValueError, "needs edges"),
         (D.Normal(0.0, 1.0), "histogram", {"edges": [1.0, 0.0]}, ValueError, "increasing"),
         (D.Normal(0.0, 1.0), "histogram", {"edges": [50.0, 51.0]}, ValueError, "no mass"),

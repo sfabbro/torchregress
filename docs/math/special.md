@@ -121,7 +121,18 @@ $$
 \tag{T5}
 $$
 
-Its prediction is the mean of \(y\) given \(x\) if all target values on the real line were equally
+The noise scale \(\sigma\) is that of the largest likelihood of the batch. There
+
+$$
+\sum_{i} \lVert \yhat_i - y_i \rVert^2 = \sum_{i, j} p_{ij}\, \lVert \yhat_i - y_j \rVert^2,
+\qquad p_{ij} \propto \exp\big( -\lVert \yhat_i - y_j \rVert^2 / 2\sigma^2 \big),
+\quad \sum_j p_{ij} = 1 ,
+$$
+
+which has one root. It is infinite for predictions that say nothing, so \(\sigma\) stays below three
+standard deviations of the targets.
+
+The prediction is the mean of \(y\) given \(x\) if all target values on the real line were equally
 common. For targets in a range \([a, b]\) it is the mean of \(\mathcal N(\yhat, \sigma^2)\)
 [cut at its ends](#eq-truncated).
 

@@ -60,14 +60,13 @@ def to_table(
 
     Args:
         dist: The predictive distribution.
-        kind: ``"params"`` (exact), ``"quantiles"`` (needs ``levels``),
-            ``"samples"`` (needs ``n_samples`` unless ``dist`` is
-            :class:`Empirical`), ``"histogram"`` (needs ``edges``, shared
-            ``[K + 1]`` or per row ``[*batch, K + 1]``; mass outside the edges is
-            dropped) or ``"mixture"`` (a Normal or a Gaussian mixture).
-        levels: Quantile levels in ``(0, 1)``.
-        n_samples: Draws per row.
-        edges: Histogram bin edges.
+        kind: ``"params"`` (exact), ``"mixture"`` (exact, for a Normal or a Gaussian mixture),
+            ``"quantiles"``, ``"samples"`` or ``"histogram"`` (needs ``edges``).
+        levels: Quantile levels in ``(0, 1)``. Default: those that the rows of a
+            :class:`QuantileDistribution` share, else 0.05, 0.10, ..., 0.95.
+        n_samples: Draws per row. Default: all draws of an :class:`Empirical`, else 1000.
+        edges: Bin edges, shared ``[K + 1]`` or per row ``[*batch, K + 1]``. What lies outside is
+            dropped.
 
     Returns:
         ``(columns, meta)``: detached tensors with the rows first, and string
@@ -265,7 +264,10 @@ def _cdf_or_raise(dist: Distribution, x: Tensor, kind: str) -> Tensor:
 def _quantiles(dist: Distribution, levels: Any, info: dict[str, Any]) -> dict[str, Tensor]:
     _univariate(dist, "quantiles")
     if levels is None:
-        raise ValueError("kind='quantiles' needs levels=")
+        levels = torch.arange(1, 20, dtype=torch.float64) / 20
+        if isinstance(dist, QuantileDistribution):
+            own = dist.levels.reshape(-1, dist.levels.shape[-1])
+            levels = own[0] if bool((own == own[:1]).all()) else levels
     ref = _reference_tensor(dist)
     lv = to_f64(levels).reshape(-1)
     if len(lv) < 2:
@@ -287,10 +289,8 @@ def _samples(
     nb = len(dist.batch_shape)
     if isinstance(dist, Empirical) and n_samples is None:
         return {"samples": dist.samples.movedim(0, nb)}
-    if n_samples is None:
-        raise ValueError("kind='samples' needs n_samples= unless dist is Empirical")
     with torch.no_grad():
-        return {"samples": _draw(dist, n_samples).movedim(0, nb)}
+        return {"samples": _draw(dist, 1000 if n_samples is None else n_samples).movedim(0, nb)}
 
 
 def _histogram(

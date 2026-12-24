@@ -203,9 +203,8 @@ def robust_weights(
     | ``"student_t"`` | :math:`(\nu + 1) / (\nu + u^2)` | ``nu=5`` |
 
     The ``"student_t"`` weights are those of the exact Student-t likelihood. They average to 1
-    over :math:`t_\nu` noise, so the inverse of a weighted normal matrix built from them is
-    smaller than the covariance of the estimate, by the factor of
-    :func:`~torchregress.losses.student_t_efficiency`.
+    over :math:`t_\nu` noise, so the inverse of a normal matrix weighted with them is smaller
+    than the covariance of the estimate, by a factor :math:`(\nu + 1) / (\nu + 3)`.
 
     ``weight`` can also be a function of ``|u|``, called with ``weight_params`` as keywords.
 

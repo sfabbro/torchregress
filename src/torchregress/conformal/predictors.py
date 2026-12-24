@@ -78,7 +78,8 @@ class _Predictor:
                 new inputs to these inputs, on any scale.
             x: ``[n, p]`` features, for thresholds that count the rows near a new row more.
             bandwidth: Width of these neighbourhoods, in standard deviations of each feature.
-                Default: ``n ** (-1 / (p + 4))``.
+                Default: Scott's rule ``n ** (-1 / (p + 4))``, or what leaves about ``10 / alpha``
+                rows in each if that is wider.
             cv: Folds, a number or one label per row, to cross-fit the post-hoc steps that made
                 ``pred`` and were fitted on these same rows (interval predictors, without
                 ``groups``, ``weights`` or ``x``). There is then no single threshold, and

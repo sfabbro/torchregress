@@ -54,6 +54,7 @@ from torch.types import _size
 from ..utils.numerics import traced, work_dtype
 from ..utils.validation import as_dist
 from . import _elementary
+from ._quadrature import moments
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
@@ -1390,12 +1391,10 @@ class Truncated(_Bounded):
         u = torch.rand(shape, dtype=ref.dtype, device=ref.device)
         return self.icdf(u.clamp_min(torch.finfo(ref.dtype).tiny))
 
-    def _core(self, who: str) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    def _core(self) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """For a Normal base, where the mass is: ``sign, mode, t0, t1`` with density proportional
         to ``exp(-mode t - t^2 / 2)`` in ``t0 < t < t1``, for the standardized
         ``z = sign (mode + t)``."""
-        if type(self.base) is not Normal:
-            raise NotImplementedError(f"Truncated.{who} is known for a Normal base only")
         loc, scale = self.base.loc, self.base.scale
 
         def standard(bound: Optional[Tensor], missing: float) -> Tensor:
@@ -1412,9 +1411,11 @@ class Truncated(_Bounded):
         start = torch.maximum(a - mode, -torch.full_like(a, 2.0 * _DROP).sqrt())
         return torch.where(flip, -1.0, 1.0), mode, start, torch.minimum(b - mode, reach)
 
-    def _moments(self, who: str) -> tuple[Tensor, Tensor]:
-        """Mean and variance by quadrature: the closed form cancels in the tails."""
-        sign, mode, start, end = self._core(who)
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        """Mean and variance by quadrature: the closed form of a Normal cancels in the tails."""
+        if type(self.base) is not Normal:
+            return moments(self)
+        sign, mode, start, end = self._core()
         mass = first = second = torch.zeros_like(mode)
         for node, weight in zip(*_RULE[:2]):
             t = start + (end - start) * node
@@ -1426,11 +1427,11 @@ class Truncated(_Bounded):
 
     @property
     def mean(self) -> Tensor:
-        return self._moments("mean")[0]
+        return self._moments()[0]
 
     @property
     def variance(self) -> Tensor:
-        return self._moments("variance")[1]
+        return self._moments()[1]
 
 
 def _gauss_legendre(k: int) -> tuple[list[float], list[float], list[list[float]]]:
@@ -1488,7 +1489,7 @@ def _crps_truncated(d: Any, y: Tensor) -> Optional[Tensor]:
     over the parts where the integrands are neither 0 nor 1."""
     if type(d.base) is not Normal:
         return None
-    sign, mode, start, end = d._core("crps")
+    sign, mode, start, end = d._core()
     t = sign * (y - d.base.loc) / d.base.scale - mode
     at = torch.minimum(torch.maximum(t, start), end)
     nodes, weights, cumulative = (torch.tensor(v, dtype=t.dtype, device=t.device) for v in _RULE)
@@ -1666,20 +1667,34 @@ def _marginal_transformed(
     return Transformed(base, transforms, validate_args=False)
 
 
-def _t_components(df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:
-    """Student-t components, or Normal ones when every ``df`` is infinite."""
-    if bool(torch.isinf(torch.as_tensor(df)).all()):
-        return Normal(loc, scale, validate_args=False)
-    return StudentT(df, loc, scale, validate_args=False)
+def _t_mixture(log_w: Tensor, df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:
+    """A mixture of Student-t components on the last batch axis, Normal where ``df`` is infinite."""
+
+    def part(parts: Distribution, log_w: Tensor) -> Distribution:
+        weights = Categorical(logits=log_w.expand(parts.batch_shape), validate_args=False)
+        return MixtureSameFamily(weights, parts, validate_args=False)
+
+    normal = torch.isinf(df)
+    if bool(normal.all()):
+        return part(Normal(loc, scale, validate_args=False), log_w)
+    if not bool(normal.any()):
+        return part(StudentT(df, loc, scale, validate_args=False), log_w)
+    # Both: a mixture of the two mixtures. One without a component in a row has no weight there.
+    parts, totals = [], []
+    for keep, d in (
+        (~normal, StudentT(torch.where(normal, 5.0, df), loc, scale, validate_args=False)),
+        (normal, Normal(loc, scale, validate_args=False)),
+    ):
+        own = torch.where(keep, log_w, -math.inf).expand(loc.shape)
+        totals.append(own.logsumexp(-1))
+        parts.append(part(d, torch.where(totals[-1].isinf().unsqueeze(-1), 0.0, own)))
+    return mixture(parts, torch.stack(torch.broadcast_tensors(*totals), dim=-1))
 
 
 @_register_marginal(StudentTMixture)
 def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: bool) -> Distribution:
     if squeeze:
-        comps = _t_components(d.df, d.loc[..., idx[0]], d.component_scale[..., idx[0]])
-        return MixtureSameFamily(
-            Categorical(logits=d.log_weights, validate_args=False), comps, validate_args=False
-        )
+        return _t_mixture(d.log_weights, d.df, d.loc[..., idx[0]], d.component_scale[..., idx[0]])
     i = torch.as_tensor(idx, device=d.loc.device)
     loc = d.loc.index_select(-1, i)
     if d._form == "diag":
@@ -1703,11 +1718,8 @@ def _per_target(dist: Distribution) -> Distribution:
     if isinstance(dist, Empirical):
         return Empirical(dist.samples, validate_args=False)
     if isinstance(dist, StudentTMixture):
-        parts = _t_components(dist.df.unsqueeze(-2), dist.loc.mT, dist.component_scale.mT)
-        log_w = dist.log_weights.unsqueeze(-2).expand(parts.batch_shape)
-        return MixtureSameFamily(
-            Categorical(logits=log_w, validate_args=False), parts, validate_args=False
-        )
+        log_w, df = dist.log_weights.unsqueeze(-2), dist.df.unsqueeze(-2)
+        return _t_mixture(log_w, df, dist.loc.mT, dist.component_scale.mT)
     marginals = [marginal(dist, j) for j in range(math.prod(dist.event_shape))]
     axis = len(dist.batch_shape)
     return _map_params(lambda *t: torch.stack(t, dim=axis), *marginals)

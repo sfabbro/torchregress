@@ -216,8 +216,9 @@ def test_pinball():
     mu, sd, y = _gaussian()
     want = skm.mean_pinball_loss(y, st.norm.ppf(0.8, mu, sd), alpha=0.8)
     assert float(M.pinball(normal(mu, sd), t(y), levels=[0.8])) == pytest.approx(want, rel=1e-12)
-    with pytest.raises(ValueError, match="levels"):
-        M.pinball(normal(mu, sd), t(y))
+    levels = np.arange(0.05, 1.0, 0.05)
+    want = np.mean([skm.mean_pinball_loss(y, st.norm.ppf(a, mu, sd), alpha=a) for a in levels])
+    assert float(M.pinball(normal(mu, sd), t(y))) == pytest.approx(want, rel=1e-7)
 
 
 def test_cde_loss_of_a_fine_histogram_is_the_density_loss():

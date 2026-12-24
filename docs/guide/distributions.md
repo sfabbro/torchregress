@@ -95,7 +95,8 @@ bulk of the distribution; the likelihood sees the tails.
 
 `DistributionNLLLoss(family)` builds a head for any class with scalar parameters, from
 `torch.distributions` or here. `loss_fn.columns` names the outputs in order, and
-`functools.partial` fixes a parameter, as in `partial(StudentT, df=4.0)`.
+`functools.partial` fixes a parameter, as in `partial(StudentT, df=4.0)`. The tails of
+`StudentT`, `SkewT` and `GEV` are kept light enough for a mean and a variance.
 
 | Shape | Family |
 |:--|:--|

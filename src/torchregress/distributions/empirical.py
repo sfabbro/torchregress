@@ -149,7 +149,8 @@ class Empirical(Distribution):
         self._univariate("cdf")
         draws = self.samples.movedim(0, -1)  # batch + (draws,)
         value = torch.as_tensor(value, dtype=draws.dtype, device=draws.device)
-        return compare(draws, value.unsqueeze(-1)).to(draws.dtype).mean(dim=-1)
+        share = compare(draws, value.unsqueeze(-1)).to(draws.dtype).mean(dim=-1)
+        return share.masked_fill(draws.isnan().any(-1) | value.isnan(), torch.nan)
 
     def cdf(self, value: Tensor) -> Tensor:
         return self._share(value, torch.le)

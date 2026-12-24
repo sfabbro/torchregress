@@ -231,13 +231,13 @@ def test_moments_of_rows_alone_and_in_single_precision(name: str) -> None:
 
 
 def test_rows_of_one_shape_share_their_integral(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen, integral = [], _recalibrated.moments_by_quadrature
+    seen, integral = [], _recalibrated.moments
 
     def counted(d: D.Distribution) -> tuple[torch.Tensor, torch.Tensor]:
         seen.append(d.batch_shape)
         return integral(d)
 
-    monkeypatch.setattr(_recalibrated, "moments_by_quadrature", counted)
+    monkeypatch.setattr(_recalibrated, "moments", counted)
     maps = (score_map(0.6 * _randn(300)), score_map(0.7 * _randn(300, seed=1)))
     loc, df = _randn(600, seed=2), 5.0 + torch.arange(600, dtype=F64) % 2
     for base, size in (

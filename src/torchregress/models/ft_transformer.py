@@ -8,6 +8,13 @@ import torch
 from torch import Tensor, nn
 
 
+def _uniform(*shape: int) -> Tensor:
+    """Starting tokens, uniform up to ``1 / sqrt(d_token)``. With offsets of zero, the first
+    normalization would keep no more of a feature than its sign."""
+    bound = shape[-1] ** -0.5
+    return nn.init.uniform_(torch.empty(*shape), -bound, bound)
+
+
 class FeatureTokenizer(nn.Module):
     """Map each numeric feature to a token with its own scale and bias.
 
@@ -20,10 +27,8 @@ class FeatureTokenizer(nn.Module):
 
     def __init__(self, n_features: int, d_token: int) -> None:
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(n_features, d_token))
-        self.bias = nn.Parameter(torch.empty(n_features, d_token))
-        nn.init.normal_(self.weight, std=0.02)
-        nn.init.zeros_(self.bias)
+        self.weight = nn.Parameter(_uniform(n_features, d_token))
+        self.bias = nn.Parameter(_uniform(n_features, d_token))
 
     def forward(self, x: Tensor) -> Tensor:
         if x.dim() != 2 or x.shape[1] != self.weight.shape[0]:
@@ -32,7 +37,7 @@ class FeatureTokenizer(nn.Module):
 
 
 class FTTransformer(nn.Module):
-    """Feature-tokenizer Transformer for tabular regression/classification.
+    """Feature-tokenizer Transformer for tables (Gorishniy et al. 2021, arXiv:2106.11959).
 
     Examples:
         >>> import torch
@@ -56,7 +61,7 @@ class FTTransformer(nn.Module):
         if d_token % n_heads != 0:
             raise ValueError("d_token must be divisible by n_heads")
         self.tokenizer = FeatureTokenizer(n_features, d_token)
-        self.cls = nn.Parameter(torch.zeros(1, 1, d_token))
+        self.cls = nn.Parameter(_uniform(1, 1, d_token))
         layer = nn.TransformerEncoderLayer(
             d_model=d_token,
             nhead=n_heads,

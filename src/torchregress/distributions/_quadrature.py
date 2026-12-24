@@ -13,10 +13,10 @@ from typing import Any, Callable, Optional
 import torch
 from torch import Tensor
 
-from ..utils.numerics import row_blocks, traced
+from ..utils.numerics import row_blocks, traced, work_dtype
 from ._support import _is_transformed, _push, atoms, counts, is_discrete, nearest, origin
 from ._univariate import _cdf, _cdf_ends, _from_normal_scores, _quantile, landmarks
-from .pytree import _reference_tensor
+from .pytree import _map_params, _reference_tensor
 
 #: The inner nodes of the Lobatto rule of four nodes, from either end of a panel.
 _NODE = 0.5 - 0.5 / math.sqrt(5.0)
@@ -36,13 +36,26 @@ def crps_by_quadrature(dist: Any, y: Tensor) -> Tensor:
     return out + (y - at) * (2.0 * _cdf_ends(dist, y)[0] - 1.0)
 
 
-def moments_by_quadrature(dist: Any) -> tuple[Tensor, Tensor]:
-    r"""The mean and the variance of a ``dist`` in double precision, from
+def _limited(d: Any) -> bool:
+    """Whether some values of ``d`` are censored."""
+    parts = [getattr(d, name, None) for name in ("base", "base_dist", "component_distribution")]
+    parts += getattr(d, "components", [])
+    return hasattr(d, "_beyond") or any(_limited(p) for p in parts if p is not None)
+
+
+def moments(dist: Any) -> tuple[Tensor, Tensor]:
+    r"""The mean and the variance of a ``dist`` of one target, computed in double precision from
     :math:`E[h(Y)] = h(m) + \int_m^\infty h' (1 - F) - \int_{-\infty}^m h' F` with its median."""
+    if _limited(dist):
+        raise NotImplementedError("values beyond a limit are not known, nor is their mean")
+    ref = _reference_tensor(dist)
+    double = work_dtype(ref.device)
+    dist = _map_params(lambda t: t.to(double) if t.is_floating_point() else t, dist)
     at, x, weight, tail, above = _rule(dist)
     area = torch.where(above, weight, -weight) * tail
     mean = at + area.sum((0, 1))
-    return mean, (at - mean).square() + 2.0 * (area * (x - mean)).sum((0, 1))
+    variance = (at - mean).square() + 2.0 * (area * (x - mean)).sum((0, 1))
+    return mean.to(ref.dtype), variance.to(ref.dtype)
 
 
 def _rule(dist: Any, y: Optional[Tensor] = None) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:

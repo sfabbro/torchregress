@@ -25,7 +25,8 @@ one.
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
   `interval(dist, alpha)` and `contains(dist, y)` work on all of them. Densities, tails and quantiles keep their digits
   far from the centre in single precision too, where some of PyTorch's own do not: the log density of a `Weibull` at a
-  small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7.
+  small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7. Every
+  distribution of one target has a `mean` and a `variance`, also after a transform or a truncation.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
@@ -39,8 +40,8 @@ one.
   `fullgraph=True`, and `vmap(grad(loss))` gives the gradient of each row.
 - **Losses**: `DistributionNLLLoss(family)` for any family, `AdaptiveQuantileLoss` (Rudenko et al. 2026),
   `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, whose levels
-  may be given by their number (`MultiQuantileLoss(19)`, the default: 0.05 to 0.95), and a `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
-  precision of the prediction.
+  may be given by their number (`MultiQuantileLoss(19)`, the default: 0.05 to 0.95), and a `proper` flag on every loss.
+  Targets may be in double precision, as NumPy makes them: losses and metrics keep the precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `crps` needs no draws
   for a distribution with a CDF: it uses a closed form, or else a quadrature with an error near 1e-5 of the score.
@@ -124,7 +125,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `GaussianLatentForwardObservationNLLLoss` | `nll(convolve(propagate(forward, latent), Normal(0.0, sigma)), y)`, with `forward` a torch transform such as `ExpTransform()` |
 | `MixtureDensityLoss(k, d)`: `.predict_mean_std(out)`, `.predict_interval(out)`, `.expected_output_size` | `MixtureDensityLoss(k, d)`: `.distribution(out)` with its `mean` and `stddev`, `interval(...)`, `.n_outputs` |
 | `EvidentialRegressionLoss.predict_with_uncertainty(out)` | `.distribution(out)` (Student-t), or `.evidence(out)` for the two parts of the variance |
-| `SkewNormalNLLLoss`, `SkewTLoss`, `JohnsonSUNLLLoss`, `SinhArcsinhNLLLoss`, `GEVNLLLoss`, `AsymmetricLaplaceNLLLoss`, `BetaRegressionNLLLoss`, `NegativeBinomialNLLLoss`, `ZeroInflatedPoissonNLLLoss` | `DistributionNLLLoss(SkewNormal)` and so on, with the family from `torchregress.distributions` or torch |
+| `SkewNormalNLLLoss`, `SkewTLoss`, `JohnsonSUNLLLoss`, `SinhArcsinhNLLLoss`, `GEVNLLLoss`, `AsymmetricLaplaceNLLLoss`, `BetaRegressionNLLLoss`, `NegativeBinomialNLLLoss`, `ZeroInflatedPoissonNLLLoss` | `DistributionNLLLoss(SkewNormal)` and so on, with the family from `torchregress.distributions` or torch. The networks for `SkewT` and `GEV` have to be trained again: `df` and `shape` have links now that keep the variance finite |
 | `skew_normal_nll`, `skew_t_nll`, `johnson_su_nll`, `sinh_arcsinh_nll`, `gev_nll`, `asymmetric_laplace_nll`, `beta_regression_nll`, `WeightedNLLLoss` | `nll(SkewNormal(loc, scale, alpha), y)` and so on |
 | `AFTLoss`, `CensoredGaussianNLLLoss` | `nll(censor(dist, low=low, high=high), y)`, with the limits equal to `y` in the censored rows and infinite elsewhere |
 | `TransformedTargetLoss("log")` | `nll(LogNormal(mean, std), y)`; any other transform: `TransformedDistribution` |
@@ -137,7 +138,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `PoissonGaussianContaminationMixtureLoss`, `EnhancedPoissonGaussianContaminationMixtureLoss` | `nll(mixture([dist, wide], logits), y)` |
 | `DensityWeightedLoss`, `LDSLoss`, `BinReweightedMSELoss`, `BalancedMSELoss(bin_edges)` | `WeightedMSELoss()(y_pred, y, weights=DensityWeights().fit(y_train)(y))` |
 | `FocalRLoss(beta, gamma)` | `(torch.sigmoid(beta * (y_pred - y).abs()) ** gamma * (y_pred - y) ** 2).mean()` |
-| `BalancedMSEBMC(sigma=s)`, `balanced_mse_bmc_loss` | `BalancedMSELoss(sigma=s)` |
+| `BalancedMSEBMC()`, its `fit(y)` and `balanced_mse_bmc_loss` | `BalancedMSELoss()`: every batch gives the noise scale, so there is nothing to fit or to train. `BalancedMSELoss(sigma=s)` fixes it |
 | `RankSimLoss(gamma=w)`, `rank_sim_regularizer`, `rank_n_contrast_loss` | `w * RankSimLoss()(features, y)`, `RankNContrastLoss()(features, y)` |
 | `ConR`, `conr_loss`, `UncertaintyAwareConR` | `torchregress.experimental.imbalanced.ConRLoss` |
 | `PropensityWeightedLoss()(y_pred, y, propensity=p)` | `WeightedMSELoss()(y_pred, y, weights=1 / p)` |
@@ -473,6 +474,9 @@ Repeat the run if you used one of these in 0.5.0.
   targets has the same fix.
 - `risk_coverage_curve` ordered rows with the same uncertainty by their position in the data, so that a constant
   uncertainty had an area above or below the mean risk by chance. They now count with their mean risk.
+- The standard errors of `batched_iteratively_reweighted_fit` were too small with Student-t weights and other robust
+  ones: by 14% for five degrees of freedom, so that 90% intervals covered 84%. They now follow from the curvature of the
+  objective.
 - `GEVNLLLoss` gave no gradient to a shape of exactly 0, so that a network whose last layer starts at zero never learned
   it.
 - `EstimatingEquationPPI` with a covariate of 1e8 or more, such as a mass, gave an intercept of 0 with a standard error

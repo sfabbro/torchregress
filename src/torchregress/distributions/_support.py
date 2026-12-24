@@ -35,7 +35,7 @@ from . import _elementary
 class Transformed(TransformedDistribution):
     """torch's class with the density of this module, 0 outside the range of the transforms, and
     the CDF and quantiles of :mod:`._univariate`. A count or a limit keeps its probability, which
-    a map does not change."""
+    a map does not change. The mean and the variance are integrals of the CDF."""
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
@@ -49,6 +49,21 @@ class Transformed(TransformedDistribution):
         from ._univariate import _quantile
 
         return _quantile(self, value) if _is_transformed(self) else super().icdf(value)
+
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        from ._quadrature import moments
+
+        if not _is_transformed(self):
+            raise NotImplementedError("the moments of a map of several values have no formula")
+        return moments(self)
+
+    @property
+    def mean(self) -> Tensor:
+        return self._moments()[0]
+
+    @property
+    def variance(self) -> Tensor:
+        return self._moments()[1]
 
 
 class _OpenInterval(constraints.interval):

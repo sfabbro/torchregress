@@ -132,6 +132,14 @@ enough calibration rows: \(n_g \ge 1/\alpha - 1\) for a finite threshold.
 let the calibration rows near \(x\) count more. A centre \(\tilde x\) is drawn from a kernel
 \(H(x, \cdot)\) around the test point, and row \(i\) gets the weight \(H(x_i, \tilde x)\) in
 (C6). Drawing the centre, instead of using \(x\) itself, keeps the marginal guarantee exact.
+The kernel is \(\mathcal N(x, h^2 D^2)\) with \(D\) the standard deviations of the \(p\) features. Its
+width \(h\) (`bandwidth=`) is that of Scott's rule, \(n^{-1/(p+4)}\), or, where that is wider, the
+one that would leave \(10 / \alpha\) effective rows of the \(n\) near a new one if the features were
+independent normal variables:
+
+$$
+n \left( \frac{h^2 (2 + h^2)}{(1 + h^2)^2} \right)^{p/2} e^{-p / (2 + h^2)} = \frac{10}{\alpha} .
+$$
 
 ## Covariate shift
 

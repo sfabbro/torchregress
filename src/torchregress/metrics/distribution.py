@@ -406,10 +406,10 @@ def pinball(
 ) -> Tensor:
     r"""Mean pinball (quantile) loss over ``levels``.
 
-    For a :class:`~torchregress.distributions.QuantileDistribution` the levels
-    default to its own; any other type needs ``levels``. The score per entry is the
-    average over levels of :math:`\max(\tau (y - q_\tau), (\tau - 1)(y - q_\tau))`. A
-    vector event is scored target by target.
+    The levels default to those of a :class:`~torchregress.distributions.QuantileDistribution`,
+    else to 0.05, 0.10, ..., 0.95. The score per entry is the average over levels of
+    :math:`\max(\tau (y - q_\tau), (\tau - 1)(y - q_\tau))`. A vector event is scored target by
+    target.
 
     Example:
         >>> import torch
@@ -421,11 +421,10 @@ def pinball(
     """
     dist = _per_target(as_dist(pred, "pinball"))
     y = match_target(dist, y_true)
-    if levels is None:
-        if not isinstance(dist, QuantileDistribution):
-            raise ValueError("pinball needs levels= unless pred is a QuantileDistribution")
+    if levels is None and isinstance(dist, QuantileDistribution):
         tau, q = dist.levels, dist.values
     else:
+        levels = torch.arange(1, 20) / 20 if levels is None else levels
         tau = torch.as_tensor(levels, dtype=y.dtype, device=y.device).reshape(-1)
         q = torch.stack([_quantile(dist, y.new_full(dist.batch_shape, t.item())) for t in tau], -1)
     score = pinball_loss(q, y.unsqueeze(-1), tau).mean(dim=-1)
