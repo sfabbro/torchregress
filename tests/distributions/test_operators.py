@@ -494,6 +494,122 @@ def test_far_tails_with_a_narrow_noise(sigma: float, dtype: torch.dtype) -> None
     torch.testing.assert_close(law.icdf(want.exp()), -y, atol=0, rtol=2e-6)
 
 
+def _cut_peaks(y, w, loc, scale, sigma, low):
+    """Log density of a Gaussian mixture above ``low`` plus normal noise, in closed form."""
+    variance = scale**2 + sigma**2
+    middle = (loc * sigma**2 + y[:, None] * scale**2) / variance
+    width = scale * sigma / variance.sqrt()
+    each = D.Normal(loc, variance.sqrt()).log_prob(y[:, None])
+    each = each + torch.special.log_ndtr((middle - low) / width) + w.log()
+    return each.logsumexp(-1) - (w * torch.special.ndtr((loc - low) / scale)).sum().log()
+
+
+@pytest.mark.parametrize("sigma", [0.1, 1.0, 10.0])
+def test_noise_around_peaks_that_lie_apart(sigma: float) -> None:
+    w, loc, scale = (torch.tensor(v, dtype=F64) for v in ([0.3, 0.7], [1.0, 30.0], [0.2, 2.0]))
+    peaks = D.MixtureSameFamily(D.Categorical(w), D.Normal(loc, scale))
+    y = torch.linspace(-1.0, 40.0, 60, dtype=F64)
+    noise = D.Normal(torch.zeros_like(y), sigma)
+    near = _cut_peaks(y, w, loc, scale, sigma, 0.5) > -20.0
+    law = convolve(truncate(peaks.expand(y.shape), low=0.5), noise)
+    exact = _cut_peaks(y, w, loc, scale, sigma, 0.5)
+    torch.testing.assert_close(law.log_prob(y)[near], exact[near], atol=1e-4, rtol=0)
+    log_scale = propagate(
+        D.ExpTransform(), D.MixtureSameFamily(peaks.mixture_distribution, D.Normal(loc.log(), 0.1))
+    )
+    parts = [convolve(D.LogNormal(m.log(), 0.1), D.Normal(0.0, sigma)) for m in loc]
+    both = torch.stack([p.log_prob(y) for p in parts], -1)
+    exact = (both + w.log()).logsumexp(-1)
+    near = exact > -20.0
+    found = convolve(log_scale.expand(y.shape), noise).log_prob(y)
+    torch.testing.assert_close(found[near], exact[near], atol=1e-6, rtol=0)
+
+
+def test_noise_can_be_a_mixture() -> None:
+    loc, scale, y = _r(5), _pos(5), _r(5, seed=1)
+    w = torch.tensor([0.9, 0.1], dtype=F64)
+    gross = D.MixtureSameFamily(D.Categorical(w), D.Normal(0.0, torch.tensor([0.3, 5.0]).to(F64)))
+    law = convolve(D.Normal(loc, scale), gross)
+    assert isinstance(law, D.MixtureSameFamily)
+    assert type(law.component_distribution) is D.Normal
+    each = [D.Normal(loc, (scale**2 + s**2).sqrt()).log_prob(y).exp() for s in (0.3, 5.0)]
+    torch.testing.assert_close(law.log_prob(y).exp(), 0.9 * each[0] + 0.1 * each[1])
+    twice = convolve(convolve(D.Normal(loc, scale), gross), gross)
+    assert twice.component_distribution.loc.shape == (5, 4)
+    torch.testing.assert_close(twice.variance, scale**2 + 2 * gross.variance)
+    heavy = convolve(D.StudentT(4.0, loc, scale), gross)
+    parts = [convolve(D.StudentT(4.0, loc, scale), D.Normal(0.0, s)) for s in (0.3, 5.0)]
+    exact = 0.9 * parts[0].cdf(y) + 0.1 * parts[1].cdf(y)
+    torch.testing.assert_close(heavy.cdf(y), exact, atol=1e-6, rtol=0)
+    joint = D.MultivariateNormal(_r(3, 2), torch.eye(2, dtype=F64))
+    noise = D.MixtureSameFamily(
+        D.Categorical(w), D.Independent(D.Normal(torch.zeros(2, 2, dtype=F64), 1.0), 1)
+    )
+    assert convolve(joint, noise).component_distribution.batch_shape == (3, 2)
+
+
+def _noisy_bins(y, edges, p, sigma):
+    """Density of a histogram plus normal noise."""
+    below = torch.special.ndtr((y[:, None] - edges) / sigma)
+    return ((below[:, :-1] - below[:, 1:]) * p / edges.diff()).sum(-1)
+
+
+@pytest.mark.parametrize("sigma", [0.05, 1.0, 10.0])
+def test_noise_around_cut_and_rescaled_bins(sigma: float) -> None:
+    edges, p = torch.linspace(-2.0, 6.0, 13, dtype=F64), _pos(12) / _pos(12).sum()
+    y = torch.linspace(-6.0, 12.0, 41, dtype=F64)
+    noise = D.Normal(torch.zeros_like(y), sigma)
+    bins = Histogram(edges, p).expand(y.shape)
+    mirrored = propagate(D.AffineTransform(9.0, -2.0), bins)
+    exact = _noisy_bins(y, (9.0 - 2.0 * edges).flip(0), p.flip(0), sigma)
+    torch.testing.assert_close(
+        convolve(mirrored, noise).log_prob(y).exp(), exact, atol=1e-6, rtol=0
+    )
+    low = edges[3] + 0.25
+    kept = torch.cat([low[None], edges[4:]])
+    mass = torch.cat([p[3:4] * (edges[4] - low) / (edges[4] - edges[3]), p[4:]])
+    exact = _noisy_bins(y, kept, mass / mass.sum(), sigma)
+    found = convolve(truncate(bins, low=low), noise).log_prob(y).exp()
+    torch.testing.assert_close(found, exact, atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("sigma", [0.03, 1.0])
+def test_noise_around_limits_of_a_base_and_in_other_units(sigma: float) -> None:
+    """A density jumps where that of its base does, wherever a cut or a map puts that place."""
+    y = torch.linspace(4.5, 6.5, 21, dtype=F64)
+    noise = D.Normal(torch.zeros_like(y), sigma)
+    one = torch.ones_like(y)
+    exact = convolve(D.Uniform(5.0 * one, 6.0), noise).log_prob(y)
+    half = truncate(D.Uniform(0.0 * one, 1.0), low=0.5)
+    laws = [
+        truncate(D.Uniform(5.0 * one, 6.0), low=2.0),
+        truncate(mixture([D.Uniform(0.0 * one, 1.0), D.Uniform(5.0 * one, 6.0)]), low=2.0),
+        propagate(D.AffineTransform(4.0, 2.0), half),
+        propagate(D.AffineTransform(7.0, -2.0), half),
+        propagate(
+            D.ExpTransform().inv,
+            propagate(D.ExpTransform(), truncate(D.Uniform(3.0 * one, 6.0), low=5.0)),
+        ),
+    ]
+    for law in laws:
+        torch.testing.assert_close(convolve(law, noise).log_prob(y), exact, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("count", [9, 19])
+def test_gradients_of_noisy_quantile_predictions(count: int) -> None:
+    """Whether or not a level of the prediction is one of those of the marks."""
+    levels = torch.linspace(0.0, 1.0, count + 2, dtype=F64)[1:-1]
+    values = (_r(4, 1) + _pos(4, 1) * torch.special.ndtri(levels)).requires_grad_()
+    sigma = _pos(4).requires_grad_()
+    y = _r(4, seed=3)
+
+    def nll(values, sigma):
+        noise = D.Normal(torch.zeros(4, dtype=F64), sigma)
+        return -convolve(QuantileDistribution(levels, values), noise).log_prob(y)
+
+    assert torch.autograd.gradcheck(nll, (values, sigma), atol=1e-5)
+
+
 def test_convolve_draws_mixtures_and_a_second_noise() -> None:
     torch.manual_seed(0)
     noise, y = D.Normal(torch.zeros(4, dtype=F64), 0.3), _r(4, seed=9)

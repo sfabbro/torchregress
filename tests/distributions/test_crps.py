@@ -13,6 +13,7 @@ from scipy.integrate import quad
 
 from torchregress.distributions import (
     FlowDistribution,
+    QuantileDistribution,
     ZeroInflatedPoisson,
     censor,
     convolve,
@@ -21,7 +22,9 @@ from torchregress.distributions import (
     tree_map,
     truncate,
 )
+from torchregress.distributions._quadrature import crps_by_quadrature
 from torchregress.distributions._univariate import _cdf, _quantile
+from torchregress.distributions.crps import exact_crps
 from torchregress.distributions.pytree import _reference_tensor
 from torchregress.metrics import crps
 from torchregress.models import create_flow_model
@@ -280,3 +283,68 @@ def test_crps_by_quadrature_in_every_layout_and_transform(monkeypatch) -> None:
     monkeypatch.setattr(D.Distribution, "_validate_args", False)
     compiled = torch.compile(score, fullgraph=True, backend="aot_eager")
     torch.testing.assert_close(compiled(loc, -loc), want, rtol=1e-4, atol=0)
+
+
+def _noisy_laws(n: int, dtype: torch.dtype = F64) -> dict[str, D.Distribution]:
+    g = torch.Generator().manual_seed(4)
+    a, s = (torch.randn(n, generator=g, dtype=dtype), 0.3 + torch.rand(n, generator=g, dtype=dtype))
+    loc, scale = 4.0 * torch.randn(n, 3, generator=g, dtype=dtype), 0.2 + 2.0 * s[:, None]
+    levels = torch.linspace(0.05, 0.95, 19, dtype=dtype)
+    weights = D.Categorical(logits=torch.randn(n, 3, generator=g, dtype=dtype))
+    return {
+        "student": D.StudentT(3.0 * torch.ones_like(a), a, s),
+        "cauchy": D.StudentT(torch.ones_like(a), a, s),
+        "gamma": D.Gamma(1.0 + s, s),
+        "infinite at 0": D.Gamma(0.5 * torch.ones_like(s), s),
+        "uniform": D.Uniform(a, a + s),
+        "quantiles": QuantileDistribution(levels, a[:, None] + s[:, None] * levels.logit()),
+        "truncated": truncate(D.Normal(a, s), low=torch.zeros_like(a)),
+        "poisson": D.Poisson(8.0 * s),
+        "students": D.MixtureSameFamily(weights, D.StudentT(4.0, loc, scale)),
+        "cut peaks": truncate(D.MixtureSameFamily(weights, D.Normal(loc, scale)), low=-1.0),
+        "two families": mixture([D.Normal(a, s), D.StudentT(4.0 * torch.ones_like(a), a + 3, s)]),
+        "wrapped peaks": convolve(D.Uniform(a, a + 1), D.Laplace(a, s)),
+    }
+
+
+@pytest.mark.parametrize("sigma", [0.03, 0.6, 20.0])
+@pytest.mark.parametrize("name", list(_noisy_laws(1)))
+def test_crps_with_normal_noise(name: str, sigma: float) -> None:
+    """The nodes for the noise-free part against the integral of the CDF, in both precisions."""
+    law = _noisy_laws(6)[name]
+    law = convolve(law, D.Normal(torch.zeros(6, dtype=F64), sigma))
+    y = law.sample(torch.Size([3]))
+    y[0] = law.sample() + 5.0 * sigma + 5.0
+    score = exact_crps(law, y)
+    exact = crps_by_quadrature(law, y)
+    torch.testing.assert_close(score, exact, rtol=2e-3 if name == "cauchy" else 5e-4, atol=0)
+    single = tree_map(lambda t: t.float() if t.is_floating_point() else t, law)
+    found = exact_crps(single, y.float()).to(F64)
+    torch.testing.assert_close(found, score, rtol=1e-4, atol=0)
+
+
+@pytest.mark.parametrize("name", ["student", "gamma", "uniform", "quantiles", "students"])
+def test_crps_with_normal_noise_trains(name: str) -> None:
+    law = convolve(_noisy_laws(3)[name], D.Normal(torch.zeros(3, dtype=F64), 0.4))
+    y, grads = law.sample(), []
+    for score in (lambda d: crps(d, y, reduction="sum"), lambda d: crps_by_quadrature(d, y).sum()):
+        leaves: list[torch.Tensor] = []
+
+        def leaf(t: torch.Tensor) -> torch.Tensor:
+            leaves.append(t.detach().clone().requires_grad_())
+            return leaves[-1]
+
+        score(tree_map(leaf, law)).backward()
+        grads.append([torch.zeros_like(t) if t.grad is None else t.grad for t in leaves])
+    for one, two in zip(*grads, strict=True):
+        torch.testing.assert_close(one, two, atol=2e-3, rtol=0)
+
+
+def test_crps_with_normal_noise_of_one_law() -> None:
+    """Without a batch axis, and with the noise first."""
+    one = convolve(D.Normal(0.0, 0.5), D.StudentT(3.0, 1.0, 2.0))
+    many = convolve(D.StudentT(torch.full((4,), 3.0), 1.0, 2.0), D.Normal(0.0, 0.5))
+    y = torch.linspace(-3.0, 5.0, 4)
+    torch.testing.assert_close(
+        crps(one, y[1], reduction="none"), crps(many, y, reduction="none")[1]
+    )

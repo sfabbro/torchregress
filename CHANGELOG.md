@@ -32,7 +32,8 @@ one.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that
-  holds one. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
+  holds one. The noise may itself be a mixture, such as a Gaussian with rare gross errors: sums go component by
+  component. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
   `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, or a log
   flux to a magnitude, whose scale is negative, and counts and limits keep their probabilities under it. A distribution
   of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
@@ -60,7 +61,8 @@ one.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
-  level, not once per row. A million Student-t intervals with one `df` take a second.
+  level, not once per row. A million Student-t intervals with one `df` take a second. So does the CRPS of 50,000
+  Student-t predictions with Gaussian noise added.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `folds=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used. `SplitConformal` scales the

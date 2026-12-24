@@ -187,7 +187,11 @@ def _crps_mixture(d: Any, y: Tensor) -> Optional[Tensor]:
     w = d.mixture_distribution.probs  # [..., K]
     if isinstance(comp, Categorical):
         return _crps_categorical(Categorical(probs=(w.unsqueeze(-1) * comp.probs).sum(-2)), y)
-    if type(comp) is not Normal or w.shape[-1] > 50:  # more pairs than nodes
+    if type(comp) is not Normal:
+        from .operators import _crps_with_noise
+
+        return _crps_with_noise(d, y)
+    if w.shape[-1] > 50:  # more pairs than nodes
         return None
     mu, sd = comp.loc, comp.scale
     t1 = (w * _a_term(y.unsqueeze(-1) - mu, sd)).sum(-1)

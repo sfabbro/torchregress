@@ -20,10 +20,12 @@ f_y(y \given x) = \int f(y - e \given x)\, g(e)\, de .
 $$
 
 Fitting (E1) to the noisy labels fits \(f\) to the noise-free target. For
-Gaussians it is exact, \(\N(\mu, \Sigma) * \N(m, S) = \N(\mu + m, \Sigma + S)\),
-also per component of a Gaussian mixture: this is extreme deconvolution
-([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). For any
-other two distributions of one target, a sum over nodes \(e_i\) with weights
+Gaussians it is exact, \(\N(\mu, \Sigma) * \N(m, S) = \N(\mu + m, \Sigma + S)\).
+The sum of two mixtures is the mixture of the sums of their components, so it is exact
+for Gaussian mixtures as well: this is extreme deconvolution
+([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). The part of a mixture
+between limits, and its image under a map, are mixtures too, and are taken in the same way.
+For any other two distributions of one target, a sum over nodes \(e_i\) with weights
 \(w_i\) gives
 
 <a id="eq-quadrature"></a>

@@ -256,6 +256,28 @@ $$
 \([l, u]\) lies in a tail. Both scores match those of
 [Jordan, Krüger and Lerch (2019)](https://doi.org/10.18637/jss.v090.i12).
 
+## With Gaussian noise
+
+For \(X + e\) with noise \(e \sim \N(0, \sigma^2)\)
+([`convolve`][torchregress.distributions.convolve]), the noise has an exact average. With
+\(A(d, s) = \E|d + sZ| = d\,\operatorname{erf}\big(d / (s\sqrt2)\big) + s\sqrt{2/\pi}\,
+e^{-d^2/(2s^2)}\) for a standard normal \(Z\),
+
+<a id="eq-crps-noise"></a>
+
+$$
+\CRPS = \E\, A(X - y,\, \sigma) - \tfrac12\, \E\, A\big(X - X',\, \sqrt2\,\sigma\big) .
+\tag{S17}
+$$
+
+Both expectations are sums over the nodes of [(E2)](noise.md#eq-quadrature), a few dozen for each
+row. Where two nodes lie between the same two marks, the second gets back what the sum misses
+at the corner of \(|x - x'|\). A mixture of such sums, or of these and Gaussians, takes its
+pairs across the components, each with its own \(\sigma\). In our tests the relative error is
+below \(5 \cdot 10^{-4}\). Rows for which it may be larger go to the integral of the CDF: much
+probability beyond the last node, a density that is infinite at a bound, or counts with
+\(\sigma < 0.5\).
+
 ## References
 
 - Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
