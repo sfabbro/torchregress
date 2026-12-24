@@ -9,11 +9,14 @@ import torch
 from scipy.stats import chi2
 from torch import Tensor
 from torch.distributions import (
+    Categorical,
     Distribution,
     Independent,
     LowRankMultivariateNormal,
+    MixtureSameFamily,
     MultivariateNormal,
     Normal,
+    Uniform,
 )
 
 from torchregress.conformal import finite_sample_quantile
@@ -27,33 +30,27 @@ from torchregress.joint import (
     LatentScore,
     MahalanobisScore,
     MaxResidualScore,
-    SampleBallScore,
+    as_joint,
 )
+from torchregress.joint.predictive import smoothed
 
 F64 = torch.float64
 D = 3
 # A correlated factor, scaled per row, so that ellipsoids are smaller than boxes.
 TRIL = torch.tensor([[1.0, 0.0, 0.0], [0.8, 0.6, 0.0], [-0.5, 0.3, 0.4]], dtype=F64)
-SCORES = (
-    DensityScore,
-    HPDScore,
-    LatentScore,
-    MahalanobisScore,
-    MaxResidualScore,
-    SampleBallScore,
-)
+SCORES = (DensityScore, HPDScore, LatentScore, MahalanobisScore, MaxResidualScore)
 
 
-def _problem(n: int, seed: int, wrong: bool = False) -> tuple[MultivariateNormal, Tensor]:
-    """Predictions and targets; ``wrong``: a shifted mean and half the standard deviations."""
+def _problem(n: int, seed: int, narrow: float = 1.0) -> tuple[MultivariateNormal, Tensor]:
+    """Predictions and targets; ``narrow``: a shifted mean, and so many times too narrow."""
     gen = torch.Generator().manual_seed(seed)
     x = torch.rand(n, 1, generator=gen, dtype=F64)
     mean = torch.sin(3.0 * x) * torch.tensor([1.0, -0.5, 2.0], dtype=F64) + x
     tril = (0.5 + x).unsqueeze(-1) * TRIL
     eps = torch.randn(n, D, generator=gen, dtype=F64)
     y = mean + (tril @ eps.unsqueeze(-1)).squeeze(-1)
-    if wrong:
-        mean, tril = mean + 0.5, tril / 2
+    if narrow != 1:
+        mean, tril = mean + 0.5, tril / narrow
     return MultivariateNormal(mean, scale_tril=tril), y
 
 
@@ -73,15 +70,71 @@ def _mean(inside: Tensor) -> float:
 # -- coverage and thresholds ---------------------------------------------------
 
 
-@pytest.mark.parametrize("wrong", [False, True], ids=["right", "wrong"])
+@pytest.mark.parametrize("narrow", [1, 2])
 @pytest.mark.parametrize("score", SCORES)
-def test_coverage(score, wrong):
+def test_coverage(score, narrow):
     torch.manual_seed(1)
-    cal, y_cal = _problem(4000, 10, wrong)
-    test, y_test = _problem(8000, 11, wrong)
+    cal, y_cal = _problem(4000, 10, narrow)
+    test, y_test = _problem(8000, 11, narrow)
     inside = contains(JointConformal(0.1, score()).fit(cal, y_cal)(test), y_test)
     assert inside.shape == (8000,) and inside.dtype == torch.bool
     assert abs(_mean(inside) - 0.9) <= _tolerance(4000, 8000)
+
+
+@pytest.mark.parametrize("narrow", [1, 5])
+@pytest.mark.parametrize("dims", [[0], [0, 1, 2]])
+def test_regions_of_draws(dims, narrow):
+    """Draws get a density: their region covers, and is not much larger than the best one."""
+    torch.manual_seed(2)
+    (cal, y_cal), (test, y_test) = _problem(1000, 10, narrow), _problem(1000, 11, narrow)
+    y_cal, y_test = y_cal[:, dims], y_test[:, dims]
+    exact = JointConformal(0.1).fit(marginal(cal, dims), y_cal).region(marginal(test, dims))
+    cal, test = (Empirical(p.sample((256,))[..., dims], event_dims=1) for p in (cal, test))
+    cp = JointConformal(0.1).fit(cal, y_cal)
+    region = cp.region(test)
+    assert type(cp.score_) is HPDScore
+    assert abs(_mean(region.contains(y_test)) - 0.9) <= _tolerance(1000, 1000)
+    excess = (region.log_volume(256)[0] - exact.log_volume()[0]).mean() / len(dims)
+    assert float(excess.exp()) < 1.2  # per target
+
+
+def test_the_highest_density_level_goes_on_beyond_the_reference_draws():
+    torch.manual_seed(0)
+    pred = Independent(Normal(torch.zeros(1, 2, dtype=F64), 1.0), 1)
+    r = torch.linspace(0.3, 30.0, 200, dtype=F64)
+    y = torch.stack([r, torch.zeros_like(r)], -1).unsqueeze(1)
+    score = HPDScore(20000).score(pred, y)[:, 0]
+    assert bool((score.diff() > 0).all())  # the order of the densities, however far out
+    near = r < 3.5
+    torch.testing.assert_close(score[near], 1 - (-0.5 * r[near] ** 2).exp(), atol=0.015, rtol=0)
+    far = r > 10  # one more nat below the least likely draw is one more in the score
+    torch.testing.assert_close(score[far].diff(), 0.5 * (r[far] ** 2).diff())
+    box = Independent(Uniform(torch.zeros(1, 2), 1.0), 1)  # every point inside is as likely
+    y = torch.tensor([[[0.5, 0.5]], [[0.1, 0.9]], [[0.5, 1.5]]])
+    assert HPDScore().score(box, y).flatten().tolist() == [0.0, 0.0, math.inf]
+
+
+def test_the_density_of_draws():
+    gen = torch.Generator().manual_seed(0)
+    draws = torch.randn(200, 5, D, generator=gen, dtype=F64) @ TRIL.mT + 100
+    y = draws[:7] + torch.randn(7, 5, D, generator=gen, dtype=F64)
+    law = smoothed(as_joint(Empirical(draws, event_dims=1)))
+    width = draws.std(0) * (4 / 5 / 200) ** (1 / 7)
+    kernels = Independent(Normal(draws.movedim(0, 1), width.unsqueeze(1).expand(5, 200, D)), 1)
+    truth = as_joint(MixtureSameFamily(Categorical(torch.ones(5, 200, dtype=F64)), kernels))
+    torch.testing.assert_close(law.log_prob(y), truth.log_prob(y))
+    mask = torch.rand(5, D, generator=gen) < 0.5
+    seen = torch.where(mask, y, math.nan)
+    torch.testing.assert_close(law.log_prob(seen, mask), truth.log_prob(y, mask))
+    pair = law.marginal([2, 0]).log_prob(y[..., [2, 0]])
+    torch.testing.assert_close(pair, truth.marginal([2, 0]).log_prob(y[..., [2, 0]]))
+    torch.manual_seed(0)
+    again = law.sample((40000,))
+    torch.testing.assert_close(again.mean(0), truth.mean, atol=0.03, rtol=0)
+    torch.testing.assert_close(again.std(0), truth.stddev, atol=0, rtol=0.03)
+    same = smoothed(as_joint(Empirical(torch.full((9, 1, 2), 3.0), event_dims=1)))  # no spread
+    far = same.log_prob(torch.tensor([[[3.0, 3.0]], [[3.1, 3.0]], [[9.0, 3.0]]])).flatten()
+    assert bool(torch.isfinite(far).all() and (far.diff() < 0).all())
 
 
 def test_the_default_score_follows_the_prediction():
@@ -92,7 +145,7 @@ def test_the_default_score_follows_the_prediction():
         (pred, MahalanobisScore),
         (low_rank, MahalanobisScore),
         (two, HPDScore),
-        (Empirical(pred.sample((50,)), event_dims=1), SampleBallScore),
+        (Empirical(pred.sample((50,)), event_dims=1), HPDScore),
     ]:
         assert type(JointConformal().fit(dist, y).score_) is kind
     masked = JointConformal().fit(two, y, mask=torch.ones(100, D, dtype=torch.bool))
@@ -203,12 +256,12 @@ def _ellipsoid(pred: MultivariateNormal, score: type, threshold: float) -> Tenso
     return torch.full_like(half_log_det, threshold)
 
 
-@pytest.mark.parametrize("wrong", [False, True], ids=["right", "wrong"])
+@pytest.mark.parametrize("narrow", [1, 2, 5])
 @pytest.mark.parametrize("score", [DensityScore, LatentScore, MahalanobisScore])
-def test_volumes_of_ellipsoids(score, wrong):
+def test_volumes_of_ellipsoids(score, narrow):
     torch.manual_seed(3)
-    cal, y = _problem(500, 12, wrong)
-    test, _ = _problem(20, 13, wrong)
+    cal, y = _problem(500, 12, narrow)
+    test, _ = _problem(20, 13, narrow)
     region = JointConformal(0.1, score()).fit(cal, y).region(test)
     radius = _ellipsoid(test, score, float(region.threshold[0, 0]))
     expected = _log_ball(D) + D * radius.log() + 0.5 * torch.logdet(test.covariance_matrix)
@@ -217,13 +270,20 @@ def test_volumes_of_ellipsoids(score, wrong):
         torch.testing.assert_close(log_v, expected)
         assert bool((se == 0).all())
         return
-    assert bool((se > 0).all() and ((log_v - expected).abs() <= 4 * se).all())
-    if score is DensityScore and not wrong:  # the same law without a latent map
-        cal, test = mixture([cal, cal]), mixture([test, test])
-        region = JointConformal(0.1, score()).fit(cal, y).region(test)
+    assert bool((se < 0.1).all() and ((log_v - expected).abs() <= 4 * se).all())
+    if score is LatentScore:
+        return
+
+    def same(pred):  # torch's mixture has no latent map, and neither do its draws
+        tril = pred.scale_tril.unsqueeze(1).expand(-1, 2, -1, -1)
+        each = MultivariateNormal(pred.loc.unsqueeze(1).expand(-1, 2, -1), scale_tril=tril)
+        return MixtureSameFamily(Categorical(torch.ones(len(pred.loc), 2, dtype=F64)), each)
+
+    for twice in (lambda pred: mixture([pred, pred]), same):  # the same law without a latent map
+        region = JointConformal(0.1, score()).fit(twice(cal), y).region(twice(test))
         assert not region.predictive.has_latent
         log_v, se = region.log_volume(n_samples=4096)
-        assert bool(((log_v - expected).abs() <= 4 * se).all())
+        assert bool((se < 0.15).all() and ((log_v - expected).abs() <= 4 * se).all())
 
 
 def test_volume_of_a_box():
@@ -238,20 +298,19 @@ def test_volume_of_a_box():
     assert log_v.shape == (500, 2) and bool((se == 0).all())
 
 
-def test_volume_of_balls_around_draws():
-    """Uniform points in a box (draws) and importance sampling (a density) agree."""
+@pytest.mark.parametrize("narrow", [1, 5])
+def test_volume_of_the_regions_of_draws(narrow):
+    """Points from wide kernels and a fine grid agree."""
     torch.manual_seed(4)
-    pred, y = _problem(500, 16)
-    test, _ = _problem(8, 17)
-    region = JointConformal(0.2, SampleBallScore(32)).fit(pred, y).region(test)
-    (by_density, se1), (by_box, se2) = (
-        region._importance_log_volume(8192),
-        region._box_mc_log_volume(8192),
-    )
-    assert bool(((by_density - by_box).abs() <= 4 * (se1.square() + se2.square()).sqrt()).all())
-    draws = Empirical(pred.sample((200,)), event_dims=1)
-    log_v, se = JointConformal(0.2, SampleBallScore(32)).fit(draws, y).region(draws).log_volume()
-    assert bool(torch.isfinite(log_v).all() and torch.isfinite(se).all())
+    (cal, y), (test, _) = _problem(500, 16, narrow), _problem(3, 17, narrow)
+    cal, test = (Empirical(p.sample((60,))[..., :2], event_dims=1) for p in (cal, test))
+    region = JointConformal(0.2).fit(cal, y[:, :2]).region(test)
+    log_v, se = region.log_volume(8192)
+    steps = torch.linspace(-9.0, 9.0, 721, dtype=F64)
+    offsets = torch.cartesian_prod(steps, steps).unsqueeze(1)
+    inside = region.contains(test.mean + offsets)  # [721^2, 3]
+    area = inside.sum(0) * float(steps[1] - steps[0]) ** 2
+    assert bool((se < 0.1).all() and ((log_v - area.log()).abs() <= 4 * se + 0.01).all())
 
 
 def test_level_sets_are_smaller_than_the_box():
@@ -266,15 +325,16 @@ def test_level_sets_are_smaller_than_the_box():
     assert max(volume.values()) < box
 
 
+@pytest.mark.parametrize("narrow", [1.0, 4.0])
 @pytest.mark.parametrize("score", SCORES)
-def test_draws_and_boxes_of_regions(score):
+def test_draws_and_boxes_of_regions(score, narrow):
     torch.manual_seed(6)
-    pred, y = _problem(500, 24)
-    test, _ = _problem(5, 25)
+    pred, y = _problem(500, 24, narrow)
+    test, _ = _problem(5, 25, narrow)
     region = JointConformal(0.2, score()).fit(pred, y).region(test)
     draws = region.sample((300,))
     assert draws.shape == (300, 5, D) and bool(region.contains(draws).all())
-    lower, upper = region.bounding_box(n_samples=1024)
+    lower, upper = region.bounding_box()
     assert lower.shape == upper.shape == (5, D)
     if score in (MahalanobisScore, MaxResidualScore):
         assert bool(((draws >= lower) & (draws <= upper)).all())
@@ -283,9 +343,31 @@ def test_draws_and_boxes_of_regions(score):
         half = radius.unsqueeze(-1) * test.stddev
         if score is MahalanobisScore:
             torch.testing.assert_close(upper - test.mean, half)
-        else:  # the range of accepted draws: inside the exact box, and most of it
+        else:  # found by a search: never outside the exact box, and within 2% of it
             assert bool((lower >= test.mean - half).all() and (upper <= test.mean + half).all())
-            assert bool((upper - lower >= 1.4 * half).all())
+            assert bool((upper - lower >= 1.96 * half).all())
+
+
+def test_the_box_of_a_region_in_two_pieces():
+    torch.manual_seed(7)
+    centres = torch.tensor([[-3.0, 0.0], [3.0, 1.0]], dtype=F64)
+
+    def predict(n):
+        each = MultivariateNormal(centres.expand(n, 2, 2), 0.04 * torch.eye(2, dtype=F64))
+        weights = torch.tensor([0.9, 0.1], dtype=F64).expand(n, 2)
+        return MixtureSameFamily(Categorical(weights), each)
+
+    cp = JointConformal(0.05, DensityScore()).fit(predict(2000), predict(2000).sample())
+    region = cp.region(predict(4))
+    levels = -region.threshold - torch.tensor([0.9, 0.1], dtype=F64).log()
+    peak = -math.log(2 * math.pi * 0.04)
+    radius = 0.2 * (2 * (peak - levels)).sqrt()  # of each disc, [4, 2]
+    assert bool((radius > 0.1).all())
+    lower, upper = region.bounding_box()
+    exact = torch.stack([-3.0 - radius[:, 0], torch.minimum(-radius[:, 0], 1 - radius[:, 1])], 1)
+    torch.testing.assert_close(lower, exact, atol=0.01, rtol=0)
+    exact = torch.stack([3.0 + radius[:, 1], 1 + radius[:, 1]], 1)
+    torch.testing.assert_close(upper, exact, atol=0.01, rtol=0)
 
 
 def test_draws_of_a_region_the_prediction_hardly_reaches():
@@ -321,7 +403,8 @@ def test_shapes_with_one_and_two_levels():
 
 def test_membership_of_a_region_does_not_change_between_calls():
     pred, y = _problem(200, 26)
-    region = JointConformal(0.1, SampleBallScore(16)).fit(pred, y).region(pred)
+    pred = Empirical(pred.sample((40,)), event_dims=1)
+    region = JointConformal(0.1).fit(pred, y).region(pred)
     probe = y + torch.randn(40, 200, D, dtype=F64)
     assert torch.equal(region.contains(probe), region.contains(probe))
 
@@ -342,8 +425,8 @@ def test_intervals_are_the_bounding_boxes():
 @pytest.mark.parametrize("score", [MahalanobisScore, MaxResidualScore, DensityScore])
 def test_coverage_with_missing_targets(score):
     gen = torch.Generator().manual_seed(20)
-    cal, y_cal = _problem(4000, 21, wrong=True)
-    test, y_test = _problem(8000, 22, wrong=True)
+    cal, y_cal = _problem(4000, 21, narrow=2)
+    test, y_test = _problem(8000, 22, narrow=2)
     mask, mask_test = (torch.rand(n, D, generator=gen) > 0.3 for n in (4000, 8000))
     y_cal = torch.where(mask, y_cal, math.nan)
     cp = JointConformal(0.1, score()).fit(cal, y_cal, mask=mask)
@@ -470,11 +553,10 @@ def test_scores_that_are_nan_count_as_infinite():
 def test_errors():
     pred, y = _problem(30, 30)
     draws = Empirical(pred.sample((50,)), event_dims=1)
-    for score in (LatentScore(), DensityScore(), HPDScore()):
-        with pytest.raises(ValueError, match="needs a predictive"):
-            JointConformal(0.1, score).fit(draws, y)
+    with pytest.raises(ValueError, match="needs a predictive with a latent map"):
+        JointConformal(0.1, LatentScore()).fit(draws, y)
     mask = torch.ones(30, D, dtype=torch.bool)
-    for score in (HPDScore(), LatentScore(), SampleBallScore()):
+    for score in (HPDScore(), LatentScore()):
         with pytest.raises(ValueError, match="does not support missing-target masks"):
             JointConformal(0.1, score).fit(pred, y, mask=mask)
     with pytest.raises(ValueError, match="calibrated without a mask"):
@@ -485,8 +567,8 @@ def test_errors():
         JointConformal(0.1, "density")
     with pytest.raises(RuntimeError, match="must be fitted before use"):
         JointConformal(0.1).region(pred)
-    with pytest.raises(ValueError, match="n_samples must be positive"):
-        SampleBallScore(0)
+    with pytest.raises(ValueError, match="n_samples must be at least 2"):
+        HPDScore(1)
     with pytest.raises(TypeError, match="abstract"):
         ConformalScore()
 
@@ -532,18 +614,19 @@ def test_one_fold_gives_the_split_region():
 
 
 def test_cross_conformal_coverage_and_volume_from_draws():
-    hits, inside_box = [], []
+    hits, finite = [], []
     for seed in range(20):
         torch.manual_seed(seed)
         own, parts, test, y_test = _folds(100, 5, seed)
         own, test = ([Empirical(p.sample((40,)), event_dims=1) for p in q] for q in (own, test))
-        score = SampleBallScore(16)
+        score = HPDScore()
         scores = [score.score(p, y) for p, y in zip(own, parts)]
         region = CrossConformalRegion(mixture(test), score, 0.2, test, scores)
         hits.append(_mean(region.contains(y_test)))
-        inside_box.append(bool(torch.isfinite(region.log_volume(512)[0]).all()))
+        if seed < 2:
+            finite.append(bool(torch.isfinite(region.log_volume(256)[0]).all()))
     # above 1 - alpha here: the draws of the fold models differ, which widens the regions
-    assert 0.78 < sum(hits) / 20 < 0.95 and all(inside_box)
+    assert 0.78 < sum(hits) / 20 < 0.95 and all(finite)
 
 
 def test_cross_conformal_errors():

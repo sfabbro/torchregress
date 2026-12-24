@@ -76,10 +76,28 @@ $$
 | [`DensityScore`][torchregress.joint.DensityScore] | \(-\log p(y \given x)\) | highest density, the same level for every row |
 | [`LatentScore`][torchregress.joint.LatentScore] | \(\lVert T(y; x) \rVert\), with \(T\) the map to a standard normal | image of a ball |
 | [`MaxResidualScore`][torchregress.joint.MaxResidualScore] | \(\max_j \lvert y_j - \mu_j \rvert / \sigma_j\) | box |
-| [`SampleBallScore`][torchregress.joint.SampleBallScore] | \(\min_k \lVert y - y^{(k)} \rVert\), \(y^{(k)} \sim p(\cdot \given x)\) | union of balls |
 
 With missing targets, the Mahalanobis score of the observed ones is put on one scale by
 their number, \(-\log\big(1 - F_{\chi^2_{\lvert O \rvert}}(s^2)\big)\).
+
+**Draws.** A prediction that is only a set of draws \(y^{(1)}, \dots, y^{(K)}\) has no density.
+The scores that need one read that of normal kernels around them, with the width that is best for
+a normal distribution (Scott 1992):
+
+<a id="eq-draw-density"></a>
+
+$$
+\hat p(y \given x) = \frac1K \sum_{k=1}^K \prod_{j=1}^d \frac{1}{h_j}\,
+\varphi\Big( \frac{y_j - y^{(k)}_j}{h_j} \Big),
+\qquad h_j = \operatorname{sd}_k\big( y^{(k)}_j \big) \Big( \frac{4}{(d + 2) K} \Big)^{1 / (d + 4)} .
+\tag{J4}
+$$
+
+**Volumes.** A region without a closed form gets its volume from points \(y_i\) of a density
+\(q\), as the mean of \(1 / q(y_i)\) over those inside and 0 for the others. The points of the
+prediction itself miss most of the region of a model that is too confident, so \(q\) averages it
+with copies that are 2, 4 and 8 times as wide
+([`JointRegion.log_volume`][torchregress.joint.JointRegion]).
 
 **Super-level sets.** [`SLSLoss`][torchregress.losses.SLSLoss] learns the region of smallest
 volume directly, without a density, and
@@ -98,11 +116,11 @@ $$
 u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1),
 \qquad
 \operatorname{LCE} = \int_0^1 \big| \hat F_u(a) - a \big|\, da .
-\tag{J4}
+\tag{J5}
 $$
 
 [`LatentRecalibrator`][torchregress.joint.LatentRecalibrator] moves each latent point
-radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J4) vanishes on the
+radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) vanishes on the
 calibration rows. Levels for predictions without such a map are in
 [Calibration and coverage](checks.md#several-targets).
 
@@ -120,8 +138,8 @@ calibration rows. Levels for predictions without such a map are in
 - Izbicki, R., Shimizu, G. and Stern, R. B. (2022). CD-split and HPD-split: efficient
   conformal regions in high dimensions. *JMLR* 23(87), 1-32.
   [arXiv:2007.12778](https://arxiv.org/abs/2007.12778)
-- Wang, Z. et al. (2023). Probabilistic conformal prediction using conditional random
-  samples. *AISTATS*. [arXiv:2206.06584](https://arxiv.org/abs/2206.06584)
+- Scott, D. W. (1992). *Multivariate Density Estimation*. Wiley.
+  [doi:10.1002/9780470316849](https://doi.org/10.1002/9780470316849)
 - Dheur, V. et al. (2025). A unified comparative study with generalized conformity scores
   for multi-output conformal regression. *ICML*.
   [arXiv:2501.10533](https://arxiv.org/abs/2501.10533)

@@ -34,7 +34,6 @@ icon: lucide/chart-scatter
 | [`MixtureNetworkEngine`][torchregress.joint.MixtureNetworkEngine] | Built-in marginal engine: one network predicting a Gaussian mixture per target. |
 | [`QuantileNetworkEngine`][torchregress.joint.QuantileNetworkEngine] | Built-in marginal engine: one network predicting a grid of quantiles per target. |
 | [`SLSConformal`][torchregress.joint.SLSConformal] | Conformal regions of a trained `SLSLoss`. |
-| [`SampleBallScore`][torchregress.joint.SampleBallScore] | Distance to the nearest predictive draw (PCP; Wang et al. 2023). |
 | [`ScaleRecalibrator`][torchregress.joint.ScaleRecalibrator] | One scale factor per target about the centre of the prediction. |
 | [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | Rung 1: the empirical copula of the training scores (Schaake shuffle). |
 | [`SklarJoint`][torchregress.joint.SklarJoint] | Joint predictive from per-target marginals and a distribution of their normal scores. |
@@ -134,10 +133,6 @@ icon: lucide/chart-scatter
       inherited_members: [fit]
 
 ::: torchregress.joint.SLSConformal
-    options:
-      heading_level: 2
-
-::: torchregress.joint.SampleBallScore
     options:
       heading_level: 2
 

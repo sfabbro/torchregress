@@ -25,7 +25,6 @@ from .regions import (
     LatentScore,
     MahalanobisScore,
     MaxResidualScore,
-    SampleBallScore,
 )
 from .sls import SLSConformal
 
@@ -52,7 +51,6 @@ __all__ = [
     "MixtureNetworkEngine",
     "QuantileNetworkEngine",
     "SLSConformal",
-    "SampleBallScore",
     "ScaleRecalibrator",
     "SchaakeShuffle",
     "SklarJoint",

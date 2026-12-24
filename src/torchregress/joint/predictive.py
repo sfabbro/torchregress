@@ -75,11 +75,12 @@ from ..distributions.pytree import (
     _reference_tensor,
     _register,
 )
-from ..utils.numerics import matvec, safe_cholesky, seeded, solve_root
+from ..utils.numerics import matvec, row_blocks, safe_cholesky, seeded, solve_root
 from ..utils.validation import _values_checked, to_tensor
 from ._common import (
     MOMENT_DRAWS,
     MOMENT_SEED,
+    flat_draws,
     moment_draws,
     sample_shape_of,
     target_index,
@@ -728,6 +729,71 @@ def rescale(base: JointPredictive, loc: Tensor, scale: Tensor) -> JointPredictiv
     return AffineJoint(base, loc, scale)
 
 
+class KernelJoint(JointPredictive):
+    r"""Normal laws of unit spread around ``K`` points, :math:`\frac1K \sum_k N(y; c_k, I)`.
+
+    Args:
+        centres: ``[n, K, d]``.
+    """
+
+    has_density = exact_marginals = True
+
+    def __init__(self, centres: Tensor) -> None:
+        self.centres = centres
+        super().__init__(centres.shape[:1], centres.shape[2:])
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = self._extended_shape(sample_shape)
+        n, k, d = self.centres.shape
+        pick = torch.randint(k, (n, shape[:-2].numel(), 1), device=self.device)
+        centres = self.centres.gather(1, pick.expand(-1, -1, d)).movedim(1, 0)
+        return (centres + torch.randn_like(centres)).reshape(shape)
+
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        y = self._check(value)
+        seen: Union[int, Tensor] = self.event_dim
+        centres = self.centres
+        if mask is not None:  # a missing target adds no distance
+            mask = self._check_mask(y, mask)
+            y, seen = y.masked_fill(~mask, 0.0), mask.sum(-1).to(y)
+            centres = centres.masked_fill(~mask.unsqueeze(1), 0.0)
+        rows = flat_draws(y).movedim(0, 1)  # [n, S, d]
+        k = centres.shape[1]
+        half = 0.5 * centres.square().sum(-1).unsqueeze(1)
+        parts = []
+        for b in row_blocks(rows.shape[1], centres.shape[:2].numel()):
+            each = torch.baddbmm(-half, rows[:, b], centres.mT)  # [n, S, K]
+            top = each.amax(-1, keepdim=True)
+            # A kernel e^-80 times as high as the highest adds nothing, but a slow subnormal number.
+            total = (each - top).clamp_min(-80.0).exp().sum(-1)
+            parts.append(total.log() + top.squeeze(-1))
+        lp = torch.cat(parts, dim=1) - 0.5 * rows.square().sum(-1)
+        constant = 0.5 * math.log(2 * math.pi) * seen + math.log(k)
+        return lp.mT.reshape(y.shape[:-1]) - constant
+
+    def marginal(self, dims: Union[int, Sequence[int]]) -> KernelJoint:
+        return KernelJoint(self.centres[..., target_index(dims, self.event_dim)])
+
+
+def smoothed(law: JointPredictive, n_draws: int = 256, width: float = 1.0) -> JointPredictive:
+    r"""A density for the draws of ``law``: a normal kernel around each of ``n_draws``.
+
+    The kernel is a product over the targets. Its standard deviations are those of the draws
+    times :math:`(4 / ((d + 2) K))^{1 / (d + 4)}`, the best width for a normal law (Scott 1992,
+    doi 10.1002/9780470316849), and times ``width``. It ignores the correlations on purpose: the
+    draws of a network can lie close to a surface on which the targets do not.
+    """
+    few = isinstance(law, SampleJoint) and len(law.samples) <= n_draws
+    draws = (law.samples if few else law.sample((n_draws,))).movedim(0, 1)  # [n, K, d]
+    k, d = draws.shape[1:]
+    loc, std = draws.mean(1), draws.std(1, correction=int(k > 1))
+    # Draws that coincide leave a spread of the size of their rounding.
+    std = torch.maximum(std, torch.finfo(std.dtype).eps * loc.abs().clamp_min(1.0))
+    scale = std * (width * (4 / ((d + 2) * k)) ** (1 / (d + 4)))
+    centres = (draws - loc.unsqueeze(1)) / scale.unsqueeze(1)
+    return rescale(KernelJoint(centres.contiguous()), loc, scale)
+
+
 class MixtureJoint(Mixture, JointPredictive):
     r"""Mixture of joint predictives, :math:`p = \sum_k w_k\, p_k` (a stacked ensemble).
 
@@ -849,6 +915,11 @@ _register(
     AffineJoint,
     lambda d: (("base", "loc", "scale"), [d.base, d.loc, d.scale], None),
     lambda c, _: AffineJoint(*c),
+)
+_register(
+    KernelJoint,
+    lambda d: (("centres",), [d.centres], None),
+    lambda c, _: KernelJoint(c[0]),
 )
 _register(
     MixtureJoint,

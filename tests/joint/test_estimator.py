@@ -96,8 +96,7 @@ def test_every_method_gives_predictions_and_regions(method: str, location: str |
     assert float(model.weights_.sum()) == pytest.approx(1.0, abs=1e-6)
     assert (model.dependence_ is None) == ("sklar" not in members)
     region = model.region(x[:7], alpha=[0.3, 0.1])
-    names = {"gaussian": "mahalanobis", "energy": "sample_ball"}
-    assert region.score.name == names.get(method, "hpd")
+    assert region.score.name == ("mahalanobis" if method == "gaussian" else "hpd")
     inside = region.contains(y[:7])
     assert inside.shape == (7, 2) and bool((inside[:, 0] <= inside[:, 1]).all())
 
