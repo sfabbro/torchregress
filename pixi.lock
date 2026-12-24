@@ -8531,7 +8531,7 @@ packages:
   - statsmodels>=0.15 ; extra == 'test'
   - hypothesis>=6.170.11 ; extra == 'test'
   - torchmetrics>=1.9 ; extra == 'test'
-  - zensical>=0.0.73 ; extra == 'docs'
+  - zensical>=0.1.7 ; extra == 'docs'
   - mkdocstrings-python>=1.18 ; extra == 'docs'
   - matplotlib>=3.11.2 ; extra == 'viz'
   - torchregress[test,docs,viz] ; extra == 'all'
