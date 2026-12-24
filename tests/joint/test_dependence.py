@@ -297,6 +297,35 @@ def test_every_model_runs_with_few_and_many_targets(d):
     assert table["gaussian_copula"] > table["independence"]
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        ConditionalGaussianCopula(max_epochs=5),
+        MixtureDependence(max_epochs=5),
+        FlowDependence(max_epochs=2, hidden_dims=(32, 32)),
+        SchaakeShuffle(n_neighbors=50),
+    ],
+    ids=lambda model: type(model).__name__,
+)
+def test_covariates_have_any_units_and_stay_within_the_fitted_range(model):
+    """One row of a public table lies 100 standard deviations out: a log density of -1e12."""
+    z, x = _scores("depends on x", 400, 13)
+    z = z.float()
+
+    def draws(there: Tensor) -> Tensor:
+        torch.manual_seed(0)
+        return model.predictive(len(there), there).sample((5,))
+
+    model.fit(z, x)
+    reference = draws(x[:7])
+    low, high = x.amin(0), x.amax(0)
+    out = torch.stack([high + 100.0, low - 100.0])
+    torch.testing.assert_close(draws(out), draws(torch.stack([high, low])))
+    # Dates in days: single precision holds them to a quarter of a day only.
+    model.fit(z, 2_460_000.0 + 1e-3 * x)
+    torch.testing.assert_close(draws(2_460_000.0 + 1e-3 * x[:7]), reference, rtol=0, atol=1e-3)
+
+
 def test_a_low_rank_copula():
     gen = _generator(14)
     factor = 0.6 * torch.randn(20, 2, generator=gen, dtype=F64)

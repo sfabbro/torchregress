@@ -29,7 +29,7 @@ from ..utils.numerics import (
     work_dtype,
 )
 from ._quadrature import moments
-from ._support import Density, atoms, density, log_density, nearest, shown, within
+from ._support import Density, Integrated, atoms, density, log_density, nearest, shown, within
 from ._univariate import (
     _distinct,
     _from_normal_scores,
@@ -196,7 +196,7 @@ def range_map(
     return spline
 
 
-class Recalibrated(Distribution):
+class Recalibrated(Integrated):
     r"""The univariate distribution with CDF :math:`\Phi(\tilde G(\Phi^{-1}(F(y))))`.
 
     :math:`F` is the CDF of ``base``. ``maps`` holds the fitted :math:`\tilde G`, and ``cell``
@@ -325,8 +325,6 @@ class Recalibrated(Distribution):
         with torch.no_grad():
             return _from_normal_scores(self, torch.randn(shape, device=self._device))
 
-    _by_quadrature = True
-
     def _moments(self) -> tuple[Tensor, Tensor]:
         law, loc, scale, back = self, 0.0, 1.0, ...
         parts = None if traced() or type(self) is not Recalibrated else _standardized(self.base)
@@ -339,14 +337,6 @@ class Recalibrated(Distribution):
             law = Recalibrated(rows, self.maps, cell[one])
         mean, variance = (t[back].reshape(self.batch_shape).to(self._dtype) for t in moments(law))
         return loc + scale * mean, scale * scale * variance
-
-    @property
-    def mean(self) -> Tensor:
-        return self._moments()[0]
-
-    @property
-    def variance(self) -> Tensor:
-        return self._moments()[1]
 
 
 def _values(edges: Tensor, base: Distribution) -> Tensor:
@@ -421,7 +411,7 @@ class Reweighted(Recalibrated):
         return out.movedim(-1, 0).reshape(shape), log_slope.movedim(-1, 0).reshape(shape)
 
 
-class RecalibratedJoint(Distribution):
+class RecalibratedJoint(Integrated):
     r"""A joint distribution with ``marginals`` for those of ``base``, and the copula of ``base``.
 
     With :math:`F_j` the marginal CDFs of ``base`` and :math:`F'_j` the new ones, it is the law
@@ -481,14 +471,6 @@ class RecalibratedJoint(Distribution):
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
             return self.marginals.push(self.base.sample(torch.Size(sample_shape)))
-
-    @property
-    def mean(self) -> Tensor:
-        return self.marginals.mean
-
-    @property
-    def variance(self) -> Tensor:
-        return self.marginals.variance
 
 
 @_register_marginal(RecalibratedJoint)

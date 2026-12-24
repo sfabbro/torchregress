@@ -5,9 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import warnings
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional, Union
 
@@ -243,30 +241,3 @@ def train(
     module.eval()
     result.best_epoch, result.best = best_epoch, best
     return result
-
-
-#: Number of the draws behind the Monte Carlo ``mean``, ``variance``, ``covariance_matrix`` and
-#: ``center`` of a predictive without closed forms, and their random stream.
-MOMENT_DRAWS: ContextVar[tuple[int, int]] = ContextVar(
-    "torchregress_joint_moment_draws", default=(512, 0x2545F491)
-)
-
-
-@contextmanager
-def moment_draws(n_samples: int, part: int = 0) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws, which are
-    independent for each ``part`` of a mixture.
-
-    Not under ``torch.compile``, which cannot set a context variable: moments there use
-    the default number of draws (and the caller's generators, see :func:`seeded`).
-    """
-    if n_samples < 1:
-        raise ValueError(f"Monte Carlo moments need at least one draw, got {n_samples}")
-    if torch.compiler.is_compiling():
-        yield
-        return
-    token = MOMENT_DRAWS.set((int(n_samples), 97 * MOMENT_DRAWS.get()[1] + part))
-    try:
-        yield
-    finally:
-        MOMENT_DRAWS.reset(token)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import torch
 import torch.utils._pytree as _pytree
@@ -46,10 +46,38 @@ def shown(dist: Distribution) -> str:
     return f"{type(dist).__name__}({', '.join(parts)})"
 
 
-class Transformed(TransformedDistribution):
+class Integrated(Distribution):
+    """Moments without formulas: for one target integrals of the CDF, and for several targets as in
+    :func:`.operators.several_moments`. The mean and the variance come together."""
+
+    @property
+    def _by_quadrature(self) -> bool:
+        return True
+
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        from .operators import moments, several_moments
+
+        return several_moments(self)[:2] if self.event_shape else moments(self)
+
+    @property
+    def mean(self) -> Tensor:
+        return self._moments()[0]
+
+    @property
+    def variance(self) -> Tensor:
+        return self._moments()[1]
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        from .operators import several_moments
+
+        return cast(Tensor, several_moments(self, covariance=True)[2])
+
+
+class Transformed(Integrated, TransformedDistribution):
     """torch's class with the density of this module, 0 outside the range of the transforms, and
     the CDF and quantiles of :mod:`._univariate`. A count or a limit keeps its probability, which
-    a map does not change. The mean and the variance are integrals of the CDF."""
+    a map does not change."""
 
     __repr__ = shown
 
@@ -66,24 +94,16 @@ class Transformed(TransformedDistribution):
 
         return _quantile(self, value) if _is_transformed(self) else super().icdf(value)
 
-    @property
-    def _by_quadrature(self) -> bool:
-        return _is_transformed(self)
 
-    def _moments(self) -> tuple[Tensor, Tensor]:
-        from ._quadrature import moments
-
-        if not _is_transformed(self):
-            raise NotImplementedError("the moments of a map of several values have no formula")
-        return moments(self)
-
-    @property
-    def mean(self) -> Tensor:
-        return self._moments()[0]
-
-    @property
-    def variance(self) -> Tensor:
-        return self._moments()[1]
+def with_moments(dist: Distribution) -> Distribution:
+    """``dist``, or in place of torch's own ``TransformedDistribution``, which has no mean, a
+    :class:`Transformed`."""
+    if type(dist) is TransformedDistribution:
+        return Transformed(dist.base_dist, dist.transforms, validate_args=False)
+    if type(dist) is Independent:
+        inner, dims = with_moments(dist.base_dist), dist.reinterpreted_batch_ndims
+        return dist if inner is dist.base_dist else Independent(inner, dims, validate_args=False)
+    return dist
 
 
 class _OpenInterval(constraints.interval):

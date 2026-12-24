@@ -11,9 +11,9 @@ from typing import Any, Union
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent, TransformedDistribution
+from torch.distributions import Distribution, Independent
 
-from .distributions._support import atoms
+from .distributions._support import atoms, with_moments
 from .distributions.pytree import _reference_tensor
 from .utils.validation import as_dist, match_shape
 
@@ -63,8 +63,6 @@ def rows2d(t: Tensor) -> Tensor:
 
 def _lacks(dist: Distribution, what: str, who: str, err: Exception) -> TypeError:
     why = f": {err}" if str(err) else ""
-    if type(dist) is TransformedDistribution:
-        why = "; propagate(transform, base) has it"
     return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{why}")
 
 
@@ -72,7 +70,7 @@ def center(pred: Prediction, who: str) -> Tensor:
     """Point predictions: a tensor as it is, or the mean of a distribution."""
     if isinstance(pred, Distribution):
         try:
-            return pred.mean
+            return with_moments(pred).mean
         except NotImplementedError as err:
             raise _lacks(pred, "mean", who, err) from err
     return torch.as_tensor(pred)
@@ -80,6 +78,7 @@ def center(pred: Prediction, who: str) -> Tensor:
 
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
     """Both from one integral, for the distributions that have no formula."""
+    dist = with_moments(dist)
     base: Any = scalar_base(dist)
     try:
         if getattr(base, "_by_quadrature", False):

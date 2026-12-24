@@ -25,9 +25,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union, cast
 
 import numpy as np
@@ -53,10 +51,11 @@ from torch.distributions import (
 )
 from torch.types import _size
 
-from ..utils.numerics import seeded, traced, work_dtype
+from ..utils.numerics import traced, work_dtype
 from ..utils.validation import as_dist
 from . import _elementary
-from ._quadrature import UNKNOWN_BEYOND, crps_by_quadrature, moments
+from ._draws import drawn_moments, kept_draws
+from ._quadrature import UNKNOWN_BEYOND, _limited, crps_by_quadrature, moments
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
@@ -1566,38 +1565,6 @@ def _register_marginal(cls: type, *, subclasses: bool = False) -> Callable[[_Mar
     return decorator
 
 
-# The number of draws, and the random stream that they come from.
-_MARGINAL_DRAWS: ContextVar[tuple[int, int]] = ContextVar(
-    "torchregress_marginal_draws", default=(1000, 0x5DEECE66)
-)
-
-
-@contextmanager
-def _marginal_draws(n_samples: int, part: int = 0) -> Generator[None]:
-    """Within the block, marginals without a closed form are those of ``n_samples`` draws, which
-    are independent for each ``part`` of a mixture."""
-    if torch.compiler.is_compiling():  # it cannot set a context variable
-        yield
-        return
-    token = _MARGINAL_DRAWS.set((n_samples, 97 * _MARGINAL_DRAWS.get()[1] + part))
-    try:
-        yield
-    finally:
-        _MARGINAL_DRAWS.reset(token)
-
-
-def _kept_draws(dist: Distribution) -> Tensor:
-    """Draws ``[S, *batch, *event]`` for the marginals of ``dist``. It keeps them, so that every
-    function sees the same ones and a flow is sampled once. Equal predictions get equal draws."""
-    kept, (n_samples, seed) = vars(dist).get("_draws"), _MARGINAL_DRAWS.get()
-    if kept is None or len(kept) < n_samples:
-        with torch.no_grad(), nullcontext() if traced() else seeded(seed % 2**63):
-            kept = _draw(dist, n_samples)
-        if not traced():
-            vars(dist)["_draws"] = kept
-    return cast(Tensor, kept)
-
-
 def _closed_marginal(dist: Distribution, idx: list[int], squeeze: bool) -> Optional[Distribution]:
     fn = _MARGINALS.get(type(dist))
     if fn is None:
@@ -1640,7 +1607,7 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     at = idx[0] if squeeze else idx
     found = _closed_marginal(dist, idx, squeeze)
     if found is None:
-        found = Empirical(_kept_draws(dist)[..., at], event_dims=int(not squeeze))
+        found = Empirical(kept_draws(dist)[..., at], event_dims=int(not squeeze))
     return _carry_bounds(dist, found, lambda bound: bound[..., at])
 
 
@@ -1794,9 +1761,43 @@ def _per_target(dist: Distribution) -> Distribution:
     size = dist.event_shape[0] if len(dist.event_shape) == 1 else 0
     marginals = [_closed_marginal(dist, [j], True) for j in range(size)]
     if not marginals or marginals[0] is None:
-        return Empirical(_kept_draws(dist), validate_args=False)
+        return Empirical(kept_draws(dist), validate_args=False)
     axis = len(dist.batch_shape)
     return _map_params(lambda *t: torch.stack(t, dim=axis), *marginals)
+
+
+def _closed_marginals(dist: Any) -> Optional[Distribution]:
+    """The marginals of a distribution over ``D`` targets, as in :func:`_per_target`, if they have
+    closed forms."""
+    if hasattr(dist, "_closed_marginals"):  # a joint predictive
+        return cast(Optional[Distribution], dist._closed_marginals())
+    return None if _closed_marginal(dist, [0], True) is None else _per_target(dist)
+
+
+def several_moments(
+    dist: Distribution, covariance: bool = False
+) -> tuple[Tensor, Tensor, Optional[Tensor]]:
+    """Mean and variance ``[*batch, D]`` and, if asked, covariance ``[*batch, D, D]`` of a
+    distribution over ``D`` targets that has no formula for them.
+
+    The means and the variances are those of the marginals where these have closed forms. The
+    correlations, and the moments of the others, are those of 512 draws.
+    """
+    if len(dist.event_shape) != 1:
+        raise NotImplementedError("the moments of this distribution have no formula")
+    if _limited(dist):
+        raise NotImplementedError(UNKNOWN_BEYOND)
+    closed: Any = _closed_marginals(dist)
+    if closed is None:
+        mean, variance, cov = drawn_moments(dist, covariance)
+        return mean.clone(), variance.clone(), None if cov is None else cov.clone()
+    integrated = getattr(closed, "_by_quadrature", False)
+    mean, variance = closed._moments() if integrated else (closed.mean, closed.variance)
+    if not covariance:
+        return mean, variance, None
+    _, drawn, cov = drawn_moments(dist, covariance)
+    scale = (variance / torch.where(drawn > 0, drawn, 1.0)).sqrt()
+    return mean, variance, cast(Tensor, cov) * scale.unsqueeze(-1) * scale.unsqueeze(-2)
 
 
 def _covariance(dist: Distribution) -> Optional[Tensor]:

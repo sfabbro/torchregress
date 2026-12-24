@@ -26,8 +26,9 @@ one.
   `quantile(dist, q)`, `interval(dist, alpha=0.1)` and `contains(dist, y, alpha=0.1)` work on all of them. Densities,
   tails and quantiles keep their digits far from the centre in single precision too, where some of PyTorch's own do not:
   the log density of a `Weibull` at a small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or
-  a `Cauchy` below 1e-7. Every distribution of one target has a `mean` and a `variance`, also after a transform or a
-  truncation, and they are infinite where its tails are that heavy.
+  a `Cauchy` below 1e-7. Every distribution of one target has a `mean` and a `variance`, also a flow or one after a
+  transform or a truncation, and they are infinite where its tails are that heavy. A flow over several targets takes
+  them from 512 draws, the same ones each time.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that
@@ -77,6 +78,7 @@ one.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
 - **scikit-learn**: `JointRegressor` and `ConformalRegressor` work in its pipelines, `cross_val_score` and `GridSearchCV`.
+  Their `score(X, y)` is the R² of the predicted means; give `scoring=` a proper score to compare distributions.
 - **Printing**: a composed prediction shows its parts, and a calibrator or a conformal predictor the call that makes it.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
   estimate, so `interval(estimate, alpha=0.1)` is its confidence interval.
@@ -518,6 +520,9 @@ Repeat the run if you used one of these in 0.5.0.
 - `JointRegressor` needed targets near 1. For fluxes of 1e-17 its predictions were off by a factor of 1e9, and dates
   lost their digits in single precision. The fit is now the same in any units, and the predictions have the precision
   of `Y`.
+- The networks of `ConditionalGaussianCopula`, `MixtureDependence` and `FlowDependence` extrapolated for covariates far
+  outside those of the fit. A few such rows took the mean log density of one benchmark fit from 17 to -1e12. Covariates
+  are now clamped to the fitted range, as `JointRegressor` does.
 - The log likelihoods of large counts lost their digits in single precision: by up to 0.15 at 100,000 counts and by 1 at a
   million. `PoissonGaussianLoss` refused expected counts above 25,000. It now takes any, in less time (2 µs per value
   instead of 14 to 200 on one core), and its `distribution` gives intervals and the CRPS.

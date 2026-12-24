@@ -893,7 +893,7 @@ class JointRegressor(Parameters):
         self.lr, self.weight_decay = lr, weight_decay
         self.val_fraction, self.conformal_fraction = val_fraction, conformal_fraction
         self.cv, self.recalibrate, self.clip_features = cv, recalibrate, clip_features
-        self.score, self.n_members, self.device, self.seed = score, n_members, device, int(seed)
+        self.score_fn, self.n_members, self.device, self.seed = score, n_members, device, int(seed)
 
         self.members_: list[str] = []
         self.weights_: Optional[Tensor] = None
@@ -1216,7 +1216,7 @@ class JointRegressor(Parameters):
                 + ("" if self._cross else " or conformal_fraction, or call calibrate() with more")
             )
         # Rows with missing targets calibrate a second region, for test rows with a mask.
-        masked = self.score or MahalanobisScore()
+        masked = self.score_fn or MahalanobisScore()
         if n_complete == len(rows.x) or not masked.supports_mask:
             masked = None
         return (self._cross_region if self._cross else self._split_region)(
@@ -1237,11 +1237,11 @@ class JointRegressor(Parameters):
             pred = self._predict(x)
             return pred if dims is None else pred.marginal(dims)
 
-        key = (alpha_levels(alpha), dims and tuple(dims), self.score)
+        key = (alpha_levels(alpha), dims and tuple(dims), self.score_fn)
         if key not in self._calibrated:
             complete = rows.rows(rows.complete)
             pred = predict(complete.x)
-            fitted = [JointConformal(alpha, self.score)._calibrate(pred, complete.y)]
+            fitted = [JointConformal(alpha, self.score_fn)._calibrate(pred, complete.y)]
             if masked is not None:
                 conformal = JointConformal(alpha, masked)
                 fitted.append(conformal._calibrate(predict(rows.x), rows.y, mask=rows.observed))
@@ -1283,11 +1283,11 @@ class JointRegressor(Parameters):
                 out.append(values.cpu())
             return out
 
-        key = (dims and tuple(dims), self.score)
+        key = (dims and tuple(dims), self.score_fn)
         if key not in self._calibrated:
             # Chosen per fold model: their stacks may differ.
             folds_of = (predict(k, rows.x[:1]) for k in range(len(self._stacks)))
-            scores = [self.score or default_score(pred) for pred in folds_of]
+            scores = [self.score_fn or default_score(pred) for pred in folds_of]
             fitted = [(scores, out_of_fold(scores, rows.complete, False), False)]
             if masked is not None:
                 scores = [masked] * len(self._stacks)

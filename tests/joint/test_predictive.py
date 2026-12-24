@@ -40,6 +40,7 @@ from torchregress.distributions import (
     to_table,
     tree_map,
 )
+from torchregress.distributions._draws import MOMENTS
 from torchregress.joint import (
     GaussianCopula,
     JointPredictive,
@@ -47,7 +48,6 @@ from torchregress.joint import (
     SklarJoint,
     as_joint,
 )
-from torchregress.joint._common import moment_draws
 from torchregress.joint.predictive import GaussianJoint, rescale
 from torchregress.losses import (
     EvidentialRegressionLoss,
@@ -310,7 +310,7 @@ def test_latent_map(case: Case) -> None:
 def test_moments(case: Case) -> None:
     family, dist, joint = case
     torch.manual_seed(2)
-    with torch.no_grad(), moment_draws(20_000):  # the graph of a flow would take 3 GB
+    with torch.no_grad(), MOMENTS.of(20_000):  # the graph of a flow would take 3 GB
         mean, cov = joint.mean, joint.covariance_matrix
         diagonal = cov.diagonal(dim1=-2, dim2=-1)
         torch.testing.assert_close(
@@ -469,7 +469,7 @@ def test_components_without_closed_forms_get_their_share_of_the_draws() -> None:
     logits = torch.tensor([0.6, 0.37, 0.03], dtype=F64).log()
     joint = as_joint(mixture([first, as_joint(exact), last], logits=logits))
     assert not joint.has_density and not joint.exact_marginals
-    with moment_draws(1000):
+    with MOMENTS.of(1000):
         cov, mean = joint.covariance_matrix, joint.mean
     assert first.sizes == [600] and last.sizes == [32]  # once for both moments, at least 32
     assert mean.shape == (N, D) and float(torch.linalg.eigvalsh(cov).min()) > 0
@@ -484,7 +484,7 @@ def test_stratified_moments_beat_as_many_draws_of_the_mixture() -> None:
     for seed in range(40):
         torch.manual_seed(seed)
         joint = as_joint(mixture([_Draws(c) for c in components], logits=logits))
-        with moment_draws(256, seed):
+        with MOMENTS.of(256, seed):
             stratified.append(((joint.mean - exact.mean) / sd).square().mean())
         plain.append(((exact.sample((256,)).mean(0) - exact.mean) / sd).square().mean())
     assert float(torch.stack(stratified).mean() / torch.stack(plain).mean()) < 0.8
@@ -505,12 +505,10 @@ def test_moments_from_draws_are_kept_on_the_object() -> None:
     cov.zero_()  # a copy
     assert torch.equal(joint.mean, mean) and float(joint.covariance_matrix.abs().sum()) > 0
     assert joint.sizes == [512, 512]
-    with moment_draws(64):
+    with MOMENTS.of(64):
         assert not torch.equal(joint.mean, mean)
     assert joint.sizes == [512, 512, 64]
     assert torch.equal(_Draws(_mvn()).mean, mean)  # equal predictions have equal moments
-    with pytest.raises(ValueError, match="at least one"), moment_draws(0):
-        pass
 
 
 def test_moments_that_carry_gradients_are_not_kept() -> None:
@@ -527,7 +525,7 @@ def test_moments_that_carry_gradients_are_not_kept() -> None:
             return self.store.reshape(self._extended_shape(sample_shape))
 
     joint = Learned()
-    with moment_draws(50):
+    with MOMENTS.of(50):
         with torch.no_grad():
             assert not joint.mean.requires_grad
         (grad,) = torch.autograd.grad(joint.mean.sum(), store)

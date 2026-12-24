@@ -9,6 +9,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import Empirical, quantile
+from torchregress.distributions._support import with_moments
 from torchregress.distributions.pytree import _draw
 from torchregress.utils.numerics import traced
 from torchregress.utils.reduction import effective_weights, reduce_values
@@ -26,7 +27,7 @@ def point_of(pred: Any, middle: bool = False) -> Tensor:
     pred = carrier(pred)
     if not isinstance(pred, Distribution):
         return as_float(pred)
-    return quantile(pred, 0.5) if middle else pred.mean
+    return quantile(pred, 0.5) if middle else with_moments(pred).mean
 
 
 def point_pair(

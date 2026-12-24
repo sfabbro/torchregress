@@ -10,31 +10,39 @@ import pytest
 import torch
 from scipy import integrate, stats
 from torch.distributions import (
+    AffineTransform,
     Beta,
     ExpTransform,
     Gamma,
     Independent,
     Laplace,
+    LogNormal,
+    MultivariateNormal,
     Normal,
     Poisson,
     SigmoidTransform,
     StudentT,
+    TransformedDistribution,
 )
 
 from torchregress._predictions import center
 from torchregress.distributions import (
     GEV,
+    FlowDistribution,
     SinhArcsinh,
     SkewNormal,
     censor,
     convolve,
     interval,
+    marginal,
     mixture,
     operators,
     propagate,
     truncate,
 )
-from torchregress.metrics import crps
+from torchregress.joint import as_joint
+from torchregress.metrics import crps, report, rmse
+from torchregress.models import create_flow_model
 
 F64 = torch.float64
 
@@ -207,3 +215,71 @@ def test_a_vector_after_a_map_and_a_limited_value() -> None:
                 getattr(law, moment)
     with pytest.raises(TypeError, match=r"needs the mean of Censored.*quantile\(dist, 0.5\)"):
         center(limited.components[0], "this")
+
+
+@pytest.mark.parametrize("name", ["nsf", "maf"])
+def test_a_flow_over_one_target_has_the_moments_of_its_density(name: str) -> None:
+    torch.manual_seed(0)
+    flow = FlowDistribution(create_flow_model(1, 2, name).double(), torch.randn(6, 2).double())
+    y = torch.linspace(-40.0, 40.0, 200_001, dtype=F64)
+    p = flow.log_prob(y.reshape(-1, 1, 1).expand(-1, 6, 1)).exp()
+    mean = torch.trapezoid(p * y[:, None], y, dim=0)
+    variance = torch.trapezoid(p * (y[:, None] - mean).square(), y, dim=0)
+    torch.testing.assert_close(flow.mean, mean[:, None], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(flow.variance, variance[:, None], rtol=1e-3, atol=0.0)
+    torch.testing.assert_close(flow.covariance_matrix[:, 0], flow.variance)
+    torch.testing.assert_close(marginal(flow, 0).mean, flow.mean[:, 0])
+    context = torch.randn(3, 2, dtype=F64, requires_grad=True)
+    (slope,) = torch.autograd.grad(FlowDistribution(flow.flow, context).mean.sum(), context)
+    assert bool(slope.isfinite().all()) and bool((slope != 0).all())
+
+
+@torch.no_grad()
+def test_a_flow_over_several_targets_has_the_moments_of_draws() -> None:
+    torch.manual_seed(0)
+    flow = FlowDistribution(create_flow_model(3, 2), torch.randn(40, 2))
+    many = flow.sample((20_000,))
+    error = (flow.mean - many.mean(0)) / many.std(0)
+    assert float(error.square().mean().sqrt()) < 1.3 / math.sqrt(512)
+    assert float((flow.variance / many.var(0)).log().abs().mean()) < 0.1
+    torch.testing.assert_close(flow.covariance_matrix.diagonal(dim1=1, dim2=2), flow.variance)
+    torch.testing.assert_close(as_joint(flow).mean, flow.mean)
+    before = torch.get_rng_state()
+    again = FlowDistribution(flow.flow, flow.context)  # an equal prediction
+    torch.testing.assert_close(again.mean, flow.mean, rtol=0.0, atol=0.0)
+    assert torch.equal(before, torch.get_rng_state())
+    y = many[0]
+    assert float(rmse(flow, y)) == report(flow, y)["rmse"]
+    shifted = propagate(AffineTransform(torch.arange(3.0), 2.0), flow)
+    torch.testing.assert_close(shifted.mean, torch.arange(3.0) + 2.0 * flow.mean)
+
+
+def test_moments_of_a_map_of_several_targets() -> None:
+    root = torch.tensor([[1.0, 0.0], [0.6, 0.5]], dtype=F64)
+    gauss = MultivariateNormal(torch.tensor([[0.2, -0.4]], dtype=F64), scale_tril=root)
+    law = propagate(ExpTransform(), gauss)
+    half = 0.5 * gauss.variance
+    mean = (gauss.mean + half).exp()
+    torch.testing.assert_close(law.mean, mean, rtol=1e-6, atol=0.0)
+    torch.testing.assert_close(
+        law.variance, mean.square() * (2.0 * half).expm1(), rtol=3e-5, atol=0.0
+    )
+    torch.testing.assert_close(law.covariance_matrix.diagonal(dim1=1, dim2=2), law.variance)
+    limited = propagate(
+        ExpTransform(), censor(Independent(Normal(torch.zeros(4, 2), 1.0), 1), low=0.0)
+    )
+    with pytest.raises(NotImplementedError, match="beyond a limit are not known"):
+        _ = limited.mean
+
+
+def test_the_scores_of_points_take_a_transformed_distribution_of_torch() -> None:
+    torch.manual_seed(0)
+    loc, y = torch.randn(50), torch.randn(50).exp()
+    plain = TransformedDistribution(Normal(loc, 0.5), ExpTransform())
+    exact = LogNormal(loc, 0.5)
+    torch.testing.assert_close(rmse(plain, y), rmse(exact, y), rtol=1e-5, atol=0.0)
+    vector = Independent(
+        TransformedDistribution(Normal(loc.reshape(25, 2), 0.5), ExpTransform()), 1
+    )
+    torch.testing.assert_close(rmse(vector, y.reshape(25, 2)), rmse(exact, y), rtol=1e-5, atol=0.0)
+    assert report(plain, y)["rmse"] == pytest.approx(report(exact, y)["rmse"], rel=1e-5)

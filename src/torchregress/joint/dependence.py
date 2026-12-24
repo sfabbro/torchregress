@@ -234,6 +234,8 @@ class Dependence(Shown, ABC):
     ``fit(z, x)`` learns from scores ``z [N, d]`` (and optionally covariates
     ``x [N, p]``); ``predictive(n, x)`` returns the distribution of the scores of ``n`` new
     rows (batch shape ``[n]``, event shape ``[d]``), to be passed to :class:`SklarJoint`.
+    The models that use the covariates take them in any units, and clamp those of a new row to
+    the range of the fitted ones.
 
     Examples:
         >>> import torch
@@ -252,6 +254,8 @@ class Dependence(Shown, ABC):
     def __init__(self) -> None:
         self._event_dim: Optional[int] = None
         self._like = torch.empty(0)  # of the dtype and on the device of the scores
+        # Location, scale, minimum and maximum of each covariate
+        self._units: Optional[tuple[Tensor, Tensor, Tensor, Tensor]] = None
         #: Whether the model was fitted with covariates (and needs them to predict).
         self.conditional: bool = False
         #: Wall-clock seconds of the last :meth:`fit`.
@@ -318,7 +322,19 @@ class Dependence(Shown, ABC):
         if x is not None and (x.dim() != 2 or x.shape[0] != z.shape[0]):
             raise ValueError(f"x must be [N, p] with N = {z.shape[0]}, got {tuple(x.shape)}")
         self._event_dim = int(z.shape[1])
-        self._like = z.new_empty(0)
+        self._like, self._units = z.new_empty(0), None
+        if x is not None:
+            x = x.to(z.device, torch.promote_types(x.dtype, z.dtype))
+            self._units = (*units_of(x), x.amin(0), x.amax(0))
+
+    def _covariates(self, n: int, x: Optional[Tensor]) -> Tensor:
+        """The covariates of ``n`` rows, standardised, within the range of the fitted rows: beyond
+        it a network extrapolates arbitrarily."""
+        assert self._units is not None
+        if x is None or x.shape[0] != n:
+            raise ValueError(f"x must be [n, p] with n = {n}")
+        loc, scale, low, high = self._units
+        return ((x.to(loc).clamp(low, high) - loc) / scale).to(self._like)
 
 
 def _score_moments(z: Tensor) -> tuple[Tensor, Tensor]:
@@ -543,7 +559,6 @@ class _NetworkDependence(Dependence):
         self.val_fraction, self.seed = float(val_fraction), int(seed)
         self.net_: Optional[nn.Module] = None
         self.training_: dict[str, Any] = {}
-        self._units: Optional[tuple[Tensor, Tensor]] = None  # mean and scale of the covariates
 
     @abstractmethod
     def _network(self, d: int, context_dim: int) -> nn.Module:
@@ -554,18 +569,12 @@ class _NetworkDependence(Dependence):
         """Distribution of the scores for the standardised covariates ``context``."""
 
     def _context(self, n: int, x: Optional[Tensor]) -> Tensor:
-        if self._units is None:
-            return self._like.new_ones(n, 1)
-        if x is None or x.shape[0] != n:
-            raise ValueError(f"x must be [n, p] with n = {n}")
-        loc, scale = self._units
-        return (x.to(self._like) - loc) / scale
+        return self._like.new_ones(n, 1) if self._units is None else self._covariates(n, x)
 
     def fit(self, z: Tensor, x: Optional[Tensor] = None) -> _NetworkDependence:
         start = time.perf_counter()
         self._remember(z, x)
         self.conditional = x is not None
-        self._units = None if x is None else units_of(x.to(device=z.device, dtype=z.dtype))
         n_rows, d = z.shape
         with seeded(self.seed):
             net = self._network(d, 0 if x is None else int(x.shape[1]))
@@ -915,7 +924,6 @@ class SchaakeShuffle(Dependence):
         self.n_neighbors = n_neighbors
         self.template_: Optional[Tensor] = None
         self._x_train: Optional[Tensor] = None
-        self._units: Optional[tuple[Tensor, Tensor]] = None  # mean and scale of the covariates
 
     def fit(self, z: Tensor, x: Optional[Tensor] = None) -> SchaakeShuffle:
         start = time.perf_counter()
@@ -924,20 +932,16 @@ class SchaakeShuffle(Dependence):
         if self.n_neighbors is not None:
             if x is None:
                 raise ValueError("n_neighbors needs covariates x")
-            x = x.to(device=z.device, dtype=z.dtype)
-            self._units = loc, scale = units_of(x)
-            self._x_train = (x - loc) / scale
+            self._x_train = self._covariates(len(x), x)
             self.conditional = True
         self.fit_time_ = time.perf_counter() - start
         return self
 
     def _neighbours(self, x: Tensor) -> Tensor:
         """The template rows ``[n, k]`` nearest to each row of ``x``."""
-        assert self._x_train is not None and self._units is not None
-        assert self.n_neighbors is not None
-        loc, scale = self._units
-        xs = (x.to(self._like) - loc) / scale
-        return nearest_rows(xs, self._x_train, min(self.n_neighbors, len(self._x_train)))
+        assert self._x_train is not None and self.n_neighbors is not None
+        k = min(self.n_neighbors, len(self._x_train))
+        return nearest_rows(self._covariates(len(x), x), self._x_train, k)
 
     def predictive(self, n: int, x: Optional[Tensor] = None) -> Empirical:
         if self.template_ is None:

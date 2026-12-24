@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from typing import Any, Optional, Union, cast
 
 import torch
@@ -46,6 +45,7 @@ from torch.types import _size
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
 from ..distributions._affine import _apply, _Map
+from ..distributions._draws import MARGINALS, MOMENTS, kept_draws
 from ..distributions._recalibrated import RecalibratedJoint
 from ..distributions._special import _lower_factor
 from ..distributions._support import Density, atoms, density, pooled, stacked, within
@@ -59,35 +59,31 @@ from ..distributions.masking import (
     fill_masked,
 )
 from ..distributions.operators import (
-    _MARGINAL_DRAWS,
     Mixture,
     _closed_marginal,
+    _closed_marginals,
     _covariance,
     _diag_normal,
-    _kept_draws,
-    _marginal_draws,
     _per_target,
     _register_marginal,
     _register_mixture,
     _root,
     mixture,
+    several_moments,
 )
 from ..distributions.pytree import (
     _PROVENANCE,
     _draw,
-    _draw_blocks,
     _map_params,
     _Normal,
     _reference_tensor,
     _register,
     _widest,
 )
-from ..utils.numerics import matvec, row_blocks, seeded, solve_root, traced
+from ..utils.numerics import matvec, row_blocks, solve_root, traced
 from ..utils.validation import carrier, to_tensor
 from ._common import (
-    MOMENT_DRAWS,
     flat_draws,
-    moment_draws,
     sample_shape_of,
     target_index,
 )
@@ -226,61 +222,23 @@ class JointPredictive(Distribution):
     def _per_target(self) -> Distribution:
         """The marginals as one univariate distribution of batch shape ``[n, d]``."""
         closed = self._closed_marginals()
-        return Empirical(_kept_draws(self), validate_args=False) if closed is None else closed
-
-    def _drawn_moments(self, covariance: bool = False) -> tuple[Tensor, Tensor, Optional[Tensor]]:
-        """Mean and variance ``[n, d]`` and, if asked, covariance ``[n, d, d]`` of draws.
-
-        The draws have a random stream of their own, so that equal predictives have equal
-        moments, and come in blocks. The predictive keeps moments that carry no gradients.
-        """
-        n_samples, seed = MOMENT_DRAWS.get()
-        kept: dict[Any, Any] = vars(self).setdefault("_moments", {})
-        key = (n_samples, seed, torch.is_grad_enabled())
-        if key in kept and not (covariance and kept[key][2] is None):
-            return cast(tuple[Tensor, Tensor, Optional[Tensor]], kept[key])
-        draw = self.rsample if self.has_rsample else self.sample
-        near, total, squares, products = self._reference().new_zeros(4).unbind()
-        with nullcontext() if traced() else seeded(seed % 2**63):
-            for block in _draw_blocks(self, n_samples):
-                draws = draw(torch.Size((block.stop - block.start,)))
-                if block.start == 0:
-                    near = draws.detach().mean(0)
-                centred = (draws - near).movedim(0, 1)  # [n, S, d]
-                total = total + centred.sum(1)
-                squares = squares + centred.square().sum(1)
-                if covariance:
-                    products = products + centred.mT @ centred
-        off, k = total / n_samples, max(n_samples - 1, 1)
-        variance = ((squares - total * off) / k).clamp_min(0.0)
-        cov = (products - total.unsqueeze(-1) * off.unsqueeze(-2)) / k if covariance else None
-        out = near + off, variance, cov
-        if not (out[0].requires_grad or traced()):
-            kept[key] = out
-        return out
+        return Empirical(kept_draws(self), validate_args=False) if closed is None else closed
 
     @property
     def mean(self) -> Tensor:
         """Predictive mean ``[n, d]``: in closed form, or from 512 draws."""
-        closed = self._closed_marginals()
-        return self._drawn_moments()[0].clone() if closed is None else closed.mean
+        return several_moments(self)[0]
 
     @property
     def variance(self) -> Tensor:
         """Predictive variance ``[n, d]``: in closed form, or from 512 draws."""
-        closed = self._closed_marginals()
-        return self._drawn_moments()[1].clone() if closed is None else closed.variance
+        return several_moments(self)[1]
 
     @property
     def covariance_matrix(self) -> Tensor:
         """Predictive covariance ``[n, d, d]``: in closed form, or from 512 draws, whose
         correlations are kept where the variances have closed forms."""
-        _, drawn, cov = self._drawn_moments(covariance=True)
-        closed, cov = self._closed_marginals(), cast(Tensor, cov)
-        if closed is None:
-            return cov.clone()
-        scale = (closed.variance / torch.where(drawn > 0, drawn, 1.0)).sqrt()
-        return cov * scale.unsqueeze(-1) * scale.unsqueeze(-2)
+        return cast(Tensor, several_moments(self, covariance=True)[2])
 
     @property
     def center(self) -> Tensor:
@@ -589,8 +547,7 @@ class DistributionJoint(JointPredictive):
         return super().marginal(idx) if exact is None else as_joint(exact)
 
     def _closed_marginals(self) -> Optional[Distribution]:
-        first = _closed_marginal(self.distribution, [0], True)
-        return None if first is None else _per_target(self.distribution)
+        return _closed_marginals(self.distribution)
 
     @property
     def mean(self) -> Tensor:
@@ -887,8 +844,8 @@ class MixtureJoint(Mixture, JointPredictive):
     def _moments_of(self, name: str) -> Tensor:
         """The components' ``name``, ``[n, K, ...]``, each from its share of the draws."""
         out = []
-        for i, k in enumerate(self._component_draws(MOMENT_DRAWS.get()[0])):
-            with moment_draws(k, i):
+        for i, k in enumerate(self._component_draws(MOMENTS.get()[0])):
+            with MOMENTS.of(k, i):
                 out.append(getattr(self.components[i], name))
         return torch.stack(out, dim=1)
 
@@ -923,8 +880,8 @@ class MixtureJoint(Mixture, JointPredictive):
 
     def _per_target(self) -> Distribution:
         parts = []
-        for i, k in enumerate(self._component_draws(_MARGINAL_DRAWS.get()[0])):
-            with _marginal_draws(k, i):
+        for i, k in enumerate(self._component_draws(MARGINALS.get()[0])):
+            with MARGINALS.of(k, i):
                 parts.append(_per_target(self.components[i]))
         return mixture(parts, self.logits.unsqueeze(-2))
 

@@ -36,12 +36,13 @@ from torch.distributions import Distribution, Normal
 
 from .._predictions import scalar_base
 from ..distributions._affine import onto
+from ..distributions._draws import kept_draws
 from ..distributions._recalibrated import Recalibrated, _Spline, score_map
 from ..distributions._support import atoms, log_density, nearest
 from ..distributions._univariate import _from_normal_scores
 from ..distributions.empirical import Empirical, Histogram
 from ..distributions.intervals import _central
-from ..distributions.operators import _kept_draws, _per_target
+from ..distributions.operators import _per_target
 from ..distributions.pytree import (
     _SET,
     BoundsSet,
@@ -262,7 +263,7 @@ def _search_grid(dist: Distribution, like: Tensor, size: int) -> Tensor:
     try:
         knots = _from_normal_scores(base, z)
     except NotImplementedError:
-        knots = _from_normal_scores(Empirical(_kept_draws(base), validate_args=False), z)
+        knots = _from_normal_scores(Empirical(kept_draws(base), validate_args=False), z)
     largest = torch.finfo(like.dtype).max / 4
     knots = knots.reshape((-1,) + batch).to(like.dtype).clamp(-largest, largest)
     per = max(1, size // (len(_SCORES) - 1))

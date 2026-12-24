@@ -34,11 +34,12 @@ from torch.distributions import (
 )
 
 from torchregress.distributions import Histogram, QuantileDistribution
+from torchregress.distributions._draws import MARGINALS
 from torchregress.distributions._special import _lower_factor, _observed_terms
 from torchregress.distributions._univariate import _quantile
 from torchregress.distributions.crps import ensemble_crps, exact_crps
 from torchregress.distributions.masking import match_target, observed_log_prob
-from torchregress.distributions.operators import _covariance, _marginal_draws, _per_target, _root
+from torchregress.distributions.operators import _covariance, _per_target, _root
 from torchregress.utils.numerics import pinball as pinball_loss
 from torchregress.utils.numerics import row_blocks, safe_cholesky, solve_root
 from torchregress.utils.reduction import effective_weights
@@ -137,7 +138,7 @@ def crps(
         tensor(0.)
     """
     dist = as_dist(pred, "crps")
-    with _marginal_draws(n_samples):
+    with MARGINALS.of(n_samples):
         dist = _per_target(dist)
     y = match_target(dist, y_true)
     if mask is not None:

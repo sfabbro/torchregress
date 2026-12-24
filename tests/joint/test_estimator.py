@@ -17,6 +17,7 @@ from torch import Tensor
 from torch.distributions import MultivariateNormal
 
 from torchregress.distributions import Empirical
+from torchregress.distributions._draws import MOMENTS
 from torchregress.joint import (
     CrossConformalRegion,
     JointConformal,
@@ -27,7 +28,6 @@ from torchregress.joint import (
 )
 from torchregress.joint import dependence as dependence_module
 from torchregress.joint import estimator as estimator_module
-from torchregress.joint._common import moment_draws
 from torchregress.joint.dependence import ConditionalGaussianCopula, FlowDependence
 from torchregress.joint.estimator import (
     _auto_batch_size,
@@ -609,7 +609,7 @@ def test_the_score_can_be_chosen() -> None:
     model = JointRegressor("gaussian", score=MaxResidualScore(), **TINY).fit(x, y)
     region = model.region(x[:5], alpha=0.2)
     assert isinstance(region.score, MaxResidualScore)
-    model.score = MahalanobisScore()  # the cached calibration follows
+    model.score_fn = MahalanobisScore()  # the cached calibration follows
     assert isinstance(model.region(x[:5], alpha=0.2).score, MahalanobisScore)
     assert len(model._calibrated) == 2
     model.region(x[5:9], alpha=0.2)
@@ -822,7 +822,7 @@ def test_many_targets_from_the_energy_head() -> None:
     model = JointRegressor("energy", max_epochs=30, patience=10, device="cpu").fit(x, y)
     pred = model.predict(x[:50])
     assert pred.sample((20,)).shape == (20, 50, 64)
-    with moment_draws(256):
+    with MOMENTS.of(256):
         spectrum = torch.linalg.eigvalsh(pred.covariance_matrix)
     # Most of the predicted variance is in the four directions of the factors.
     assert float((spectrum[:, -4:].sum(-1) / spectrum.sum(-1)).mean()) > 0.8

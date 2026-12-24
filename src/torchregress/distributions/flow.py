@@ -13,6 +13,7 @@ from torch.distributions import Distribution, Independent, constraints
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
 from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
+from ._support import Integrated
 from ._univariate import _from_normal_scores, _normal_scores
 from .operators import _register_marginal
 from .pytree import _register, _widest
@@ -49,7 +50,7 @@ def _collect_transform_cycles() -> Generator[None]:
         gc.collect(0)
 
 
-class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
+class FlowDistribution(Integrated, NormalizingFlow):  # type: ignore[misc]
     r"""The distribution over ``D`` targets that a flow gives for each row of its context.
 
     .. math::
@@ -58,9 +59,9 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
             + \log \left| \det \frac{\partial f_c(y)}{\partial y} \right|
 
     ``sample``, and ``log_prob`` under ``torch.no_grad()``, work in blocks, so their memory does
-    not grow with the number of draws or rows. With one target the CDF and the quantiles are
-    exact, and :func:`~torchregress.distributions.interval` uses them; with several, take the
-    intervals of draws, ``Empirical(dist.sample((1000,)), event_dims=1)``.
+    not grow with the number of draws or rows. With one target the CDF, the quantiles and the
+    moments are exact. With several, the ``mean`` and the ``covariance_matrix`` are those of 512
+    draws, and the marginals those of 1,000 (:func:`~torchregress.distributions.marginal`).
 
     Args:
         flow: A conditional flow such as
@@ -152,7 +153,7 @@ _register(
 )
 
 
-class _FlowMarginal(Distribution):
+class _FlowMarginal(Integrated):
     """The one target of a flow, with its exact CDF and quantiles (private)."""
 
     arg_constraints: dict[str, constraints.Constraint] = {}

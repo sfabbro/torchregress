@@ -81,9 +81,12 @@ distributions.Empirical.n_samples
 distributions.Empirical.rsample(sample_shape=torch.Size([]))
 distributions.Empirical.variance
 distributions.FlowDistribution(flow, context)
+distributions.FlowDistribution.covariance_matrix
 distributions.FlowDistribution.expand(batch_shape, _instance=None)
 distributions.FlowDistribution.log_prob(value)
+distributions.FlowDistribution.mean
 distributions.FlowDistribution.sample(sample_shape=torch.Size([]))
+distributions.FlowDistribution.variance
 distributions.GEV(loc, scale, shape, validate_args=None)
 distributions.GEV.cdf(value)
 distributions.GEV.expand(batch_shape, _instance=None)
@@ -203,6 +206,7 @@ estimators.ConformalRegressor.fit(X, y, **rows)
 estimators.ConformalRegressor.get_params(deep=True)
 estimators.ConformalRegressor.predict(X)
 estimators.ConformalRegressor.predict_interval(X, **rows)
+estimators.ConformalRegressor.score(X, y, sample_weight=None)
 estimators.ConformalRegressor.set_params(**params)
 estimators.ConformalRegressor.update(X, y, *, rate=0.1, **rows)
 inference.CriticalValueRegressor(alpha=0.1, *, method='mlp', hidden_dim=64, n_blocks=2, max_epochs=300, patience=25, batch_size=512, lr=0.003, val_fraction=0.2, n_neighbors=None, statistic_fn=None, confidence=None, seed=0)
@@ -340,6 +344,7 @@ joint.JointRegressor.get_params(deep=True)
 joint.JointRegressor.n_parameters_
 joint.JointRegressor.predict(X)
 joint.JointRegressor.region(X, alpha=0.1, *, interest=None)
+joint.JointRegressor.score(X, y, sample_weight=None)
 joint.JointRegressor.set_params(**params)
 joint.LatentRecalibrator(n_knots=None)
 joint.LatentRecalibrator.__call__(dist)

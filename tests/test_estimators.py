@@ -13,6 +13,7 @@ from sklearn.compose import make_column_transformer
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.metrics import r2_score
 from sklearn.model_selection import GridSearchCV, cross_val_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder
@@ -276,9 +277,27 @@ def test_tools_of_scikit_learn(name):
     assert is_regressor(pipeline)
     scores = cross_val_score(pipeline, table, y, cv=2, scoring=score)
     assert np.isfinite(scores).all() and scores.min() > -1.0
+    default = cross_val_score(pipeline, table, y, cv=2)  # R2 of the means
+    assert default.min() > 0.5
     step = {"joint": "jointregressor__n_blocks", "conformal": "conformalregressor__model__alpha"}
     search = GridSearchCV(pipeline, {step[name]: [1, 2]}, scoring=score, cv=2).fit(table, y)
     assert set(search.best_params_) == {step[name]}
+
+
+def test_the_score_is_the_r2_of_scikit_learn():
+    X, y = _data(300, 5, d=2)
+    y = pd.DataFrame({"u": y, "v": X[:, 0] ** 2})
+    w = np.random.default_rng(0).uniform(size=300)
+    joint = JointRegressor("gaussian", hidden_dim=16, max_epochs=5).fit(X, y)
+    trees = ConformalRegressor(RandomForestRegressor(20, random_state=0)).fit(X, y)
+    means = joint.predict(X).mean.numpy()
+    for model, pred in ((joint, means), (trees, trees.predict(X))):
+        assert model.score(X, y) == pytest.approx(r2_score(y, pred), abs=1e-6)
+        assert model.score(X, y, w) == pytest.approx(r2_score(y, pred, sample_weight=w), abs=1e-6)
+    seen = X[:, 0] < 0.8  # the others lack the first target
+    by_target = r2_score(y["u"][seen], means[seen, 0]), r2_score(y["v"], means[:, 1])
+    score = joint.score(X, y.assign(u=y["u"].where(seen)))
+    assert score == pytest.approx(np.mean(by_target), abs=1e-6)
 
 
 def test_parameters_are_kept_as_given():

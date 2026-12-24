@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, Self
+from typing import Any, Self, cast
 
 
 class Shown:
@@ -50,6 +50,19 @@ class Parameters(Shown):
                 own[name] = value
         type(self).__init__(self, **own)
         return self
+
+    def score(self, X: Any, y: Any, sample_weight: Any = None) -> float:
+        """R² of the predicted means, averaged over the targets: what scikit-learn takes without
+        ``scoring=``.
+
+        It does not see how wide the predictions are. To compare distributions, give ``scoring=``
+        a function ``(model, X, y)`` that returns ``-crps(model.predict(X), y)``, for example.
+        """
+        from .metrics import r2
+        from .utils.validation import to_tensor
+
+        pred, y = cast(Any, self).predict(X), to_tensor(y)
+        return float(r2(pred, y, mask=~y.isnan(), weights=sample_weight))
 
     def __sklearn_tags__(self) -> Any:
         from sklearn.utils import RegressorTags, Tags, TargetTags
