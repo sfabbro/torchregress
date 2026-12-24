@@ -141,6 +141,9 @@ A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conf
   sets of `CTI` and the joint regions do not: change the units before you calibrate them.
 - **With at least \(1/\alpha - 1\) rows**, per group if there are groups: 9 at 90%, 99 at 99%. With
   fewer, `fit` raises.
+- **For counts, limits and exact zeros too.** An interval holds the values at its ends. If many
+  targets share a value, it can cover more than \(1 - \alpha\), as one count more or less changes
+  the coverage by a step.
 - **With `cv=`**, the proven bound is \(1 - 2\alpha\); in practice coverage is close to
   \(1 - \alpha\).
 

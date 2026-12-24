@@ -44,6 +44,14 @@ with \(u_{(1)} < \dots < u_{(n)}\) the sorted PIT values of the held-out rows an
 increasing curve between them. If those rows and the test row are exchangeable, the new PIT
 is below \(k / (n + 1)\) with probability exactly \(k / (n + 1)\) at each knot \(k\), on average
 over \(x\).
+
+Where \(F\) jumps at \(y_i\) (counts, limits, exact zeros), a row says only that its level lies
+between \(F(y_i^- \given x_i)\) and \(F(y_i \given x_i)\). \(G\) is then the maximum-likelihood CDF of
+levels that are known up to such ranges ([Turnbull 1976](https://doi.org/10.1111/j.2517-6161.1976.tb01597.x)),
+and a value \(m\) with a jump gets the probability
+\(G\big(F(m \given x)\big) - G\big(F(m^- \given x)\big)\). Of \(S\) draws, the \(k\)-th smallest has the level
+\(k / (S + 1)\), and moves to the level \(G^{-1}\big(k / (S + 1)\big)\).
+
 [`BinnedPITCalibrator`][torchregress.calibration.BinnedPITCalibrator] fits one \(G\) per cell of
 the covariates.
 
@@ -92,7 +100,7 @@ r = \frac{p_t(y)}{p_s(y)} = \argmax_r \sum_{i \in \text{target}} \log \int r(y)\
 \tag{K5}
 $$
 
-It needs calibrated predictions and no target labels. For a continuous \(y\), \(\log r\) is
+It needs calibrated predictions and no target labels. For a \(y\) that is a number, \(\log r\) is
 kept smooth by a penalty.
 
 ## References
@@ -101,6 +109,9 @@ kept smooth by a penalty.
   [arXiv:1706.04599](https://arxiv.org/abs/1706.04599)
 - Kuleshov, V., Fenner, N. and Ermon, S. (2018). Accurate uncertainties for deep learning
   using calibrated regression. *ICML*. [arXiv:1807.00263](https://arxiv.org/abs/1807.00263)
+- Turnbull, B. W. (1976). The empirical distribution function with arbitrarily grouped, censored
+  and truncated data. *J. R. Stat. Soc. B* 38, 290-295.
+  [doi:10.1111/j.2517-6161.1976.tb01597.x](https://doi.org/10.1111/j.2517-6161.1976.tb01597.x)
 - Bickel, S., Brückner, M. and Scheffer, T. (2009). Discriminative learning under covariate
   shift. *JMLR* 10, 2137-2155. [jmlr.org](https://jmlr.org/papers/v10/bickel09a.html)
 - Saerens, M., Latinne, P. and Decaestecker, C. (2002). Adjusting the outputs of a classifier

@@ -14,7 +14,7 @@ biases the fit. The likelihood of each kind is one call away.
 | rows beyond a limit are missing altogether | [`truncate(pred, low=, high=)`][torchregress.distributions.truncate] |
 | a count | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with `Poisson`, `NegativeBinomial` or [`ZeroInflatedPoisson`][torchregress.distributions.ZeroInflatedPoisson] |
 | photons read out by a detector | [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] |
-| an amount that is often zero: rain, claims | [`TweedieLoss`][torchregress.losses.TweedieLoss] |
+| an amount that is often zero: rain, claims | [`mixture`][torchregress.distributions.mixture] with a value that is always zero; [`TweedieLoss`][torchregress.losses.TweedieLoss] for the mean alone |
 | an ordered class: a rating, a stage | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] |
 | one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss], on the score [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
 
@@ -129,6 +129,33 @@ print(rmse(net(x).exp(), rate) / rate.mean())
 print(coverage(ccd.distribution(net(x)), reading))     # of the 90% interval of a reading
 ```
 
+## Amounts that are often zero
+
+Rain, claims and catches are zero in many rows, and positive and skewed in the others. Mix a value
+that is always zero with a positive distribution:
+
+```python
+from torchregress.distributions import mixture
+
+dry = torch.rand_like(x) < torch.sigmoid(2 * x)
+rain = torch.where(dry, 0.0, LogNormal(truth, 0.4).sample())
+
+
+def amount(out):
+    zero = Poisson(torch.zeros_like(x))                  # a count at rate 0 is always 0
+    some = LogNormal(out[:, :1], torch.nn.functional.softplus(out[:, 1:2]))
+    return mixture([zero, some], torch.stack([out[:, 2:], torch.zeros_like(x)], -1))
+
+
+net = train(make_net(3), lambda out: nll(amount(out), rain))
+pred = amount(net(x))
+print(rmse(pred.cdf(torch.zeros_like(x)), torch.sigmoid(2 * x)))   # error of the chance of a dry day
+print(coverage(pred, rain))
+```
+
+At zero the loss is the log probability of a zero, elsewhere the log density of the amount. Every
+score, interval and [recalibration](calibration.md) takes such a prediction.
+
 ## Ordered classes
 
 ```python
@@ -153,8 +180,8 @@ property.
 
 - **Rows missing beyond a limit** (a survey that only lists bright objects):
   `nll(truncate(pred, low=limit), y)`.
-- **Positive amounts with many zeros**: `TweedieLoss(p=1.5)` predicts the mean. For a full
-  distribution of counts with too many zeros, use `DistributionNLLLoss(ZeroInflatedPoisson)`.
+- **Counts with too many zeros**: `DistributionNLLLoss(ZeroInflatedPoisson)`.
+- **The mean of an amount that is often zero**, as in insurance tariffs: `TweedieLoss(p=1.5)`.
 - **Positive or bounded targets**: `DistributionNLLLoss` with `LogNormal`, `Gamma` or `Beta`, or any
   distribution moved by a transform of
   [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html#module-torch.distributions.transforms).

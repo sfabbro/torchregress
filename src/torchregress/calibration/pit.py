@@ -170,7 +170,14 @@ class PITCalibrator(_Saved):
     and 1.
     A prediction whose marginals have no density in closed form (a normalizing flow, draws) is
     recalibrated through ``n_samples`` draws per row, or its own, and the result holds the
-    moved draws.
+    moved draws: the ``k``-th smallest of ``S`` goes to the new quantile at the level
+    :math:`k / (S + 1)`.
+
+    **Counts, limits, exact zeros.** Where :math:`F` jumps at a target, its PIT is known only to
+    lie between :math:`P(Y < y)` and :math:`P(Y \le y)`. :math:`G` then follows the
+    maximum-likelihood distribution of levels known up to such ranges (Turnbull 1976). Values with
+    a probability of their own keep their place and get a new probability,
+    :math:`G(P(Y \le y)) - G(P(Y < y))`.
 
     **Finite-sample property.** If calibration and test rows are exchangeable, no earlier step
     was fitted on the calibration rows and :math:`F` is continuous, the rank of a test PIT among
@@ -220,6 +227,10 @@ class PITCalibrator(_Saved):
         Gregory & Delbourgo (1982). Piecewise rational quadratic interpolation to monotonic
         data. *IMA Journal of Numerical Analysis* 2, 123-130.
         https://doi.org/10.1093/imanum/2.2.123
+
+        Turnbull (1976). The empirical distribution function with arbitrarily grouped, censored
+        and truncated data. *J. R. Stat. Soc. B* 38, 290-295.
+        https://doi.org/10.1111/j.2517-6161.1976.tb01597.x
     """
 
     n_knots: _Knots = None
@@ -239,7 +250,7 @@ class PITCalibrator(_Saved):
         *,
         rows: Optional[Tensor] = None,
     ) -> "PITCalibrator":
-        """Fit the maps on held-out rows: continuous predictions, targets ``y`` of shape
+        """Fit the maps on held-out rows: predictions, targets ``y`` of shape
         ``batch + event`` and an optional ``mask`` of that shape, ``True`` for observed targets.
         ``rows`` are optional integer ids, for the check that conformal predictors make."""
         who = "PITCalibrator.fit"

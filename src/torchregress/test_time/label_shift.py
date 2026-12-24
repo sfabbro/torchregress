@@ -47,15 +47,16 @@ class LabelShift:
     calibrated predictions (Garg et al. 2020), so recalibrate them first. With the mean prediction,
     rather than label frequencies, no shift is found where there is none (Alexandari et al. 2020).
 
-    Classes (a :class:`~torch.distributions.Categorical`) have one free ratio each. For a
-    continuous target, where neighbouring labels are hard to tell apart, :math:`\log r` is a
+    Classes (a :class:`~torch.distributions.Categorical`) have one free ratio each. For
+    numbers, where neighbouring labels are hard to tell apart, :math:`\log r` is a
     smooth function: the penalty :math:`\tfrac{1}{2} \lVert \log r \rVert^2` in the norm of a
     Gaussian kernel, i.e. a Gaussian-process prior with unit variance, is subtracted. The ratio
     is evaluated on ``n_bins`` bins, so a corrected density has small steps at their edges.
 
     Args:
-        n_bins: Number of bins of a continuous target.
-        length_scale: Distance over which the log ratio of a continuous target changes, in
+        n_bins: Number of bins of a target that is a number, with equal shares of the rows. Small
+            counts have one bin each.
+        length_scale: Distance over which the log ratio of such a target changes, in
             standard deviations of the target. Lower it when the shift moves labels in or out
             of a narrow range and there are thousands of rows.
 
@@ -177,7 +178,7 @@ class LabelShift:
 
     def _check(self, pred: Distribution, who: str) -> None:
         if _is_classes(pred) != (self.edges_ is None):
-            kind = "classes" if self.edges_ is None else "a continuous target"
+            kind = "classes" if self.edges_ is None else "numbers"
             raise TypeError(f"{who} was fitted on {kind}, got a {type(pred).__name__}")
         if self.edges_ is None:
             return

@@ -48,6 +48,9 @@ one.
 - **Units**: predictions, scores, intervals and estimates are the same in any units and far from zero, for a flux of
   1e-17, a mass of 1e11, a wavelength of 6562.8 ± 0.1 or a date. With units in double precision, `propagate(units, dist)`
   gives a prediction in double precision, whatever that of the network.
+- **Counts, limits and exact zeros** pass through every metric, `PITCalibrator`, `LabelShift` and the conformal
+  predictors. A value with a probability of its own gets a new one from a recalibration, and an interval holds the values
+  at its ends. `mixture([Poisson(torch.zeros(n)), LogNormal(mu, sigma)], logits)` is an amount that is often zero.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
@@ -384,6 +387,9 @@ The names stay, but the numbers differ from 0.5.0.
 - `iteratively_reweighted_fit` takes the MAD about zero, as statsmodels does.
 - `simex` extrapolates in the reliability of the inputs instead of fitting a parabola to the added noise.
 - `metrics.nll` is infinite for a target outside the support of its law, where it raised an error. The losses raise it.
+- The `k`-th smallest of `S` draws has the level `k / (S + 1)` in intervals, PIT values and recalibration. The 90%
+  intervals from 20 draws of a right model cover 90% of the targets instead of 81%, and those from 100 draws 90% instead
+  of 88%.
 - `VarianceTemperatureScaler` refuses rows that are not finite; pass a `mask`.
 - `BayesianLinearHead` measures the precision of its prior relative to the noise and does not shrink the intercept.
 - `JointRegressor`, its marginal engines and the copulas fit residual networks and predict with an average of the last

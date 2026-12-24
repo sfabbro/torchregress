@@ -108,6 +108,9 @@ The numbers of rows are rough guides.
 - **Noisy labels** make good predictions look too narrow. Pass their variances as `target_var=` to
   `VarianceTemperatureScaler`, or compare `convolve(pred, noise)` with the labels
   ([Noisy labels and inputs](noise.md)).
+- **Counts, limits and draws.** The two PIT calibrators take them too: a value with a probability
+  of its own, such as a count, gets a new probability, and draws move to new places
+  ([K2](../math/calibration.md#eq-pit-map)). The other calibrators need a continuous prediction.
 - **To keep a fitted calibrator**, save its options and numbers with
   `torch.save(cal.state_dict(), path)`. `PITCalibrator().load_state_dict(torch.load(path))` gives
   it back. A saved state does not say which rows were used, so a conformal step fitted later cannot

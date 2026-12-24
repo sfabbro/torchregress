@@ -19,10 +19,20 @@ u = F(y \given x) .
 $$
 
 If the predictions are right, \(u\) is uniform on \([0, 1]\). A U-shaped histogram means too
-narrow, a hump too wide, a slope biased. When \(F\) jumps at \(y\), as for counts, \(u\) is drawn
-uniformly between \(F(y^-)\) and \(F(y)\), which keeps it exactly uniform
-([Czado, Gneiting and Held 2009](https://doi.org/10.1111/j.1541-0420.2009.01191.x)). So it is
-beyond the outer levels of a set of quantiles, which say nothing there.
+narrow, a hump too wide, a slope biased.
+
+**Jumps.** Where \(F\) jumps at \(y\), \(u\) is drawn uniformly over the jump, which keeps it exactly
+uniform ([Czado, Gneiting and Held 2009](https://doi.org/10.1111/j.1541-0420.2009.01191.x)):
+
+| Prediction | \(u\) is drawn between |
+|:--|:--|
+| counts, a limit, a value with a probability of its own | \(F(y^-)\) and \(F(y)\) |
+| quantiles at levels \(\tau_1 < \dots < \tau_Q\), of which \(\tau_i\) to \(\tau_j\) have the value \(y\) | \(\tau_i\) and \(\tau_j\) |
+| the same, with \(y\) beyond the outer quantiles | \(0\) and \(\tau_1\), or \(\tau_Q\) and \(1\) |
+| \(S\) draws, \(b\) of them below \(y\) and \(e\) equal to it | \(\frac{b}{S+1}\) and \(\frac{b+e+1}{S+1}\) |
+
+The last line holds since a target from the predicted distribution is one more of its draws
+([Hamill 2001](https://doi.org/10.1175/1520-0493%282001%29129%3C0550:IORHFV%3E2.0.CO;2)).
 
 **Distance from uniform.** With \(\hat F_u\) the empirical CDF of \(n\) levels
 ([`pit_ks`][torchregress.metrics.pit_ks], [`pit_cvm`][torchregress.metrics.pit_cvm]):

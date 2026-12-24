@@ -87,6 +87,9 @@ C(x) = \big[ F^{-1}\big( \Phi(-\hat q) \given x \big),\; F^{-1}\big( \Phi(\hat q
 \tag{C4}
 $$
 
+Where \(F\) jumps at \(y\), as for counts and limits, the score is the smallest \(q\) whose interval
+holds \(y\): \(s = \max\big\{ \Phi^{-1}\big(F(y^- \given x)\big),\; -\Phi^{-1}\big(F(y \given x)\big),\; 0 \big\}\).
+
 **Density level sets** ([`CTI`][torchregress.conformal.CTI];
 [Luo and Zhou 2025](https://arxiv.org/abs/2407.14495)) are the smallest sets on average when the
 density is right, and split into several intervals when it has several modes (for a count,

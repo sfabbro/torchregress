@@ -421,7 +421,8 @@ class DistributionalConformal(_IntervalPredictor):
 
     with :math:`F_j` the CDF of target :math:`j` and :math:`\Phi` that of a standard normal,
     which only sets the scale of the scores. A model with the right shape has intervals with
-    the right coverage at each input, not only on average.
+    the right coverage at each input, not only on average. Where :math:`F_j` jumps, as for counts
+    and limits, the score is the smallest :math:`q` whose interval holds the target.
 
     Args:
         alpha: Miscoverage rate.
