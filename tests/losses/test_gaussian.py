@@ -15,7 +15,6 @@ from torchregress.losses import (
     FaithfulGaussianLoss,
     GaussianCRPSLoss,
     GaussianNLLLoss,
-    GaussianWassersteinBoundLoss,
     LowRankGaussianLoss,
     MultivariateGaussianLoss,
     WeightedMSELoss,
@@ -178,50 +177,6 @@ def test_nearly_singular_covariance_stays_finite() -> None:
     value = loss(raw, torch.zeros(1, 3))
     value.backward()
     assert value.isfinite() and raw.grad.isfinite().all()
-
-
-def test_wasserstein_bound_is_exact_when_the_covariances_commute() -> None:
-    """The squared 2-Wasserstein distance, with equality for commuting covariances."""
-    torch.manual_seed(2)
-    mean = torch.randn(2, 3, dtype=F64)
-    q = torch.linalg.qr(torch.randn(3, 3, dtype=F64)).Q
-    a, b = torch.tensor([[1.0, 4.0, 0.25], [2.0, 1.0, 9.0]], dtype=F64)
-    given = [MultivariateNormal(m, (q * v) @ q.T) for m, v in zip(mean, (a, b), strict=True)]
-    want = (mean[0] - mean[1]).square().sum() + (a.sqrt() - b.sqrt()).square().sum()
-    torch.testing.assert_close(GaussianWassersteinBoundLoss()(*given), want)
-    assert GaussianWassersteinBoundLoss()(given[0], given[0]).abs() < 1e-12
-
-    x, z = torch.randn(2, 3, 3, dtype=F64)
-    one, two = x @ x.T + torch.eye(3), z @ z.T + torch.eye(3)
-    values, vectors = torch.linalg.eigh(one)
-    root = (vectors * values.sqrt()) @ vectors.T
-    cross = torch.linalg.eigvalsh(root @ two @ root).sqrt().sum()
-    exact = one.trace() + two.trace() - 2 * cross
-    zero = torch.zeros(3, dtype=F64)
-    bound = GaussianWassersteinBoundLoss()(
-        MultivariateNormal(zero, one), MultivariateNormal(zero, two)
-    )
-    assert exact < bound < 2 * exact + 1e-9
-
-
-def test_wasserstein_bound_masks_weights_and_repeated_eigenvalues() -> None:
-    torch.manual_seed(3)
-    loss, (m, s), w = GaussianWassersteinBoundLoss(), torch.randn(2, 5, 2), torch.rand(5)
-    pred, target = Normal(m, s.exp()), Normal(torch.zeros(5, 2), 1.0)
-    each = m.square() + (s.exp() - 1).square()
-    torch.testing.assert_close(loss(pred, target), each.mean())
-    keep = torch.arange(5) != 1
-    got = loss(Independent(pred, 1), Independent(target, 1), mask=keep, weights=w)
-    torch.testing.assert_close(got, (w * each.sum(-1))[keep].sum() / w[keep].sum())
-    cov = torch.eye(2, dtype=F64).expand(4, 2, 2).clone().requires_grad_()  # repeated eigenvalues
-    zero = torch.zeros(4, 2, dtype=F64)
-    given = MultivariateNormal(zero, 4 * torch.eye(2, dtype=F64))
-    (grad,) = torch.autograd.grad(loss(MultivariateNormal(zero, cov), given), cov)
-    torch.testing.assert_close(grad, (1 - 2.0) / 4 * torch.eye(2, dtype=F64).expand(4, 2, 2))
-    with pytest.raises(TypeError, match="expected Gaussian"):
-        loss(pred, torch.distributions.Laplace(0.0, 1.0))
-    with pytest.raises(ValueError, match="event shapes differ"):
-        loss(pred, Independent(target, 1))
 
 
 def test_huge_mean_weight_recovers_squared_error() -> None:

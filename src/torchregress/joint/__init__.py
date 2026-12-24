@@ -1,6 +1,6 @@
 """Joint predictions of several targets: dependence, recalibration and conformal regions."""
 
-from .calibration import LatentRecalibrator, ScaleRecalibrator, latent_calibration_error
+from .calibration import LatentRecalibrator, ScaleRecalibrator
 from .dependence import (
     ConditionalGaussianCopula,
     Dependence,
@@ -10,7 +10,6 @@ from .dependence import (
     MixtureDependence,
     SchaakeShuffle,
     SklarJoint,
-    select_dependence,
 )
 from .engines import MarginalEngine, MixtureNetworkEngine, QuantileNetworkEngine
 from .estimator import JointRegressor
@@ -26,7 +25,6 @@ from .regions import (
     MahalanobisScore,
     MaxResidualScore,
 )
-from .sls import SLSConformal
 
 __all__ = [
     "ConditionalGaussianCopula",
@@ -50,11 +48,8 @@ __all__ = [
     "MixtureDependence",
     "MixtureNetworkEngine",
     "QuantileNetworkEngine",
-    "SLSConformal",
     "ScaleRecalibrator",
     "SchaakeShuffle",
     "SklarJoint",
     "as_joint",
-    "latent_calibration_error",
-    "select_dependence",
 ]

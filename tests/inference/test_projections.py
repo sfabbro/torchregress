@@ -11,7 +11,7 @@ import torch
 from scipy.optimize import minimize
 from torch import Tensor
 
-from torchregress.inference import project_monotone_cdf, project_simplex
+from torchregress.inference._projections import project_monotone_cdf, project_simplex
 from torchregress.utils.quadratic import box_program
 
 F64 = torch.float64

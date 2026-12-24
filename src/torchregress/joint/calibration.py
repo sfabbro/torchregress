@@ -34,7 +34,7 @@ from ..distributions.pytree import _register
 from ..utils.numerics import lbfgs, to_f64
 from .predictive import JointPredictive, as_joint, rescale
 
-__all__ = ["LatentRecalibrator", "ScaleRecalibrator", "latent_calibration_error"]
+__all__ = ["LatentRecalibrator", "ScaleRecalibrator"]
 
 _F64 = torch.float64
 _LOG_TINY = -700.0  # log of the smallest latent norm (exp(-700) > 0 in float64)
@@ -205,52 +205,6 @@ def _log_norm(z: Tensor) -> Tensor:
     return to_f64(z).norm(dim=-1).log().clamp_min(_LOG_TINY)
 
 
-def latent_calibration_error(dist: Distribution, y: Tensor) -> Tensor:
-    r"""Latent calibration error of a predictive with a latent map (Dheur and Ben Taieb 2025).
-
-    With :math:`L_i = \lVert T(y_i; x_i)\rVert_2` the norm of the latent residual,
-    :math:`U_i = F_{\chi_d}(L_i)` is uniform for a calibrated prediction. The error is
-
-    .. math::
-        \int_0^1 \big|\hat F_U(a) - a\big|\, \mathrm da ,
-
-    exact for the empirical CDF :math:`\hat F_U` of the ``n`` values. For a calibrated
-    prediction it is about :math:`0.31/\sqrt n` (the mean absolute Brownian bridge), not zero.
-
-    Args:
-        dist: Distribution over the targets with a latent map
-            (see :func:`~torchregress.joint.as_joint`): a Gaussian, independent targets, a flow.
-        y: Targets ``[n, d]``.
-
-    Returns:
-        A float64 scalar.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import MultivariateNormal
-        >>> from torchregress.joint import latent_calibration_error
-        >>> _ = torch.manual_seed(0)
-        >>> pred = MultivariateNormal(torch.zeros(2000, 2), torch.eye(2))
-        >>> calibrated = latent_calibration_error(pred, torch.randn(2000, 2))
-        >>> too_wide = latent_calibration_error(pred, 0.5 * torch.randn(2000, 2))
-        >>> round(calibrated.item(), 2), round(too_wide.item(), 2)
-        (0.01, 0.29)
-    """
-    joint = _latent_joint(dist)
-    y = _targets(joint, y)
-    with torch.no_grad():
-        squared = to_f64(joint.to_latent(y)).square().sum(-1)
-    half_d = torch.full((), 0.5 * joint.event_dim, dtype=_F64, device=squared.device)
-    u = torch.special.gammainc(half_d, 0.5 * squared).sort().values  # the chi-square CDF
-    edges = torch.cat([u.new_zeros(1), u, u.new_ones(1)])
-    level = torch.arange(len(u) + 1, device=u.device, dtype=_F64) / len(u)
-
-    def antiderivative(a: Tensor) -> Tensor:  # d/da [0.5 (a - c)|a - c|] = |a - c|
-        return 0.5 * (a - level) * (a - level).abs()
-
-    return (antiderivative(edges[1:]) - antiderivative(edges[:-1])).sum()
-
-
 class LatentRecalibratedJoint(JointPredictive):
     r"""A predictive whose latent norm went through an increasing map :math:`r`.
 
@@ -330,7 +284,6 @@ class LatentRecalibrator(_Saved):
 
     The map is radial: it corrects over- and under-confidence and the weight of the tails, not
     the direction or shape of the residuals, and it is fitted on average over :math:`x`.
-    :func:`latent_calibration_error` measures what it corrects.
 
     Args:
         n_knots: Number of knots :math:`K`. Default :math:`n^{1/3} / 2`, between 4 and 20. The
@@ -339,13 +292,13 @@ class LatentRecalibrator(_Saved):
     Example:
         >>> import torch
         >>> from torch.distributions import MultivariateNormal
-        >>> from torchregress.joint import LatentRecalibrator, latent_calibration_error
+        >>> from torchregress.joint import LatentRecalibrator
+        >>> from torchregress.metrics import nll
         >>> _ = torch.manual_seed(0)
         >>> y = 1.5 * torch.randn(400, 2)
         >>> pred = MultivariateNormal(torch.zeros(400, 2), torch.eye(2))
         >>> recal = LatentRecalibrator().fit(pred, y)
-        >>> before, after = (latent_calibration_error(d, y) for d in (pred, recal(pred)))
-        >>> bool(after < before)
+        >>> bool(nll(recal(pred), y) < nll(pred, y))
         True
 
     References:

@@ -9,7 +9,8 @@ import torch
 import torch.nn.functional as F
 from torch.distributions import Normal
 
-from torchregress.losses import NeuralRatioLoss, in_batch_negative_index
+from torchregress.losses import NeuralRatioLoss
+from torchregress.losses.nre import _other_rows
 from torchregress.models import RatioClassifier
 
 F64 = torch.float64
@@ -71,7 +72,7 @@ def test_classifier_recovers_the_likelihood_ratio(criterion) -> None:
         theta = torch.randn(1024, 1)
         x = theta + 0.5 * torch.randn(1024, 1)
         optimizer.zero_grad()
-        loss(theta, x, negatives=theta[in_batch_negative_index(1024, 8)]).backward()
+        loss(theta, x).backward()
         optimizer.step()
     theta = torch.linspace(-1.5, 1.5, 13).repeat(7, 1)
     x = torch.linspace(-1.2, 1.2, 7)[:, None].expand(7, 13)
@@ -84,23 +85,43 @@ def test_classifier_recovers_the_likelihood_ratio(criterion) -> None:
     assert error.abs().sum() / near.sum() < 0.15
 
 
-def test_in_batch_negatives_never_repeat_the_row() -> None:
-    torch.manual_seed(0)
-    for n, k in ((2, 1), (7, 6), (50, 5)):
-        index = in_batch_negative_index(n, k)
+@pytest.mark.parametrize("n, k", [(2, 1), (7, 6), (65, 32)])
+def test_negatives_are_distinct_other_rows(n: int, k: int) -> None:
+    torch.manual_seed(n)
+    counts = torch.zeros(n, n)
+    for _ in range(1000):
+        index = _other_rows(n, k, None, torch.device("cpu"))
         assert index.shape == (n, k)
-        assert (index != torch.arange(n)[:, None]).all()
-        assert all(len(set(row)) == k for row in index.tolist())
-        # Every row serves as a negative equally often.
-        assert (torch.bincount(index.flatten(), minlength=n) == k).all()
-    with pytest.raises(ValueError, match="at least two rows"):
-        in_batch_negative_index(1, 1)
-    with pytest.raises(ValueError, match=r"n_negatives must lie in \[1, 4\]"):
-        in_batch_negative_index(5, 5)
+        counts.scatter_add_(1, index, torch.ones(n, k))
+    assert not counts.diagonal().any()  # never the row itself
+    assert (torch.bincount(index.flatten(), minlength=n) == k).all()  # each serves equally often
+    assert all(len(set(row)) == k for row in index.tolist())
+    expected = 1000 * k / (n - 1)
+    assert (counts[~torch.eye(n, dtype=torch.bool)] - expected).abs().max() < 6 * expected**0.5
+
+
+def test_a_masked_row_is_no_negative() -> None:
+    torch.manual_seed(0)
+    theta, x = torch.randn(9, 1, dtype=F64), torch.randn(9, 1, dtype=F64)
+    keep = torch.arange(9) != 4
+    bad_theta, bad_x = (t.masked_fill(~keep[:, None], math.nan) for t in (theta, x))
+    loss = NeuralRatioLoss(_score, "multiclass")
+    bad_theta.requires_grad_()
+    got = loss(bad_theta, bad_x, mask=keep, negatives=7)  # all the others
+    torch.testing.assert_close(got.detach(), loss(theta[keep], x[keep], negatives=7))
+    got.backward()
+    assert bad_theta.grad.isfinite().all() and not bad_theta.grad[4].any()
+    for k in (8, 100):  # more than there are
+        assert loss(bad_theta, bad_x, mask=keep, negatives=k).isfinite()
 
 
 def test_shapes_and_criterion_are_checked() -> None:
     with pytest.raises(ValueError, match="criterion must be one of"):
         NeuralRatioLoss(_score, "nce")
-    with pytest.raises(ValueError, match="need theta"):
-        NeuralRatioLoss(_score)(torch.zeros(3, 1), torch.zeros(3, 1), negatives=torch.zeros(3, 1))
+    loss, theta = NeuralRatioLoss(_score), torch.zeros(3, 1)
+    with pytest.raises(ValueError, match=r"negatives must be \[N, K, 1\]"):
+        loss(theta, theta, negatives=theta)
+    with pytest.raises(ValueError, match="the same rows"):
+        loss(theta, theta[:2])
+    with pytest.raises(ValueError, match="cannot take 8 negatives from a batch of 1 rows"):
+        loss(theta[:1], theta[:1])

@@ -15,7 +15,6 @@ from torchregress.joint import (
     LatentRecalibrator,
     ScaleRecalibrator,
     as_joint,
-    latent_calibration_error,
 )
 from torchregress.joint._heads import EnergyHead
 from torchregress.metrics import hpd_level, nll
@@ -38,6 +37,11 @@ def _data(n: int, seed: int, stretch: Tensor | float = 1.0) -> tuple[Multivariat
 
 def _nll(pred: Distribution, y: Tensor) -> float:
     return float(nll(pred, y))
+
+
+def _latent_error(pred: Distribution, y: Tensor) -> float:
+    """Largest distance of the latent norms from the chi distribution."""
+    return float(kstest(as_joint(pred).to_latent(y).norm(dim=-1), "chi", args=(y.shape[-1],))[0])
 
 
 # -- one scale per target ------------------------------------------------------
@@ -166,8 +170,8 @@ def test_a_flow_is_scaled_about_the_image_of_the_latent_origin(objective, monkey
 def test_the_latent_norm_of_gaussians_is_corrected(stretch):
     (cal, y), (test, y_test) = _data(2000, 10, stretch), _data(2000, 11, stretch)
     out = LatentRecalibrator().fit(cal, y)(test)
-    assert float(latent_calibration_error(test, y_test)) > 0.15
-    assert float(latent_calibration_error(out, y_test)) < 0.03  # about 0.01 on average
+    assert _latent_error(test, y_test) > 0.2
+    assert _latent_error(out, y_test) < 0.06  # about 0.03 on average
     assert _nll(out, y_test) < _nll(test, y_test) - 0.2
     torch.manual_seed(0)
     levels = [hpd_level(d, y_test, n_samples=512).numpy() for d in (test, out)]
@@ -212,22 +216,11 @@ def test_a_flow():
     with torch.no_grad():
         test = flow(x_test)
         out = LatentRecalibrator().fit(flow(x), y)(test)
-        assert float(latent_calibration_error(test, y_test)) > 0.1
-        assert float(latent_calibration_error(out, y_test)) < 0.04
+        assert _latent_error(test, y_test) > 0.2
+        assert _latent_error(out, y_test) < 0.08
         assert out.log_prob(y_test).dtype == torch.float32
         assert _nll(out, y_test) < _nll(test, y_test)
     assert out.sample((3,)).shape == (3, 1000, 2)
-
-
-def test_the_latent_error_is_the_area_between_the_distribution_functions():
-    pred, y = _data(300, 12, 0.7)
-    u = torch.special.gammainc(
-        torch.tensor(1.5, dtype=F64), 0.5 * as_joint(pred).to_latent(y).square().sum(-1)
-    )
-    levels = (torch.arange(400_000, dtype=F64) + 0.5) / 400_000
-    ecdf = torch.searchsorted(u.sort().values, levels, right=True) / 300
-    area = float((ecdf - levels).abs().mean())
-    assert math.isclose(float(latent_calibration_error(pred, y)), area, rel_tol=1e-4)
 
 
 def test_errors():

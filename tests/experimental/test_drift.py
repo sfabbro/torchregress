@@ -25,7 +25,6 @@ from torchregress.experimental.drift import (
     DriftBudget,
     DriftRobustConformal,
     DriftStatement,
-    selection_weight_box,
 )
 
 ALPHA = 0.1
@@ -402,37 +401,17 @@ def test_selection_box_covers_unlabeled_rows() -> None:
         labelled = torch.rand(n_pop, generator=g, dtype=torch.float64) < e_xy
         x_cal, s_cal = x[labelled], z[labelled].abs()
         x_test = x[~labelled]
-        box_cal = selection_weight_box(e_nominal(x_cal), gamma)
-        box_test = selection_weight_box(e_nominal(x_test), gamma)
+        w_cal, w_test = 1 / e_nominal(x_cal) - 1, 1 / e_nominal(x_test) - 1
+        box_cal, box_test = ((w / gamma, w * gamma) for w in (w_cal, w_test))
         cp = DriftRobustConformal(ALPHA).fit(s_cal, weight_box=box_cal)
         robust.append(
             float(unlabeled_coverage(x_test, cp.thresholds(test_weight_box=box_test)).mean())
         )
-        w_cal = 1 / e_nominal(x_cal) - 1
-        w_test = 1 / e_nominal(x_test) - 1
         plain = DriftRobustConformal(ALPHA).fit(s_cal, w_cal).thresholds(w_test)
         nominal_cov.append(float(unlabeled_coverage(x_test, plain).mean()))
     mean, tol = _mean_and_tol(torch.tensor(robust))
     assert mean >= C - tol
     assert float(torch.tensor(nominal_cov).mean()) < C - 0.01
-
-
-def test_selection_weight_box_formulas() -> None:
-    e = torch.tensor([0.2, 0.5, 1.0], dtype=torch.float64)
-    lo, hi = selection_weight_box(e, 2.0)
-    torch.testing.assert_close(lo, torch.tensor([2.0, 0.5, 0.0], dtype=torch.float64))
-    torch.testing.assert_close(hi, torch.tensor([8.0, 2.0, 0.0], dtype=torch.float64))
-    lo, hi = selection_weight_box(e, 2.0, target="population")
-    torch.testing.assert_close(lo, torch.tensor([3.0, 1.5, 1.0], dtype=torch.float64))
-    torch.testing.assert_close(hi, torch.tensor([9.0, 3.0, 1.0], dtype=torch.float64))
-    lo, hi = selection_weight_box(e, 1.0)
-    torch.testing.assert_close(lo, hi)
-    with pytest.raises(ValueError):
-        selection_weight_box(e, 0.5)
-    with pytest.raises(ValueError):
-        selection_weight_box(torch.tensor([0.0, 0.5]), 2.0)
-    with pytest.raises(ValueError):
-        selection_weight_box(e, 2.0, target="labelled")  # type: ignore[arg-type]
 
 
 def test_box_failure_probability_shifts_the_level() -> None:

@@ -12,8 +12,8 @@ from torch import Tensor
 
 from ..test_time.density_ratio import DensityRatio
 from ..utils.numerics import to_f64
+from ._projections import project_monotone_cdf, project_simplex
 from .ppi_ee import EstimatingEquationPPI, Lam, PPIEstimate, PPIRegion
-from .projections import project_monotone_cdf, project_simplex
 
 _DTYPE = torch.float64
 

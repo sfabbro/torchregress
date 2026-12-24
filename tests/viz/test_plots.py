@@ -13,15 +13,14 @@ from matplotlib.patches import StepPatch
 from torch.distributions import MultivariateNormal, Normal, StudentT
 
 from torchregress.distributions import Empirical, interval, mixture
+from torchregress.experimental.sls import SLSConformal, SLSLoss
 from torchregress.joint import (
     CrossConformalRegion,
     HPDScore,
     JointConformal,
     MahalanobisScore,
     MaxResidualScore,
-    SLSConformal,
 )
-from torchregress.losses import SLSLoss
 from torchregress.metrics import calibration_error
 from torchregress.viz import (
     plot_calibration,

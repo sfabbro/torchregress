@@ -15,10 +15,12 @@ conformal threshold.
    conformal at ``beta = g^{-1}(1 - alpha)`` (Cauchois et al. 2024).
 3. A weight box ``l_i <= w_i <= u_i`` replaces exact weights when the weights
    are only known to lie in an interval: selection that depends on ``y`` (the
-   marginal sensitivity model, Jin, Ren and Candès 2023; see
-   :func:`selection_weight_box`) or estimated density ratios with confidence
-   bounds (Jonkers and Ziegel 2026).  The worst case over the box is one sort
-   and two prefix sums, and it composes with any budget.
+   marginal sensitivity model, Jin, Ren and Candès 2023: with a propensity
+   ``e(x)`` of being labelled whose odds may be off by a factor ``gamma``, the
+   unlabelled rows have ``w = (1/e - 1) / gamma`` to ``(1/e - 1) * gamma``) or
+   estimated density ratios with confidence bounds (Jonkers and Ziegel 2026).
+   The worst case over the box is one sort and two prefix sums, and it
+   composes with any budget.
 
 Every output is a threshold or a band; ``+inf`` means the requested coverage
 cannot be certified at this sample size, budget and test weight.
@@ -49,7 +51,6 @@ __all__ = [
     "DriftBudget",
     "DriftRobustConformal",
     "DriftStatement",
-    "selection_weight_box",
 ]
 
 BudgetFamily = Literal["none", "kl", "chi2", "tv", "odds_tilt", "levy_prokhorov"]
@@ -375,50 +376,6 @@ class DriftBudget:
 # ---------------------------------------------------------------------------
 # Selection weight box
 # ---------------------------------------------------------------------------
-
-
-def selection_weight_box(
-    propensity: Tensor,
-    gamma: float,
-    *,
-    target: Literal["unlabeled", "population"] = "unlabeled",
-) -> WeightBox:
-    """Weight box for labelling that may depend on ``y``, under the marginal sensitivity model.
-
-    With nominal labelling propensity ``e(x) = P(labelled | x)``, the marginal
-    sensitivity model with parameter ``gamma`` (Tan 2006) lets the true
-    propensity ``e(x, y)`` have odds within a factor ``gamma`` of ``e(x)``'s.
-    The weight that turns labelled rows into the target then lies in a box
-    (Jin, Ren and Candès 2023):
-
-    - ``target="unlabeled"`` (the rows without labels), ``w = (1 - e)/e``:
-      ``[(1/e - 1)/gamma, gamma (1/e - 1)]``;
-    - ``target="population"`` (all rows), ``w = 1/e``:
-      ``[1 + (1/e - 1)/gamma, 1 + gamma (1/e - 1)]``.
-
-    Pass the result as ``weight_box`` (calibration rows) or
-    ``test_weight_box`` (test rows) of :class:`DriftRobustConformal`.
-
-    Args:
-        propensity: Nominal labelling propensities in ``(0, 1]``.
-        gamma: Sensitivity parameter, at least 1 (1 = labelling ignores ``y``).
-        target: Which population the predictions are for.
-
-    Returns:
-        ``(lower, upper)`` float64 tensors shaped like ``propensity``.
-    """
-    gamma = float(gamma)
-    if not gamma >= 1.0 or math.isinf(gamma):
-        raise ValueError(f"gamma must be finite and >= 1, got {gamma}")
-    e = propensity.to(torch.float64)
-    if bool(((e <= 0) | (e > 1) | ~torch.isfinite(e)).any()):
-        raise ValueError("propensities must lie in (0, 1]")
-    odds = 1.0 / e - 1.0
-    if target == "unlabeled":
-        return odds / gamma, odds * gamma
-    if target == "population":
-        return 1.0 + odds / gamma, 1.0 + odds * gamma
-    raise ValueError(f"target must be 'unlabeled' or 'population', got {target!r}")
 
 
 # ---------------------------------------------------------------------------

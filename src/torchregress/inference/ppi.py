@@ -27,8 +27,9 @@ alpha)`` covers the truth in a share :math:`1 - \alpha` of repeated experiments.
 t, with the degrees of freedom of the few labels and the error of the fitted :math:`\hat\lambda`
 counted as in a linear regression of :math:`y` on :math:`f`, which matters below about 30 labels.
 
-The labelled rows must be a random part of the population, and must not have trained the model
-(or be predicted out of fold, see :func:`~torchregress.inference.cross_fit_predict`). For weights,
+The labelled rows must be a random part of the population, and must not have trained the model that
+predicts them: without rows to spare, train one model per fold, predict each labelled row with the
+model that has not seen it, and average the models for the unlabelled rows. For weights,
 blocks of dependent rows, regression coefficients or any other parameter see
 :class:`~torchregress.inference.EstimatingEquationPPI`.
 """

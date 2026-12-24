@@ -11,7 +11,6 @@ from tests.accelerator import DEVICE
 from torchregress.inference import (
     EstimatingEquationPPI,
     block_folds,
-    cross_fit_predict,
     ppi_mean,
 )
 
@@ -407,23 +406,6 @@ def test_block_folds_keep_blocks_together():
         assert torch.unique(folds[blocks == b]).numel() == 1
     sizes = torch.bincount(folds)
     assert sizes.numel() == 5 and int(sizes.max() - sizes.min()) <= 9
-
-
-def test_cross_fit_predict_is_out_of_fold():
-    x = torch.arange(20, dtype=DT).unsqueeze(-1)
-    y = x[:, 0].clone()
-    folds = torch.arange(20) % 4
-
-    def fit(xt, yt):
-        return yt.mean()
-
-    def predict(model, xt):
-        return model.expand(xt.shape[0])
-
-    pl, pu = cross_fit_predict(fit, predict, x, y, x[:3], folds)
-    for i in range(20):
-        assert pl[i].item() == pytest.approx(float(y[folds != folds[i]].mean()))
-    assert pu[0].item() == pytest.approx(sum(float(y[folds != k].mean()) for k in range(4)) / 4)
 
 
 def test_labels_from_another_population_need_weights_on_the_unlabeled_rows():

@@ -39,9 +39,10 @@ one.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and
   `tree_map` selects, moves or stacks predictions. Losses, operators and fitted post-hoc steps compile with
   `fullgraph=True`, and `vmap(grad(loss))` gives the gradient of each row.
-- **Losses**: `DistributionNLLLoss(family)` for any family, `AdaptiveQuantileLoss` (Rudenko et al. 2026),
-  `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, whose levels
-  may be given by their number (`MultiQuantileLoss(19)`, the default: 0.05 to 0.95), and a `proper` flag on every loss.
+- **Losses**: `DistributionNLLLoss(family)` for any family, `FlowMatchingLoss`, `DensityWeights` for skewed targets,
+  `crossing_penalty=` for quantiles and expectiles, whose levels may be given by their number (`MultiQuantileLoss(19)`,
+  the default: 0.05 to 0.95), and a `proper` flag on every loss. `NeuralRatioLoss` takes its negatives from the batch.
+  `experimental.quantile` has the adaptive quantile loss of Rudenko et al. (2026).
   Targets may be in double precision, as NumPy makes them: losses and metrics keep the precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `rmse`, `r2` and `bias`
@@ -156,9 +157,11 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `create_flow_model(n_features=...)`, `create_flow_model(..., bound=recommended_tail_bound(y))` | `torchregress.models.create_flow_model(n_targets, context_dim)`: the range of its splines follows the data |
 | `create_flow_loss(**options)`; `flow_loss.log_prob(context, y)`, `flow_loss.sample(context, S)` | `NormalizingFlowLoss(create_flow_model(...))`; `flow_loss.distribution(context)` |
 | `ContrastiveFlowLoss(flow)`, `create_contrastive_flow_loss` | `NeuralRatioLoss(lambda c, y: flow(c).log_prob(y), criterion="multiclass")` |
-| `build_ratio_classifier(...)`; `neural_ratio_logits(classifier, c, x)`; `neural_ratio_loss(classifier, ...)` | `torchregress.models.RatioClassifier(context_dim, x_dim)`; `classifier(c, x)`; `NeuralRatioLoss(classifier)(c, x, negatives=c[in_batch_negative_index(len(c), 8)])` |
-| `SLSLoss(d, context_dim, K, mode, tau=0.9)`, `UnionFrontier`, `MahalanobisFrontier`, `VolumePreservingFlow` | `SLSLoss(n_targets, context_dim, n_components=K, rank=None, alpha=0.1)` |
-| `GaussianWassersteinBoundLoss()(m1, m2, cov1, cov2)`, `gaussian_wasserstein_bound_loss`, `symmetric_spd_matrix_sqrt` | `GaussianWassersteinBoundLoss()(pred_dist, target_dist)` |
+| `build_ratio_classifier(...)`; `neural_ratio_logits(classifier, c, x)`; `neural_ratio_loss(classifier, ...)`, `in_batch_negative_index(n, K)` | `torchregress.models.RatioClassifier(context_dim, x_dim)`; `classifier(c, x)`; `NeuralRatioLoss(classifier)(c, x, negatives=K)`, 8 by default |
+| `SLSLoss(d, context_dim, K, mode, tau=0.9)`, `UnionFrontier`, `MahalanobisFrontier`, `VolumePreservingFlow` | `torchregress.experimental.sls.SLSLoss(n_targets, context_dim, n_components=K, rank=None, alpha=0.1)` |
+| `JointBinnedDensityLoss(bin_edges)` | `BinnedDensityLoss` for each target, with `joint.SklarJoint` for their dependence, or `NormalizingFlowLoss` |
+| `MarginalizedNuisanceGaussianNLLLoss`, `marginalize_linear_nuisance(y_pred, y, precision, basis, prior_precision=p)`, `LinearNuisanceMarginal` | `nll(LowRankMultivariateNormal(y_pred, basis / p ** 0.5, 1 / precision), y, mask=mask)` |
+| `StructuralSimilarity1dLoss()(y_pred, y)` | `1 - structural_similarity_1d(y_pred, y).mean()` |
 | `discrete_wasserstein1(p, q, centres)` | `DiscreteWasserstein1Loss(edges)(p, q)` |
 | `losses.StudentTMixture` | `distributions.StudentTMixture` |
 
@@ -210,7 +213,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `CTI(alpha).calibrate(log_p, y)`, `ConformalizedDensity`, `ContrastiveFlowConformal`, `R2CConformal(alpha, bin_edges)` | `CTI(alpha).fit(dist, y)`, on any distribution with a density; bins are a `Histogram(edges, probs)` |
 | `DistributionalConformal(alpha).calibrate(...)` | `DistributionalConformal(alpha).fit(dist, y)` |
 | `MultivariateScoreConformal(alpha)` | `joint.JointConformal(alpha).fit(MultivariateNormal(mean, cov), y)` |
-| `conformal.SLSConformal(loss, alpha)` | `joint.SLSConformal(loss)`: the level is that of the loss |
+| `conformal.SLSConformal(loss, alpha)` | `torchregress.experimental.sls.SLSConformal(loss)`: the level is that of the loss |
 | `calibration.SemiConformalCalibrator`, `test_time.WeightedSplitConformalAdapter`, `test_time.WeightedConformalRegressionAdapter`, `test_time.weighted_split_classification_predictive_batch` | `cp.fit(pred, y, weights=w)`; `cp(pred_new, test_weights=w_new)` |
 | `ConformalPredictor`, `LevelSetConformalPredictor` | No public base class |
 | `VarianceTemperatureScaler().fit(mean, var, y)`; `scaler.transform(var)` | `VarianceTemperatureScaler().fit(Normal(mean, var.sqrt()), y)`; `scaler(dist)` |
@@ -219,7 +222,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `PITCalibrator().fit(u)`; `.transform(u)`; `.inverse(levels)`; `PITCalibrator.pit_from_gaussian(mean, std, y)` | `PITCalibrator().fit(dist, y)`; `calibrator(dist).cdf(y)`; `calibrator(dist).icdf(levels)`; `pit(Normal(mean, std), y)`. With PIT values `u` alone, `dist = Uniform(0., 1.).expand(u.shape)` and `y = u` |
 | `BinnedPITCalibrator().fit(u, x)` | `BinnedPITCalibrator().fit(dist, y, x)`; `calibrator(dist, x)` |
 | `VarianceRestoringCalibrator(method="quantile")` | `Empirical(y_cal).icdf(Empirical(pred_cal).cdf(pred))` |
-| `calibration.CommonScaleSplineHead`, `calibration.ConditionBiasHead`, `calibration.RelativeSurveySplineHead`, `calibration.bspline_basis_with_derivative` | `torchregress.experimental.multisource` |
+| `calibration.CommonScaleSplineHead`, `calibration.ConditionBiasHead`, `calibration.RelativeSurveySplineHead` | `torchregress.experimental.multisource` |
 | `ConformalRegressor(model, method="split")`; `"normalized"`; `"cqr"`; `"cv+"`, `"jackknife+"` | `ConformalRegressor(model, SplitConformal(alpha))`; the same with `predict=`, a function that returns a distribution; `[model_low, model_high]` with `CQR(alpha)`; `cv=5`, `cv=len(X)` |
 | `CalibratedRegressor`, `calibrated_deep_ensemble` | `VarianceTemperatureScaler().fit(pred_cal, y_cal)`, with `pred_cal` a `Normal` or a `mixture` |
 
@@ -246,7 +249,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `LatentRecalibratedJoint` | What `LatentRecalibrator().fit(joint, y)(joint_new)` returns |
 | `prerank_histograms(samples, y)`, `PreRankHistograms` | `metrics.multivariate_ranks(joint, y)` and `metrics.rank_pvalues` |
 | `nees_consistency(mean, cov, y)`, `NEESConsistency` | `metrics.reduced_chi2(MultivariateNormal(mean, cov), y)`, near 1 when the covariance is right |
-| `hpd_calibration(levels)`, `HPDCalibration` | `metrics.pit_ks(levels)` |
+| `hpd_calibration(levels)`, `HPDCalibration`; `latent_calibration_error(joint, y)` | `metrics.pit_ks(levels)`, with `levels = metrics.hpd_level(joint, y)` |
 | `coverage_by_mask(covered, mask)`, `CoverageByMask` | `metrics.coverage_by_group(covered, mask)` |
 | `worst_slab_coverage(x, covered)`, `WorstSlabCoverage`; `conditional_coverage_gap(x, covered, alpha)`, `CoverageGap`; `dependence_error(samples, y)`, `DependenceError` | `metrics.worst_slab_coverage(covered, x)`; `metrics.conditional_coverage_gap(covered, x, alpha)`; `metrics.dependence_error(joint, y)`; each returns a dictionary |
 
@@ -292,7 +295,8 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `ppi_diagnostics` | `ppi_mean(...).scale` against `ppi_mean(..., power=0).scale`, the standard error of the labels alone |
 | `orthogonal_partially_linear(y, x, z)`, `OrthogonalEstimate`, `random_fourier_features`, `median_heuristic_bandwidth`, `naive_linear_estimate` | `partially_linear_effect(y, t, z)`, the distribution of the estimate, with splines of each confounder, or any scikit-learn regressor as `model=` |
 | `causal.dr_ate`, `causal.dr_cate`, `causal.dr_policy_value`, `causal.causal_overlap_report` | `doubly_robust_scores(y, t, z, outcome_model=..., propensity_model=...)`: the mean of `scores` is the effect, a regression of them on `z` the effect per row, and `propensity` shows the overlap |
-| `constraints.project_simplex`, `constraints.project_simplex_euclidean`, `constraints.project_monotone_cdf`, `constraints.active_set_qp` | `inference.project_simplex`, `inference.project_monotone_cdf` |
+| `constraints.project_simplex`, `constraints.project_simplex_euclidean`, `constraints.project_monotone_cdf`, `constraints.active_set_qp` | `DistributionPPI(...).fit().constrained("simplex")` or `"monotone"`, for the estimate of a distribution |
+| `cross_fit_predict(fit, predict, x, y, x_unlabeled, folds)` | A loop over `folds = block_folds(blocks, K)`, or `cross_val_predict` of scikit-learn |
 | `constraints.NonNegativeHead`, `constraints.BoundedHead`, `constraints.SimplexHead` | `transform_to(constraint)(out)`, with `constraints.positive`, `constraints.interval(a, b)` or `constraints.simplex` of torch |
 | `constraints.NonCrossingSort`, `constraints.SpectralNormWrapper` | `out.sort(-1).values`, `torch.nn.utils.parametrizations.spectral_norm` |
 | `flow_score(flow)`, `ratio_classifier_score(classifier)` | `lambda theta, x: flow(theta).log_prob(x)`, `classifier` |
@@ -319,7 +323,8 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `FlowMatchingMLP(d, c, hidden=(128, 128))` | `FlowMatchingMLP(d, c, hidden_dim=64, n_blocks=4)`: a residual network, much closer to narrow and separate peaks |
 | `models.MarginalContrastiveDensity` | A flow for the marginal and `NeuralRatioLoss` for the ratio, combined by `inference.RatioPosterior` |
 | `prediction.PredictiveBatch`, `prediction.quantiles_to_density_grid`, `prediction.bars_to_density_grid`, `prediction.samples_to_density_grid` | `QuantileDistribution`, `Histogram`, `Empirical`: `dist.log_prob`, `dist.cdf`; `to_table` to store them |
-| `experimental.semi_supervised.build_consensus_predictive_batch(views)`, `experimental.drift.BudgetFamily` | `mixture(views)`, a plain string |
+| `experimental.semi_supervised.build_consensus_predictive_batch(views)`, `experimental.semi_supervised.conformal_width_to_weight(lower, upper, tau)` | `mixture(views)`, `(-(upper - lower) / tau).exp()` |
+| `experimental.drift.BudgetFamily`; `experimental.drift.selection_weight_box(propensity, gamma)` | A plain string; `(odds / gamma, odds * gamma)`, with `odds = 1 / propensity - 1` |
 | `utils.CORALHead(d, num_classes)`, `utils.ordinal_predict`, `utils.cumulative_logits_to_pmf`, `utils.cumulative_probs_to_pmf` | `models.CORALHead(in_features, n_classes)`, `CumulativeLinkLoss().distribution(logits)` |
 | `utils.TargetTransform`, `utils.LogTransform`, `utils.SqrtTransform`, `utils.BoxCoxTransform`, `utils.YeoJohnsonTransform`, `utils.IdentityTransform`, `utils.make_target_transform` | `torch.distributions.transforms` and `propagate(transform, dist)` |
 | `utils.ipw_weights(propensity)`, `utils.set_all_seeds(seed)` | `1 / propensity`, `torch.manual_seed(seed)` |
@@ -364,6 +369,8 @@ These have no replacement.
 
 | Gone | Why |
 |:--|:--|
+| `losses.GaussianWassersteinBoundLoss`, `losses.gaussian_wasserstein_bound_loss`, `losses.symmetric_spd_matrix_sqrt` | Needs a covariance as target. `torch.distributions.kl_divergence` compares two normal distributions |
+| `losses.student_t_efficiency` | Rarely used |
 | `losses.FeatureDistributionSmoother` | It often hurts: Puetz et al. (2026), [doi 10.1007/s10462-026-11570-1](https://doi.org/10.1007/s10462-026-11570-1) |
 | `losses.PrimeLoss`, `losses.uniform_proxy_targets` | No gain over squared error in our tests |
 | `algorithms.VIRLoss`, `algorithms.VIRRegressor` | Worse than squared error in our tests. Puetz et al. (2026) report gains with the code of the authors |
@@ -375,6 +382,9 @@ These have no replacement.
 | `experimental.transport` (`ShiftFactoredPredictiveTransport`, `ShiftFactoredTransportConfig`, `ShiftFactoredTransportState`), `experimental.joint_tta` (`JointDistributionalTTA`, `JointTTAResult`) | Research code that is not ready for a library |
 | `algorithms.WarmupMCTrainer`, `algorithms.GroupDROTrainer`, `models.fit_tabular`, `models.fit_tabular_ensemble`, `models.TabularFit`, `models.TabularEnsembleFit`, `models.TabularMLP`, `models.PeriodicEmbedding`, `models.TabularPreprocessor` | Training loops and tabular networks: use your own |
 | `metrics.huber_loss`, `metrics.HuberMetric`, `metrics.normalized_rmse`, `metrics.NormalizedRMSE`, `metrics.median_absolute_error`, `metrics.MedianAbsoluteError`, `metrics.trimmed_mean_squared_error`, `metrics.TrimmedMeanSquaredError`, `metrics.MultivariateMAE`, `metrics.MultivariateRMSE`, `metrics.wasserstein_gaussian_p2`, `metrics.WassersteinGaussian`, `metrics.censoring_rate`, `metrics.interval_overlap_rate`, `metrics.consistency_error`, `metrics.pseudo_label_acceptance_rate`, `metrics.RejectionPolicy`, `metrics.entropy_score`, `metrics.EntropyScore`, `metrics.kernel_density_score`, `metrics.KernelDensityScore`, `metrics.typicality_score`, `metrics.TypicalityScore`, `metrics.ood_metrics_report` | One line of torch, or a duplicate of another package |
+| `joint.select_dependence` | `JointRegressor` chooses its copula itself |
+| `calibration.bspline_basis_with_derivative` | A part of the heads in `experimental.multisource` |
+| `experimental.drift.BudgetMonitor`, `experimental.drift.environment_threshold`, `experimental.drift.EnvironmentThreshold`, `experimental.drift.ratios_from_class_probs` | Research code that is not ready for a library |
 | `metrics.task_agnostic_correlations`, `metrics.TaskAgnosticCorrelations` | Rarely used. `nll` and `energy_score` judge a covariance |
 | `metrics.frozen_readout_metrics`, `metrics.representation_geometry_report`, `metrics.target_ordering`, `metrics.neighbour_target_gap` | Diagnostics of learned features, which only our benchmarks used |
 | `viz.plot_residuals`, `viz.plot_qq_plot`, `viz.plot_residual_histogram`, `viz.plot_calibration_curve`, `viz.plot_target_density_error_overlap`, `viz.plot_conditional_density_slices`, `viz.plot_censored_survival_curves`, `viz.plot_learning_curves`, `viz.plot_validation_metrics`, `viz.plot_early_stopping`, `viz.plot_lr_find_results`, `viz.plot_performance_comparison`, `viz.plot_parameter_sensitivity`, `viz.plot_feature_importance`, `viz.plot_model_ensemble_contributions`, `viz.plot_simex_extrapolation`, `viz.plot_causal_uplift_qini`, `viz.set_style`, `viz.save_figure` | General plots that say nothing about uncertainty |
@@ -395,7 +405,6 @@ The names stay, but the numbers differ from 0.5.0.
   variance of your own, `nll(Normal(mean, (s / 2).exp()), y)`.
 - `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network, a full covariance as a regression
   of each target on those before it. Partly observed rows are scored by the exact marginal of what was observed.
-- `StructuralSimilarity1dLoss` takes one weight per row, `[N]`. In 0.5.0 the weights of whole rows cancelled.
 - `iteratively_reweighted_fit` takes the MAD about zero, as statsmodels does.
 - `simex` extrapolates in the reliability of the inputs instead of fitting a parabola to the added noise.
 - `metrics.nll` is infinite for a target outside the support of its law, where it raised an error. The losses raise it.

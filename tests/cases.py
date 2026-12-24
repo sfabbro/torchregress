@@ -55,6 +55,8 @@ from torchregress.distributions import (
     truncate,
 )
 from torchregress.ensemble import stacking_weights
+from torchregress.experimental.quantile import AdaptiveQuantileLoss
+from torchregress.experimental.sls import SLSLoss
 from torchregress.joint import JointConformal, ScaleRecalibrator
 from torchregress.losses import BaseLoss
 from torchregress.models import FlowMatchingMLP, RatioClassifier, create_flow_model
@@ -104,19 +106,13 @@ def _ratio(**kwargs: Any) -> BaseLoss:
 
 def _sls(**kwargs: Any) -> BaseLoss:
     torch.manual_seed(1)
-    loss = losses.SLSLoss(D, 3, hidden_dim=8, n_transforms=2, warmup_steps=0, **kwargs)
+    loss = SLSLoss(D, 3, hidden_dim=8, n_transforms=2, warmup_steps=0, **kwargs)
     return loss.eval()
 
 
 def _mdn(cov: str, **fixed: Any) -> Case:
     make = partial(losses.MixtureDensityLoss, 3, D, cov, **fixed)
     return Case(make, _real(N, make().n_outputs), _real(N, D), nll=True)
-
-
-def _nuisance() -> dict[str, Tensor]:
-    grid = torch.linspace(-1, 1, 6)
-    basis = torch.stack([grid**0, grid], -1)
-    return {"precision": torch.full((6,), 4.0), "basis": basis, "prior_precision": torch.ones(2)}
 
 
 VALUE = (N, D)
@@ -153,7 +149,7 @@ LOSSES: dict[str, Case] = {
         _real(N, D),
         values=(N, D),
     ),
-    "AdaptiveQuantileLoss": Case(partial(losses.AdaptiveQuantileLoss, 5), _real(N, 6), _real(N)),
+    "AdaptiveQuantileLoss": Case(partial(AdaptiveQuantileLoss, 5), _real(N, 6), _real(N)),
     "DistributionNLLLoss": Case(
         partial(losses.DistributionNLLLoss, Gamma), _real(N, 2), _positive(N), nll=True
     ),
@@ -178,9 +174,6 @@ LOSSES: dict[str, Case] = {
     "MixtureDensityLoss-full": _mdn("full"),
     "MixtureDensityLoss-t": _mdn("diagonal", df=4.0),
     "BinnedDensityLoss": Case(partial(losses.BinnedDensityLoss, EDGES), _real(N, 8), _real(N)),
-    "JointBinnedDensityLoss": Case(
-        partial(losses.JointBinnedDensityLoss, EDGES, n_targets=D), _real(N, 64), _real(N, D)
-    ),
     "CumulativeLinkLoss": Case(
         losses.CumulativeLinkLoss,
         lambda: _real(N, 3)().sort(-1, descending=True).values,
@@ -200,12 +193,6 @@ LOSSES: dict[str, Case] = {
     "SLSLoss": Case(_sls, _real(N, 3), _real(N, D), plain=False),
     "RankNContrastLoss": Case(losses.RankNContrastLoss, _real(N, 4), _real(N), plain=False),
     "RankSimLoss": Case(losses.RankSimLoss, _real(N, 4), _real(N), plain=False),
-    "MarginalizedNuisanceGaussianNLLLoss": Case(
-        losses.MarginalizedNuisanceGaussianNLLLoss, _real(N, 6), _real(N, 6), _nuisance
-    ),
-    "StructuralSimilarity1dLoss": Case(
-        partial(losses.StructuralSimilarity1dLoss, 5), _real(N, 20), _real(N, 20)
-    ),
 }
 
 

@@ -65,8 +65,8 @@ from .dependence import (
     IndependenceDependence,
     MixtureDependence,
     SklarJoint,
+    _select_dependence,
     _univariate,
-    select_dependence,
 )
 from .engines import MarginalEngine, MixtureNetworkEngine, QuantileNetworkEngine
 from .predictive import (
@@ -291,7 +291,7 @@ class _SklarHead:
         for rung in ladder:
             rung.fit(torch.cat(scores), xs[torch.cat(rows)])
         held_out = self._marginal(self.engine, xs[val], ys[val], _scores)
-        self.dependence, self.dependence_scores = select_dependence(ladder, held_out, xs[val])
+        self.dependence, self.dependence_scores = _select_dependence(ladder, held_out, xs[val])
 
     @staticmethod
     def _templates(est: JointRegressor, batch_size: int, seed: int) -> dict[str, MarginalEngine]:

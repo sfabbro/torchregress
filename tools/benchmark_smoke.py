@@ -131,9 +131,6 @@ def cases() -> dict[str, Callable[[], Any]]:
         "level_set_conformal": lambda: interval(conformal.CTI(0.1).fit(first, y[:half])(last)),
         "ppi_mean": lambda: ppi_mean(y[:200], mean[:200], mean[200:]),
         "ppi_quantile": lambda: ppi_quantile(y[:200], mean[:200], mean[200:], 0.9),
-        "marginalize_linear_nuisance": lambda: losses.marginalize_linear_nuisance(
-            torch.zeros_like(spectra), spectra, precision, basis
-        ),
         "batched_irls": lambda: batched_iteratively_reweighted_fit(
             robust, torch.zeros(64, 6), spectra, precision
         ),

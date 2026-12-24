@@ -28,8 +28,8 @@ from torchregress.joint import (
     SchaakeShuffle,
     SklarJoint,
     as_joint,
-    select_dependence,
 )
+from torchregress.joint.dependence import _select_dependence
 
 F64 = torch.float64
 D = 3
@@ -211,7 +211,7 @@ def test_the_ladder(case, name, loss):
             FlowDependence(),
         )
     }
-    chosen, table = select_dependence(list(models.values()), z_val, x_val)
+    chosen, table = _select_dependence(list(models.values()), z_val, x_val)
     truth = float(_true_log_density(case, z_val, x_val).mean())
     assert chosen.name == name, table
     assert truth - table[name] <= loss + 1e-12, table
@@ -292,7 +292,7 @@ def test_every_model_runs_with_few_and_many_targets(d):
         assert pred.sample((6,)).shape == (6, 4, d)
         if model.has_density:
             assert bool(torch.isfinite(pred.log_prob(z[:4])).all())
-    chosen, table = select_dependence(models, z, x)
+    chosen, table = _select_dependence(models, z, x)
     assert "schaake" not in table and chosen.has_density
     assert table["gaussian_copula"] > table["independence"]
 
@@ -355,16 +355,16 @@ def test_the_schaake_shuffle_of_the_nearest_rows():
 def test_the_choice_adds_independence_and_skips_draws():
     z, x = _scores("independent", 600, 40)
     models = [GaussianCopula(shrinkage=0.0).fit(z), SchaakeShuffle().fit(z)]
-    chosen, table = select_dependence(models, z, x)
+    chosen, table = _select_dependence(models, z, x)
     assert list(table) == ["independence", "gaussian_copula"]
     assert isinstance(chosen, IndependenceDependence)  # the gain on its own rows is no gain
     z, x = _scores("constant", 600, 41)
     models = [GaussianCopula().fit(z), GaussianCopula(shrinkage=0.5).fit(z)]
-    chosen, table = select_dependence(models, z, x, n_se=0.0)
+    chosen, table = _select_dependence(models, z, x, n_se=0.0)
     assert list(table) == ["independence", "gaussian_copula", "gaussian_copula#2"]
     assert chosen is models[0]
     with pytest.raises(ValueError, match="n_se"):
-        select_dependence(models, z, n_se=-1.0)
+        _select_dependence(models, z, n_se=-1.0)
 
 
 def _shifted(n: int, rho: float, loc: float, scale: float, seed: int) -> Tensor:
@@ -404,11 +404,11 @@ def test_wrong_marginals_are_not_read_as_dependence(rho, loc, scale, name):
         GaussianCopula(affine=True).fit(z),
         FlowDependence(max_epochs=60, seed=0).fit(z),
     ]
-    chosen, table = select_dependence(models, z_val)
+    chosen, table = _select_dependence(models, z_val)
     assert chosen.name == name, table
     if rho == 0.0:  # without the affine models, the flow is chosen for the marginals alone
         plain = [m for m in models if not getattr(m, "affine", False)]
-        assert select_dependence(plain, z_val)[0].name == "flow"
+        assert _select_dependence(plain, z_val)[0].name == "flow"
 
 
 def test_errors():

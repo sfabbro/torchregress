@@ -130,31 +130,6 @@ def uncertainty_to_weight(
     return disagreement_to_weight(std, tau, power=power, eps=eps)
 
 
-def conformal_width_to_weight(
-    lower: Tensor,
-    upper: Tensor,
-    tau: float | None = None,
-    *,
-    threshold: float | None = None,
-) -> Tensor:
-    """Pseudo-label weights ``[N]`` from the width of a prediction interval.
-
-    Args:
-        lower: Lower ends ``[N]``.
-        upper: Upper ends ``[N]``.
-        tau: Return the soft weights ``exp(-width / tau)``.
-        threshold: Return 1 where ``width <= threshold`` and 0 elsewhere.
-    """
-    width = (upper - lower).clamp_min(0.0)
-    if tau is not None:
-        if tau <= 0.0:
-            raise ValueError("tau must be positive")
-        return torch.exp(-width / tau)
-    if threshold is not None:
-        return (width <= threshold).to(dtype=torch.float32)
-    raise ValueError("Either 'tau' or 'threshold' must be specified")
-
-
 def _value_shape(dist: Distribution) -> torch.Size:
     return dist.batch_shape + dist.event_shape
 
@@ -1001,7 +976,6 @@ __all__ = [
     "TeacherStudentTrainer",
     "disagreement_to_weight",
     "uncertainty_to_weight",
-    "conformal_width_to_weight",
     "distributional_pseudo_loss",
     "doubly_robust_pseudo_loss",
     "predictive_agreement_score",

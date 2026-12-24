@@ -9,8 +9,7 @@ import pytest
 import torch
 from torch.distributions import MultivariateNormal
 
-from torchregress.losses import SLSLoss
-from torchregress.losses.sls import _Component
+from torchregress.experimental.sls import SLSLoss, _Component
 
 F64 = torch.float64
 

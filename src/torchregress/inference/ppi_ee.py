@@ -313,7 +313,8 @@ class EstimatingEquationPPI:
     weight that has one (``labeled_pred_mask``). :math:`\lambda = 0` uses
     the gold rows alone, :math:`\lambda = 1` is the original estimator, and the default has the
     smallest variance. It is unbiased for any model that did not see the gold row's own label:
-    pass out-of-fold predictions (:func:`block_folds`, :func:`cross_fit_predict`).
+    a model trained on gold rows predicts each of them without its fold (:func:`block_folds`), and
+    the unlabeled rows by the average of the models of all folds.
 
     Rows that share a *block* label (a field, a patient, an exposure) are resampled together, so
     their correlation is kept. :meth:`fit` gives the estimate, and :meth:`region` the confidence
@@ -1131,62 +1132,9 @@ def block_folds(
     return fold_of_block[inverse.cpu()].to(blocks.device)
 
 
-def cross_fit_predict(
-    fit: Callable[[Any, Any], Any],
-    predict: Callable[[Any, Any], Tensor],
-    x_labeled: Batch,
-    y_labeled: Batch,
-    x_unlabeled: Batch,
-    folds: Tensor,
-) -> tuple[Tensor, Tensor]:
-    """Out-of-fold gold predictions and fold-averaged unlabeled predictions.
-
-    ``fit(x, y) -> model`` and ``predict(model, x) -> Tensor``.  Gold row ``i``
-    is predicted by the model trained without its fold; unlabeled rows get the
-    average of the ``K`` fold models (cross-prediction, Zrnic & Candès 2024).
-
-    Examples:
-        >>> import torch
-        >>> from torchregress.inference import block_folds, cross_fit_predict
-        >>> _ = torch.manual_seed(0)
-        >>> x_lab, x_unl = torch.randn(40, 1), torch.randn(100, 1)
-        >>> y_lab = 3.0 * x_lab[:, 0]
-        >>> def fit(x, y):
-        ...     return torch.linalg.lstsq(x, y.unsqueeze(-1)).solution
-        ...
-        >>> def predict(w, x):
-        ...     return (x @ w).squeeze(-1)
-        ...
-        >>> folds = block_folds(torch.arange(40), 4)
-        >>> pred_lab, pred_unl = cross_fit_predict(fit, predict, x_lab, y_lab, x_unl, folds)
-        >>> pred_lab.shape, pred_unl.shape
-        (torch.Size([40]), torch.Size([100]))
-    """
-    folds = torch.as_tensor(folds).reshape(-1)
-    n = _n_rows(x_labeled, "x_labeled")
-    if folds.numel() != n:
-        raise ValueError("folds must have one entry per gold row")
-    fold_ids = torch.unique(folds)
-    pred_l: Tensor | None = None
-    pred_u: Tensor | None = None
-    for f in fold_ids.tolist():
-        test = torch.nonzero(folds == f).reshape(-1)
-        train = torch.nonzero(folds != f).reshape(-1)
-        model = fit(_take(x_labeled, train), _take(y_labeled, train))
-        p_test = predict(model, _take(x_labeled, test))
-        p_unl = predict(model, x_unlabeled)
-        if pred_l is None:
-            pred_l = torch.empty((n, *p_test.shape[1:]), dtype=p_test.dtype, device=p_test.device)
-        pred_l[test] = p_test
-        pred_u = p_unl if pred_u is None else pred_u + p_unl
-    assert pred_l is not None and pred_u is not None
-    return pred_l, pred_u / fold_ids.numel()
-
-
 __all__ = [
     "EstimatingEquationPPI",
     "PPIEstimate",
     "PPIRegion",
     "block_folds",
-    "cross_fit_predict",
 ]

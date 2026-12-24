@@ -24,6 +24,7 @@ from torch.distributions import (
     Normal,
     StudentT,
     TransformedDistribution,
+    Uniform,
 )
 
 from torchregress.calibration import PITCalibrator
@@ -51,7 +52,6 @@ from torchregress.losses import (
     EvidentialRegressionLoss,
     FlowMatchingLoss,
     GaussianCopulaSplineLoss,
-    JointBinnedDensityLoss,
     MixtureDensityLoss,
     NormalizingFlowLoss,
 )
@@ -111,8 +111,10 @@ def _mixture_density(df: float) -> Distribution:
 
 
 def _binned() -> Distribution:
-    loss = JointBinnedDensityLoss([torch.linspace(-3, 3, 5, dtype=F64)] * D)
-    return loss.distribution(_randn(N, loss.n_outputs))
+    """A histogram over the cells of a grid."""
+    low = torch.cartesian_prod(*[torch.linspace(-3, 1.5, 4, dtype=F64)] * D).expand(N, -1, -1)
+    cells = Independent(Uniform(low, low + 1.5), 1)
+    return MixtureSameFamily(Categorical(logits=_randn(N, low.shape[1])), cells)
 
 
 def _sklar() -> Distribution:

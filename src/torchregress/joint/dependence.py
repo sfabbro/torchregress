@@ -12,7 +12,7 @@ scores :math:`z_j = \Phi^{-1}(F_j(y_j \mid x))` and any density
 
 which is a valid density for every :math:`q` (:class:`SklarJoint`).  The
 marginals are any univariate distributions; the dependence comes from the lowest rung of
-a ladder that held-out scores support (:func:`select_dependence`):
+a ladder that held-out scores support, as :class:`~torchregress.joint.JointRegressor` chooses it:
 
 =====  ===============================  ===============================  =======
 Rung   Model of :math:`q(z \mid x)`     Fit                              Density
@@ -96,7 +96,6 @@ __all__ = [
     "MixtureDependence",
     "SchaakeShuffle",
     "SklarJoint",
-    "select_dependence",
 ]
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
@@ -957,7 +956,7 @@ class SchaakeShuffle(Dependence):
 # ─────────────────────────────────────────────────────────────── selection
 
 
-def select_dependence(
+def _select_dependence(
     candidates: Sequence[Dependence],
     z_val: Tensor,
     x_val: Optional[Tensor] = None,
@@ -999,18 +998,6 @@ def select_dependence(
     Returns:
         The chosen model and the table ``{name: mean held-out log q}``
         (duplicate names get a ``#k`` suffix).
-
-    Example:
-        >>> import torch
-        >>> from torchregress.joint import GaussianCopula, IndependenceDependence, select_dependence
-        >>> _ = torch.manual_seed(0)
-        >>> corr = torch.tensor([[1.0, 0.7], [0.7, 1.0]])
-        >>> mvn = torch.distributions.MultivariateNormal(torch.zeros(2), corr)
-        >>> z_train, z_val = mvn.sample((1000,)), mvn.sample((500,))
-        >>> candidates = [IndependenceDependence().fit(z_train), GaussianCopula().fit(z_train)]
-        >>> chosen, scores = select_dependence(candidates, z_val)
-        >>> type(chosen).__name__
-        'GaussianCopula'
     """
     if n_se < 0:
         raise ValueError("n_se must be non-negative")

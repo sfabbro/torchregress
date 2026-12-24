@@ -12,7 +12,6 @@ from torchregress.distributions import Empirical, Histogram, QuantileDistributio
 from torchregress.experimental.semi_supervised import (
     SAGERegLoss,
     TeacherStudentTrainer,
-    conformal_width_to_weight,
     disagreement_to_weight,
     distributional_pseudo_loss,
     doubly_robust_pseudo_loss,
@@ -510,19 +509,6 @@ def test_uncertainty_to_weight_values() -> None:
     # weights should be exp(-std / tau)
     expected = torch.exp(-std / 1.0)
     assert torch.allclose(weights, expected)
-
-
-def test_conformal_width_to_weight_values() -> None:
-    lower = torch.tensor([1.0, 2.0, 3.0])
-    upper = torch.tensor([2.0, 4.0, 4.0])  # widths = [1.0, 2.0, 1.0]
-
-    # test soft weights
-    weights = conformal_width_to_weight(lower, upper, tau=2.0)
-    assert torch.allclose(weights, torch.exp(torch.tensor([-0.5, -1.0, -0.5])))
-
-    # test threshold mask
-    mask = conformal_width_to_weight(lower, upper, threshold=1.5)
-    assert torch.allclose(mask, torch.tensor([1.0, 0.0, 1.0]))
 
 
 def test_predictive_agreement_score_values() -> None:

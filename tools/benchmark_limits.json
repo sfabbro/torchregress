@@ -19,7 +19,6 @@
   "level_set_conformal": 42.0,
   "ppi_mean": 5.0,
   "ppi_quantile": 31.0,
-  "marginalize_linear_nuisance": 6.8,
   "batched_irls": 390.0,
   "student_t_mixture": 51.0,
   "maximize_score": 240.0,

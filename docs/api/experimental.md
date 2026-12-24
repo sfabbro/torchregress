@@ -17,24 +17,15 @@ Research-track methods: useful, tested, but their API and defaults may change.
 | Name | What it is |
 |:--|:--|
 | [`BudgetCheck`][torchregress.experimental.drift.BudgetCheck] | Exact one-sided binomial test of ``H0: target miss rate <= alpha``. |
-| [`BudgetMonitor`][torchregress.experimental.drift.BudgetMonitor] | Anytime-valid check of ``H0: target miss rate <= alpha`` as labels arrive. |
 | [`DriftBudget`][torchregress.experimental.drift.DriftBudget] | A declared family of targets around the source, and its size. |
 | [`DriftRobustConformal`][torchregress.experimental.drift.DriftRobustConformal] | Split or weighted conformal threshold that keeps ``1 - alpha`` under a drift budget. |
 | [`DriftStatement`][torchregress.experimental.drift.DriftStatement] | What a calibrated [`DriftRobustConformal`][torchregress.experimental.drift.DriftRobustConformal] guarantees, and under which assumptions. |
-| [`EnvironmentThreshold`][torchregress.experimental.drift.EnvironmentThreshold] | Result of [`environment_threshold`][torchregress.experimental.drift.environment_threshold]. |
 | [`SubgroupBudget`][torchregress.experimental.drift.SubgroupBudget] | Per-group budgets backtested on labelled source subgroups. |
 | [`check_budget`][torchregress.experimental.drift.check_budget] | Test whether a few labelled target rows miss more often than the budget allows. |
-| [`environment_threshold`][torchregress.experimental.drift.environment_threshold] | Threshold calibrated across labelled environments for a new target environment. |
 | [`labels_needed`][torchregress.experimental.drift.labels_needed] | Fewest target labels for [`check_budget`][torchregress.experimental.drift.check_budget] to detect ``miss_rate`` with ``power``. |
-| [`ratios_from_class_probs`][torchregress.experimental.drift.ratios_from_class_probs] | Density ratios ``p_T(x) / p_k(x)`` from a ``K + 1``-class environment classifier. |
-| [`selection_weight_box`][torchregress.experimental.drift.selection_weight_box] | Weight box for labelling that may depend on ``y``, under the marginal sensitivity model. |
 | [`worst_subgroup_budget`][torchregress.experimental.drift.worst_subgroup_budget] | Smallest budget at which the pooled threshold reaches every subgroup's own. |
 
 ::: torchregress.experimental.drift.BudgetCheck
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.drift.BudgetMonitor
     options:
       heading_level: 3
 
@@ -50,10 +41,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
     options:
       heading_level: 3
 
-::: torchregress.experimental.drift.EnvironmentThreshold
-    options:
-      heading_level: 3
-
 ::: torchregress.experimental.drift.SubgroupBudget
     options:
       heading_level: 3
@@ -62,19 +49,7 @@ Research-track methods: useful, tested, but their API and defaults may change.
     options:
       heading_level: 3
 
-::: torchregress.experimental.drift.environment_threshold
-    options:
-      heading_level: 3
-
 ::: torchregress.experimental.drift.labels_needed
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.drift.ratios_from_class_probs
-    options:
-      heading_level: 3
-
-::: torchregress.experimental.drift.selection_weight_box
     options:
       heading_level: 3
 
@@ -178,7 +153,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
 | [`CommonScaleSplineHead`][torchregress.experimental.multisource.CommonScaleSplineHead] | Unconstrained common correction: only fit with independent anchors. |
 | [`ConditionBiasHead`][torchregress.experimental.multisource.ConditionBiasHead] | Quality-conditioned source biases exactly zero at source reference q. |
 | [`RelativeSurveySplineHead`][torchregress.experimental.multisource.RelativeSurveySplineHead] | Additive per-source corrections with exact per-target zero-sum gauge. |
-| [`bspline_basis_with_derivative`][torchregress.experimental.multisource.bspline_basis_with_derivative] | B-spline values, analytic derivatives, and a flag for the inputs outside of the domain. |
 
 ::: torchregress.experimental.multisource.CommonScaleSplineHead
     options:
@@ -197,10 +171,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
       heading_level: 3
       show_bases: false
       inherited_members: [regularization, support_diagnostics]
-
-::: torchregress.experimental.multisource.bspline_basis_with_derivative
-    options:
-      heading_level: 3
 
 ## ppi_selection {#torchregress.experimental.ppi_selection}
 
@@ -238,6 +208,22 @@ Research-track methods: useful, tested, but their API and defaults may change.
     options:
       heading_level: 3
 
+## quantile {#torchregress.experimental.quantile}
+
+::: torchregress.experimental.quantile
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
+
+| Name | What it is |
+|:--|:--|
+| [`AdaptiveQuantileLoss`][torchregress.experimental.quantile.AdaptiveQuantileLoss] | Adaptive quantile regression (AdaQR): pinball loss with learned target smoothing. |
+
+::: torchregress.experimental.quantile.AdaptiveQuantileLoss
+    options:
+      heading_level: 3
+
 ## semi_supervised {#torchregress.experimental.semi_supervised}
 
 ::: torchregress.experimental.semi_supervised
@@ -254,7 +240,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
 | [`TeacherStudentTrainer`][torchregress.experimental.semi_supervised.TeacherStudentTrainer] | Modular Teacher-Student consistency trainer for semi-supervised regression. |
 | [`disagreement_to_weight`][torchregress.experimental.semi_supervised.disagreement_to_weight] | Convert disagreement scores into trust weights. |
 | [`uncertainty_to_weight`][torchregress.experimental.semi_supervised.uncertainty_to_weight] | Convert a teacher's predictive standard deviation into trust weights. |
-| [`conformal_width_to_weight`][torchregress.experimental.semi_supervised.conformal_width_to_weight] | Pseudo-label weights ``[N]`` from the width of a prediction interval. |
 | [`distributional_pseudo_loss`][torchregress.experimental.semi_supervised.distributional_pseudo_loss] | Cross-entropy of the student's predictive under the consensus, per row. |
 | [`doubly_robust_pseudo_loss`][torchregress.experimental.semi_supervised.doubly_robust_pseudo_loss] | Doubly robust self-training loss (Zhu et al. 2023, NeurIPS, arXiv:2306.00265). |
 | [`predictive_agreement_score`][torchregress.experimental.semi_supervised.predictive_agreement_score] | Average pairwise symmetric KL divergence between predictive views, per row. |
@@ -283,10 +268,6 @@ Research-track methods: useful, tested, but their API and defaults may change.
     options:
       heading_level: 3
 
-::: torchregress.experimental.semi_supervised.conformal_width_to_weight
-    options:
-      heading_level: 3
-
 ::: torchregress.experimental.semi_supervised.distributional_pseudo_loss
     options:
       heading_level: 3
@@ -296,6 +277,27 @@ Research-track methods: useful, tested, but their API and defaults may change.
       heading_level: 3
 
 ::: torchregress.experimental.semi_supervised.predictive_agreement_score
+    options:
+      heading_level: 3
+
+## sls {#torchregress.experimental.sls}
+
+::: torchregress.experimental.sls
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      members: false
+
+| Name | What it is |
+|:--|:--|
+| [`SLSConformal`][torchregress.experimental.sls.SLSConformal] | Conformal regions of a trained [`SLSLoss`][torchregress.experimental.sls.SLSLoss]. |
+| [`SLSLoss`][torchregress.experimental.sls.SLSLoss] | Super-level-set regression: the smallest region that holds the target with ``1 - alpha``. |
+
+::: torchregress.experimental.sls.SLSConformal
+    options:
+      heading_level: 3
+
+::: torchregress.experimental.sls.SLSLoss
     options:
       heading_level: 3
 

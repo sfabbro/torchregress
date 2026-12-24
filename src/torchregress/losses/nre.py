@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 import torch.nn.functional as F
@@ -20,40 +20,25 @@ from torch import Tensor
 from ..utils.validation import match_shape, validate_positive
 from .base import BaseLoss
 
-__all__ = ["NeuralRatioLoss", "in_batch_negative_index"]
+__all__ = ["NeuralRatioLoss"]
 
 _CRITERIA = ("bce", "multiclass", "cnre")
 
 
-def in_batch_negative_index(
-    n: int,
-    n_negatives: int,
-    *,
-    generator: Optional[torch.Generator] = None,
-    device: Optional[torch.device] = None,
-) -> Tensor:
-    """Indices ``[n, n_negatives]`` of other rows of a batch, never the row itself.
+def _other_rows(n: int, k: int, keep: Optional[Tensor], device: torch.device) -> Tensor:
+    """Index ``[n, k]`` of ``k`` other rows for each row, among those to ``keep``.
 
-    When the rows are independent draws of ``(theta, x)``, the ``theta`` of another row is a
-    draw from the prior that is independent of ``x``, so ``theta[index]`` holds the negatives
-    of :class:`NeuralRatioLoss`. The rows are shuffled, and every row takes the rows at the
-    same distinct random offsets from it, so each row is a negative ``n_negatives`` times.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.losses import in_batch_negative_index
-        >>> theta = torch.randn(8, 3)
-        >>> theta[in_batch_negative_index(8, 4)].shape
-        torch.Size([8, 4, 3])
+    The rows stand in random order on a ring, and each takes the ``k`` that follow it: distinct
+    ones, and each row serves ``k`` times. Where fewer than ``k`` others are kept, they repeat.
     """
-    if n < 2:
-        raise ValueError(f"in-batch negatives need at least two rows, got {n}")
-    if not 1 <= n_negatives <= n - 1:
-        raise ValueError(f"n_negatives must lie in [1, {n - 1}] for {n} rows, got {n_negatives}")
-    order = torch.randperm(n, generator=generator)
-    offsets = torch.randperm(n - 1, generator=generator)[:n_negatives] + 1
-    shifted = order[(torch.arange(n).unsqueeze(1) + offsets) % n]
-    return torch.empty_like(shifted).index_copy_(0, order, shifted).to(device)
+    key = torch.rand(n, device=device)
+    order = (key if keep is None else torch.where(keep, key, 2.0)).argsort()  # the kept rows first
+    place = torch.empty_like(order).scatter_(0, order, torch.arange(n, device=device))
+    step = torch.arange(k, device=device)
+    if keep is None:
+        return order[(place.unsqueeze(1) + step + 1) % n]
+    size = keep.sum()
+    return order[(place.unsqueeze(1) + step % (size - 1).clamp_min(1) + 1) % size.clamp_min(1)]
 
 
 class NeuralRatioLoss(BaseLoss):
@@ -103,17 +88,21 @@ class NeuralRatioLoss(BaseLoss):
 
     Shapes:
         ``y_pred`` holds the parameters :math:`\theta_+`, ``[N, C]`` or ``[N]``. ``target``
-        holds the observations :math:`x`, ``[N, D]`` or ``[N]``. ``negatives`` is
-        ``[N, K, C]``, or ``[1, K, C]`` for negatives shared by the rows. ``mask`` and
-        ``weights`` are ``[N]``.
+        holds the observations :math:`x`, ``[N, D]`` or ``[N]``. ``mask`` and ``weights`` are
+        ``[N]``.
+
+        ``negatives`` is their number ``K`` (8 by default): the parameters of ``K`` other rows
+        of the batch, chosen at random. This needs rows that are independent draws of
+        :math:`(\theta, x)`, and costs ``K + 1`` scores per row. Or draws of the prior,
+        ``[N, K, C]``, or ``[1, K, C]`` for the same ones in every row.
 
     Example:
         >>> import torch
-        >>> from torchregress.losses import NeuralRatioLoss, in_batch_negative_index
+        >>> from torchregress.losses import NeuralRatioLoss
         >>> from torchregress.models import RatioClassifier
         >>> loss_fn = NeuralRatioLoss(RatioClassifier(context_dim=3, x_dim=2), criterion="cnre")
         >>> theta, x = torch.randn(16, 3), torch.randn(16, 2)
-        >>> loss_fn(theta, x, negatives=theta[in_batch_negative_index(16, 8)]).shape
+        >>> loss_fn(theta, x).shape
         torch.Size([])
         >>> loss_fn.score(theta, x).shape  # the log ratio
         torch.Size([16])
@@ -151,20 +140,23 @@ class NeuralRatioLoss(BaseLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
         *,
-        negatives: Tensor,
+        negatives: Union[int, Tensor] = 8,
     ) -> Tensor:
         theta = y_pred.unsqueeze(-1) if y_pred.dim() == 1 else y_pred
         x = target.unsqueeze(-1) if target.dim() == 1 else target
         n, c = theta.shape
-        if x.shape[0] != n or negatives.dim() != 3 or negatives.shape[-1] != c:
-            raise ValueError(
-                f"need theta [N, C], x [N, D] and negatives [N, K, C], got {tuple(theta.shape)}, "
-                f"{tuple(x.shape)} and {tuple(negatives.shape)}"
-            )
-        negatives = negatives.expand(n, -1, -1)
+        if x.shape[0] != n:
+            raise ValueError(f"theta and x need the same rows, got {n} and {x.shape[0]}")
         if mask is not None:
             mask = match_shape(mask, (n,)).to(torch.bool)
-            x = torch.where(mask.unsqueeze(-1), x, 0.0)
+            theta, x = (torch.where(mask.unsqueeze(-1), t, 0.0) for t in (theta, x))
+        if isinstance(negatives, int):
+            if n < 2 or negatives < 1:
+                raise ValueError(f"cannot take {negatives} negatives from a batch of {n} rows")
+            negatives = theta[_other_rows(n, min(negatives, n - 1), mask, theta.device)]
+        elif negatives.dim() != 3 or negatives.shape[-1] != c:
+            raise ValueError(f"negatives must be [N, K, {c}], got {tuple(negatives.shape)}")
+        negatives = negatives.expand(n, -1, -1)
         k = negatives.shape[1]
         positive = self.score(theta, x)
         negative = self.score(

@@ -33,13 +33,10 @@ icon: lucide/chart-scatter
 | [`MixtureDependence`][torchregress.joint.MixtureDependence] | Rung 4: Gaussian mixture on the normal scores with parameters that depend on ``x``. |
 | [`MixtureNetworkEngine`][torchregress.joint.MixtureNetworkEngine] | Built-in marginal engine: one network predicting a Gaussian mixture per target. |
 | [`QuantileNetworkEngine`][torchregress.joint.QuantileNetworkEngine] | Built-in marginal engine: one network predicting a grid of quantiles per target. |
-| [`SLSConformal`][torchregress.joint.SLSConformal] | Conformal regions of a trained `SLSLoss`. |
 | [`ScaleRecalibrator`][torchregress.joint.ScaleRecalibrator] | One scale factor per target about the centre of the prediction. |
 | [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | Rung 1: the empirical copula of the training scores (Schaake shuffle). |
 | [`SklarJoint`][torchregress.joint.SklarJoint] | Joint predictive from per-target marginals and a distribution of their normal scores. |
 | [`as_joint`][torchregress.joint.as_joint] | The operations of a [`JointPredictive`][torchregress.joint.JointPredictive] on any distribution over ``d`` targets. |
-| [`latent_calibration_error`][torchregress.joint.latent_calibration_error] | Latent calibration error of a predictive with a latent map (Dheur and Ben Taieb 2025). |
-| [`select_dependence`][torchregress.joint.select_dependence] | Choose the lowest rung that held-out scores support. |
 
 ::: torchregress.joint.ConditionalGaussianCopula
     options:
@@ -134,10 +131,6 @@ icon: lucide/chart-scatter
       show_bases: false
       inherited_members: [fit]
 
-::: torchregress.joint.SLSConformal
-    options:
-      heading_level: 2
-
 ::: torchregress.joint.ScaleRecalibrator
     options:
       heading_level: 2
@@ -153,13 +146,5 @@ icon: lucide/chart-scatter
       heading_level: 2
 
 ::: torchregress.joint.as_joint
-    options:
-      heading_level: 2
-
-::: torchregress.joint.latent_calibration_error
-    options:
-      heading_level: 2
-
-::: torchregress.joint.select_dependence
     options:
       heading_level: 2

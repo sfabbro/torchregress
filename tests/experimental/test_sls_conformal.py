@@ -9,8 +9,7 @@ import torch
 from torch import Tensor
 
 from torchregress.conformal import finite_sample_quantile
-from torchregress.joint import SLSConformal
-from torchregress.losses import SLSLoss
+from torchregress.experimental.sls import SLSConformal, SLSLoss
 
 
 def _loss(n_components: int, seed: int = 0) -> SLSLoss:

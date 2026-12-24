@@ -18,9 +18,9 @@ reproduces its edge handling and score exactly.
 
 SSIM is a similarity index, not a likelihood: it has no noise model, depends
 on ``data_range``, and its structure term is a windowed correlation, so it is
-blind to local gain and offset errors. For a likelihood that is *exactly*
-invariant to a chosen set of smooth gain/offset/baseline distortions, see
-:func:`torchregress.losses.marginalize_linear_nuisance`.
+blind to local gain and offset errors. For a likelihood that leaves smooth
+distortions free, put them in the covariance:
+``nll(LowRankMultivariateNormal(y_pred, basis * prior_std, noise_var), y)``.
 
 References:
     Wang, Bovik, Sheikh & Simoncelli (2004): "Image quality assessment: from
@@ -38,9 +38,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..utils.numerics import full_precision, traced
-from ..utils.reduction import align
 from ..utils.validation import validate_reduction
-from .base import BaseLoss
 
 SSIMPadding = Literal["valid", "same", "reflect"]
 _PADDINGS = ("valid", "same", "reflect")
@@ -379,82 +377,3 @@ def structural_similarity_1d(
         return out
     ssim_map = torch.where(rows.window_valid, rows.ssim_map, nan)
     return out, ssim_map.reshape(*lead, ssim_map.shape[-1])
-
-
-class StructuralSimilarity1dLoss(BaseLoss):
-    r"""``1 - SSIM`` of 1-D sequences, one value per row of ``[..., N]`` inputs.
-
-    See :func:`structural_similarity_1d` for the definition and arguments. The
-    per-row loss is :math:`1 - \overline{\mathrm{SSIM}}` over the row's valid
-    windows; rows without a valid window (fully masked) are dropped from
-    ``"mean"``/``"sum"`` and are 0 under ``reduction="none"``.
-
-    Shapes:
-        ``y_pred`` and ``target`` are ``[..., N]``. ``mask`` is ``[..., N]``, or ``[...]`` for
-        whole rows. ``weights`` of shape ``[..., N]`` weight the samples inside the local
-        moments, as in :func:`structural_similarity_1d`; ``[...]`` weight the rows.
-
-    SSIM has no noise model and is insensitive to local gain and offset errors
-    (its structure term is a windowed correlation); see
-    :class:`MarginalizedNuisanceGaussianNLLLoss` for the likelihood counterpart.
-
-    Examples:
-        >>> import torch
-        >>> _ = torch.manual_seed(0)
-        >>> from torchregress.losses import StructuralSimilarity1dLoss
-        >>> loss = StructuralSimilarity1dLoss(kernel_size=5)
-        >>> spectra = torch.randn(4, 64)
-        >>> round(float(loss(spectra, spectra)), 4)  # identical signals
-        0.0
-    """
-
-    def __init__(
-        self,
-        kernel_size: int = 11,
-        sigma: Optional[float] = 1.5,
-        data_range: Optional[float] = None,
-        k1: float = 0.01,
-        k2: float = 0.03,
-        padding: SSIMPadding = "valid",
-        min_coverage: float = 0.5,
-        reduction: str = "mean",
-    ) -> None:
-        super().__init__(reduction)
-        _validate_options(kernel_size, sigma, k1, k2, padding, min_coverage)
-        if data_range is not None and not float(data_range) > 0.0:
-            raise ValueError(f"data_range must be > 0, got {data_range}")
-        self.kernel_size = kernel_size
-        self.sigma = sigma
-        self.data_range = data_range
-        self.k1 = k1
-        self.k2 = k2
-        self.padding: SSIMPadding = padding
-        self.min_coverage = min_coverage
-
-    def forward(
-        self,
-        y_pred: Tensor,
-        target: Tensor,
-        mask: Optional[Tensor] = None,
-        weights: Optional[Tensor] = None,
-    ) -> Tensor:
-        row_weights = None
-        if weights is not None and weights.dim() < y_pred.dim():
-            weights, row_weights = None, weights
-        if mask is not None and mask.dim() < y_pred.dim():
-            mask = align(mask, y_pred, "mask")
-        rows, lead = _ssim_rows(
-            y_pred,
-            target,
-            kernel_size=self.kernel_size,
-            sigma=self.sigma,
-            data_range=self.data_range,
-            k1=self.k1,
-            k2=self.k2,
-            padding=self.padding,
-            min_coverage=self.min_coverage,
-            mask=mask,
-            weights=weights,
-        )
-        loss = (1.0 - rows.score).reshape(lead)
-        return self._reduce(loss, rows.has_window.reshape(lead), row_weights)
