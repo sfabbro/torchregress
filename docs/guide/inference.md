@@ -99,8 +99,7 @@ the nearest valid histogram.
 ## Effects
 
 Rows with a large dose differ in other ways too. `partially_linear_effect` removes what the other
-variables explain of the dose and of the outcome, with models fitted on other folds, and regresses
-what is left:
+variables explain of the dose and of the outcome, and regresses what is left:
 
 ```python
 from torchregress.inference import partially_linear_effect
@@ -114,9 +113,10 @@ effect = partially_linear_effect(outcome, dose, z)
 print(effect.mean, interval(effect, alpha=0.05))
 ```
 
-By default these models are cubic polynomials of each column of `z`. Any scikit-learn regressor can
-take their place, such as `model=RandomForestRegressor(min_samples_leaf=5)`; what it fails to explain
-stays in the effect, so prefer one that predicts well.
+By default that is a sum of smooth curves, one of each column of `z`. If the columns act together, as
+in `z1 * z2`, or are many for the number of rows, pass a scikit-learn regressor, such as
+`model=RandomForestRegressor(min_samples_leaf=5)`, which is fitted on other folds. What it fails to
+explain stays in the effect, so prefer one that predicts well.
 
 For a treatment that is given or not, `doubly_robust_scores` returns one value per row and treatment.
 Their differences average to the effect, and can be fitted against `z` to see who benefits:
