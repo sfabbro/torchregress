@@ -71,8 +71,9 @@ pixi run typecheck
 pixi run pytest <the tests of what you changed>
 ```
 
-CI minutes are limited: do not push to see whether the CI passes, and do not open a pull request only for an unused
-import or white space.
+Where to test (seb, 2026-12-24): CANFAR or narval first, the maintainer's Mac if really needed, GitHub last. A push to
+main starts no GitHub test; the CI runs on a pull request or by hand (`workflow_dispatch`). Do not open a pull request
+only for an unused import or white space.
 
 ## Env hygiene
 

@@ -1,10 +1,11 @@
 name: CI
 
+# Never at a push to main (seb, 2026-12-24): tests run on CANFAR or narval first,
+# GitHub comes last, on a pull request or by hand.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
