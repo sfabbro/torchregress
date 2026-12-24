@@ -36,6 +36,10 @@ Done, all in `inference.EstimatingEquationPPI`, found by the audit of cosmodist:
 - A step that leaves the domain of the score (a negative matter density, for
   one) is shortened instead of ending the fit; 5 to 29 % of realistic small
   samples failed on it (2e4cb9a).
+- Rounding errors no longer stall the solver when there are more equations than
+  parameters: `converged` came out false after 50 steps of 25 halvings each. A region
+  of cosmodist's cosmology fit with 20,000 rows takes 2 s per point instead of 14
+  (bc5e99a).
 - `labeled_pred_mask`: gold rows without a prediction count with their label
   alone (a980276).
 - `PPIEstimate.balance`, `balance_pvalue` and `n_eff`: does the predicted score

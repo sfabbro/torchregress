@@ -84,8 +84,10 @@ every \(x\), as in a regression that holds everywhere, all populations have the 
 \(a_j \propto p_G(x_j) / p_T(x_j)\): nothing blows up where labels are rare, and rows where there
 are none get no weight. The estimate reports the difference of the two sums over \(m\) in
 standard errors (`balance`): away from zero, the weights do not match the samples, and the
-predictions bias the estimate. Dependent rows share a *block* \(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised contribution of block \(k\) to
-(I4),
+predictions bias the estimate.
+
+Dependent rows share a *block* \(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised
+contribution of block \(k\) to (I4),
 
 <a id="eq-ppi-region"></a>
 
