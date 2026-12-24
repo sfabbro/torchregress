@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   build:
+    # A fork has no site to publish: it builds only when started by hand.
+    if: github.repository == 'astroai/torchregress' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

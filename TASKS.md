@@ -3,6 +3,12 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-24: no GitHub tests at a push to main
+
+Done: seb asked for tests on CANFAR or narval first, his Mac if really needed,
+GitHub last. The workflows start on a pull request, on a release tag, or by
+hand; the docs site builds only upstream. The rule is in AGENTS.md.
+
 ## 2026-12-24: recalibration, faster and saved (fa9144a)
 
 Done, from the same audit of cosmodist:
