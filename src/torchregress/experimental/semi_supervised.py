@@ -21,6 +21,7 @@ from itertools import islice
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.distributions import Distribution, Independent, MixtureSameFamily, Normal
 
@@ -374,7 +375,8 @@ def _row_moments(dist: Distribution, n: int, min_scale: float) -> tuple[Tensor, 
 def _bin_masses(
     consensus: Distribution, edges: Tensor, grid: Callable[[], Tensor], eps: float
 ) -> Tensor:
-    """Consensus probability of each bin ``[n, K]`` between per-row ``edges [n, K + 1]``.
+    """Consensus probability of each bin ``[n, K]`` between per-row ``edges [n, K + 1]``; the end
+    bins hold everything beyond the edges.
 
     Exact from ``consensus.cdf``; when the family has none, from the cumulative
     trapezoid of its density on ``grid()``.
@@ -388,8 +390,8 @@ def _bin_masses(
         cum = torch.cumulative_trapezoid(density, support, dim=-1)
         cum = torch.cat([torch.zeros_like(cum[:, :1]), cum], dim=-1)
         cdf = interp(edges.to(support.dtype), support, cum)
-    mass = cdf.diff(dim=-1).clamp_min(0.0)
-    return mass / mass.sum(dim=-1, keepdim=True).clamp_min(eps)
+    upto = F.pad(F.pad(cdf[:, 1:-1], (1, 0)), (0, 1), value=1.0)
+    return upto.diff(dim=-1).clamp_min(0.0)
 
 
 def distributional_pseudo_loss(

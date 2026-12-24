@@ -506,7 +506,7 @@ STEPS: dict[str, Step] = {
         lambda x, y: IsotonicMeanCalibrator().fit(x, y), lambda step, x, y: step(x)
     ),
     "SplitConformal": _conformal(lambda: SplitConformal(0.2)),
-    "SplitConformal[normalize]": _conformal(lambda: SplitConformal(0.2, normalize=True)),
+    "SplitConformal[points]": _conformal(lambda: SplitConformal(0.2), lambda x: x),
     "SplitConformal[cv]": _after_scaling(slice(None)),
     "SplitConformal[cv, fewer rows]": _after_scaling(slice(3)),
     "CQR": _conformal(lambda: CQR(0.2)),

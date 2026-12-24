@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import math
 import pickle
-from functools import partial
 
 import pytest
 import torch
@@ -29,12 +28,7 @@ from torchregress.distributions import interval, tree_map
 from torchregress.joint import JointConformal, ScaleRecalibrator
 
 ALPHA = 0.1
-CROSS_FITTED = [
-    SplitConformal,
-    partial(SplitConformal, normalize=True),
-    CQR,
-    DistributionalConformal,
-]
+CROSS_FITTED = [SplitConformal, CQR, DistributionalConformal]
 
 
 def _rows(n: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -67,7 +61,7 @@ def test_matches_a_brute_force_cv_plus():
     n, m = 120, 40
     x, y = _rows(n + m, 1)
     vts = VarianceTemperatureScaler().fit(_model(x[:n]), y[:n])
-    cp = SplitConformal(alpha=ALPHA, normalize=True).fit(vts(_model(x[:n])), y[:n], cv=4)
+    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:n])), y[:n], cv=4)
     lower, upper = interval(cp(vts(_model(x[n:]))))
 
     folds = fold_ids(4, n, "test")

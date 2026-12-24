@@ -141,8 +141,8 @@ per level.
     rf_low, rf_high = model.predict_interval(X_test)
     ```
 
-The calibration rows set one width for all inputs ([C1](math/conformal.md#eq-conformal-quantile)). With
-`normalize=True` and a prediction that has a spread, the width follows it.
+The calibration rows set one width for all inputs ([C1](math/conformal.md#eq-conformal-quantile)). When
+the prediction has a spread, as `Normal(mu, sigma)` does, the width follows it.
 
 ## Conformalized quantiles
 

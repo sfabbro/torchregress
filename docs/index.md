@@ -94,7 +94,7 @@ pip install torchregress
     x_cal, y_cal, x_new = torch.randn(200, 8), torch.randn(200, 1), torch.randn(50, 8)
     pred_cal, pred_new = (loss_fn.distribution(net(v).detach()) for v in (x_cal, x_new))
 
-    cp = tr.SplitConformal(alpha=0.1, normalize=True).fit(pred_cal, y_cal)
+    cp = tr.SplitConformal(alpha=0.1).fit(pred_cal, y_cal)
     low, high = tr.interval(cp(pred_new))  # 90% of new targets fall inside
     ```
 

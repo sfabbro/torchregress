@@ -79,6 +79,14 @@ def test_levels_must_increase_inside_the_unit_interval(loss, levels) -> None:
         loss(levels)
 
 
+@pytest.mark.parametrize("loss", [MultiQuantileLoss, MultiExpectileLoss])
+def test_levels_by_their_number(loss) -> None:
+    torch.testing.assert_close(next(loss(3).buffers()), torch.tensor([0.25, 0.5, 0.75]))
+    default = next(loss().buffers())
+    torch.testing.assert_close(default, torch.linspace(0.05, 0.95, 19))
+    assert loss().n_outputs == 19
+
+
 def test_adaptive_loss_is_the_pinball_loss_smoothed_by_a_normal() -> None:
     """The loss of level tau is 2 E[pinball(q + sigma Z)] + (lambda - 1 / sqrt(pi)) sigma."""
     loss = AdaptiveQuantileLoss([0.2, 0.7], scale_penalty=0.4, scale_offset=0.0, min_scale=1e-9)

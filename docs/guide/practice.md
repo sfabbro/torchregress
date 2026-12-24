@@ -51,7 +51,7 @@ def predict(x):                                          # in the units of y
 
 
 rows = seen[cal][:, 0]
-cp = SplitConformal(alpha=0.1, normalize=True).fit(predict(x[cal][rows]), y[cal][rows])
+cp = SplitConformal(alpha=0.1).fit(predict(x[cal][rows]), y[cal][rows])
 for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items():
     print(f"{name:18} {score:.3f}")
 ```
@@ -74,7 +74,7 @@ and other fitted models join through
 | `ValueError: target has shape …` | `[N]` against `[N, D]`, which would broadcast in plain PyTorch | give both the same shape; only `[N]` and `[N, 1]` match |
 | A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] |
 | A good training score, a bad test score | an over-confident variance | early stopping, weight decay, an [ensemble](ensembles.md), [recalibration](calibration.md) |
-| Right coverage on average, wrong in groups | one threshold for all rows | `normalize=True`, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
+| Right coverage on average, wrong in groups | one threshold for all rows | a predicted spread, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
 | Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, `cv=` |
 | Coverage that drops on new data | the data changed | [Data that change](shift.md) |
 | Zero, infinite or NaN scores of very small or large targets | PyTorch squares scales, which leaves the range of single precision beyond about 1e-19 and 1e19 | other units, or double precision |

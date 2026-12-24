@@ -51,10 +51,10 @@ def split():
     "predictor, predict",
     [
         (None, None),
-        (SplitConformal(0.2, normalize=True), _gaussian),
+        (SplitConformal(0.2), _gaussian),
         (DistributionalConformal(0.2), _gaussian),
     ],
-    ids=["points", "normalized", "distributional"],
+    ids=["points", "distributions", "distributional"],
 )
 def test_a_trained_model_gives_the_intervals_of_the_predictor(split, predictor, predict):
     (X, y), (Xc, yc), Xt = split
@@ -79,6 +79,8 @@ def test_two_quantile_models_with_cqr(split):
     cr = ConformalRegressor(models, CQR(0.2), prefit=True).fit(Xc, yc)
     by_hand = CQR(0.2).fit(predict(Xc), torch.tensor(yc))
     _assert_same(cr.predict_interval(Xt), interval(by_hand(predict(Xt))))
+    assert isinstance(ConformalRegressor(models).predictor, CQR)  # what two models are for
+    assert isinstance(ConformalRegressor(models, predict=predict).predictor, SplitConformal)
 
 
 def test_level_sets_from_a_forest(split):
@@ -157,10 +159,10 @@ def test_the_calibration_rows_are_not_seen_by_the_model():
     "predictor, predict, cv",
     [
         (SplitConformal(0.2), None, None),
-        (SplitConformal(0.2, normalize=True), _gaussian, None),
+        (SplitConformal(0.2), _gaussian, None),
         (SplitConformal(0.2), None, 10),
     ],
-    ids=["split", "normalized", "cv"],
+    ids=["points", "distributions", "cv"],
 )
 def test_coverage(predictor, predict, cv):
     hits = []

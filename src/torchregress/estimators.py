@@ -15,7 +15,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from .conformal import CTI, CVPlus, SplitConformal
+from .conformal import CQR, CTI, CVPlus, SplitConformal
 from .conformal.predictors import _IntervalPredictor
 from .distributions import QuantileDistribution, interval, tree_map
 
@@ -33,7 +33,7 @@ class ConformalRegressor:
         model: An object with ``fit(X, y)`` and ``predict(X)``, or two of them, for the lower and
             the upper quantile that :class:`~torchregress.conformal.CQR` corrects.
         predictor: The conformal predictor, with its ``alpha``. Default:
-            ``SplitConformal(alpha=0.1)``.
+            ``SplitConformal(alpha=0.1)``, and ``CQR(alpha=0.1)`` for two models.
         predict: Function ``(model, X)`` that returns what the predictor takes, one distribution or
             point per row. Default: ``model.predict(X)`` as points, and two models as the quantiles
             at :math:`\alpha/2` and :math:`1 - \alpha/2`.
@@ -65,8 +65,7 @@ class ConformalRegressor:
         >>> def spread(forest, X):
         ...     trees = np.stack([tree.predict(X) for tree in forest.estimators_])
         ...     return Normal(torch.tensor(trees.mean(0)), torch.tensor(trees.std(0)))
-        >>> scaled = SplitConformal(alpha=0.1, normalize=True)
-        >>> cr = ConformalRegressor(forest, scaled, predict=spread).fit(X[:1000], y[:1000])
+        >>> cr = ConformalRegressor(forest, predict=spread).fit(X[:1000], y[:1000])
         >>> cr.distribution(X[1000:]).batch_shape
         torch.Size([1000])
     """
@@ -87,7 +86,10 @@ class ConformalRegressor:
         if not 0.0 < held_out < 1.0:
             raise ValueError(f"held_out must lie in (0, 1), got {held_out}")
         self.model = model
-        self.predictor = SplitConformal() if predictor is None else predictor
+        if predictor is None:
+            pair = isinstance(model, (list, tuple)) and predict is None
+            predictor = CQR() if pair else SplitConformal()
+        self.predictor = predictor
         self.predict_fn = predict
         self.cv = cv
         self.held_out = held_out

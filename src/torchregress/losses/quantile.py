@@ -17,10 +17,12 @@ from .base import BaseLoss
 
 __all__ = ["AdaptiveQuantileLoss", "MultiExpectileLoss", "MultiQuantileLoss"]
 
-Levels = Union[Sequence[float], Tensor]
+Levels = Union[int, Sequence[float], Tensor]
 
 
 def _checked_levels(levels: Levels, name: str) -> Tensor:
+    if isinstance(levels, int):
+        levels = torch.arange(1, levels + 1) / (levels + 1)
     out = torch.as_tensor(levels, dtype=torch.get_default_dtype()).reshape(-1)
     if out.numel() == 0 or not bool(((out > 0) & (out < 1)).all() & (out.diff() > 0).all()):
         raise ValueError(f"{name} must be strictly increasing inside (0, 1), got {out.tolist()}")
@@ -59,7 +61,8 @@ class MultiQuantileLoss(_LevelLoss):
     levels, twice its value approaches the CRPS. The second penalises crossed quantiles.
 
     Args:
-        quantiles: Strictly increasing levels :math:`\tau_k \in (0, 1)`.
+        quantiles: Strictly increasing levels :math:`\tau_k \in (0, 1)`, or their number
+            :math:`Q` for :math:`\tau_k = k / (Q + 1)`. Default: 0.05, 0.10, ..., 0.95.
         crossing_penalty: :math:`\lambda \ge 0`. :meth:`distribution` sorts the quantiles,
             so crossings never reach a prediction; the penalty discourages them in training.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
@@ -85,7 +88,7 @@ class MultiQuantileLoss(_LevelLoss):
     quantiles: Tensor
 
     def __init__(
-        self, quantiles: Levels, crossing_penalty: float = 0.0, reduction: str = "mean"
+        self, quantiles: Levels = 19, crossing_penalty: float = 0.0, reduction: str = "mean"
     ) -> None:
         super().__init__(crossing_penalty, reduction)
         self.register_buffer("quantiles", _checked_levels(quantiles, "quantiles"))
@@ -115,7 +118,8 @@ class MultiExpectileLoss(_LevelLoss):
     quantiles only count them, and they are the one coherent and elicitable risk measure.
 
     Args:
-        expectiles: Strictly increasing levels :math:`\tau_k \in (0, 1)`.
+        expectiles: Strictly increasing levels :math:`\tau_k \in (0, 1)`, or their number, as in
+            :class:`MultiQuantileLoss`. Default: 0.05, 0.10, ..., 0.95.
         crossing_penalty: :math:`\lambda \ge 0`, the weight of the crossing penalty.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
@@ -137,7 +141,7 @@ class MultiExpectileLoss(_LevelLoss):
     expectiles: Tensor
 
     def __init__(
-        self, expectiles: Levels, crossing_penalty: float = 0.0, reduction: str = "mean"
+        self, expectiles: Levels = 19, crossing_penalty: float = 0.0, reduction: str = "mean"
     ) -> None:
         super().__init__(crossing_penalty, reduction)
         self.register_buffer("expectiles", _checked_levels(expectiles, "expectiles"))

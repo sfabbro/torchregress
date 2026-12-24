@@ -24,7 +24,7 @@ from torch.distributions import (
     PowerTransform,
 )
 
-from torchregress.conformal import CTI, SplitConformal
+from torchregress.conformal import CQR, CTI, SplitConformal
 from torchregress.distributions import (
     Histogram,
     contains,
@@ -158,8 +158,8 @@ def test_calibrated_intervals_follow_a_change_of_units():
 
 
 def test_a_bound_outside_the_domain_becomes_infinite():
-    positive = LogNormal(_model(X_CAL).loc, 1.0), Y_CAL.exp()
-    out = SplitConformal(alpha=ALPHA).fit(*positive)(LogNormal(_model(X_TEST).loc, 1.0))
+    narrow = LogNormal(_model(X_CAL).loc, 0.01), Y_CAL.exp()  # so all of them become wider by one q
+    out = CQR(alpha=ALPHA).fit(*narrow)(LogNormal(_model(X_TEST).loc, 0.01))
     lower, upper = interval(out)
     assert bool((lower < 0).any()) and bool((upper > 0).all())
     logs = propagate(ExpTransform().inv, out)

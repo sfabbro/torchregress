@@ -48,7 +48,7 @@ for _ in range(50):  # 50 random splits into calibration and test rows
     cal, test = torch.randperm(192).split([100, 92])
     pred_cal, pred_test = (tree_map(lambda t, rows=rows: t[rows], pred) for rows in (cal, test))
     for i, level in enumerate(levels.tolist()):
-        cp = SplitConformal(alpha=1 - level, normalize=True).fit(pred_cal, y_new[cal])
+        cp = SplitConformal(alpha=1 - level).fit(pred_cal, y_new[cal])
         model[i] += coverage(pred_test, y_new[test], alpha=1 - level) / 50
         conformal[i] += coverage(cp(pred_test), y_new[test]) / 50
 
@@ -63,6 +63,6 @@ ax.legend()
 ![Coverage against the claimed level, for the network and after split conformal](../assets/gallery/split-conformal.png)
 
 - Trained for too long, the network is far too sure of itself: its 90% intervals hold 67% of the patients. Split conformal is on the diagonal at every level.
-- `normalize=True` divides the residuals by the predicted spread, so the intervals stay narrow where the network is sure.
+- Split conformal divides the residuals by the predicted spread, so the intervals stay narrow where the network is sure.
 
 **Used here:** [`SplitConformal`][torchregress.conformal.SplitConformal], [`coverage`][torchregress.metrics.coverage], [the guarantee](../math/conformal.md#eq-conformal-coverage).

@@ -34,7 +34,7 @@ for _ in range(500):
 with torch.no_grad():
     pred_cal, pred = (loss_fn.distribution(net(x[rows])) for rows in (cal, test))
 
-conformal = SplitConformal(alpha=0.1, normalize=True).fit(pred_cal, y[cal])
+conformal = SplitConformal(alpha=0.1).fit(pred_cal, y[cal])
 out = conformal(pred)      # a distribution again, moved onto the conformal interval
 low, high = interval(out)  # at the calibrated level
 print(coverage(interval(pred, alpha=0.1), y[test]), coverage((low, high), y[test]))
@@ -47,7 +47,7 @@ The network alone covers 88.2% of the test rows, the calibrated intervals 91.5%.
 | The model gives | Predictor | Its interval |
 |:--|:--|:--|
 | points | [`SplitConformal`][torchregress.conformal.SplitConformal] | the same width everywhere |
-| a mean and a spread | `SplitConformal(normalize=True)` | the width follows the spread |
+| a mean and a spread | `SplitConformal` | the width follows the spread |
 | quantiles | [`CQR`][torchregress.conformal.CQR] | both ends move by one amount |
 | a full distribution | [`DistributionalConformal`][torchregress.conformal.DistributionalConformal] | the central interval at another level |
 | several modes, or bins | [`CTI`][torchregress.conformal.CTI] | the smallest set, in several pieces if need be |
@@ -66,7 +66,7 @@ points_cal, points = pred_cal.mean, pred.mean
 calibrated = {
     "points": SplitConformal(0.1).fit(points_cal, y[cal])(points),
     "points, local": SplitConformal(0.1).fit(points_cal, y[cal], x=x[cal])(points, x=x[test]),
-    "normalize=True": out,
+    "mean and spread": out,
     "CQR": CQR(0.1).fit(pred_cal, y[cal])(pred),
     "DistributionalConformal": DistributionalConformal(0.1).fit(pred_cal, y[cal])(pred),
     "CTI": CTI(0.1).fit(pred_cal, y[cal])(pred),
@@ -82,7 +82,7 @@ for name, c in calibrated.items():
 |:--|--:|--:|--:|--:|
 | points | 0.923 | 0.963 | 0.799 | 1.61 |
 | points, local | 0.922 | 0.921 | 0.924 | 1.50 |
-| `normalize=True` | 0.915 | 0.913 | 0.921 | 1.40 |
+| mean and spread | 0.915 | 0.913 | 0.921 | 1.40 |
 | `CQR` | 0.922 | 0.926 | 0.909 | 1.42 |
 | `DistributionalConformal` | 0.915 | 0.913 | 0.921 | 1.40 |
 | `CTI` | 0.924 | 0.936 | 0.885 | 1.38 |
@@ -100,7 +100,7 @@ gives narrower intervals.
 | while the relation of `y` to `x` drifts, up to a stated amount | [`experimental.drift`](experimental.md) |
 
 For several targets, `per_target=True` makes each interval cover its own target. By default, the
-intervals of a row together cover its whole vector.
+intervals of a row together cover its whole vector, each with a width in the units of its target.
 
 For a score that none of these classes has, \(\{y : s(x, y) \le q\}\) covers just as well, with \(q\) the
 [`finite_sample_quantile(scores, alpha)`][torchregress.conformal.finite_sample_quantile] of the scores

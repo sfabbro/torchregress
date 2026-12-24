@@ -176,7 +176,7 @@ SCORES: dict[str, Callable[[Distribution, Tensor, Tensor], Any]] = {
     "interval_score": lambda d, y, c: metrics.interval_score(d, y, **each) / c,
 }
 STEPS: dict[str, Callable[[], Any]] = {  # fitted on half of the rows
-    "SplitConformal": lambda: SplitConformal(0.2, normalize=True),
+    "SplitConformal": lambda: SplitConformal(0.2),
     "CQR": lambda: CQR(0.2),
     "CTI": lambda: CTI(0.2),
     "DistributionalConformal": lambda: DistributionalConformal(0.2),

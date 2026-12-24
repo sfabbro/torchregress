@@ -104,6 +104,22 @@ C(x) = \big\{ y : f(y \given x) \ge e^{-\hat q} \big\} .
 \tag{C5}
 $$
 
+## Several targets
+
+The intervals of a row cover its whole vector with probability \(1 - \alpha\), each in the units of
+its own target ([Rousseau and Messoudi 2026](https://arxiv.org/abs/2609.17091)). Let \(c_j\) be the
+conformal quantile (C1) of the scores of target \(j\) alone. A row is out by the factor
+\(t_i = \max_j s_{ij} / c_j\), and with \(\hat t\) the conformal quantile of these factors, the
+threshold of target \(j\) is \(\hat q_j = \hat t\, c_j\). A target that the model predicts badly
+then widens its own interval only. For (C2), the new row must count in \(c_j\) as well. That moves
+\(c_j\) at most from one order statistic of the calibration scores to the next, so \(t_i\) takes the
+smaller of the two and \(\hat q_j\) the larger.
+
+Scores of [`CQR`][torchregress.conformal.CQR] can be negative. There
+\(t_i = \max_j (s_{ij} - c_j) / d_j\) and \(\hat q_j = c_j + \hat t\, d_j\), with \(d_j\) the
+conformal quantile of the distance from \(y_j\) to the middle of its interval. With
+`per_target=True`, \(\hat q_j = c_j\), and each interval covers its own target.
+
 ## Group-wise coverage
 
 **Mondrian conformal** applies (C1) separately within each group \(g\)

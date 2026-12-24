@@ -50,7 +50,7 @@ def predict(rows):
 # Score it, and make its 90% intervals hold
 pred = predict(test)
 print("CRPS", tr.crps(pred, y[test]))
-cp = tr.SplitConformal(alpha=0.1, normalize=True).fit(predict(cal), y[cal])
+cp = tr.SplitConformal(alpha=0.1).fit(predict(cal), y[cal])
 low, high = tr.interval(cp(pred))
 print("coverage", tr.coverage((low, high), y[test]))
 ```

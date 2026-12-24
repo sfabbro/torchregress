@@ -115,7 +115,7 @@ class _Predictor:
             self._calibration.require_bounded()
             self.groups_ = self._calibration.group_ids
             table = self._calibration.table[:, 0]
-            table = table.squeeze(-1) if not getattr(self, "per_target", False) else table
+            table = table.squeeze(-1) if table.shape[-1] == 1 else table
             self.threshold_ = table[0] if self.groups_ is None else table
         if not isinstance(pred, Distribution):
             self._law = _out.ResidualLaw.fit(torch.as_tensor(pred), target)
@@ -179,6 +179,38 @@ class _Predictor:
         raise NotImplementedError
 
 
+def _around(values: Tensor, skip: Tensor, alpha: float, below: float) -> tuple[Tensor, Tensor]:
+    """The neighbours between which the conformal quantile of each column lies once a new row
+    counts too, whatever its value; without the ``skip`` smallest values of the column."""
+    n = len(values)
+    place = [k + min(max(rank(n - k, alpha), 2), n - k) for k in skip.tolist()]
+    ordered = torch.cat([torch.full_like(values[:1], below), values.sort(0).values])
+    at = skip.new_tensor([place])
+    return ordered.gather(0, (at - 1).clamp_min(0)), ordered.gather(0, at)
+
+
+def _box_scores(scores: Tensor, distance: Tensor, alpha: float) -> Tensor:
+    r"""Scores ``[n, D]`` of whole vectors: how far out a row is, in the units of each target.
+
+    With :math:`b_j` the conformal quantile of the scores of target :math:`j`, and :math:`c_j` that
+    of its distances to the centre (without those that are zero), a row is out by
+    :math:`t = \max_j (s_j - b_j) / c_j`, and its column :math:`j` is :math:`b_j + t\, c_j`.
+    Coverage is exact when the new row counts in :math:`b` and :math:`c`. It is not known, but it
+    only moves them between two neighbouring values of the calibration rows, of which each step
+    here takes the one with the larger sets (after Rousseau & Messoudi 2026, Algorithm 1, for
+    scores that are distances).
+    """
+    distance = torch.where(scores == -math.inf, 0.0, distance)  # an interval that is the whole line
+    zeros = (distance == 0).sum(0)
+    low, high = _around(scores, torch.zeros_like(zeros), alpha, -math.inf)
+    small, large = _around(distance, zeros, alpha, 0.0)
+    out = scores - low
+    out = torch.where(out == 0, 0.0, out / torch.where(out < 0, large, small))
+    out = torch.where(scores.isinf(), scores, out).amax(-1, keepdim=True)
+    shift = out.clamp_min(torch.finfo(out.dtype).min) * torch.where(out < 0, small, large)
+    return torch.where(out == math.inf, out, high + shift.nan_to_num(0.0, math.inf, -math.inf))
+
+
 class _IntervalPredictor(_Predictor):
     """Nested intervals ``[l(q), u(q)]`` per target, from a score that is ``q`` on their edge."""
 
@@ -188,23 +220,34 @@ class _IntervalPredictor(_Predictor):
         super().__init__(alpha)
         self.per_target = per_target
 
-    def _score(self, pred: Prediction, y: Tensor) -> Tensor:
-        """Scores of ``y``, target by target, in its shape."""
+    def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
+        """Scores of ``y``, target by target, and its distance to the centre in the same units
+        (the score itself, if that is never negative)."""
         raise NotImplementedError
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         """``l(q), u(q)`` for ``q [*S, *value shape]``."""
         raise NotImplementedError
 
-    def _scores(self, pred: Prediction, y: Tensor) -> Tensor:
+    def _target_scores(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
+        """What :meth:`_score` gives, as ``[n, D]``."""
         with torch.no_grad():
-            scores = _pred.rows2d(self._score(pred, y))
+            scores, distance = (_pred.rows2d(t) for t in self._score(pred, y))
         if bool(torch.isnan(scores).any()):
             raise ValueError(
                 f"{self._who}: some scores are NaN; leave out rows with missing targets, and "
                 "check the predictions"
             )
-        return scores if self.per_target else scores.amax(-1, keepdim=True)
+        return scores, distance
+
+    def _columns(self, scores: Tensor, distance: Tensor) -> Tensor:
+        """The scores behind the threshold of each target: its own, or of whole vectors."""
+        if self.per_target or scores.shape[1] == 1:
+            return scores
+        return _box_scores(scores, distance, self.alpha)
+
+    def _scores(self, pred: Prediction, y: Tensor) -> Tensor:
+        return self._columns(*self._target_scores(pred, y))
 
     def _limits(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         """Bounds ``[*S, *value shape]`` at thresholds ``q [*S, m, K]``."""
@@ -240,11 +283,13 @@ class _IntervalPredictor(_Predictor):
         """Scores of the rows of each fold, by the copies of the steps that never saw it."""
         assert cross.prov is not None
         self._enough_rows(len(y))
-        out = []
-        for k in range(cross.k):
-            idx = (cross.folds == k).nonzero().squeeze(1)
-            out.append(self._scores(cross.apply(cross.prov, k, idx), y[idx.to(y.device)]))
-        return out
+        rows = [(cross.folds == k).nonzero().squeeze(1) for k in range(cross.k)]
+        parts = [
+            self._target_scores(cross.apply(cross.prov, k, idx), y[idx.to(y.device)])
+            for k, idx in enumerate(rows)
+        ]
+        scores = self._columns(*(torch.cat(part) for part in zip(*parts)))
+        return list(scores.split([len(idx) for idx in rows]))
 
     def _cross_output(self, pred: Prediction) -> Distribution:
         assert self._cv is not None
@@ -266,28 +311,31 @@ class SplitConformal(_IntervalPredictor):
     r"""Split conformal prediction: intervals around point predictions, or around a mean.
 
     .. math::
-        s(y) = \max_j \frac{|y_j - \mu_j|}{\sigma_j}, \qquad
-        \mu_j \pm \hat q\, \sigma_j,
+        s_j(y) = \frac{|y_j - \mu_j|}{\sigma_j}, \qquad \mu_j \pm \hat q_j\, \sigma_j,
 
-    where :math:`\hat q` is the conformal quantile of the scores of the calibration rows
-    (:func:`finite_sample_quantile`), :math:`\mu` the point prediction or the mean of the
-    distribution, and :math:`\sigma = 1`, or the standard deviation of each target with
-    ``normalize``.
+    where :math:`\hat q_j` is the conformal quantile of the scores of the calibration rows
+    (:func:`finite_sample_quantile`). For a predicted distribution, :math:`\mu` and
+    :math:`\sigma` are its mean and its standard deviation, so the width follows what the model
+    says about each row: ``Empirical(draws)`` for draws, ``Normal(mu, sigma)`` for a difficulty of
+    your own. For point predictions :math:`\sigma = 1`: all rows have the same width, as with
+    ``pred.mean`` in place of ``pred``.
 
-    A tensor of points becomes a distribution in the output: the points plus the law of the
-    residuals of the calibration rows, with a random sign.
+    With several targets the intervals of a row together cover its whole vector, each in its own
+    units: :math:`\hat q_j = \lambda c_j`, where :math:`c_j` is the conformal quantile of
+    :math:`s_j`, and one factor :math:`\lambda` widens all until they do (Rousseau & Messoudi
+    2026). With ``per_target``, :math:`\lambda = 1`.
+
+    Points become a distribution in the output: the points plus the law of the residuals of the
+    calibration rows, with a random sign.
 
     Args:
         alpha: Miscoverage rate.
-        normalize: Scale the residuals by the standard deviations that the model predicts, so
-            that the width follows them. Needs a distribution: ``Empirical(draws)`` for draws,
-            ``Normal(mu, sigma)`` for a difficulty of your own.
-        per_target: One threshold per target, so that each interval covers its own target.
-            Default: one for all, so that together they cover the whole vector.
+        per_target: Each interval covers its own target. Default: together they cover the whole
+            vector.
 
     Attributes:
-        threshold_: The threshold :math:`\hat q`, ``[]``; ``[D]`` with ``per_target``, and a
-            leading axis for the groups.
+        threshold_: The thresholds :math:`\hat q_j`: ``[]`` for one target, ``[D]`` for several,
+            with a leading axis for the groups.
         groups_: The groups, sorted.
 
     Example:
@@ -307,30 +355,23 @@ class SplitConformal(_IntervalPredictor):
 
         Lei, G'Sell, Rinaldo, Tibshirani & Wasserman (2018). Distribution-Free Predictive
         Inference for Regression. *JASA* 113(523). https://arxiv.org/abs/1604.04173
+
+        Rousseau & Messoudi (2026). Scaling-Score Conformal Prediction for Multi-Target
+        Regression. *COPA*. https://arxiv.org/abs/2609.17091
     """
 
-    def __init__(
-        self, alpha: float = 0.1, *, normalize: bool = False, per_target: bool = False
-    ) -> None:
+    def __init__(self, alpha: float = 0.1, *, per_target: bool = False) -> None:
         super().__init__(alpha, per_target)
-        self.normalize = normalize
-
-    def _shape(self, pred: Prediction) -> torch.Size:
-        if self.normalize and not isinstance(pred, Distribution):
-            raise TypeError(
-                "SplitConformal(normalize=True) scales by predicted standard deviations, so it "
-                "takes distributions, got a tensor; Normal(mu, sigma) carries your own"
-            )
-        return super()._shape(pred)
 
     def _scale(self, pred: Prediction) -> Union[Tensor, float]:
-        if not self.normalize:
+        if not isinstance(pred, Distribution):
             return 1.0
-        scale = _pred.spread(cast(Distribution, pred), self._who)
+        scale = _pred.spread(pred, self._who)
         return scale.clamp_min(torch.finfo(scale.dtype).tiny)
 
-    def _score(self, pred: Prediction, y: Tensor) -> Tensor:
-        return (y - _pred.center(pred, self._who)).abs() / self._scale(pred)
+    def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
+        score = (y - _pred.center(pred, self._who)).abs() / self._scale(pred)
+        return score, score
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         center, half = _pred.center(pred, self._who), q * self._scale(pred)
@@ -343,21 +384,27 @@ class CQR(_IntervalPredictor):
     With :math:`[\ell_j, u_j]` the central :math:`1 - \alpha` interval of target :math:`j`,
 
     .. math::
-        s(y) = \max_j \frac{\max(\ell_j - y_j,\; y_j - u_j)}{w_j}, \qquad
-        [\ell_j - \hat q\, w_j,\; u_j + \hat q\, w_j],
+        s_j(y) = \frac{\max(\ell_j - y_j,\; y_j - u_j)}{w_j}, \qquad
+        [\ell_j - \hat q_j\, w_j,\; u_j + \hat q_j\, w_j],
 
     where :math:`w_j = 1`, or :math:`u_j - \ell_j` with ``normalize`` (CQR-r), so that wide
     intervals change more than narrow ones.
 
+    With several targets the intervals of a row together cover its whole vector, each in its own
+    units: :math:`\hat q_j = c_j + \lambda d_j`, where :math:`c_j` is the conformal quantile of
+    :math:`s_j`, :math:`d_j` that of the distance of :math:`y_j` to the middle of its interval, in
+    units of :math:`w_j`, and one factor :math:`\lambda` widens all until they do (after Rousseau &
+    Messoudi 2026). With ``per_target``, :math:`\lambda = 0`.
+
     Args:
         alpha: Miscoverage rate.
         normalize: Scale the scores by the width of the interval.
-        per_target: One threshold per target, so that each interval covers its own target.
-            Default: one for all, so that together they cover the whole vector.
+        per_target: Each interval covers its own target. Default: together they cover the whole
+            vector.
 
     Attributes:
-        threshold_: The threshold :math:`\hat q`, ``[]``; ``[D]`` with ``per_target``, and a
-            leading axis for the groups.
+        threshold_: The thresholds :math:`\hat q_j`: ``[]`` for one target, ``[D]`` for several,
+            with a leading axis for the groups.
         groups_: The groups, sorted.
 
     Example:
@@ -380,6 +427,9 @@ class CQR(_IntervalPredictor):
 
         Sesia & Candès (2020). A comparison of some conformal quantile regression methods.
         *Stat* 9(1), e261. https://arxiv.org/abs/1909.05433
+
+        Rousseau & Messoudi (2026). Scaling-Score Conformal Prediction for Multi-Target
+        Regression. *COPA*. https://arxiv.org/abs/2609.17091
     """
 
     def __init__(
@@ -401,11 +451,12 @@ class CQR(_IntervalPredictor):
         lower, upper = interval(cast(Distribution, pred), self.alpha)
         return lower, upper, upper - lower if self.normalize else 1.0
 
-    def _score(self, pred: Prediction, y: Tensor) -> Tensor:
+    def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
         lower, upper, width = self._band(pred)
         excess = torch.maximum(lower - y, y - upper)
         # an interval of zero width holds its point, and no factor makes it hold another
-        return torch.where(excess == 0, 0.0, excess / width)
+        score = torch.where(excess == 0, 0.0, excess / width)
+        return score, score + (0.5 if self.normalize else 0.5 * (upper - lower))
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         lower, upper, width = self._band(pred)
@@ -416,22 +467,27 @@ class DistributionalConformal(_IntervalPredictor):
     r"""Distributional conformal prediction: the central interval at a calibrated level.
 
     .. math::
-        s(y) = \max_j \bigl|\Phi^{-1}\bigl(F_j(y_j)\bigr)\bigr|, \qquad
-        \bigl[F_j^{-1}(\Phi(-\hat q)),\; F_j^{-1}(\Phi(\hat q))\bigr],
+        s_j(y) = \bigl|\Phi^{-1}\bigl(F_j(y_j)\bigr)\bigr|, \qquad
+        \bigl[F_j^{-1}(\Phi(-\hat q_j)),\; F_j^{-1}(\Phi(\hat q_j))\bigr],
 
     with :math:`F_j` the CDF of target :math:`j` and :math:`\Phi` that of a standard normal,
     which only sets the scale of the scores. A model with the right shape has intervals with
     the right coverage at each input, not only on average. Where :math:`F_j` jumps, as for counts
     and limits, the score is the smallest :math:`q` whose interval holds the target.
 
+    With several targets the intervals of a row together cover its whole vector, each in its own
+    units: :math:`\hat q_j = \lambda c_j`, where :math:`c_j` is the conformal quantile of
+    :math:`s_j`, and one factor :math:`\lambda` widens all until they do (Rousseau & Messoudi
+    2026). With ``per_target``, :math:`\lambda = 1`.
+
     Args:
         alpha: Miscoverage rate.
-        per_target: One threshold per target, so that each interval covers its own target.
-            Default: one for all, so that together they cover the whole vector.
+        per_target: Each interval covers its own target. Default: together they cover the whole
+            vector.
 
     Attributes:
-        threshold_: The threshold :math:`\hat q`, ``[]``; ``[D]`` with ``per_target``, and a
-            leading axis for the groups.
+        threshold_: The thresholds :math:`\hat q_j`: ``[]`` for one target, ``[D]`` for several,
+            with a leading axis for the groups.
         groups_: The groups, sorted.
 
     Example:
@@ -448,6 +504,9 @@ class DistributionalConformal(_IntervalPredictor):
     References:
         Chernozhukov, Wüthrich & Zhu (2021). Distributional conformal prediction. *PNAS*
         118(48). https://arxiv.org/abs/1909.07889
+
+        Rousseau & Messoudi (2026). Scaling-Score Conformal Prediction for Multi-Target
+        Regression. *COPA*. https://arxiv.org/abs/2609.17091
     """
 
     def __init__(self, alpha: float = 0.1, *, per_target: bool = False) -> None:
@@ -460,10 +519,11 @@ class DistributionalConformal(_IntervalPredictor):
             raise TypeError(f"{self._who} needs the tails of a CDF, and draws have none; use CQR")
         return base
 
-    def _score(self, pred: Prediction, y: Tensor) -> Tensor:
+    def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)
         below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype))
-        return torch.maximum(below, -upto).clamp_min(0.0)  # infinite outside the support
+        score = torch.maximum(below, -upto).clamp_min(0.0)  # infinite outside the support
+        return score, score
 
     def _bounds(self, pred: Prediction, q: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)

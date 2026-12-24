@@ -38,8 +38,8 @@ one.
   `tree_map` selects, moves or stacks predictions. Losses, operators and fitted post-hoc steps compile with
   `fullgraph=True`, and `vmap(grad(loss))` gives the gradient of each row.
 - **Losses**: `DistributionNLLLoss(family)` for any family, `AdaptiveQuantileLoss` (Rudenko et al. 2026),
-  `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, and a
-  `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
+  `FlowMatchingLoss`, `DensityWeights` for skewed targets, `crossing_penalty=` for quantiles and expectiles, whose levels
+  may be given by their number (`MultiQuantileLoss(19)`, the default: 0.05 to 0.95), and a `proper` flag on every loss. Targets may be in double precision, as NumPy makes them: losses and metrics keep the
   precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `crps` needs no draws
@@ -57,7 +57,8 @@ one.
   level, not once per row. A million Student-t intervals with one `df` take a second.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
-  on the same rows; without it, a fit refuses rows that an earlier step has already used.
+  on the same rows; without it, a fit refuses rows that an earlier step has already used. `SplitConformal` scales the
+  intervals by the spread that a distribution predicts for each row.
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
   can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
@@ -191,9 +192,9 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 
 | 0.5.0 | 0.7.0 |
 |:--|:--|
-| `SplitConformal(alpha, normalize_fn=f)` | `SplitConformal(alpha, normalize=True)`, which divides by the spread of the prediction: `Normal(mean, difficulty)` |
+| `SplitConformal(alpha, normalize_fn=f)` | `SplitConformal(alpha)` on a distribution, whose standard deviation scales the intervals: `Normal(mean, difficulty)` |
 | `MultiTargetConformal(alpha)` | `SplitConformal(alpha, per_target=True)` |
-| `MonteCarloConformal(alpha)` on `samples` | `SplitConformal(alpha, normalize=True)` on `Empirical(samples)` |
+| `MonteCarloConformal(alpha)` on `samples` | `SplitConformal(alpha)` on `Empirical(samples)` |
 | `EnsembleBatchCP` | `SplitConformal` on out-of-bag predictions |
 | `CQR(alpha)` on `torch.cat([low, high], -1)`; `UACQR(alpha)` | `CQR(alpha)` on `QuantileDistribution([alpha / 2, 1 - alpha / 2], torch.stack([low, high], -1))`; `CQR(alpha, normalize=True)` |
 | `CVPlus(alpha).calibrate_ensemble(oof, y, folds)` | `CVPlus(SplitConformal(alpha)).fit(oof, y, folds=folds)` |
@@ -211,7 +212,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `BinnedPITCalibrator().fit(u, x)` | `BinnedPITCalibrator().fit(dist, y, x)`; `calibrator(dist, x)` |
 | `VarianceRestoringCalibrator(method="quantile")` | `Empirical(y_cal).icdf(Empirical(pred_cal).cdf(pred))` |
 | `calibration.CommonScaleSplineHead`, `calibration.ConditionBiasHead`, `calibration.RelativeSurveySplineHead`, `calibration.bspline_basis_with_derivative` | `torchregress.experimental.multisource` |
-| `ConformalRegressor(model, method="split")`; `"normalized"`; `"cqr"`; `"cv+"`, `"jackknife+"` | `ConformalRegressor(model, SplitConformal(alpha))`; `SplitConformal(alpha, normalize=True)`; `[model_low, model_high]` with `CQR(alpha)`; `cv=5`, `cv=len(X)` |
+| `ConformalRegressor(model, method="split")`; `"normalized"`; `"cqr"`; `"cv+"`, `"jackknife+"` | `ConformalRegressor(model, SplitConformal(alpha))`; the same with `predict=`, a function that returns a distribution; `[model_low, model_high]` with `CQR(alpha)`; `cv=5`, `cv=len(X)` |
 | `CalibratedRegressor`, `calibrated_deep_ensemble` | `VarianceTemperatureScaler().fit(pred_cal, y_cal)`, with `pred_cal` a `Normal` or a `mixture` |
 
 #### Several targets
@@ -390,6 +391,8 @@ The names stay, but the numbers differ from 0.5.0.
 - The `k`-th smallest of `S` draws has the level `k / (S + 1)` in intervals, PIT values and recalibration. The 90%
   intervals from 20 draws of a right model cover 90% of the targets instead of 81%, and those from 100 draws 90% instead
   of 88%.
+- The conformal intervals of several targets that together cover the whole vector have one width per target, in the units
+  of each (Rousseau and Messoudi 2026). They all had the same width, that of the target with the largest errors.
 - `VarianceTemperatureScaler` refuses rows that are not finite; pass a `mask`.
 - `BayesianLinearHead` measures the precision of its prior relative to the noise and does not shrink the intercept.
 - `JointRegressor`, its marginal engines and the copulas fit residual networks and predict with an average of the last

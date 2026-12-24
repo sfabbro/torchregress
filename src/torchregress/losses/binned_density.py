@@ -9,9 +9,10 @@ from typing import Optional, Union
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal, Uniform
+from torch.distributions import Categorical, Independent, MixtureSameFamily, Uniform
 
 from ..distributions.empirical import Histogram
+from ..utils.numerics import normal_cdf
 from ..utils.reduction import align, effective_weights
 from ..utils.validation import match_shape, validate_positive
 from .base import BaseLoss
@@ -41,7 +42,7 @@ def _checked_smoothing(value: float) -> float:
 def _bin_masses(target: Tensor, edges: Tensor, sigma: Optional[Tensor]) -> Tensor:
     """Mass of ``N(target, sigma^2)`` in each bin, ``[..., K]``; one-hot without ``sigma``.
 
-    Targets beyond the edges belong to the nearest bin.
+    The end bins hold everything beyond the edges.
     """
     index = torch.searchsorted(edges, target.contiguous(), right=True).clamp(1, len(edges) - 1)
     one_hot = (index[..., None] == torch.arange(1, len(edges), device=edges.device)).to(target)
@@ -49,9 +50,9 @@ def _bin_masses(target: Tensor, edges: Tensor, sigma: Optional[Tensor]) -> Tenso
         return one_hot
     noisy = sigma > 0
     scale = torch.where(noisy, sigma, 1.0).unsqueeze(-1)
-    cdf = Normal(target.unsqueeze(-1), scale, validate_args=False).cdf(edges)
-    mass = cdf.diff(dim=-1).clamp_min(1e-12)
-    return torch.where(noisy.unsqueeze(-1), mass / mass.sum(-1, keepdim=True), one_hot)
+    upto = normal_cdf((edges[1:-1] - target.unsqueeze(-1)) / scale)
+    upto = F.pad(F.pad(upto, (1, 0)), (0, 1), value=1.0)
+    return torch.where(noisy.unsqueeze(-1), upto.diff(dim=-1), one_hot)
 
 
 class BinnedDensityLoss(BaseLoss):
@@ -64,9 +65,10 @@ class BinnedDensityLoss(BaseLoss):
     .. math::
 
         \ell = -\sum_{k=1}^{K} t_k(y) \log \operatorname{softmax}(z)_k, \qquad
-        t_k(y) \propto \Phi\!\left(\frac{e_{k+1} - y}{\sigma}\right)
-            - \Phi\!\left(\frac{e_k - y}{\sigma}\right).
+        t_k(y) = \Phi\!\left(\frac{e_{k+1} - y}{\sigma}\right)
+            - \Phi\!\left(\frac{e_k - y}{\sigma}\right),
 
+    where the end bins also hold the mass beyond the edges.
     Without ``sigma`` this is the negative log likelihood of the histogram, up to the log
     bin width. A fixed ``sigma`` of about 0.75 bin widths is the HL-Gauss loss, a strong
     replacement for squared error in point regression: predict

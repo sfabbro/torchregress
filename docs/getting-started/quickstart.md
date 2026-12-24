@@ -65,7 +65,7 @@ network has not seen. They then contain 90% of new ones, however wrong the netwo
 ([why](../math/conformal.md#eq-conformal-coverage)):
 
 ```python
-cp = tr.SplitConformal(alpha=0.1, normalize=True).fit(predict(cal), y[cal])
+cp = tr.SplitConformal(alpha=0.1).fit(predict(cal), y[cal])
 safe = cp(pred)                # the same prediction, with intervals that hold
 low, high = tr.interval(safe)  # each [92, 1]
 print("coverage", tr.coverage(safe, y[test]), "width", (high - low).mean())
@@ -82,8 +82,7 @@ plot_intervals(safe, y[test], ax=axes[1])
 
 ![90% intervals of the test patients, from the network and after conformal prediction](../assets/images/plots/quickstart.png)
 
-They are wider where the network was unsure, which `normalize=True` keeps, and they miss 9% of the
-patients instead of 40%.
+They are still wider where the network was unsure, and they miss 9% of the patients instead of 40%.
 
 ## Next
 

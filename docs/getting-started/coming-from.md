@@ -40,7 +40,7 @@ predictions; `ConformalRegressor` is the wrapper.
 | `conformalize(X_cal, y_cal)` | `fit(pred_cal, y_cal)` |
 | `predict_interval(X)`, with intervals `[n, 2, k]` | `interval(cp(pred))`, a pair `(low, high)` shaped like the target |
 | `SplitConformalRegressor(model)` | [`ConformalRegressor(model)`][torchregress.estimators.ConformalRegressor], or [`SplitConformal()`][torchregress.conformal.SplitConformal] on predictions |
-| `conformity_score="residual_normalized"` | `SplitConformal(normalize=True)` on a mean and a spread |
+| `conformity_score="residual_normalized"` | `SplitConformal()` on a mean and a spread, such as `Normal(mu, sigma)` |
 | `ConformalizedQuantileRegressor([lo, hi, median])` | `ConformalRegressor([lo, hi], CQR())`, or [`CQR()`][torchregress.conformal.CQR] on quantiles |
 | `CrossConformalRegressor(model, method="plus")` | `ConformalRegressor(model, cv=5)` ([`CVPlus`][torchregress.conformal.CVPlus]) |
 | `regression_coverage_score`, `regression_mean_width_score`, `regression_mwi_score` | [`coverage`][torchregress.metrics.coverage], [`interval_width`][torchregress.metrics.interval_width], [`interval_score`][torchregress.metrics.interval_score] |
