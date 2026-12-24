@@ -216,6 +216,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `SLSRegion(conformal, x)` | `conformal(x)` |
 | `SampleBallScore(n_samples)` | `HPDScore()`, which gives a density to the draws of a prediction that has none |
 | `MarginalRecalibrator`, `MarginalRecalibratedJoint` | `calibration.PITCalibrator`, with one map per target |
+| `ScaleRecalibrator(about="center")` | `ScaleRecalibrator()`, always about the `center` of the prediction |
 | `LatentRecalibratedJoint` | What `LatentRecalibrator().fit(joint, y)(joint_new)` returns |
 | `prerank_histograms(samples, y)`, `PreRankHistograms` | `metrics.multivariate_ranks(joint, y)` and `metrics.rank_pvalues` |
 | `nees_consistency(mean, cov, y)`, `NEESConsistency` | `metrics.reduced_chi2(MultivariateNormal(mean, cov), y)`, near 1 when the covariance is right |
@@ -380,6 +381,8 @@ The names stay, but the numbers differ from 0.5.0.
   flow without them.
 - `JointRegressor` raises an error when there are too few calibration rows for `alpha`, where it returned an unbounded
   region.
+- `ScaleRecalibrator` scales the prediction of a flow about the image of its latent origin, not about a mean that took
+  1,024 draws of each row at every call.
 - `HPDScore` ranks the targets that are less likely than all its draws by their density, where they were tied. For draws
   without a density the region is a level set of a kernel density, not balls around the draws: 13% smaller per target
   at the same coverage in our tests.

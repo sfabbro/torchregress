@@ -17,6 +17,7 @@ from torchregress.joint import (
     as_joint,
     latent_calibration_error,
 )
+from torchregress.joint._heads import EnergyHead
 from torchregress.metrics import hpd_level, nll
 from torchregress.models import create_flow_model
 
@@ -70,8 +71,6 @@ def test_nll_scales_maximize_the_likelihood():
     by_variance = ScaleRecalibrator().fit(cal, y)
     assert float((recal.scale_ / by_variance.scale_ - 1).abs().max()) < 0.05
     assert _nll(recal(cal), y) <= _nll(by_variance(cal), y) + 1e-9
-    by_center = ScaleRecalibrator("nll", about="center").fit(cal, y)
-    torch.testing.assert_close(by_center.scale_, recal.scale_, rtol=1e-3, atol=0)
 
 
 @pytest.mark.parametrize("objective", ["variance", "nll"])
@@ -104,8 +103,9 @@ def test_densities_that_are_constant_between_quantiles():
         return Independent(quantiles, 1)
 
     y = torch.randn(1500, D, generator=torch.Generator().manual_seed(0), dtype=F64)
-    recal = ScaleRecalibrator("nll").fit(predict(1500, 0.6), y)
-    assert float((recal.scale_ * 0.6 - 1).abs().max()) < 0.1
+    for spread in (0.1, 0.6, 8.0):
+        recal = ScaleRecalibrator("nll").fit(predict(1500, spread), y)
+        assert float((recal.scale_ * spread - 1).abs().max()) < 0.1
     for spread in (0.7, 1.0, 1.5):
         pred = predict(1500, spread)
         out = ScaleRecalibrator("nll").fit(pred, y)(pred)
@@ -129,14 +129,34 @@ def test_draws_and_constant_targets():
 
 def test_a_mean_from_draws_is_reproducible_and_leaves_the_generator_alone():
     torch.manual_seed(0)
-    flow = create_flow_model(2, 3, "maf", n_transforms=2)
+    head = EnergyHead(in_dim=3, d=2, hidden_dim=8, n_blocks=1, noise_dim=2, n_draws=2)
     x, y = torch.randn(200, 3), torch.randn(200, 2)
-    recal = ScaleRecalibrator().fit(flow(x), y)
+    recal = ScaleRecalibrator().fit(head.predictive(x), y)
     torch.manual_seed(5)
-    out = [recal(flow(x)).log_prob(y).detach() for _ in range(2)]
+    out = [as_joint(recal(head.predictive(x))).loc for _ in range(2)]
     after = torch.rand(3)
     torch.manual_seed(5)
     assert torch.equal(after, torch.rand(3)) and torch.equal(*out)
+
+
+@pytest.mark.parametrize("objective", ["variance", "nll"])
+def test_a_flow_is_scaled_about_the_image_of_the_latent_origin(objective, monkeypatch):
+    torch.manual_seed(0)
+    flow = create_flow_model(2, 3, "maf", n_transforms=2).requires_grad_(False)
+    pred = flow(torch.randn(500, 3))
+    origin = as_joint(pred).from_latent(torch.zeros(500, 2))
+    draws = pred.sample((4000,)) - origin
+    torch.manual_seed(1)
+    y = origin + torch.tensor([3.0, 0.5]) * (pred.sample() - origin)
+    recal = ScaleRecalibrator(objective).fit(pred, y)
+    torch.testing.assert_close(recal.scale_, torch.tensor([3.0, 0.5]), rtol=0.15, atol=0)
+    if objective == "variance":
+        ratio = (y - origin).square() / draws.square().mean(0)
+        torch.testing.assert_close(recal.scale_, ratio.mean(0).sqrt(), rtol=0.03, atol=0)
+    monkeypatch.setattr(type(as_joint(pred)), "sample", None)  # no draws from here on
+    out = as_joint(recal(pred))
+    torch.testing.assert_close(out.center, origin)
+    assert _nll(out, y) < _nll(pred, y) - 0.1
 
 
 # -- the latent norm -----------------------------------------------------------
@@ -214,8 +234,6 @@ def test_errors():
     pred, y = _data(50, 13)
     with pytest.raises(ValueError, match="objective"):
         ScaleRecalibrator("crps")
-    with pytest.raises(ValueError, match="about"):
-        ScaleRecalibrator(about="median")
     with pytest.raises(ValueError, match="n_knots"):
         LatentRecalibrator(n_knots=1)
     for recal in (ScaleRecalibrator(), LatentRecalibrator()):

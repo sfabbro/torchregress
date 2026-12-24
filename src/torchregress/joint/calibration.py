@@ -18,7 +18,7 @@ rows exchangeable with them.
 from __future__ import annotations
 
 import math
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any, Literal, Optional
 
@@ -38,7 +38,7 @@ from .predictive import JointPredictive, as_joint, rescale
 __all__ = ["LatentRecalibrator", "ScaleRecalibrator", "latent_calibration_error"]
 
 _F64 = torch.float64
-_SEED = 0  # of the draws behind the mean of a predictive without a closed form
+_SEED = 0  # of the draws behind the moments of a predictive without closed forms
 _LOG_TINY = -700.0  # log of the smallest latent norm (exp(-700) > 0 in float64)
 
 
@@ -61,18 +61,19 @@ class ScaleRecalibrator:
     The recalibrated distribution is the law of
 
     .. math::
-        Y' = m(x) + s \odot \big(Y - m(x)\big), \qquad Y \sim p(\cdot \mid x),
+        Y' = c(x) + s \odot \big(Y - c(x)\big), \qquad Y \sim p(\cdot \mid x),
 
-    with :math:`m(x)` the predictive mean and factors :math:`s \in \mathbb R^d_{>0}` shared by
-    all rows. Its density is
-    :math:`\log p'(y) = \log p\big(m + (y - m) / s\big) - \sum_j \log s_j` and its covariance
+    with factors :math:`s \in \mathbb R^d_{>0}` shared by all rows, and :math:`c(x)` the
+    ``center`` of :class:`~torchregress.joint.JointPredictive`: the mean or, for a flow, the image
+    of the latent origin, which costs no draws. Its density is
+    :math:`\log p'(y) = \log p\big(c + (y - c) / s\big) - \sum_j \log s_j` and its covariance
     :math:`S\, \Sigma(x)\, S` with :math:`S = \mathrm{diag}(s)`. The factors are
 
-    * ``"variance"``: :math:`s_j^2 = \frac1{n_j}\sum_i (y_{ij} - m_{ij})^2 / \Sigma_{i,jj}`, the
-      mean squared standardised residual of target ``j`` over its observed rows;
+    * ``"variance"``: :math:`s_j^2 = \frac1{n_j}\sum_i (y_{ij} - c_{ij})^2 / \mathbb E\big[
+      (Y_{ij} - c_{ij})^2\big]` over the :math:`n_j` rows where target ``j`` is observed;
     * ``"nll"``: the :math:`s` with the highest log density of the calibration rows, found by
-      L-BFGS on :math:`\log s` and a pattern search (for densities that are piecewise
-      constant). It needs a density, and exact marginals where targets are missing.
+      L-BFGS on :math:`\log s`, and by a search that compares values where the density has steps,
+      as between quantiles. It needs a density, and exact marginals where targets are missing.
 
     A target whose residuals are all zero keeps :math:`s_j = 1`.
 
@@ -80,10 +81,6 @@ class ScaleRecalibrator:
         objective: ``"variance"`` or ``"nll"``.
         n_samples: Draws behind the mean and variance of a prediction without closed forms.
         max_iter: L-BFGS iterations for ``"nll"``.
-        about: ``"mean"``, or ``"center"`` for the ``center`` of
-            :class:`~torchregress.joint.JointPredictive`: the same point for a Gaussian, the
-            image of the latent origin for a flow, whose mean would cost draws at every call.
-            Both are valid; they differ by :math:`(1 - s)(m_{\text{center}} - m_{\text{mean}})`.
 
     Attributes:
         scale_: Fitted factors ``[d]``.
@@ -107,13 +104,10 @@ class ScaleRecalibrator:
         objective: Literal["variance", "nll"] = "variance",
         n_samples: int = 1024,
         max_iter: int = 100,
-        about: Literal["mean", "center"] = "mean",
     ):
         if objective not in ("variance", "nll"):
             raise ValueError(f"objective must be 'variance' or 'nll', got {objective!r}")
-        if about not in ("mean", "center"):
-            raise ValueError(f"about must be 'mean' or 'center', got {about!r}")
-        self.objective, self.about = objective, about
+        self.objective = objective
         self.n_samples, self.max_iter = int(n_samples), int(max_iter)
         self.scale_: Optional[Tensor] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
@@ -124,9 +118,6 @@ class ScaleRecalibrator:
         with torch.no_grad(), seeded(_SEED), fixed_moment_seed(_SEED):
             with moment_draws(self.n_samples):
                 yield
-
-    def _location(self, joint: JointPredictive) -> Tensor:
-        return (joint.center if self.about == "center" else joint.mean).detach()
 
     @records_fit
     def fit(
@@ -148,59 +139,63 @@ class ScaleRecalibrator:
             seen = joint._check_mask(y, mask, density=self.objective == "nll")
             if not bool(seen.any(0).all()):
                 raise ValueError("every target needs at least one observed calibration value")
-        spread = self.objective == "variance" or self.about == "mean"
         with self._fixed_draws():
-            # The covariance first: moments from draws then draw once for both.
-            var = joint.variance if spread else None
-            mean = self._location(joint)
-        resid = torch.where(seen, y - mean, 0.0)
-        count = seen.sum(0)
-        msr = (resid.square() if var is None else resid.square() / var).sum(0) / count
-        free = torch.isfinite(msr) & (msr > 0)
-        scale = torch.where(free, msr.sqrt(), 1.0) if spread else torch.ones_like(msr)
-        if self.objective == "nll" and bool(free.any()):
+            # The variance first: moments from draws then draw once for both.
+            var = joint.variance if self.objective == "variance" else None
+            centre = joint.center.detach()
+            expected = 1.0 if var is None else var + (joint.mean - centre).square()
+        resid = torch.where(seen, y - centre, 0.0)
+        ratio = (resid.square() / expected).sum(0) / seen.sum(0)
+        free = torch.isfinite(ratio) & (ratio > 0)
+        scale = torch.where(free, ratio.sqrt(), 1.0)
+        if self.objective == "nll":
             if not joint.has_density:
                 raise ValueError("objective='nll' needs a prediction with a density")
 
             def loss(log_s: Tensor) -> Tensor:
-                log_p = joint.log_prob(mean + resid / log_s.exp(), None if mask is None else seen)
+                log_p = joint.log_prob(centre + resid / log_s.exp(), None if mask is None else seen)
                 return -(log_p - torch.where(seen, log_s, 0.0).sum(-1)).mean()
 
-            scale = self._minimise(loss, scale.log(), free).exp()
+            scale = self._minimise(loss, free.to(ratio)).exp()
         self.scale_ = scale.detach()
         self._rows = row_keys(dist, y, rows)
         return self
 
-    def _minimise(self, loss: Any, start: Tensor, free: Tensor) -> Tensor:
-        """``log s`` with the lowest ``loss``, zero where not ``free``."""
-        fitted = lbfgs(lambda s: loss(torch.where(free, s, 0.0)), start, max_iter=self.max_iter)
+    def _minimise(self, loss: Callable[[Tensor], Tensor], free: Tensor) -> Tensor:
+        """``log s`` with the lowest ``loss``, zero where ``free`` is (and one elsewhere)."""
 
-        def value(candidate: Tensor) -> float:
+        def value(log_s: Tensor) -> float:
             with torch.no_grad():
-                out = float(loss(candidate))
+                out = float(loss(log_s))
             return out if math.isfinite(out) else math.inf
 
-        # A piecewise-constant density (quantiles, bins) has zero slope almost everywhere, so
-        # L-BFGS sees only the Jacobian. Compare candidates by value, refine the best one by a
-        # pattern search, and never return factors worse than none.
-        found = torch.where(free, fitted, 0.0)
-        best_value, best = min(
-            ((value(c), c) for c in (found, start, torch.zeros_like(start))), key=lambda p: p[0]
-        )
-        if len(best) <= 64:
-            for step in (0.2, 0.1, 0.05, 0.025):
-                for j in free.nonzero().flatten().tolist():
-                    for delta in (step, -step):
-                        trial = best.clone()
-                        trial[j] += delta
+        none = torch.zeros_like(free)
+        fitted = free * lbfgs(lambda t: loss(free * t), none, max_iter=self.max_iter)
+        best_value, best = min(((value(t), t) for t in (fitted, none)), key=lambda pair: pair[0])
+
+        # A density with steps, as between quantiles, has only the slope of the Jacobian. The
+        # values along a common factor then show another one: search by values there.
+        at = best.clone().requires_grad_()
+        with torch.enable_grad():
+            slope = float((free * torch.autograd.grad(loss(at), at)[0]).sum())
+        rise = (value(best + 0.05 * free) - value(best - 0.05 * free)) / 0.1
+        if abs(rise - slope) <= 0.1 * (float(free.sum()) + abs(slope)):
+            return best
+        single = torch.eye(len(free)).to(free)[free > 0] if len(free) <= 64 else []
+        for size in (0.4, 0.2, 0.1, 0.05, 0.025):
+            moved = True
+            while moved:
+                moved = False
+                for step in (free, *single):
+                    for trial in (best + size * step, best - size * step):
                         new = value(trial)
                         if new < best_value - 1e-9:
-                            best, best_value = trial, new
+                            best, best_value, moved = trial, new, True
                             break
         return best
 
     def __call__(self, dist: Distribution) -> Distribution:
-        """The law of :math:`m + s \\odot (Y - m)`, with all that ``dist`` can do. A mean that
+        """The law of :math:`c + s \\odot (Y - c)`, with all that ``dist`` can do. A mean that
         comes from draws always comes from the same ones, so the result is reproducible."""
         if self.scale_ is None:
             raise not_fitted(self)
@@ -208,9 +203,9 @@ class ScaleRecalibrator:
         if joint.event_dim != d:
             raise ValueError(f"dist has {joint.event_dim} targets, the fitted one had {d}")
         with self._fixed_draws():
-            mean = self._location(joint)
-        scale = self.scale_.to(mean)
-        return mark(rescale(joint, (1.0 - scale) * mean, scale), dist, self)
+            centre = joint.center.detach()
+        scale = self.scale_.to(centre)
+        return mark(rescale(joint, (1.0 - scale) * centre, scale), dist, self)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

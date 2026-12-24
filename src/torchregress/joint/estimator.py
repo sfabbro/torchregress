@@ -87,10 +87,10 @@ from .regions import (
 __all__ = ["JointRegressor"]
 
 #: ``method="auto"`` trains the flow head up to this many targets.  A draw from an
-#: autoregressive flow costs one step per target and layer.  At 32 targets (harness design
-#: ``joint_nuisance_d32``, 4,000 rows, seed 0) the default with the flow head is 3.3 nats
-#: from the oracle against 10.6 without it; it fits in 155 s instead of 51 s.  Beyond 32
-#: targets it has not been measured.
+#: autoregressive flow costs one step per target and layer.  On real sets with 2 to 16 targets
+#: the stack gives it most of the weight; at 32 (harness design ``joint_nuisance_d32``) the
+#: default is 1.3 nats from the truth with it and 1.5 without, for 2.8 times the training
+#: time.  Beyond 32 targets it has not been measured.
 _AUTO_FLOW_MAX_TARGETS = 32
 #: Degrees of freedom of the defensive component (finite mean and covariance, heavy tails).
 _DEFENSIVE_DF = 3.0
@@ -183,9 +183,9 @@ def _auto_batch_size(n_train: int) -> int:
     256, halved while an epoch would have fewer than 8 steps (down to 16) and doubled
     while it would have more than 400 (up to 4096).  Early stopping counts epochs: with
     300 rows and batches of 256 an epoch is two steps and a patience of 30 epochs is
-    60 steps, too few to fit a head.  On two real sets with 145 and 308 training rows
-    (harness suite, three seeds each) batches of 16 and 32 improved the stacked log
-    score by 0.21 and 0.68 nats over batches of 256.
+    60 steps, too few to fit a head.  On two real sets with 215 and 461 training rows
+    (``mt_jura`` and ``mt_enb`` of the harness, three seeds each) batches of 16 and 32
+    improve the test log score by 0.14 and 0.67 nats over batches of 256.
     """
     batch = 256
     while batch > 16 and n_train < 8 * batch:
@@ -723,9 +723,9 @@ class JointRegressor:
             \varepsilon` nats.  ``None`` (default): 0.001 for ``method="auto"``, 0 for a
             single named head (which keeps its closed forms: a Gaussian head stays
             Gaussian).  ``0`` turns it off.  On heavy-tailed targets (Student-t with 2
-            degrees of freedom, 4 targets, 4,000 training rows, five draws) it lowered
-            the mean test log score by 0.11 nats and the worst row from up to 600 nats
-            to about 36; on Gaussian targets it cost 0.001 nats.
+            degrees of freedom, 4 targets, 4,000 training rows, five draws) it takes the
+            mean test log loss down by 0.02 nats and the largest loss of a row from 185 to
+            56; on Gaussian targets it costs 0.001 nats.
         score: Conformity score of :meth:`region`. Default: the choice of
             :class:`~torchregress.joint.JointConformal`.
         n_folds: Folds for the out-of-fold normal scores of the Sklar route.
@@ -1054,12 +1054,8 @@ class JointRegressor:
         if not self.recalibrate or sum(map(len, targets)) < 8:
             return
         base = blocks[0] if len(blocks) == 1 else _Blocks(blocks)
-        # About the center: no draws from flow members, at fit or at any later predict.
-        recalibrator = ScaleRecalibrator(
-            objective="nll" if base.has_density else "variance",
-            n_samples=256,
-            about="center" if base.has_density else "mean",
-        ).fit(base, torch.cat(targets))
+        objective: Literal["nll", "variance"] = "nll" if base.has_density else "variance"
+        recalibrator = ScaleRecalibrator(objective, n_samples=256).fit(base, torch.cat(targets))
         assert recalibrator.scale_ is not None
         scale = recalibrator.scale_.cpu()
         useful = float(scale.log().abs().max()) > 0.02
