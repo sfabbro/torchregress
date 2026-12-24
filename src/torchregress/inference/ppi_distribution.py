@@ -100,7 +100,7 @@ class DistributionEstimate:
 
     Attributes:
         theta: Estimate ``[Q]`` (with the implied last coordinate for sum-to-one bases).
-        cov: Sandwich covariance ``[Q, Q]`` (singular along ``sum`` for sum-to-one bases).
+        cov: Covariance ``[Q, Q]`` (singular along ``sum`` for sum-to-one bases).
         se: ``sqrt(diag(cov))``.
         variance_ratio: ``Var(PPI) / Var(gold only)`` per coordinate ``[Q]``.
         sum_to_one: Whether the last coordinate was implied.

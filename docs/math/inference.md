@@ -95,6 +95,18 @@ The confidence region is \(\{\theta_0 : T(\theta_0) \le c\}\), with \(c\) a quan
 consistent point estimate, so it stays valid when \(\theta\) is hardly identified.
 Nuisance coordinates are profiled, and each takes one degree of freedom.
 
+The covariance of \(\hat\theta\) itself is that of the jackknife. With
+\(\hat\theta_{(k)}\) the estimate without block \(k\), one Gauss-Newton step away,
+
+$$
+\widehat{\Cov}(\hat\theta) = \sum_{k=1}^K (\hat\theta_{(k)} - \hat\theta)
+(\hat\theta_{(k)} - \hat\theta)^\top ,
+$$
+
+which is HC3 for least squares and holds its level with few labelled rows, where the
+plain sandwich is too small
+([MacKinnon and White 1985](https://doi.org/10.1016/0304-4076(85)90158-7)).
+
 [`DistributionPPI`][torchregress.inference.DistributionPPI] is the case
 \(\psi = h(y) - \theta\): bins of a histogram, values of a CDF or coefficients of a
 spline of the distribution of \(y\).
@@ -230,6 +242,9 @@ a function of \(x\), which is enough for (I8) but not for \(\hat Z\).
 - Stock, J. H. and Wright, J. H. (2000). GMM with weak identification.
   *Econometrica* 68, 1055-1096.
   [doi:10.1111/1468-0262.00151](https://doi.org/10.1111/1468-0262.00151)
+- MacKinnon, J. G. and White, H. (1985). Some heteroskedasticity-consistent covariance
+  matrix estimators with improved finite sample properties. *Journal of Econometrics* 29,
+  305-325. [doi:10.1016/0304-4076(85)90158-7](https://doi.org/10.1016/0304-4076(85)90158-7)
 - Robinson, P. M. (1988). Root-N-consistent semiparametric regression.
   *Econometrica* 56, 931-954. [doi:10.2307/1912705](https://doi.org/10.2307/1912705)
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and

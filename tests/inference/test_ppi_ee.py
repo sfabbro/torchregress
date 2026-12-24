@@ -42,7 +42,7 @@ def test_mean_matches_ppi_pp():
     ref = ppi_mean(y[:, 0], f[:, 0], fu[:, 0], power=est.lam)
     assert est.converged
     assert est.theta.item() == pytest.approx(float(ref.loc), abs=1e-6)
-    # The variances differ by (n - 1) / n against (K - 1) / K with K blocks in all.
+    # The jackknife divides by n - 1 once more than the sample variance of a mean does.
     assert est.se.item() == pytest.approx(float(ref.scale), rel=1e-2)
     assert 0.0 < est.lam <= 1.0
     assert est.variance_ratio.item() < 1.0
@@ -175,6 +175,57 @@ def test_blocks_widen_covariance():
     assert torch.all(blk.se > 1.5 * iid.se)
 
 
+@pytest.mark.parametrize("n_blocks", [None, 8])
+def test_covariance_is_that_of_refits_without_each_block(n_blocks):
+    """Least squares with rows of high leverage. Without blocks and predictions it is HC3."""
+    g = torch.Generator().manual_seed(5)
+    x, xu = (torch.randn(m, 3, generator=g, dtype=DT) ** 3 for m in (40, 90))
+    beta = torch.tensor([1.0, -2.0, 0.5], dtype=DT)
+    y = x @ beta + torch.randn(40, generator=g, dtype=DT)
+    lam = 0.0 if n_blocks is None else 0.6
+    block, block_u = (torch.arange(m) % (n_blocks or m) for m in (40, 90))
+
+    def fit(keep, keep_u):
+        blocks = (block[keep], block_u[keep_u]) if n_blocks else (None, None)
+        return EstimatingEquationPPI(
+            linear_score,
+            {"x": x[keep], "y": y[keep]},
+            {"x": x[keep], "y": 0.8 * (x @ beta)[keep]},
+            {"x": xu[keep_u], "y": 0.8 * (xu @ beta)[keep_u]},
+            labeled_blocks=blocks[0],
+            unlabeled_blocks=blocks[1],
+            lam=lam,
+        ).fit(torch.zeros(3))
+
+    everything = torch.ones(90, dtype=torch.bool)
+    est = fit(everything[:40], everything)
+    changes = torch.stack(
+        [
+            fit(block != k, block_u != k if n_blocks else everything).theta - est.theta
+            for k in range(n_blocks or 40)
+        ]
+    )
+    torch.testing.assert_close(est.cov, changes.T @ changes)
+    if n_blocks is None:
+        inverse = torch.linalg.inv(x.T @ x)
+        leverage = ((x @ inverse) * x).sum(1)
+        meat = (x.T * ((y - x @ est.theta) / (1 - leverage)) ** 2) @ x
+        torch.testing.assert_close(est.cov, inverse @ meat @ inverse)
+        torch.testing.assert_close(est.cov_gold, est.cov)
+
+
+def test_a_row_that_alone_fixes_a_coefficient_leaves_a_finite_covariance():
+    g = torch.Generator().manual_seed(6)
+    x = torch.cat([torch.randn(30, 2, generator=g, dtype=DT), torch.zeros(30, 1, dtype=DT)], 1)
+    x[4, 2] = 1.0  # the only gold row of a category
+    xu = torch.randn(300, 3, generator=g, dtype=DT)
+    y, yu = x.sum(1) + torch.randn(30, generator=g, dtype=DT), xu.sum(1)
+    rows = {"x": x, "y": y}, {"x": x, "y": x.sum(1)}, {"x": xu, "y": yu}
+    est = EstimatingEquationPPI(linear_score, *rows).fit(torch.zeros(3))
+    for cov in (est.cov, est.cov_gold):
+        assert bool(torch.isfinite(cov).all()) and float(cov.diagonal().max()) < 10.0
+
+
 @pytest.mark.parametrize("critical", ["chi2", "block_bootstrap"])
 def test_block_region_coverage(critical):
     """The true mean (0, 0) is covered near the nominal 90% under block dependence."""
@@ -261,6 +312,11 @@ def test_input_validation():
         )
     with pytest.raises(ValueError):
         EstimatingEquationPPI(mean_score, y, f, fu, lam=math.nan)
+    one = torch.zeros(20, dtype=torch.long)
+    with pytest.raises(ValueError, match="gold rows need a positive weight in at least 2 blocks"):
+        EstimatingEquationPPI(
+            mean_score, y, f, fu, labeled_blocks=one[:10], unlabeled_blocks=torch.arange(20)
+        )
 
 
 def test_one_step_reports_convergence_from_the_tolerance():
