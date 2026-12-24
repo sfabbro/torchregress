@@ -595,12 +595,14 @@ class EstimatingEquationPPI:
 
         for it in range(1, max_iter + 1):
             step, u, w = gauss_newton_step(tot)
-            q0 = float(0.5 * u @ w @ u)
+            # With more equations than parameters the objective is not zero at the solution, and
+            # its rounding errors hide what the last steps change.
+            highest = float(0.5 * u @ w @ u) * (1 + tol)
             moved = False
             for halvings in range(30):
                 candidate = theta.clone()
                 candidate[free] = theta[free] + 0.5**halvings * step
-                moved = single_step or self._objective(candidate, lam, w) <= q0
+                moved = single_step or self._objective(candidate, lam, w) <= highest
                 if moved:
                     theta, tot = candidate, self.block_totals(candidate, jacobian=True)
                     break

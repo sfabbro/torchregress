@@ -484,6 +484,24 @@ def test_an_equation_without_a_solution_in_the_domain_does_not_converge():
     assert 0.4 < est.theta.item() < 0.5
 
 
+def test_rounding_errors_do_not_stall_the_solver():
+    # Two equations for one parameter: the objective is not zero at the solution, and the last
+    # steps change it by less than its rounding errors.
+    calls = []
+
+    def score(theta, z):
+        calls.append(theta)
+        return z - torch.exp(theta)
+
+    prior = (lambda theta: theta - 0.3, torch.tensor([[0.01**2]], dtype=DT))
+    for seed in range(20):
+        g = torch.Generator().manual_seed(seed)
+        y, yu = (1 + torch.randn(m, 1, generator=g, dtype=DT) for m in (400, 4000))
+        ppi = EstimatingEquationPPI(score, y, 0.5 * y, 0.5 * yu, external=[prior])
+        assert ppi.fit([0.5]).converged
+    assert len(calls) < 20 * 100
+
+
 def _regression(columns, seed=5, n=400, big_n=4000):
     """Rows of a linear model whose design is ``columns(u)`` for two standard normals ``u``."""
     g = torch.Generator().manual_seed(seed)
