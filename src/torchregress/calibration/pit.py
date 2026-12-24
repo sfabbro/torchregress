@@ -75,7 +75,8 @@ def _fit_maps(
     if draws is None:
         w = _normal_scores(base, y)
         lp, inside = density(base, y)
-        possible = torch.isfinite(lp) if inside is None else torch.isfinite(lp) & inside
+        possible = torch.isfinite(w) & torch.isfinite(lp)
+        possible = possible if inside is None else possible & inside
     else:
         event = tuple(dist.event_shape)
         draws, rows = draws.reshape((draws.shape[0], -1) + event), y.reshape((-1,) + event)
@@ -89,7 +90,7 @@ def _fit_maps(
         seen = w[mine & possible]
         if seen.numel() == 0:
             raise ValueError(f"{who}: no calibration target has a density under its prediction")
-        # A target where the prediction has no mass counts as the most extreme of the others.
+        # A target at or beyond an end of the prediction counts as the most extreme of the others.
         maps.append(score_map(w[mine].clamp(*seen.aminmax()), n_knots))
     return tuple(maps)
 

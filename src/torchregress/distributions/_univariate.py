@@ -101,8 +101,10 @@ def is_discrete(d: Distribution) -> bool:
 
 
 def _inside(d: Distribution, x: Tensor) -> tuple[Tensor, Optional[Tensor]]:
-    """:func:`into_support` for a CDF, which a discrete ``d`` also has between its values."""
-    return into_support(_constraint(d), x.floor() if is_discrete(d) else x)
+    """:func:`into_support` for a CDF. A discrete ``d`` also has one between its values, and
+    that of a continuous one is 0 or 1 at the ends of the support."""
+    discrete = is_discrete(d)
+    return into_support(_constraint(d), x.floor() if discrete else x, ends=discrete)
 
 
 def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tensor:

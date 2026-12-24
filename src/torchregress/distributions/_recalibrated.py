@@ -36,6 +36,7 @@ from .pytree import _map_params, _reference_tensor, _register
 
 _NODES = 256  # quadrature nodes of the moments, over normal scores
 _SPAN = 8.0  # normal scores within which they lie
+_END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
 
 
 class _Spline:
@@ -193,7 +194,7 @@ class Recalibrated(Distribution):
         """The normal scores that ``y`` has here, its log density and whether it lies in the
         support."""
         lp, inside = density(self.base, y)
-        w = _normal_scores(self.base, y)
+        w = _normal_scores(self.base, y).nan_to_num(math.nan, _END, -_END)
         w = w if inside is None else torch.where(inside, w, 0.0)
         new, log_slope = self._map(w)
         return new, (lp + log_slope + 0.5 * (w.square() - new.square()), inside)
