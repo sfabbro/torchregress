@@ -8,7 +8,7 @@ from scipy.special import erfcx, ndtri_exp
 from scipy.stats import kstest
 from torch.distributions import Categorical, MixtureSameFamily, Normal
 
-from torchregress.distributions import QuantileDistribution
+from torchregress.distributions import QuantileDistribution, _univariate
 from torchregress.distributions._univariate import (
     _from_normal_scores,
     _log_cdf,
@@ -66,6 +66,13 @@ def test_upper_scores_in_float32_come_from_the_survival_function() -> None:
     assert (_normal_scores(single, y).double() - want).abs().max() < 1e-5
     through_cdf = torch.special.ndtri(single.cdf(y).double())
     assert (through_cdf - want).abs().max() > 1e-4
+
+
+def test_only_levels_that_underflow_are_solved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Newton steps would take most of the time of a recalibrated CDF."""
+    monkeypatch.setattr(_univariate, "mills_ratio", None)
+    log_p = torch.linspace(-700.0, -0.7, 50, dtype=F64)
+    torch.testing.assert_close(_ndtri_exp(log_p), torch.special.ndtri(log_p.exp()))
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, F64])

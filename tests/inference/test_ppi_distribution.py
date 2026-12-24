@@ -135,6 +135,19 @@ def test_transport_aipw_with_cross_fit_density_ratio():
     assert float(simplex.sum()) == pytest.approx(1.0, abs=1e-10) and bool((simplex >= 0).all())
 
 
+def test_only_the_whole_prediction_repairs_a_wrong_ratio():
+    g = torch.Generator().manual_seed(6)
+    xt, _ = _population(5_000, g)
+    xg, yg = _population(5_000, g, shift=0.8)  # shifted gold rows, all with weight 1
+    m_t, m_g = 1.0 + 0.8 * xt, 1.0 + 0.8 * xg  # and the right prediction
+    whole = DistributionPPI(lambda y: y, yg, m_g, m_t, lam=1.0).fit()
+    tuned = DistributionPPI(lambda y: y, yg, m_g, m_t).fit()
+    assert float(whole.theta) == pytest.approx(1.0, abs=0.05)
+    assert float(tuned.theta) > 1.2
+    left = (1 - tuned.ppi.lam) * (m_g.mean() - m_t.mean())
+    assert torch.allclose(tuned.theta - whole.theta, left)
+
+
 def test_region_and_mean_functional():
     g = torch.Generator().manual_seed(4)
     xg, yg = _population(500, g)

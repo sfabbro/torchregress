@@ -3,7 +3,8 @@
 torch gives a CDF or an inverse CDF to some families only. The helpers here cover all: families
 with a formula by :mod:`._elementary`, Student-t's, Betas and counts by the incomplete beta and
 gamma functions, mixtures from their components, transforms from their base, and quantiles by
-Newton steps (mixtures of Normals and Student-t's) or by a search on the CDF. In the tails, where
+Newton steps (mixtures of Normals and Student-t's) or by a search on the CDF, once for rows that
+share their shape. In the tails, where
 ``F`` or ``1 - F`` rounds to 1, they work with logarithms.
 
 A distribution that knows more about itself says so by methods: ``_log_tail(x, upper)`` and
@@ -61,6 +62,7 @@ from ._support import (
     log_sum,
     nearest,
 )
+from .families import SkewNormal, SkewT
 from .pytree import _kind
 from .student_t_mixture import _mixture_tail_quantile
 
@@ -80,8 +82,10 @@ def _by_sign(sign: Any, up: Callable[[], Tensor], down: Callable[[], Tensor]) ->
 
 
 def _inside(d: Distribution, x: Tensor) -> tuple[Tensor, Optional[Tensor]]:
-    """:func:`into_support` for a CDF, which a discrete ``d`` also has between its values."""
-    return into_support(_constraint(d), x.floor() if is_discrete(d) else x)
+    """:func:`into_support` for a CDF. A discrete ``d`` also has one between its values, and
+    that of a continuous one is 0 or 1 at the ends of the support."""
+    discrete = is_discrete(d)
+    return into_support(_constraint(d), x.floor() if discrete else x, ends=discrete)
 
 
 def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tensor:
@@ -222,6 +226,15 @@ def _quantile(
     x = _elementary.quantile(d, q, side)
     if x is not None:
         return x
+    parts = _standardized(d)
+    if parts is None or traced():  # under vmap no shape may depend on values
+        return _solved_quantile(d, q, upper, wide)
+    loc, scale, family, shapes = parts
+    return loc + scale * _standard_quantile(family, shapes, q, upper, wide)
+
+
+def _solved_quantile(d: Any, q: Tensor, upper: Optional[Tensor], wide: Optional[Tensor]) -> Tensor:
+    """:func:`_quantile` of a ``d`` without a formula, row by row."""
     if upper is None:
         level = q
     elif hasattr(d, "_tail_quantile"):
@@ -336,6 +349,56 @@ def _centre_and_spread(d: Distribution, like: Tensor) -> tuple[Tensor, Tensor]:
     mean = torch.where(torch.isfinite(mean), mean, 0.0).to(like)
     std = torch.where(torch.isfinite(std), std, 1.0).to(like)
     return mean, std.clamp_min(torch.finfo(like.dtype).eps)
+
+
+def _standardized(d: Any) -> Optional[tuple[Any, Any, Callable[..., Distribution], list[Tensor]]]:
+    """``loc``, ``scale``, the family of ``Z`` and its shape parameters, for a ``d`` that is the
+    distribution of ``loc + scale * Z`` and has no formula for its quantiles."""
+    if type(d) is StudentT:
+        return d.loc, d.scale, StudentT, [d.df]
+    if type(d) is SkewNormal:
+        return d.loc, d.scale, partial(SkewNormal, 0.0, 1.0), [d.alpha]
+    if type(d) is SkewT:
+        return d.loc, d.scale, partial(SkewT, 0.0, 1.0), [d.alpha, d.df]
+    if isinstance(d, Gamma):  # a Chi2 too
+        return 0.0, d.rate.reciprocal(), partial(Gamma, rate=1.0), [d.concentration]
+    if type(d) is Beta:
+        return 0.0, 1.0, Beta, [d.concentration1, d.concentration0]
+    return None
+
+
+def _standard_quantile(
+    family: Callable[..., Distribution],
+    shapes: list[Tensor],
+    q: Tensor,
+    upper: Optional[Tensor],
+    wide: Optional[Tensor],
+) -> Tensor:
+    """:func:`_quantile` of ``family(*shapes)``, solved once for each distinct combination of
+    shapes and level: predictions often share theirs, however many rows there are."""
+    batch = torch.broadcast_shapes(q.shape, shapes[0].shape)
+    rows = [None if t is None else t.expand(batch).reshape(-1) for t in (q, upper, wide, *shapes)]
+    with torch.no_grad():
+        one, back = _distinct([t for t in rows if t is not None])
+        level, side, fine, *own = (None if t is None else t[one] for t in rows)
+        law = family(*own, validate_args=False)
+        z = _solved_quantile(law, cast(Tensor, level), side, fine)[back].reshape(batch)
+    if any(t.requires_grad for t in (q, *shapes)):
+        law = family(*shapes, validate_args=False)
+        level = q if upper is None else _below_one(q, upper)
+        return _implicit_gradient(law, z, level, partial(_cdf, law))
+    return z
+
+
+def _distinct(keys: list[Tensor]) -> tuple[Tensor, Tensor]:
+    """The index of one row for each distinct combination of the flat ``keys``, and which of
+    these combinations each row has."""
+    code = torch.zeros_like(keys[0], dtype=torch.long)
+    for key in keys:
+        values, inverse = torch.unique(key, return_inverse=True)
+        code = torch.unique(code * len(values) + inverse, return_inverse=True)[1]
+    one = code.new_zeros(int(code.max()) + 1 if len(code) else 0)
+    return one.scatter_(0, code, torch.arange(len(code), device=code.device)), code
 
 
 @torch.no_grad()
@@ -474,6 +537,8 @@ def _ndtri_exp(log_p: Tensor) -> Tensor:
     log_p = torch.where(none, -1.0, log_p)
     floor = math.log(info.tiny)
     near = normal_icdf(log_p.clamp_min(floor).exp())
+    if not traced() and not bool((none | (log_p < floor)).any()):
+        return near  # no tail to solve
     fixed = log_p.detach()
     t = (-2.0 * fixed).clamp_min(-floor)
     z = -(t - (2.0 * math.pi * t).log()).sqrt()  # from the tail expansion of Phi
