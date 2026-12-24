@@ -179,13 +179,13 @@ class ConformalScore(Shown, ABC):
         if self.needs_density and not joint.has_density:
             with torch.no_grad():
                 joint = smoothed(joint)
-        self.check(joint)
+        self._require(joint)
         return joint
 
-    def check(self, predictive: JointPredictive) -> None:
+    def _require(self, predictive: JointPredictive) -> None:
         """Raise a clear error if the predictive lacks a needed capability."""
 
-    def check_mask(self, predictive: JointPredictive) -> None:
+    def _require_mask(self, predictive: JointPredictive) -> None:
         """Raise if the score cannot handle missing targets for this predictive."""
         if not self.supports_mask:
             raise ValueError(f"{type(self).__name__} does not support missing-target masks")
@@ -198,7 +198,7 @@ class ConformalScore(Shown, ABC):
         joint = self._on(predictive)
         y = joint._check(y)
         if mask is not None:
-            self.check_mask(joint)
+            self._require_mask(joint)
             mask = joint._check_mask(y, mask, density=False)
         with torch.no_grad():
             return self._evaluate(joint, y, mask, self._prepare(joint))
@@ -254,7 +254,7 @@ class DensityScore(ConformalScore):
     supports_mask = True
     needs_density = True
 
-    def check_mask(self, predictive: JointPredictive) -> None:
+    def _require_mask(self, predictive: JointPredictive) -> None:
         if not predictive.exact_marginals:
             raise ValueError(
                 "DensityScore with a mask needs a predictive with exact_marginals; "
@@ -350,7 +350,7 @@ class LatentScore(ConformalScore):
 
     name = "latent"
 
-    def check(self, predictive: JointPredictive) -> None:
+    def _require(self, predictive: JointPredictive) -> None:
         if not predictive.has_latent:
             raise ValueError(
                 f"LatentScore needs a predictive with a latent map; {predictive!r} has none"
@@ -622,7 +622,7 @@ class JointConformal(Shown):
         if y.dim() != 2:
             raise ValueError(f"calibration y must be [n, d], got {tuple(y.shape)}")
         if mask is not None:
-            score.check_mask(pred)
+            score._require_mask(pred)
             mask = pred._check_mask(y, mask, density=False)
         with torch.no_grad():
             scores = score._evaluate(pred, y, mask, score._prepare(pred))

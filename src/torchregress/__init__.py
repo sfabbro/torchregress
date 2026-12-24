@@ -47,6 +47,7 @@ _SUBPACKAGES = (
 _TOP_LEVEL = {
     "GaussianNLLLoss": "losses",
     "MultiQuantileLoss": "losses",
+    "cdf": "distributions",
     "interval": "distributions",
     "quantile": "distributions",
     "mixture": "distributions",
@@ -65,7 +66,7 @@ __all__ = [*_SUBPACKAGES, *_TOP_LEVEL, "__version__"]
 
 if TYPE_CHECKING:
     from .conformal import CQR, SplitConformal
-    from .distributions import interval, mixture, quantile
+    from .distributions import cdf, interval, mixture, quantile
     from .estimators import ConformalRegressor
     from .joint import JointRegressor
     from .losses import GaussianNLLLoss, MultiQuantileLoss

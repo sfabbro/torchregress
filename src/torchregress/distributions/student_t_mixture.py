@@ -28,8 +28,7 @@ Operations:
 * :meth:`~StudentTMixture.mixture_log_prob`: combine per-component terms;
 * :meth:`~StudentTMixture.condition`: condition on a noisy observation of one
   coordinate (returns a new mixture);
-* :meth:`~StudentTMixture.marginal_cdf`, :meth:`~StudentTMixture.marginal_quantile`,
-  :meth:`~StudentTMixture.sample`, :attr:`~StudentTMixture.mean`,
+* :meth:`~StudentTMixture.sample`, :attr:`~StudentTMixture.mean`,
   :attr:`~StudentTMixture.covariance_matrix`, :attr:`~StudentTMixture.variance`.
 
 References:
@@ -76,7 +75,6 @@ __all__ = ["StudentTMixture"]
 _LOG_2PI = math.log(2.0 * math.pi)
 
 #: Numbers that the CDF of a Student-t, an incomplete beta function, holds for each value.
-_CDF_NUMBERS = 10
 
 
 # ---------------------------------------------------------------------------
@@ -647,153 +645,6 @@ class StudentTMixture(Distribution):
         )
 
     # ------------------------------------------------------------------
-    # marginal CDF and quantiles
-    # ------------------------------------------------------------------
-
-    def _marginal_params(self) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        """``(log w [..., 1, K], loc [..., P, K], scale [..., P, K], df [..., 1, K])``."""
-        return (
-            self.log_weights.unsqueeze(-2),
-            self.loc.mT,
-            self.component_scale.mT,
-            self.df.unsqueeze(-2),
-        )
-
-    @staticmethod
-    def _log_cdf_and_log_pdf(
-        x: Tensor,
-        logw: Tensor,
-        loc: Tensor,
-        scale: Tensor,
-        df: Tensor,
-        upper: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor]:
-        """Mixture marginal ``log F`` and ``log f`` at ``x [..., 1]``; params ``[..., K]``.
-
-        Where ``upper [..., 1]`` is true the first output is the log survival
-        function ``log(1 − F)`` instead (accurate relative to ``1 − F`` in the
-        upper tail, where ``F`` itself rounds to 1).
-        """
-        z = (x - loc) / scale
-        zero = scale == 0
-        if bool(zero.any()):  # point-mass (exactly conditioned) components
-            step = torch.where(x >= loc, math.inf, -math.inf).to(z.dtype)
-            z = torch.where(zero, step, z)
-        zc = z if upper is None else torch.where(upper, -z, z)
-        log_cdf = torch.logsumexp(logw + _t_log_cdf(zc, df).to(z.dtype), dim=-1)
-        one = torch.ones((), dtype=z.dtype, device=z.device)
-        safe = torch.where(zero, torch.ones_like(scale), scale)
-        zf = torch.where(zero, torch.zeros_like(z), z)
-        comp = _t_log_density(zf.square(), torch.log(safe), df, one)
-        comp = torch.where(zero, torch.full_like(comp, -math.inf), comp)
-        log_pdf = torch.logsumexp(logw + comp, dim=-1)
-        return log_cdf, log_pdf
-
-    def marginal_cdf(self, value: Tensor) -> Tensor:
-        r"""Per-coordinate marginal CDF ``F_p(x_p) = Σ_k w_k T_{ν_k}((x_p − μ_kp)/σ_kp)``.
-
-        Args:
-            value: ``[..., P]``, broadcastable to ``sample_shape + batch_shape + (P,)``
-                (e.g. a ``[G, 1, P]`` grid against a ``[B]`` batch).
-
-        Returns:
-            ``[..., P]`` probabilities, evaluated as a ``logsumexp`` of exact
-            log-CDFs in float64 (no clipping), in blocks of bounded memory.
-        """
-        logw, loc, scale, df = self._marginal_params()
-        shape = torch.broadcast_shapes(value.shape, (*self.batch_shape, self.event_shape[0]))
-        x = value.to(loc.dtype).expand(shape)
-        n_batch = len(self.batch_shape)
-        lead = len(shape) - n_batch - 1
-        flat = x.reshape(-1, *shape[lead:]) if lead else x.unsqueeze(0)
-        size = _CDF_NUMBERS * math.prod(shape[lead:]) * self.n_components
-        out = [
-            self._log_cdf_and_log_pdf(flat[b].unsqueeze(-1), logw, loc, scale, df)[0].exp()
-            for b in row_blocks(len(flat), size)
-        ]
-        return torch.cat(out, dim=0).reshape(shape)
-
-    def marginal_quantile(
-        self,
-        q: float | Sequence[float] | Tensor,
-        *,
-        tol: float = 1e-12,
-        max_iter: int = 100,
-    ) -> Tensor:
-        r"""Per-coordinate marginal quantiles ``F_p^{-1}(q)``.
-
-        Solved per row, coordinate and level by safeguarded Newton iteration on the
-        mixture CDF ("rtsafe"): a guaranteed bracket from Student-t tail bounds of
-        every component (``F(lo) ≤ q ≤ F(hi)``, valid for any ``ν > 0``), Newton
-        steps with the exact mixture density, and bisection whenever a step leaves
-        the bracket or does not halve the previous one, so it converges for
-        multimodal mixtures and heavy tails alike. Levels above 1/2 are solved on
-        the survival function ``1 − F(x) = 1 − q`` (exact in floating point), so a
-        far upper-tail quantile is as accurate relative to ``1 − q`` as a lower one
-        is to ``q``. Everything is float64, in blocks of rows.
-
-        Args:
-            q: A level or a 1-D sequence of levels in ``(0, 1)``.
-            tol: Stop when every step is below ``tol · (|x| + σ̄)``
-                (``σ̄`` the weight-averaged component scale).
-            max_iter: Iteration cap (bisection alone needs ~60 halvings in
-                float64; Newton converges in a handful).
-
-        Returns:
-            ``batch_shape + (P,)`` for a scalar level, ``batch_shape + (P, Q)``
-            for ``Q`` levels.
-        """
-        logw, loc, scale, df = self._marginal_params()
-        work = work_dtype(loc.device)
-        levels = torch.as_tensor(q, dtype=work, device=loc.device)
-        scalar = levels.dim() == 0
-        levels = levels.reshape(-1)
-        if not bool(((levels > 0) & (levels < 1)).all()):
-            raise ValueError("quantile levels must be in (0, 1)")
-        n_dim, n_comp = self.event_shape[0], self.n_components
-        batch = self.batch_shape
-        params = [
-            p.to(work).expand(*batch, *p.shape[-2:]).reshape(-1, *p.shape[-2:])
-            for p in (logw, loc, scale, df)
-        ]
-        blocks = row_blocks(len(params[1]), _CDF_NUMBERS * n_dim * levels.numel() * n_comp)
-        out = torch.cat(
-            [
-                StudentTMixture._solve_quantiles(levels, *(p[b] for p in params), tol, max_iter)
-                for b in blocks
-            ]
-        )
-        out = out.reshape(*batch, n_dim, levels.numel()).to(self.loc.dtype)
-        return out.squeeze(-1) if scalar else out
-
-    @staticmethod
-    def _solve_quantiles(
-        levels: Tensor,
-        logw: Tensor,
-        loc: Tensor,
-        scale: Tensor,
-        df: Tensor,
-        tol: float,
-        max_iter: int,
-    ) -> Tensor:
-        """Quantiles ``[N, P, Q]`` for ``[N, 1|P, K]`` parameters (rtsafe, active set)."""
-        n_rows, n_dim, n_comp = loc.shape
-        n_q = levels.numel()
-        shape = (n_rows, n_dim, n_q, n_comp)
-        # One element per (row, coordinate, level); parameters [E, K].
-        logw_e, loc_e, scale_e, df_e = (
-            p.unsqueeze(-2).expand(shape).reshape(-1, n_comp) for p in (logw, loc, scale, df)
-        )
-        target = levels.view(1, 1, -1).expand(shape[:-1]).reshape(-1)
-        # Levels above 1/2 are solved on the survival function, 1 − F(x) = 1 − q
-        # (1 − q is exact in floating point for q ≥ 1/2), so upper-tail quantiles
-        # keep the relative accuracy of 1 − q instead of an absolute eps / f(x).
-        upper = target > 0.5
-        tail = torch.where(upper, 1.0 - target, target)
-        x = _mixture_tail_quantile(tail, upper, logw_e, loc_e, scale_e, df_e, tol, max_iter)
-        return x.reshape(shape[:-1])
-
-    # ------------------------------------------------------------------
     # moments and sampling
     # ------------------------------------------------------------------
 
@@ -878,13 +729,43 @@ def _gather_component(
     return expanded.gather(len(shape), index).squeeze(len(shape))
 
 
+def _log_cdf_and_log_pdf(
+    x: Tensor,
+    logw: Tensor,
+    loc: Tensor,
+    scale: Tensor,
+    df: Tensor,
+    upper: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Mixture marginal ``log F`` and ``log f`` at ``x [..., 1]``; params ``[..., K]``.
+
+    Where ``upper [..., 1]`` is true the first output is the log survival
+    function ``log(1 − F)`` instead (accurate relative to ``1 − F`` in the
+    upper tail, where ``F`` itself rounds to 1).
+    """
+    z = (x - loc) / scale
+    zero = scale == 0
+    if bool(zero.any()):  # point-mass (exactly conditioned) components
+        step = torch.where(x >= loc, math.inf, -math.inf).to(z.dtype)
+        z = torch.where(zero, step, z)
+    zc = z if upper is None else torch.where(upper, -z, z)
+    log_cdf = torch.logsumexp(logw + _t_log_cdf(zc, df).to(z.dtype), dim=-1)
+    one = torch.ones((), dtype=z.dtype, device=z.device)
+    safe = torch.where(zero, torch.ones_like(scale), scale)
+    zf = torch.where(zero, torch.zeros_like(z), z)
+    comp = _t_log_density(zf.square(), torch.log(safe), df, one)
+    comp = torch.where(zero, torch.full_like(comp, -math.inf), comp)
+    log_pdf = torch.logsumexp(logw + comp, dim=-1)
+    return log_cdf, log_pdf
+
+
 def _gaussian_mixture_log_tail_and_log_pdf(
     x: Tensor, logw: Tensor, loc: Tensor, scale: Tensor, upper: Tensor
 ) -> tuple[Tensor, Tensor]:
     r"""``log F`` (``log(1 - F)`` where ``upper``) and ``log f`` of a Gaussian mixture.
 
     ``x [E, 1]``, parameters ``[E, K]`` with positive scales, ``upper [E, 1]``.  The
-    Gaussian case of :meth:`StudentTMixture._log_cdf_and_log_pdf` without the
+    Gaussian case of :func:`_log_cdf_and_log_pdf` without the
     Student-t normaliser and incomplete-beta evaluation.
     """
     z = (x - loc) / scale
@@ -917,8 +798,7 @@ def _mixture_tail_quantile(
     infinite and every scale positive (a Gaussian mixture) the bracket is the range of
     the components' own quantiles and the CDF and density are evaluated in closed
     Gaussian form.  Values are taken from the centre of the mixture: a date has too few
-    digits left beside its spread.  Shared by :meth:`StudentTMixture.marginal_quantile` and
-    the quantiles of mixtures of Normals or Student-t's.
+    digits left beside its spread.
     """
     w = logw.exp()
     centre = (w * loc).sum(-1)
@@ -957,7 +837,7 @@ def _mixture_tail_quantile(
                 xa.unsqueeze(-1), logw[active], loc[active], scale[active], up_a.unsqueeze(-1)
             )
         else:
-            log_tail, log_pdf = StudentTMixture._log_cdf_and_log_pdf(
+            log_tail, log_pdf = _log_cdf_and_log_pdf(
                 xa.unsqueeze(-1),
                 logw[active],
                 loc[active],

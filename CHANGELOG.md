@@ -23,12 +23,13 @@ one.
 - **Distributions** (`torchregress.distributions`): the families that torch lacks (`SkewNormal`, `SkewT`, `JohnsonSU`,
   `SinhArcsinh`, `GEV`, `AsymmetricLaplace`, `ZeroInflatedPoisson`, `StudentTMixture`), and predictions given as draws
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
-  `quantile(dist, q)`, `interval(dist, alpha=0.1)` and `contains(dist, y, alpha=0.1)` work on all of them. Densities,
-  tails and quantiles keep their digits far from the centre in single precision too, where some of PyTorch's own do not:
-  the log density of a `Weibull` at a small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or
-  a `Cauchy` below 1e-7. Every distribution of one target has a `mean` and a `variance`, also a flow or one after a
-  transform or a truncation, and they are infinite where its tails are that heavy. A flow over several targets takes
-  them from 512 draws, the same ones each time.
+  `cdf(dist, x)`, `quantile(dist, q)`, `interval(dist, alpha=0.1)` and `contains(dist, y, alpha=0.1)` work on all of
+  them, and on torch's own that have no `cdf`, such as `StudentT` and `Beta`. Densities, tails and quantiles keep their
+  digits far from the centre in single precision too, where some of PyTorch's own do not: the log density of a `Weibull`
+  at a small value or of a `Poisson` at 100,000 counts, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7. Every
+  distribution of one target has a `mean` and a `variance`, also a flow or one after a transform or a truncation, and
+  they are infinite where its tails are that heavy. A flow over several targets takes them from 512 draws, the same ones
+  each time.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that
@@ -112,7 +113,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `hidden_features=`; `ensemble_size=`; `num_classes=`; `prior_sigma=` | `hidden_dims=`; `n_members=`; `n_classes=`; `prior_std=` |
 | `hidden=(128, 128)`, `embedding_hidden=`, `head_hidden=`, `activation=` of a network that the library builds | `hidden_dim=128, n_blocks=2`: these are residual networks now |
 | `q_hat`, `temperature`, ... | `threshold_`, `temperature_`, ...: what a fit learns ends in `_` |
-| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `interval`, `quantile`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor`, `JointRegressor` |
+| `tr.BaseLoss`, `tr.DistributionLoss`, `tr.iteratively_reweighted_fit` | In `tr.losses` and `tr.algorithms`. The top level has the subpackages and `cdf`, `quantile`, `interval`, `mixture`, `nll`, `crps`, `coverage`, `interval_score`, `rmse`, `GaussianNLLLoss`, `MultiQuantileLoss`, `SplitConformal`, `CQR`, `ConformalRegressor`, `JointRegressor` |
 
 #### Losses
 
@@ -174,7 +175,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `MarginalizedNuisanceGaussianNLLLoss`, `marginalize_linear_nuisance(y_pred, y, precision, basis, prior_precision=p)`, `LinearNuisanceMarginal` | `nll(LowRankMultivariateNormal(y_pred, basis / p ** 0.5, 1 / precision), y, mask=mask)` |
 | `StructuralSimilarity1dLoss()(y_pred, y)` | `1 - structural_similarity_1d(y_pred, y).mean()` |
 | `discrete_wasserstein1(p, q, centres)` | `DiscreteWasserstein1Loss(edges)(p, q)` |
-| `losses.StudentTMixture` | `distributions.StudentTMixture` |
+| `losses.StudentTMixture`; `mix.marginal_cdf(x)`, `mix.marginal_quantile([q1, q2])` | `distributions.StudentTMixture`; `cdf(mix, x)`, `quantile(mix, [q1, q2])`, whose axis of levels is the first |
 
 #### Metrics
 

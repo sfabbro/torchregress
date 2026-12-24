@@ -24,6 +24,7 @@ icon: lucide/chart-area
 | [`SkewT`][torchregress.distributions.SkewT] | Azzalini-Capitanio skew-t with ``df`` degrees of freedom. |
 | [`StudentTMixture`][torchregress.distributions.StudentTMixture] | Batch of mixtures of multivariate Student-t distributions. |
 | [`ZeroInflatedPoisson`][torchregress.distributions.ZeroInflatedPoisson] | Zero-inflated Poisson: an extra zero with probability ``sigmoid(gate_logits)``. |
+| [`cdf`][torchregress.distributions.cdf] | Probability \(F(x) = P(Y \le x)\) of a predictive distribution. |
 | [`censor`][torchregress.distributions.censor] | ``dist`` with values below ``low`` reported at ``low`` and above ``high`` at ``high``. |
 | [`contains`][torchregress.distributions.contains] | Whether ``y`` lies in the prediction set of ``dist``. |
 | [`convolve`][torchregress.distributions.convolve] | Distribution of ``y = f + e`` for independent ``f ~ dist`` and ``e ~ noise``. |
@@ -32,7 +33,7 @@ icon: lucide/chart-area
 | [`marginal`][torchregress.distributions.marginal] | Marginal distribution of the event components ``dims``, with the others integrated out. |
 | [`mixture`][torchregress.distributions.mixture] | Mixture of predictive distributions. |
 | [`propagate`][torchregress.distributions.propagate] | Distribution of ``fn(Y)`` for ``Y ~ dist``. |
-| [`quantile`][torchregress.distributions.quantile] | Quantiles \(F^{-1}(q)\) of a predictive distribution. |
+| [`quantile`][torchregress.distributions.quantile] | Quantiles \(F^{-1}(q)\) of a predictive distribution, the inverse of [`cdf`][torchregress.distributions.cdf]. |
 | [`to_table`][torchregress.distributions.to_table] | Columns and metadata that store ``dist``, one row per batch element. |
 | [`tree_map`][torchregress.distributions.tree_map] | Apply ``fn`` to every tensor of a distribution (or any pytree of them). |
 | [`truncate`][torchregress.distributions.truncate] | ``dist`` restricted to ``[low, high]`` and renormalised. |
@@ -93,6 +94,10 @@ icon: lucide/chart-area
     options:
       heading_level: 2
       show_bases: false
+
+::: torchregress.distributions.cdf
+    options:
+      heading_level: 2
 
 ::: torchregress.distributions.censor
     options:

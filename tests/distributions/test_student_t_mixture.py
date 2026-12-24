@@ -17,7 +17,7 @@ import torch
 from scipy import stats
 
 from tests.accelerator import DEVICE
-from torchregress.distributions import StudentTMixture
+from torchregress.distributions import StudentTMixture, cdf, quantile
 from torchregress.distributions._special import _lgamma_ratio
 from torchregress.distributions.student_t_mixture import _mixture_tail_quantile, _t_tail_bound
 
@@ -46,6 +46,12 @@ def _mixture(logits, loc, cov, df, form):
         return StudentTMixture(logits, loc, precision_tril=prec, df=df)
     diag = torch.diagonal(cov, dim1=-2, dim2=-1).sqrt()
     return StudentTMixture(logits, loc, scale_diag=diag, df=df)
+
+
+def _quantiles(mix, levels):
+    """``[*batch, P]`` for one level, ``[*batch, P, Q]`` for ``Q``."""
+    out = quantile(mix, levels)
+    return out.movedim(0, -1) if out.dim() > mix.loc.dim() - 1 else out
 
 
 def _scipy_component(mu, cov, df):
@@ -472,7 +478,7 @@ class TestQuantilesAndSampling:
         scale = torch.tensor([[[0.5, 3.0]]], dtype=F64)
         mix = StudentTMixture(torch.zeros(1, 1, dtype=F64), loc, scale_diag=scale, df=df)
         levels = [1e-6, 0.01, 0.16, 0.5, 0.84, 0.99, 1 - 1e-6]
-        got = mix.marginal_quantile(levels)[0]
+        got = _quantiles(mix, levels)[0]
         dist = stats.norm if math.isinf(df) else stats.t(df)
         ref = loc[0, 0, :, None].numpy() + scale[0, 0, :, None].numpy() * dist.ppf(levels)
         np.testing.assert_allclose(got.numpy(), ref, rtol=1e-9, atol=1e-9)
@@ -492,8 +498,8 @@ class TestQuantilesAndSampling:
         p = np.array([1e-6, 1e-9, 1e-12])
         dist = stats.norm if math.isinf(df) else stats.t(df)
         levels = 1.0 - p  # rounded: the exact upper-tail mass is 1 - levels
-        upper = mix.marginal_quantile(levels.tolist())[0, 0].numpy()
-        lower = mix.marginal_quantile(p.tolist())[0, 0].numpy()
+        upper = _quantiles(mix, levels.tolist())[0, 0].numpy()
+        lower = _quantiles(mix, p.tolist())[0, 0].numpy()
         np.testing.assert_allclose(upper, dist.isf(1.0 - levels), rtol=1e-11)
         np.testing.assert_allclose(lower, dist.ppf(p), rtol=1e-11)
 
@@ -504,19 +510,21 @@ class TestQuantilesAndSampling:
         df = torch.tensor([0.8, 2.0, 5.0, math.inf], dtype=F64)
         mix = _mixture(logits, loc, cov, df, form)
         levels = torch.tensor([1e-4, 0.025, 0.16, 0.5, 0.84, 0.975, 1 - 1e-4], dtype=F64)
-        qs = mix.marginal_quantile(levels)
+        qs = _quantiles(mix, levels)
         assert qs.shape == (20, 3, 7)
-        cdf = mix.marginal_cdf(qs.permute(2, 0, 1))
-        torch.testing.assert_close(cdf, levels[:, None, None].expand_as(cdf), rtol=1e-9, atol=1e-12)
+        back = cdf(mix, qs.permute(2, 0, 1))
+        torch.testing.assert_close(
+            back, levels[:, None, None].expand_as(back), rtol=1e-9, atol=1e-12
+        )
         assert torch.all(qs.diff(dim=-1) > 0)
-        scalar = mix.marginal_quantile(0.5)
+        scalar = _quantiles(mix, 0.5)
         torch.testing.assert_close(scalar, qs[..., 3])
 
-    def test_marginal_cdf_matches_scipy(self):
+    def test_cdf_of_a_marginal_matches_scipy(self):
         logits, loc, cov = _params(b=3, k=2, p=2)
         mix = _mixture(logits, loc, cov, 3.0, "scale_tril")
         grid = torch.linspace(-6, 6, 25, dtype=F64)[:, None, None].expand(25, 3, 2)
-        got = mix.marginal_cdf(grid)
+        got = cdf(mix, grid)
         w = torch.softmax(logits, -1).numpy()
         sd = np.sqrt(np.diagonal(cov.numpy(), axis1=-2, axis2=-1))
         ref = (
@@ -542,7 +550,7 @@ class TestQuantilesAndSampling:
             draws = mix.sample((n,))
             assert draws.shape == (n, 2, 2)
             levels = torch.tensor([0.05, 0.3, 0.5, 0.7, 0.95], dtype=F64)
-            qs = mix.marginal_quantile(levels)  # [2, 2, 5]
+            qs = _quantiles(mix, levels)  # [2, 2, 5]
             frac = (draws.unsqueeze(-1) <= qs.unsqueeze(0)).double().mean(0)
             se = (levels * (1 - levels) / n).sqrt()
             assert torch.all((frac - levels).abs() < 5 * se), form
@@ -575,7 +583,7 @@ class TestQuantilesAndSampling:
         logits, loc, cov = _params(b=2, k=2, p=2)
         mix = _mixture(logits, loc, cov, 3.0, "scale_tril")
         cond = mix.condition(0, torch.tensor([0.5, -0.5], dtype=F64), torch.zeros(2, dtype=F64))
-        q = cond.marginal_quantile([0.1, 0.5, 0.9])
+        q = _quantiles(cond, [0.1, 0.5, 0.9])
         torch.testing.assert_close(q[:, 0], torch.tensor([[0.5] * 3, [-0.5] * 3], dtype=F64))
         assert torch.isfinite(q).all()
 
@@ -709,7 +717,7 @@ class TestRobustness:
                 mix.log_prob(x.to(dtype)),
                 mix.log_prob(x.to(dtype), mask=mask),
                 mix.component_observation_log_prob(z.to(dtype), design.to(dtype), noise.to(dtype)),
-                mix.marginal_quantile([0.16, 0.84]),
+                _quantiles(mix, [0.16, 0.84]),
                 mix.condition(2, z[:, 0].to(dtype), noise[:, 0].to(dtype)).loc,
             )
         for a, b in zip(out[torch.float32], out[F64], strict=True):
@@ -743,8 +751,8 @@ class TestRobustness:
             atol=1e-9,
         )
         torch.testing.assert_close(
-            big.marginal_quantile([0.1, 0.5, 0.9]) / scale,
-            base.marginal_quantile([0.1, 0.5, 0.9]),
+            _quantiles(big, [0.1, 0.5, 0.9]) / scale,
+            _quantiles(base, [0.1, 0.5, 0.9]),
             rtol=1e-10,
             atol=1e-10,
         )
@@ -803,7 +811,7 @@ def test_device_matches_cpu():
             mix.log_prob(x.to(dev)),
             mix.component_observation_log_prob(z.to(dev), design.to(dev), noise.to(dev)),
             mix.component_censored_log_prob(z.to(dev), design.to(dev), noise.to(dev)),
-            mix.marginal_quantile([0.16, 0.5, 0.84]),
+            _quantiles(mix, [0.16, 0.5, 0.84]),
             mix.condition(0, z[:, 0].to(dev), noise[:, 0].to(dev)).scale_tril,
         )
 

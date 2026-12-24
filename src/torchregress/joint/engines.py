@@ -56,7 +56,8 @@ class MarginalEngine(Shown):
     """
 
     def fit(self, x: Tensor, y: Tensor, mask: Optional[Tensor] = None) -> MarginalEngine:
-        """Fit on features ``[N, p]`` and targets ``[N, d]`` (``mask``: observed entries)."""
+        """Fit on features ``[N, p]`` and targets ``[N, d]``, which :class:`JointRegressor` gives
+        in standard units (``mask``: observed entries)."""
         raise NotImplementedError
 
     def predict(self, x: Tensor) -> Distribution:

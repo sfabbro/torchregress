@@ -655,7 +655,7 @@ def _mean_score(predictive: JointPredictive, y: Tensor, seed: int) -> float:
         return float(predictive.log_prob(y).mean())
     with seeded(seed):
         draws = predictive.sample((VALIDATION_DRAWS,))
-    return -float(energy_score(Empirical(draws, event_dims=1), predictive.as_input(y)))
+    return -float(energy_score(Empirical(draws, event_dims=1), predictive._as_input(y)))
 
 
 def _mean_tables(tables: Sequence[dict[str, float]]) -> dict[str, float]:

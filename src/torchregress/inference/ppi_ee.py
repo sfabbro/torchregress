@@ -512,7 +512,7 @@ class EstimatingEquationPPI:
             values = torch.cat([th.new_zeros(0, 1), *parts])[:, 0]
         return values.detach(), _jacobian(values, th) if jac else None
 
-    def block_totals(self, theta: Tensor, *, jacobian: bool = False) -> _BlockTotals:
+    def _block_totals(self, theta: Tensor, *, jacobian: bool = False) -> _BlockTotals:
         """Per-block sums at ``theta`` (and the summed Jacobians if requested)."""
         theta = to_f64(theta).to(self.device).reshape(-1)
         psi, jp = self._accumulate(theta, self.labeled, self.n, self.b, self.gold_block, jacobian)
@@ -573,7 +573,7 @@ class EstimatingEquationPPI:
     def _objective(self, theta: Tensor, lam: Lam, root: Tensor) -> float:
         """Squared length of ``root @ score``: infinite outside the domain of the score."""
         try:
-            value = float((root @ self.block_totals(theta).score(lam)).square().sum())
+            value = float((root @ self._block_totals(theta).score(lam)).square().sum())
         except _OUT_OF_DOMAIN:
             return math.inf
         return value if math.isfinite(value) else math.inf
@@ -589,7 +589,7 @@ class EstimatingEquationPPI:
         single_step: bool = False,
     ) -> tuple[Tensor, _BlockTotals, bool, int]:
         theta = theta.clone()
-        tot = self.block_totals(theta, jacobian=True)
+        tot = self._block_totals(theta, jacobian=True)
         converged = False
         it = 0
         if not bool(free.any()):
@@ -614,7 +614,7 @@ class EstimatingEquationPPI:
                 candidate[free] = theta[free] + 0.5**halvings * step
                 moved = single_step or self._objective(candidate, lam, root) <= highest
                 if moved:
-                    theta, tot = candidate, self.block_totals(candidate, jacobian=True)
+                    theta, tot = candidate, self._block_totals(candidate, jacobian=True)
                     break
             if single_step:  # converged if a second step would not move
                 step, size, _ = gauss_newton_step(tot)
@@ -770,7 +770,7 @@ class EstimatingEquationPPI:
         if isinstance(self.lam_spec, str):
             diag = self.lam_spec == "auto_diag"
             if single:
-                lam = self._tuned_lambda(self.block_totals(theta, jacobian=True), free, diag)
+                lam = self._tuned_lambda(self._block_totals(theta, jacobian=True), free, diag)
             else:
                 theta1, tot1, _, _ = self._gauss_newton(
                     theta, 1.0, free, max_iter=max_iter, tol=tol
@@ -990,7 +990,7 @@ class EstimatingEquationPPI:
             pvalue=pvalue,
             contains=pvalue > alpha,
             theta=torch.stack(thetas),
-            dof=self._dof(self.block_totals(estimate.theta), p, nuis),
+            dof=self._dof(self._block_totals(estimate.theta), p, nuis),
             alpha=float(alpha),
             critical_method=critical,
             lam=estimate.lam,

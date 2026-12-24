@@ -145,7 +145,7 @@ def test_exact_bootstrap_matches_resampling(predicted):
         unlabeled_blocks=ub,
     )
     theta = torch.tensor([0.9, 1.1], dtype=DT)
-    tot = ee.block_totals(theta, jacobian=True)
+    tot = ee._block_totals(theta, jacobian=True)
     lam = 0.7
     counts = ee._counts(5, torch.Generator().manual_seed(3))
     u_fast, _ = ee._resampled_statistic(tot, lam, counts, torch.zeros(5, 0), ())
@@ -186,7 +186,7 @@ def test_influence_is_the_derivative_by_the_weight_of_a_block(predicted, lam):
             labeled_blocks=gb,
             unlabeled_blocks=ub,
         )
-        return ppi.block_totals(theta)
+        return ppi._block_totals(theta)
 
     step = 1e-5
     for block, want in enumerate(totals(0, 0.0).influence(lam)):
@@ -440,7 +440,7 @@ def test_balance_has_its_level_with_few_blocks():
     for seed in range(200):
         y, f, fu, gb, ub = _clustered(seed, n_blocks=12, per_gold=8, per_unl=40)
         ppi = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
-        low += ppi.block_totals(torch.zeros(2)).balance()[1] < 0.1
+        low += ppi._block_totals(torch.zeros(2)).balance()[1] < 0.1
     assert 0.05 < low / 200 < 0.16  # binomial sd 0.02
 
 
@@ -450,7 +450,7 @@ def test_an_external_measurement_joins_with_its_inverse_variance(unit):
     y, f, fu = _mean_data()
     rows = EstimatingEquationPPI(mean_score, y, f, fu, lam=0.8)
     alone = rows.fit([0.0])
-    plain = rows.block_totals(alone.theta).covariance(0.8).item()  # what the fit weights with
+    plain = rows._block_totals(alone.theta).covariance(0.8).item()  # what the fit weights with
     value, var = 1.2, 0.003
     ppi = EstimatingEquationPPI(
         lambda theta, z: unit * mean_score(theta, z),

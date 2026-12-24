@@ -8,12 +8,13 @@ icon: lucide/lightbulb
 
 For an input \(x\), the library predicts the distribution \(p(y \given x)\), as a
 [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html) object. A point
-prediction, a quantile and an interval are read off it, with `pred.mean`,
+prediction, the probability of a value below a limit, a quantile and an interval are read off it,
+with `pred.mean`, [`cdf`][torchregress.distributions.cdf]`(pred, limit)`,
 [`quantile`][torchregress.distributions.quantile]`(pred, tau)` and
 [`interval`][torchregress.distributions.interval]`(pred, alpha=0.1)`:
 
 $$
-\E[y \given x], \qquad F^{-1}(\tau \given x), \qquad
+\E[y \given x], \qquad F(\text{limit} \given x), \qquad F^{-1}(\tau \given x), \qquad
 \bigl[F^{-1}(\alpha/2 \given x),\ F^{-1}(1 - \alpha/2 \given x)\bigr].
 $$
 

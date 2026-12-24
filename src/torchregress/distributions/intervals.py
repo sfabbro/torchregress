@@ -1,12 +1,14 @@
-r"""Quantiles and central prediction intervals of predictive distributions.
+r"""Probabilities, quantiles and central prediction intervals of predictive distributions.
 
-:func:`quantile` and :func:`interval`, the central :math:`1 - \alpha` interval
+:func:`cdf`, its inverse :func:`quantile`, and :func:`interval`, the central
+:math:`1 - \alpha` interval
 
 .. math::
 
     \bigl[F^{-1}(\alpha / 2),\; F^{-1}(1 - \alpha / 2)\bigr],
 
-take any predictive distribution, from its ``icdf`` or, when it has none, by a search on its CDF.
+take any predictive distribution; without an ``icdf`` of its own, quantiles come from a search on
+its CDF.
 :func:`contains` says whether targets lie in the interval.
 
 The output of a conformal predictor carries its calibrated set and the level of that set, and
@@ -26,11 +28,11 @@ from torch.distributions import Distribution
 
 from ..utils.numerics import traced
 from ..utils.validation import as_dist
-from ._univariate import _quantile
+from ._univariate import _cdf, _quantile
 from .operators import _per_target
 from .pytree import _SET, _candidates, _reference_tensor
 
-__all__ = ["contains", "interval", "quantile"]
+__all__ = ["cdf", "contains", "interval", "quantile"]
 
 
 class _CarriedSet(Protocol):
@@ -81,8 +83,36 @@ def _level(dist: Any, alpha: Optional[float], who: str, default: Optional[float]
     return float(alpha)
 
 
+def cdf(dist: Distribution, x: Union[float, Tensor]) -> Tensor:
+    r"""Probability :math:`F(x) = P(Y \le x)` of a predictive distribution.
+
+    Of any of them, also where ``dist.cdf`` is missing, as in torch's Student-t, Beta and counts.
+    For several targets it is that of each :func:`marginal`, from draws where that has no closed
+    form. :func:`quantile` is its inverse.
+
+    Args:
+        dist: A predictive distribution of one target or of a vector of targets.
+        x: Values that broadcast to ``batch_shape + event_shape``: a number, one value for each
+            row, or ``[K, 1]`` for ``K`` values that all rows share.
+
+    Returns:
+        A tensor of the broadcast shape.
+
+    Example:
+        >>> import torch
+        >>> from torch.distributions import StudentT
+        >>> from torchregress.distributions import cdf
+        >>> 1.0 - cdf(StudentT(5.0, torch.tensor([0.0, 2.0])), 2.0)  # the chance of more than 2
+        tensor([0.0510, 0.5000])
+    """
+    base = _per_target(as_dist(dist, "cdf(dist, x)"))
+    ref = _reference_tensor(base)
+    x = torch.as_tensor(x, dtype=ref.dtype, device=ref.device)
+    return _cdf(base, x.expand(torch.broadcast_shapes(x.shape, base.batch_shape)))
+
+
 def quantile(dist: Distribution, q: Union[float, Sequence[float], Tensor]) -> Tensor:
-    r"""Quantiles :math:`F^{-1}(q)` of a predictive distribution.
+    r"""Quantiles :math:`F^{-1}(q)` of a predictive distribution, the inverse of :func:`cdf`.
 
     Families without an ``icdf`` are solved from their CDF :math:`F`, and carry the gradient of the
     implicit function theorem,

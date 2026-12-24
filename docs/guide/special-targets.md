@@ -135,7 +135,7 @@ Rain, claims and catches are zero in many rows, and positive and skewed in the o
 that is always zero with a positive distribution:
 
 ```python
-from torchregress.distributions import mixture
+from torchregress.distributions import cdf, mixture
 
 dry = torch.rand_like(x) < torch.sigmoid(2 * x)
 rain = torch.where(dry, 0.0, LogNormal(truth, 0.4).sample())
@@ -149,7 +149,7 @@ def amount(out):
 
 net = train(make_net(3), lambda out: nll(amount(out), rain))
 pred = amount(net(x))
-print(rmse(pred.cdf(torch.zeros_like(x)), torch.sigmoid(2 * x)))   # error of the chance of a dry day
+print(rmse(cdf(pred, 0.0), torch.sigmoid(2 * x)))    # error of the chance of a dry day
 print(coverage(pred, rain, alpha=0.1))
 ```
 

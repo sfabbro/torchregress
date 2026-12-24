@@ -153,8 +153,6 @@ distributions.StudentTMixture.condition(index, value, noise_var)
 distributions.StudentTMixture.covariance_matrix
 distributions.StudentTMixture.expand(batch_shape, _instance=None)
 distributions.StudentTMixture.log_prob(value, mask=None)
-distributions.StudentTMixture.marginal_cdf(value)
-distributions.StudentTMixture.marginal_quantile(q, *, tol=1e-12, max_iter=100)
 distributions.StudentTMixture.mean
 distributions.StudentTMixture.mixture_log_prob(component_log_prob)
 distributions.StudentTMixture.sample(sample_shape=torch.Size([]))
@@ -169,6 +167,7 @@ distributions.ZeroInflatedPoisson.mean
 distributions.ZeroInflatedPoisson.rsample(sample_shape=torch.Size([]))
 distributions.ZeroInflatedPoisson.sample(sample_shape=torch.Size([]))
 distributions.ZeroInflatedPoisson.variance
+distributions.cdf(dist, x)
 distributions.censor(dist, low=None, high=None)
 distributions.contains(dist, y, *, alpha=None)
 distributions.convolve(dist, noise, *, n_samples=None)
@@ -218,7 +217,6 @@ inference.DistributionPPI(features, labels, labeled_pred, unlabeled_pred, *, lab
 inference.DistributionPPI.fit(*, method='solve')
 inference.DistributionPPI.region(estimate, grid, *, interest, alpha=0.05, critical='block_bootstrap', n_boot=999, seed=0)
 inference.EstimatingEquationPPI(score, labeled, labeled_pred, unlabeled_pred, *, labeled_pred_mask=None, labeled_weights=None, unlabeled_weights=None, labeled_blocks=None, unlabeled_blocks=None, lam='auto', external=(), chunk_size=65536)
-inference.EstimatingEquationPPI.block_totals(theta, *, jacobian=False)
 inference.EstimatingEquationPPI.fit(theta0, *, method='solve', fixed=None, max_iter=50, tol=1e-10)
 inference.EstimatingEquationPPI.region(estimate, grid, *, interest, alpha=0.05, critical='block_bootstrap', n_boot=999, seed=0, max_iter=50, tol=1e-10)
 inference.EstimatingEquationPPI.test(theta, *, lam, nuisance=None, critical='block_bootstrap', alpha=0.05, n_boot=999, seed=0, max_iter=50, tol=1e-10)
@@ -234,7 +232,6 @@ inference.PPIEstimate.variance_ratio
 inference.PPIRegion(grid, interest, statistic, critical, pvalue, contains, theta, dof, alpha, critical_method, lam)
 inference.ProfileInterval(lower, upper, lower_at_bound, upper_at_bound)
 inference.RatioPosterior(log_ratio, x, prior_samples, *, prior_log_prob=None, n_proposals=4096, min_ess=100.0)
-inference.RatioPosterior.as_input(y)
 inference.RatioPosterior.batch_size
 inference.RatioPosterior.center
 inference.RatioPosterior.covariance_matrix
@@ -268,8 +265,6 @@ joint.ConditionalGaussianCopula.log_prob(z, x=None)
 joint.ConditionalGaussianCopula.marginal_drift(z, x=None)
 joint.ConditionalGaussianCopula.predictive(n, x=None)
 joint.ConformalScore()
-joint.ConformalScore.check(predictive)
-joint.ConformalScore.check_mask(predictive)
 joint.ConformalScore.score(predictive, y, mask=None)
 joint.CrossConformalRegion(predictive, score, alpha, fold_predictives, fold_scores, *, masked=False)
 joint.CrossConformalRegion.bounding_box(n_samples=512)
@@ -279,8 +274,6 @@ joint.CrossConformalRegion.log_volume(n_samples=1024)
 joint.CrossConformalRegion.n_levels
 joint.CrossConformalRegion.sample(sample_shape=torch.Size([]), *, level=None, max_rounds=50)
 joint.DensityScore()
-joint.DensityScore.check(predictive)
-joint.DensityScore.check_mask(predictive)
 joint.DensityScore.score(predictive, y, mask=None)
 joint.Dependence()
 joint.Dependence.event_dim
@@ -301,8 +294,6 @@ joint.GaussianCopula.log_prob(z, x=None)
 joint.GaussianCopula.marginal_drift(z, x=None)
 joint.GaussianCopula.predictive(n, x=None)
 joint.HPDScore(n_samples=256)
-joint.HPDScore.check(predictive)
-joint.HPDScore.check_mask(predictive)
 joint.HPDScore.score(predictive, y, mask=None)
 joint.IndependenceDependence(affine=False)
 joint.IndependenceDependence.event_dim
@@ -315,7 +306,6 @@ joint.JointConformal.__call__(pred, *, groups=None, test_weights=None, x=None)
 joint.JointConformal.fit(pred, y, *, mask=None, groups=None, weights=None, x=None, bandwidth=None, rows=None)
 joint.JointConformal.region(pred, *, groups=None, test_weights=None, x=None)
 joint.JointPredictive(batch_shape=torch.Size([]), event_shape=torch.Size([]), validate_args=None)
-joint.JointPredictive.as_input(y)
 joint.JointPredictive.batch_size
 joint.JointPredictive.center
 joint.JointPredictive.covariance_matrix
@@ -352,19 +342,13 @@ joint.LatentRecalibrator.fit(dist, y, *, rows=None)
 joint.LatentRecalibrator.load_state_dict(state)
 joint.LatentRecalibrator.state_dict()
 joint.LatentScore()
-joint.LatentScore.check(predictive)
-joint.LatentScore.check_mask(predictive)
 joint.LatentScore.score(predictive, y, mask=None)
 joint.MahalanobisScore()
-joint.MahalanobisScore.check(predictive)
-joint.MahalanobisScore.check_mask(predictive)
 joint.MahalanobisScore.score(predictive, y, mask=None)
 joint.MarginalEngine()
 joint.MarginalEngine.fit(x, y, mask=None)
 joint.MarginalEngine.predict(x)
 joint.MaxResidualScore()
-joint.MaxResidualScore.check(predictive)
-joint.MaxResidualScore.check_mask(predictive)
 joint.MaxResidualScore.score(predictive, y, mask=None)
 joint.MixtureDependence(n_components=3, *, hidden_dim=64, n_blocks=2, max_epochs=300, patience=25, lr=0.001, batch_size=256, val_fraction=0.15, seed=0)
 joint.MixtureDependence.event_dim
@@ -390,7 +374,6 @@ joint.SchaakeShuffle.log_prob(z, x=None)
 joint.SchaakeShuffle.marginal_drift(z, x=None)
 joint.SchaakeShuffle.predictive(n, x=None)
 joint.SklarJoint(marginals, scores, eps=1e-06)
-joint.SklarJoint.as_input(y)
 joint.SklarJoint.batch_size
 joint.SklarJoint.center
 joint.SklarJoint.covariance_matrix
@@ -685,4 +668,4 @@ viz.plot_intervals(pred, y_true, *, x=None, alpha=None, ax=None)
 viz.plot_joint_diagnostics(pred, y_true, *, x=None, region=None, names=None, n_samples=256, max_targets=6, seed=0)
 viz.plot_pit(pred, y_true, *, bins=20, ax=None)
 viz.plot_uncertainty(pred, y_true, *, bins=10, label='Prediction', color='#4477AA', ax=None)
-top level: CQR, ConformalRegressor, GaussianNLLLoss, JointRegressor, MultiQuantileLoss, SplitConformal, coverage, crps, interval, interval_score, mixture, nll, quantile, rmse
+top level: CQR, ConformalRegressor, GaussianNLLLoss, JointRegressor, MultiQuantileLoss, SplitConformal, cdf, coverage, crps, interval, interval_score, mixture, nll, quantile, rmse

@@ -253,13 +253,13 @@ class JointPredictive(Distribution):
             return self.from_latent(origin)
         return self.mean
 
-    def as_input(self, y: Any) -> Tensor:
+    def _as_input(self, y: Any) -> Tensor:
         """``y`` (tensor, array, nested list, or a pandas or polars frame) as a tensor in this
         predictive's dtype and on its device."""
         return to_tensor(y).to(device=self.device, dtype=self.dtype)
 
     def _check(self, y: Any) -> Tensor:
-        y, shape = self.as_input(y), self._batch_shape + self._event_shape
+        y, shape = self._as_input(y), self._batch_shape + self._event_shape
         if shape[1:] == (1,) and y.shape[-2:] != shape and y.shape[-1:] == shape[:1]:
             y = y.unsqueeze(-1)  # [n] for one target
         if y.dim() < 2 or y.shape[-2:] != shape:

@@ -1,4 +1,4 @@
-"""``quantile(dist, q)`` and ``interval(dist, alpha=)`` of any distribution.
+"""``cdf(dist, x)``, ``quantile(dist, q)`` and ``interval(dist, alpha=)`` of any distribution.
 
 Closed-form quantiles against scipy, solved ones against scipy or the CDF they invert,
 gradients of solved quantiles against finite differences, per-target intervals of
@@ -23,6 +23,7 @@ from torchregress.distributions import (
     SkewNormal,
     SkewT,
     _univariate,
+    cdf,
     censor,
     contains,
     convolve,
@@ -229,8 +230,10 @@ def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
 
     mix = loss.distribution(out)
     lo, hi = interval(mix, alpha=0.1)
-    exact = mix.marginal_quantile([0.05, 0.95])
-    torch.testing.assert_close(torch.stack([lo, hi], -1), exact, rtol=1e-9, atol=1e-9)
+    for bound, level in ((lo, 0.05), (hi, 0.95)):
+        torch.testing.assert_close(
+            cdf(mix, bound), torch.full_like(bound, level), atol=1e-10, rtol=0
+        )
 
     leaf = out.clone().requires_grad_()
     objective(leaf).backward()
@@ -382,6 +385,28 @@ class _Band:
 
     def contains(self, y: torch.Tensor, alpha: float) -> torch.Tensor:
         return y.abs() <= alpha
+
+
+def test_cdf_of_any_distribution() -> None:
+    loc, scale, x = _r(4), _r(4, seed=1).exp(), _r(4, seed=2)
+    a, b = scale + 0.5, scale + 2.0
+    k = torch.tensor([0.0, 2.0, 2.5, 7.0], dtype=F64)
+    for law, at, want in (
+        (D.StudentT(3.0, loc, scale), x, stats.t.cdf(x, 3.0, loc, scale)),
+        (D.Beta(a, b), x.sigmoid(), stats.beta.cdf(x.sigmoid(), a, b)),
+        (D.Poisson(b), k, stats.poisson.cdf(k, b)),
+        (D.NegativeBinomial(b, probs=x.sigmoid()), k, stats.nbinom.cdf(k, b, (-x).sigmoid())),
+        (Empirical(_r(50, 4)), x, (_r(50, 4) <= x).double().mean(0)),
+    ):
+        np.testing.assert_allclose(cdf(law, at).numpy(), want, rtol=1e-10, atol=1e-14)
+        # one number for every row, and [K, 1] values that the rows share
+        grid = torch.tensor([[0.5], [1.0]], dtype=F64)
+        assert cdf(law, 0.5).shape == (4,) and cdf(law, grid).shape == (2, 4)
+        torch.testing.assert_close(cdf(law, grid)[0], cdf(law, 0.5))
+    # several targets: the CDF of each marginal
+    joint = D.MultivariateNormal(_r(5, 2), torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=F64))
+    for j in range(2):
+        torch.testing.assert_close(cdf(joint, 0.3)[..., j], cdf(marginal(joint, j), 0.3))
 
 
 def test_quantile_is_the_inverse_of_the_cdf() -> None:
