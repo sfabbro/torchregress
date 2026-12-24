@@ -13,8 +13,8 @@ A smaller library in which every prediction is a `torch.distributions.Distributi
 a network, operators combine them, calibrators and conformal predictors take one and return one, and every metric scores
 one.
 
-- 190 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is gone,
-  and so are the methods without support in theory or in the literature.
+- About 190 public names instead of 605, in less than half the code. What PyTorch, SciPy or an operator already does is
+  gone, and so are the methods without support in theory or in the literature.
 - Old names have no aliases. [Upgrade from 0.5.0](#upgrade-from-050) gives the replacement of each one.
 - There was no 0.6 release: this section covers everything since 0.5.0.
 
