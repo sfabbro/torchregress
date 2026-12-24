@@ -52,6 +52,8 @@ one.
   `stacking_weights` for the weights of a mixture.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
   estimate, so `interval(estimate, alpha)` is its confidence interval.
+- **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
+  (`labeled_pred_mask`), which count with their label alone.
 - **Shift**: `LabelShift` and `DensityRatio`, and `BayesianLinearHead(forgetting=...)` for streams that drift.
 - **Documentation**: a quick start, short guides, a cookbook, a gallery of examples, the full mathematical definitions,
   and an API reference made from the docstrings. The tests run the code of every page.

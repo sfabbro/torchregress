@@ -73,6 +73,9 @@ $$
 \tag{I4}
 $$
 
+A labelled row without a prediction has \(m_i = 0\), and the first term is then multiplied by the
+share of \(\sum_i b_i\) that has one (`labeled_pred_mask`).
+
 The weights carry the design: \(b_i = a_i / \pi_i\) for a labelled sample drawn with
 probability \(\pi_i\), and \(b_i = a_i\, p_T(x_i) / p_G(x_i)\) when the labels come from
 another population \(G\) than the target \(T\). Dependent rows share a *block*

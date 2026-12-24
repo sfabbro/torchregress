@@ -198,33 +198,36 @@ class _BlockTotals:
     """Block sums at one value of the parameter, before the choice of ``lam``."""
 
     psi: Tensor  # [K, Q]   sum b * psi over gold rows
-    mg: Tensor  # [K, Q]    sum b * m over gold rows
+    mg: Tensor  # [K, Q]    sum b * m over gold rows with a prediction
     mu: Tensor  # [K, Q]    sum a * m over unlabeled rows
-    n: Tensor  # [K]        sum b
+    n: Tensor  # [K]        sum b over gold rows
+    n_pred: Tensor  # [K]   sum b over gold rows with a prediction
     big_n: Tensor  # [K]    sum a
     jac_psi: Tensor | None = None  # [Q, P] d/dtheta of sum b * psi
     jac_mg: Tensor | None = None
     jac_mu: Tensor | None = None
 
     def score(self, lam: Lam) -> Tensor:
-        n, big_n = self.n.sum(), self.big_n.sum()
-        return (self.psi.sum(0) - lam * self.mg.sum(0)) / n + lam * self.mu.sum(0) / big_n
+        n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
+        return (self.psi.sum(0) - lam * self.mg.sum(0)) / n + lam * share * self.mu.sum(0) / big_n
 
     def jacobian(self, lam: Lam) -> Tensor:
         assert self.jac_psi is not None and self.jac_mg is not None and self.jac_mu is not None
-        n, big_n = self.n.sum(), self.big_n.sum()
+        n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
         col = lam.reshape(-1, 1) if isinstance(lam, Tensor) else lam
-        return (self.jac_psi - col * self.jac_mg) / n + col * self.jac_mu / big_n
+        return (self.jac_psi - col * self.jac_mg) / n + col * share * self.jac_mu / big_n
 
     def influence(self, lam: Lam) -> Tensor:
         """Block influence ``[K, Q]`` of the score."""
-        n, big_n = self.n.sum(), self.big_n.sum()
+        n, big_n, share = self.n.sum(), self.big_n.sum(), self.n_pred.sum() / self.n.sum()
         e = self.psi - lam * self.mg
         r_bar = e.sum(0) / n
         m_bar = self.mu.sum(0) / big_n
-        return (e - self.n[:, None] * r_bar) / n + lam * (
-            self.mu - self.big_n[:, None] * m_bar
-        ) / big_n
+        return (
+            (e - self.n[:, None] * r_bar) / n
+            + lam * share * (self.mu - self.big_n[:, None] * m_bar) / big_n
+            + lam * (self.n_pred - share * self.n)[:, None] * m_bar / n
+        )
 
     def covariance(self, lam: Lam) -> Tensor:
         inf = self.influence(lam)
@@ -249,7 +252,9 @@ class EstimatingEquationPPI:
             \lambda\,\frac{\sum_{j} a_j m_j(\theta)}{\sum_{j} a_j}
             + \frac{\sum_{i} b_i\,[\psi_i(\theta) - \lambda\, m_i(\theta)]}{\sum_{i} b_i},
 
-    where :math:`m` is the score :math:`\psi` with the predicted label. :math:`\lambda = 0` uses
+    where :math:`m` is the score :math:`\psi` with the predicted label. Gold rows without a
+    prediction have :math:`m_i = 0`, and the first sum is then multiplied by the share of the gold
+    weight that has one (``labeled_pred_mask``). :math:`\lambda = 0` uses
     the gold rows alone, :math:`\lambda = 1` is the original estimator, and the default has the
     smallest variance. It is unbiased for any model that did not see the gold row's own label:
     pass out-of-fold predictions (:func:`block_folds`, :func:`cross_fit_predict`).
@@ -270,6 +275,9 @@ class EstimatingEquationPPI:
         labeled_pred: The same gold rows with the label replaced by its out-of-fold
             prediction (same layout as ``labeled``).
         unlabeled_pred: Rows that carry only predictions.
+        labeled_pred_mask: Optional ``[n]``, false for the gold rows without a prediction, whose
+            rows of ``labeled_pred`` are not used (they may be NaN).  They count with their
+            label alone.
         labeled_weights: Optional non-negative gold weights ``b`` ``[n]``.
         unlabeled_weights: Optional non-negative unlabeled weights ``a`` ``[N]``.
         labeled_blocks: Optional integer block labels ``[n]``.
@@ -316,6 +324,7 @@ class EstimatingEquationPPI:
         labeled_pred: Batch,
         unlabeled_pred: Batch,
         *,
+        labeled_pred_mask: Tensor | None = None,
         labeled_weights: Tensor | None = None,
         unlabeled_weights: Tensor | None = None,
         labeled_blocks: Tensor | None = None,
@@ -341,9 +350,19 @@ class EstimatingEquationPPI:
                 raise ValueError("lam must be finite")
         elif not math.isfinite(float(lam)):
             raise ValueError("lam must be finite")
-        self.labeled, self.labeled_pred, self.unlabeled_pred = labeled, labeled_pred, unlabeled_pred
+        self.labeled, self.unlabeled_pred = labeled, unlabeled_pred
         self.n, self.big_n = n, big_n
         self.device = _device(labeled)
+        self._predicted = torch.arange(n, device=self.device)  # gold rows with a prediction
+        if labeled_pred_mask is not None:
+            mask = torch.as_tensor(labeled_pred_mask, dtype=torch.bool, device=self.device)
+            if mask.shape != (n,):
+                raise ValueError(f"labeled_pred_mask must have {n} entries")
+            self._predicted = self._predicted[mask]
+            if not len(self._predicted):
+                raise ValueError("no gold row has a prediction")
+            labeled_pred = _take(labeled_pred, self._predicted)
+        self.labeled_pred = labeled_pred
         self.b = _weights(labeled_weights, n, "labeled_weights", self.device)
         self.a = _weights(unlabeled_weights, big_n, "unlabeled_weights", self.device)
         if float(self.b.sum()) <= 0 or float(self.a.sum()) <= 0:
@@ -423,21 +442,24 @@ class EstimatingEquationPPI:
         """Per-block sums at ``theta`` (and the summed Jacobians if requested)."""
         theta = to_f64(theta).to(self.device).reshape(-1)
         psi, jp = self._accumulate(theta, self.labeled, self.n, self.b, self.gold_block, jacobian)
+        has = self._predicted
         mg, jg = self._accumulate(
-            theta, self.labeled_pred, self.n, self.b, self.gold_block, jacobian
+            theta, self.labeled_pred, len(has), self.b[has], self.gold_block[has], jacobian
         )
         mu, ju = self._accumulate(
             theta, self.unlabeled_pred, self.big_n, self.a, self.unlabeled_block, jacobian
         )
         if not (psi.shape[1] == mg.shape[1] == mu.shape[1]):
             raise ValueError("score must return the same Q for true and predicted batches")
-        n_k = torch.zeros(self.n_blocks, dtype=_DTYPE, device=self.device).index_add_(
-            0, self.gold_block, self.b
+        n_k, n_pred_k, big_n_k = (
+            torch.zeros(self.n_blocks, dtype=_DTYPE, device=self.device).index_add_(0, block, w)
+            for block, w in (
+                (self.gold_block, self.b),
+                (self.gold_block[has], self.b[has]),
+                (self.unlabeled_block, self.a),
+            )
         )
-        big_n_k = torch.zeros(self.n_blocks, dtype=_DTYPE, device=self.device).index_add_(
-            0, self.unlabeled_block, self.a
-        )
-        return _BlockTotals(psi, mg, mu, n_k, big_n_k, jp, jg, ju)
+        return _BlockTotals(psi, mg, mu, n_k, n_pred_k, big_n_k, jp, jg, ju)
 
     # -- power tuning ---------------------------------------------------------
 
@@ -684,16 +706,18 @@ class EstimatingEquationPPI:
         q = tot.psi.shape[1]
         e = tot.psi - lam * tot.mg  # [K, Q]
         n_b = counts @ tot.n  # [B]
+        n_pred_b = counts @ tot.n_pred
         bign_b = counts @ tot.big_n
         e_b = counts @ e  # [B, Q]
         mu_b = counts @ tot.mu
         safe_n = torch.where(n_b > 0, n_b, torch.ones_like(n_b))
         safe_bign = torch.where(bign_b > 0, bign_b, torch.ones_like(bign_b))
+        share = (n_pred_b / safe_n)[:, None]
         r_bar = e_b / safe_n[:, None]
         m_bar = mu_b / safe_bign[:, None]
-        u_b = r_bar + lam * m_bar
-        # IF_bk = Gamma_b Z_k with Z_k = [E_k, A_k, n_k, N_k].
-        z = torch.cat([e, tot.mu, tot.n[:, None], tot.big_n[:, None]], dim=1)  # [K, d]
+        u_b = r_bar + lam * share * m_bar
+        # IF_bk = Gamma_b Z_k with Z_k = [E_k, A_k, n_k, n_pred_k, N_k].
+        z = torch.cat([e, tot.mu, torch.stack([tot.n, tot.n_pred, tot.big_n], 1)], dim=1)  # [K, d]
         d = z.shape[1]
         m2 = (counts @ (z[:, :, None] * z[:, None, :]).reshape(z.shape[0], -1)).reshape(-1, d, d)
         eye = torch.eye(q, dtype=_DTYPE, device=z.device)
@@ -701,9 +725,10 @@ class EstimatingEquationPPI:
         gamma = torch.cat(
             [
                 eye.expand(bsz, q, q) / safe_n[:, None, None],
-                lam * eye.expand(bsz, q, q) / safe_bign[:, None, None],
-                (-r_bar / safe_n[:, None]).unsqueeze(-1),
-                (-lam * m_bar / safe_bign[:, None]).unsqueeze(-1),
+                lam * eye.expand(bsz, q, q) * (share / safe_bign[:, None]).unsqueeze(-1),
+                (-(r_bar + lam * share * m_bar) / safe_n[:, None]).unsqueeze(-1),
+                (lam * m_bar / safe_n[:, None]).unsqueeze(-1),
+                (-lam * share * m_bar / safe_bign[:, None]).unsqueeze(-1),
             ],
             dim=2,
         )  # [B, Q, d]

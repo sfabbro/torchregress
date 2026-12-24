@@ -118,19 +118,33 @@ def test_single_precision_rows_reach_the_score_in_double():
     torch.testing.assert_close(single.se, double.se)
 
 
-def _brute_force_score(ee, theta, lam, rows_g, rows_u):
+def _some_without_prediction(n, kind):
+    """Which of ``n`` gold rows have a prediction: all, or a share that differs between blocks."""
+    return torch.ones(n, dtype=torch.bool) if kind == "all" else torch.arange(n) % 11 % 3 > 0
+
+
+def _brute_force_score(theta, lam, y, f, fu, has, rows_g, rows_u):
     """Score recomputed from resampled rows (block bootstrap by duplication)."""
-    psi = ee.score_fn(theta, ee.labeled[rows_g])
-    mg = ee.score_fn(theta, ee.labeled_pred[rows_g])
-    mu = ee.score_fn(theta, ee.unlabeled_pred[rows_u])
-    return (psi - lam * mg).mean(0) + lam * mu.mean(0)
+    psi, m = y[rows_g] - theta, torch.where(has[:, None], f - theta, 0.0)[rows_g]
+    share = has[rows_g].double().mean()
+    return (psi - lam * m).mean(0) + lam * share * (fu[rows_u] - theta).mean(0)
 
 
-def test_exact_bootstrap_matches_resampling():
+@pytest.mark.parametrize("predicted", ["all", "some"])
+def test_exact_bootstrap_matches_resampling(predicted):
     y, f, fu = _mean_data(n=60, big_n=400, d=2)
     gb = torch.arange(60) % 7
     ub = torch.arange(400) % 7
-    ee = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
+    has = _some_without_prediction(60, predicted)
+    ee = EstimatingEquationPPI(
+        mean_score,
+        y,
+        torch.where(has[:, None], f, math.nan),
+        fu,
+        labeled_pred_mask=has,
+        labeled_blocks=gb,
+        unlabeled_blocks=ub,
+    )
     theta = torch.tensor([0.9, 1.1], dtype=DT)
     tot = ee.block_totals(theta)
     lam = 0.7
@@ -149,7 +163,56 @@ def test_exact_bootstrap_matches_resampling():
                 for k, c in enumerate(counts[b])
             ]
         )
-        torch.testing.assert_close(u_fast[b], _brute_force_score(ee, theta, lam, rows_g, rows_u))
+        want = _brute_force_score(theta, lam, y, f, fu, has, rows_g, rows_u)
+        torch.testing.assert_close(u_fast[b], want)
+
+
+@pytest.mark.parametrize("predicted", ["all", "some"])
+@pytest.mark.parametrize("lam", [0.7, torch.tensor([0.2, 0.9], dtype=DT)])
+def test_influence_is_the_derivative_by_the_weight_of_a_block(predicted, lam):
+    y, f, fu = _mean_data(n=60, big_n=400, d=2)
+    gb, ub = torch.arange(60) % 7, torch.arange(400) % 7
+    has = _some_without_prediction(60, predicted)
+    theta = torch.tensor([0.9, 1.1], dtype=DT)
+
+    def totals(block, change):  # with the weights of one block changed by a small factor
+        ppi = EstimatingEquationPPI(
+            mean_score,
+            y,
+            f,
+            fu,
+            labeled_pred_mask=has,
+            labeled_weights=1.0 + change * (gb == block).double(),
+            unlabeled_weights=1.0 + change * (ub == block).double(),
+            labeled_blocks=gb,
+            unlabeled_blocks=ub,
+        )
+        return ppi.block_totals(theta)
+
+    step = 1e-5
+    for block, want in enumerate(totals(0, 0.0).influence(lam)):
+        up, down = (totals(block, change).score(lam) for change in (step, -step))
+        torch.testing.assert_close((up - down) / (2 * step), want, rtol=1e-6, atol=1e-9)
+
+
+def test_gold_rows_without_a_prediction_count_with_their_label():
+    g = torch.Generator().manual_seed(7)
+    y, yu = (1.0 + torch.randn(m, 1, generator=g, dtype=DT) for m in (300, 20_000))
+    f, fu = (v + 2.0 * torch.randn(len(v), 1, generator=g, dtype=DT) for v in (y, yu))
+    has = _some_without_prediction(300, "some")
+    f = torch.where(has[:, None], f, math.nan)
+    est = EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=has).fit([0.0])
+    share = float(has.double().mean())
+    want = y.mean() - est.lam * share * (f[has].mean() - fu.mean())
+    assert est.theta.item() == pytest.approx(float(want), abs=1e-9)
+    # Var = [sum of (1 - rho^2) over the rows with a prediction + the others] / n^2, rho^2 = 1/5.
+    assert est.variance_ratio.item() == pytest.approx(1 - share / 5, abs=0.05)
+    fewer = EstimatingEquationPPI(mean_score, y[has], f[has], fu).fit([0.0])
+    assert est.se.item() < 0.9 * fewer.se.item()
+    with pytest.raises(ValueError, match="no gold row has a prediction"):
+        EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=~has & has)
+    with pytest.raises(ValueError, match="300 entries"):
+        EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=has[1:])
 
 
 def _clustered(seed, n_blocks=40, per_gold=10, per_unl=200, tau=0.6):
