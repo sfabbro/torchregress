@@ -12,22 +12,37 @@ import pytest
 import torch
 from torch import Tensor
 from torch.distributions import (
+    AffineTransform,
+    Bernoulli,
     Categorical,
+    ComposeTransform,
     Distribution,
+    ExpTransform,
     Gamma,
     Independent,
     MixtureSameFamily,
+    NegativeBinomial,
     Normal,
+    Poisson,
 )
 
 import torchregress.metrics as M
 from torchregress.conformal import CTI, SplitConformal
-from torchregress.distributions import Histogram, contains, interval, tree_map
+from torchregress.distributions import (
+    Histogram,
+    censor,
+    contains,
+    interval,
+    mixture,
+    propagate,
+    tree_map,
+)
 from torchregress.losses import NormalizingFlowLoss
 from torchregress.models import create_flow_model
 
 ALPHA = 0.1
 F64 = torch.float64
+LOG1P = ComposeTransform([AffineTransform(1.0, 1.0), ExpTransform().inv])
 
 
 def _problem(n: int, seed: int) -> tuple[Tensor, Normal]:
@@ -130,6 +145,37 @@ def test_values_outside_the_support_are_out() -> None:
     assert contains(out, 1.0 / rate[1000:]).all()  # the mode
     lower, upper = interval(out)
     assert (lower > 0).all() and (upper > 1.0 / rate[1000:]).all()
+
+
+POINT_MASSES = {
+    "Poisson": lambda r: Poisson(r),
+    "NegativeBinomial": lambda r: NegativeBinomial(r, torch.full_like(r, 0.7)),
+    "Bernoulli": lambda r: Bernoulli(r / 20.0),
+    "Poisson[3k + 2]": lambda r: propagate(AffineTransform(2.0, 3.0), Poisson(r)),
+    "Poisson[log]": lambda r: propagate(LOG1P, Poisson(r)),
+    "Poisson[saturated]": lambda r: censor(Poisson(r), high=9.0),
+    "mixture": lambda r: mixture([Poisson(r), Poisson(4.0 * r)]),
+    "Normal[limit]": lambda r: censor(Normal(r - 5.0, 1.0), low=0.0),
+    "Normal[limit, exp]": lambda r: propagate(
+        ExpTransform(), censor(Normal(r - 5.0, 1.0), low=0.0, high=2.0)
+    ),
+}
+
+
+@pytest.mark.parametrize("name", POINT_MASSES)
+def test_the_interval_of_a_set_of_counts_ends_at_counts(name: str) -> None:
+    """A grid passes between whole numbers: 5% of Poisson targets were in the interval."""
+    torch.manual_seed(3)
+    pred = POINT_MASSES[name](1.0 + 9.0 * torch.rand(900, dtype=F64))
+    y = pred.sample()
+    out = CTI(alpha=ALPHA).fit(_rows(pred, slice(0, 600)), y[:600])(_rows(pred, slice(600, None)))
+    lower, upper = interval(out)
+    inside = contains(out, y[600:])
+    assert 0.84 < inside.double().mean() <= 1.0
+    assert not (inside & ((y[600:] < lower) | (y[600:] > upper))).any()
+    assert lower.isfinite().all() and upper.isfinite().all()
+    if not name.startswith("Normal"):
+        assert contains(out, lower).all() and contains(out, upper).all()
 
 
 class _NoCdf(Distribution):

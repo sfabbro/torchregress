@@ -20,6 +20,7 @@ from torch.distributions import (
     Distribution,
     Gamma,
     Independent,
+    IndependentTransform,
     Kumaraswamy,
     MixtureSameFamily,
     Transform,
@@ -29,6 +30,25 @@ from torch.distributions import (
 )
 
 from . import _elementary
+
+
+class Transformed(TransformedDistribution):
+    """torch's class with the density of this module, 0 outside the range of the transforms, and
+    the CDF and quantiles of :mod:`._univariate`. A count or a limit keeps its probability, which
+    a map does not change."""
+
+    def log_prob(self, value: Tensor) -> Tensor:
+        return log_density(self, value)
+
+    def cdf(self, value: Tensor) -> Tensor:
+        from ._univariate import _cdf
+
+        return _cdf(self, value) if _is_transformed(self) else super().cdf(value)
+
+    def icdf(self, value: Tensor) -> Tensor:
+        from ._univariate import _quantile
+
+        return _quantile(self, value) if _is_transformed(self) else super().icdf(value)
 
 
 class _OpenInterval(constraints.interval):
@@ -51,7 +71,62 @@ def _constraint(dist: Distribution) -> Any:
         return None
 
 
+def is_discrete(dist: Distribution) -> bool:
+    return bool(getattr(_constraint(dist), "is_discrete", False))
+
+
+def atoms(dist: Any) -> int:
+    """Where ``dist`` has point masses: nowhere (0), at some of its values (1), at all of them (2),
+    or at all of them, which are whole numbers and maybe two limits (3)."""
+    if is_discrete(dist):
+        return 3
+    if hasattr(dist, "_atoms"):
+        return int(dist._atoms)
+    if isinstance(dist, Independent):
+        return atoms(dist.base_dist)
+    if isinstance(dist, MixtureSameFamily):
+        return min(2, atoms(dist.component_distribution))
+    return min(2, atoms(dist.base_dist)) if isinstance(dist, TransformedDistribution) else 0
+
+
+def counts(dist: Any) -> bool:
+    return atoms(dist) == 3
+
+
+def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
+    """``x`` on the closest value that ``dist`` can take: a whole number for counts, their image
+    under a map, and the limit for what is censored beyond it. With ``masses``, the closest value
+    that has a probability; NaN if there is none."""
+    if hasattr(dist, "_nearest"):
+        return dist._nearest(x, masses)
+    if isinstance(dist, Independent):
+        return nearest(dist.base_dist, x, masses)
+    if isinstance(dist, MixtureSameFamily):
+        axis = -1 - len(dist.event_shape)
+        return closest(nearest(dist.component_distribution, x.unsqueeze(axis), masses), x, axis)
+    if is_discrete(dist):
+        x = x.round()
+        low, high = _bounds(_constraint(dist))
+        x = x if low is None else x.clamp(min=low)
+        return x if high is None else x.clamp(max=high)
+    if isinstance(dist, TransformedDistribution) and atoms(dist):
+        start = origin(dist, x)
+        near = nearest(dist.base_dist, start, masses)
+        image = _push(dist, near)
+        return image if atoms(dist) > 1 else torch.where(near == start, x, image)
+    return torch.full_like(x, math.nan) if masses else x
+
+
+def closest(near: Tensor, x: Tensor, axis: int) -> Tensor:
+    """The entries of ``near`` along ``axis`` that are closest to ``x``, which lacks that axis."""
+    x = x.unsqueeze(axis)
+    gap = torch.where(x.isinf(), -x.sign() * near, (near - x).abs()).nan_to_num(math.inf)
+    return near.gather(axis, gap.argmin(axis, keepdim=True)).squeeze(axis)
+
+
 def _bounds(constraint: Any) -> tuple[Any, Any]:
+    if constraint is constraints.boolean:
+        return 0, 1
     low, high = (getattr(constraint, name, None) for name in ("lower_bound", "upper_bound"))
     return low, high
 
@@ -82,10 +157,75 @@ def into_support(constraint: Any, y: Tensor) -> tuple[Tensor, Optional[Tensor]]:
     return torch.where(inside, y, point), side
 
 
+def _is_transformed(d: Distribution) -> bool:
+    """Whether ``d`` is a one-to-one image of another distribution of one target."""
+    return (
+        isinstance(d, TransformedDistribution)
+        and type(d) not in _elementary.FAMILIES
+        and not (hasattr(d, "_to_normal") or d.event_shape or d.base_dist.event_shape)
+        and all(t.bijective for t in d.transforms)
+    )
+
+
+def _push(d: Any, x: Tensor) -> Tensor:
+    for t in d.transforms:
+        x = t(x)
+    return x
+
+
+def _back(transforms: Sequence[Transform], y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
+    """Where ``y`` comes from, the sign of the map there, and where ``y`` lies outside its range
+    (see :func:`into_support`)."""
+    sign, outside = 1, None
+    for t in reversed(transforms):
+        y, side = into_support(t.codomain, y)
+        if side is not None:
+            side = sign * side
+            outside = side if outside is None else torch.where(outside == 0, side, outside)
+        y, sign = t.inv(y), sign * t.sign
+    return y, sign, outside
+
+
+def _endless(x: Tensor, sign: Any, outside: Optional[Tensor]) -> Tensor:
+    """``x`` of :func:`_back`, infinite where ``y`` lies beyond the range of the map."""
+    return x if outside is None else torch.where(outside == 0, x, sign * outside * math.inf)
+
+
+def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """For ``y`` that comes from ``x`` in the base of a transformed ``d``: the closest value of the
+    base with a probability, whether ``y`` is its image, up to rounding and 0.1% of a step of
+    counts, and whether ``y`` has a probability: there, and also beyond a limit."""
+    base = d.base_dist.base_dist if isinstance(d.base_dist, Independent) else d.base_dist
+    mass, eps = nearest(base, x, masses=True), 8.0 * torch.finfo(y.dtype).eps
+    image = _push(d, mass)
+    slack = eps * y.abs() + (_push(d, mass * (1.0 + eps)) - image).abs().nan_to_num(0.0)
+    if counts(base):
+        slack = slack + 1e-3 * (_push(d, mass + 1.0) - image).abs()
+    same = mass.isfinite() & ((image == y) | ((image - y).abs() < slack))
+    return mass, same, same | base._beyond(x) if hasattr(base, "_beyond") else same
+
+
+def _pull(d: Any, y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
+    """:func:`_back` for a transformed ``d``, onto its point masses."""
+    x, sign, outside = _back(d.transforms, y)
+    if atoms(d.base_dist):
+        mass, same, _ = _masses(d, y, _endless(x, sign, outside))
+        x = torch.where(same, mass, x)
+        outside = None if outside is None else torch.where(same, 0, outside)
+    return x, sign, outside
+
+
+def origin(d: Any, y: Tensor) -> Tensor:
+    """Where ``y`` comes from in the base of a transformed ``d``: infinite beyond the range of the
+    map, on the side where ``y`` lies."""
+    return _endless(*_pull(d, y))
+
+
 def elementwise(dist: TransformedDistribution) -> Optional[list[Transform]]:
     """The transforms of ``dist`` as maps of single targets, or ``None`` if one mixes targets."""
     out = []
     for t in dist.transforms:
+        t = t.base_transform if isinstance(t, IndependentTransform) else t
         if type(t) is AffineTransform and t.event_dim:  # one target at a time all the same
             t = AffineTransform(t.loc, t.scale)
         if t.domain.event_dim or t.codomain.event_dim:
@@ -152,18 +292,27 @@ def density(dist: Distribution, y: Tensor) -> Density:
         return pooled(log_w + lp, inside, -1)
     if (
         isinstance(dist, TransformedDistribution)
-        and type(dist).log_prob is TransformedDistribution.log_prob
+        and type(dist).log_prob in (TransformedDistribution.log_prob, Transformed.log_prob)
         and type(dist) not in (Weibull, Kumaraswamy)
     ):
         event, log_det, ok = len(dist.event_shape), torch.zeros((), device=y.device), None
-        for t in reversed(dist.transforms):
+        maps = elementwise(dist) if atoms(dist) else None
+        if maps is not None:  # a probability takes no slope
+            start = _endless(*_back(maps, y))
+            mass, same, flat = _masses(dist, y, start)
+        for t in reversed(maps or dist.transforms):
             y, side = into_support(t.codomain, y)
-            ok = _all(ok, None if side is None else side == 0, event)
+            if side is not None:
+                ok = _all(ok, side == 0 if maps is None else (side == 0) | flat, event)
             x = t.inv(y)
             event += t.domain.event_dim - t.codomain.event_dim
-            log_det = log_det + _sum(t.log_abs_det_jacobian(x, y), event - t.domain.event_dim)
+            slope = t.log_abs_det_jacobian(x, y)
+            slope = slope if maps is None else torch.where(flat, 0.0, slope)
+            log_det = log_det + _sum(slope, event - t.domain.event_dim)
             y = x
         event -= len(dist.base_dist.event_shape)
+        if maps is not None:
+            y = torch.where(same, mass, torch.where(flat, start, y))
         lp, inside = density(dist.base_dist, y)
         return _sum(lp, event) - log_det, _all(ok, inside, event)
     y, side = into_support(_constraint(dist), y)

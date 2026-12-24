@@ -48,8 +48,8 @@ from ..distributions import marginal
 from ..distributions._affine import _apply, _Map
 from ..distributions._recalibrated import RecalibratedJoint
 from ..distributions._special import _lower_factor
-from ..distributions._support import Density, density, pooled, stacked, within
-from ..distributions._univariate import _from_normal_scores, _normal_scores, is_discrete
+from ..distributions._support import Density, atoms, density, pooled, stacked, within
+from ..distributions._univariate import _from_normal_scores, _normal_scores
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
 from ..distributions.masking import (
@@ -394,7 +394,7 @@ def _view(dist: Distribution) -> JointPredictive:
         return SampleJoint(dist.samples)
     if type(dist) is Mixture:
         return MixtureJoint([as_joint(c) for c in dist.components], dist.logits)
-    if isinstance(dist, TransformedDistribution):
+    if isinstance(dist, TransformedDistribution) and not atoms(dist):
         units = _affine_map(dist)
         if units is not None:
             return rescale(as_joint(dist.base_dist), *units)
@@ -503,7 +503,7 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
         forward, inverse = (lambda y: marginals.pull(y)[0].to(dtype)), marginals.push
     elif isinstance(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
         each = dist.base_dist
-        if isinstance(each, Empirical) or is_discrete(each):
+        if isinstance(each, Empirical) or atoms(each):
             return None
         return (lambda y: _normal_scores(each, y)), (lambda z: _from_normal_scores(each, z))
     else:

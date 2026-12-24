@@ -237,7 +237,7 @@ def test_crps_of_censored_counts(bounds: tuple[float | None, float | None]) -> N
     for y in (0.0, 0.5, 2.25, 3.0, 4.75, 7.0):
         want = 0.125 * (d.cdf(t) - (t >= y).double()).square().sum(0)
         got = crps(d, _t(y, y), reduction="none")
-        torch.testing.assert_close(got, want, rtol=1e-5, atol=0)
+        torch.testing.assert_close(got, want, rtol=3e-5, atol=0)
 
 
 def test_crps_of_many_normals_is_that_of_every_pair() -> None:

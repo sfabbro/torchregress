@@ -89,7 +89,8 @@ $$
 
 **Density level sets** ([`CTI`][torchregress.conformal.CTI];
 [Luo and Zhou 2025](https://arxiv.org/abs/2407.14495)) are the smallest sets on average when the
-density is right, and split into several intervals when it has several modes:
+density is right, and split into several intervals when it has several modes (for a count,
+\(f\) is the probability of each value):
 
 <a id="eq-cti"></a>
 

@@ -35,7 +35,7 @@ from torch.distributions import Distribution, Normal
 from .._predictions import quantile_at, scalar_base
 from ..distributions._affine import onto
 from ..distributions._recalibrated import Recalibrated, _Spline, score_map
-from ..distributions._support import log_density
+from ..distributions._support import atoms, log_density, nearest
 from ..distributions.empirical import Histogram
 from ..distributions.intervals import _candidates, interval
 from ..distributions.pytree import (
@@ -269,9 +269,9 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
 
     Exact for a histogram. Otherwise found on a grid over the ``[1e-6, 1 - 1e-6]`` quantile range
     (the range of draws without a CDF), walking outward when the set reaches past it, and refined
-    by bisection; both bounds sit just outside the set. A row whose set holds no grid point gets
-    its densest point of the grid, twice, and a row with an infinite threshold gets infinite
-    bounds.
+    by bisection. A bound is a value of the set for counts and at the limit of a censored
+    distribution, else it sits just outside. A row whose set holds no grid point gets its densest
+    point of the grid, twice, and a row with an infinite threshold gets infinite bounds.
     """
     ref = _reference_tensor(dist)
     batch, event = dist.batch_shape, dist.event_shape
@@ -282,8 +282,11 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     lo, hi = _search_range(dist, ref)
     every = t == math.inf  # the set holds every value
 
+    def possible(v: Tensor) -> Tensor:  # the closest value for a distribution with point masses
+        return nearest(base, v.reshape(v.shape + event)).reshape(v.shape) if atoms(base) else v
+
     def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
-        return -log_density(dist, v.reshape(v.shape + event))
+        return -log_density(dist, possible(v).reshape(v.shape + event))
 
     def outside(v: Tensor) -> Tensor:
         return score_of(v) > t
@@ -302,11 +305,11 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     in_hi = grid.gather(0, last).squeeze(0)
     out_lo = grid.gather(0, (first - 1).clamp(min=0)).squeeze(0)
     out_hi = grid.gather(0, (last + 1).clamp(max=grid_size - 1)).squeeze(0)
-    span = (hi - lo).clamp(min=torch.finfo(lo.dtype).tiny)
-    out_lo = _walk_out(outside, in_lo, -span, has & ~every & (first.squeeze(0) == 0), out_lo)
-    out_hi = _walk_out(
-        outside, in_hi, span, has & ~every & (last.squeeze(0) == grid_size - 1), out_hi
-    )
+    span = torch.where(hi > lo, hi - lo, 1.0)
+    ends = (possible(torch.full_like(t, end)) for end in (-math.inf, math.inf))
+    more_lo, more_hi = (has & ~every & (at != end) for at, end in zip((in_lo, in_hi), ends))
+    out_lo = _walk_out(outside, in_lo, -span, more_lo & (first.squeeze(0) == 0), out_lo)
+    out_hi = _walk_out(outside, in_hi, span, more_hi & (last.squeeze(0) == grid_size - 1), out_hi)
     finite_lo, finite_hi = torch.isfinite(out_lo), torch.isfinite(out_hi)
     for _ in range(_BISECTIONS):
         mid = torch.where(finite_lo, 0.5 * (out_lo + in_lo), in_lo)
@@ -315,7 +318,10 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
         mid = torch.where(finite_hi, 0.5 * (out_hi + in_hi), in_hi)
         away = outside(mid)
         out_hi, in_hi = torch.where(away, mid, out_hi), torch.where(away, in_hi, mid)
-    best = grid.gather(0, score.argmin(0, keepdim=True)).squeeze(0)
+    best = possible(grid.gather(0, score.argmin(0, keepdim=True)).squeeze(0))
+    last_lo, last_hi = possible(in_lo), possible(in_hi)
+    out_lo = torch.where(last_lo == in_lo, possible(out_lo), last_lo)
+    out_hi = torch.where(last_hi == in_hi, possible(out_hi), last_hi)
     lower, upper = torch.where(has, out_lo, best), torch.where(has, out_hi, best)
     return torch.where(every, -math.inf, lower), torch.where(every, math.inf, upper)
 

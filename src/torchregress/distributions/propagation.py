@@ -12,6 +12,7 @@ from torch.distributions import (
     Independent,
     LogNormal,
     LowRankMultivariateNormal,
+    MixtureSameFamily,
     MultivariateNormal,
     Normal,
     TransformedDistribution,
@@ -20,15 +21,17 @@ from torch.distributions.transforms import (
     AffineTransform,
     ComposeTransform,
     ExpTransform,
+    IndependentTransform,
     Transform,
 )
 
 from ..utils.numerics import traced
 from ..utils.validation import as_dist
-from ._affine import _apply, _Map
+from ._affine import AffineTransformed, _apply, _Map
 from ._special import _lower_factor
-from .operators import _per_row, _root
-from .pytree import _SET, BoundsSet, _carry_bounds
+from ._support import Transformed, atoms, counts
+from .operators import Mixture, _per_row, _root
+from .pytree import _SET, BoundsSet, _carry_bounds, _map_params
 
 __all__ = ["propagate"]
 
@@ -52,6 +55,9 @@ def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor
 def _through(transform: Transform, dist: Distribution) -> Distribution:
     """The exact distribution of ``transform(Y)``, in a family that has moments if there is one,
     with the image of the calibrated interval if ``dist`` has one."""
+    if isinstance(transform, IndependentTransform):
+        if transform.domain.event_dim <= len(dist.event_shape):
+            transform = transform.base_transform
     if isinstance(transform, ComposeTransform):
         for part in transform.parts:
             dist = _through(part, dist)
@@ -73,14 +79,27 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
     return _carry_bounds(dist, _transformed(transform, dist), transform)
 
 
-def _transformed(transform: Transform, dist: Distribution) -> Distribution:
-    if type(transform) is ExpTransform:
+def _transformed(transform: Transform, dist: Any) -> Distribution:
+    if type(dist) in (TransformedDistribution, Transformed, AffineTransformed):
+        return Transformed(dist.base_dist, [*dist.transforms, transform], validate_args=False)
+    if not (transform.domain.event_dim or transform.codomain.event_dim):  # a map of single values
         if type(dist) is Independent:
             base = _through(transform, dist.base_dist)
             return Independent(base, dist.reinterpreted_batch_ndims, validate_args=False)
-        if type(dist) is Normal:
+        if type(dist) is Normal and type(transform) is ExpTransform:
             return LogNormal(dist.loc, dist.scale, validate_args=False)
-    return TransformedDistribution(dist, transform, validate_args=False)
+        if atoms(dist) and not counts(dist):  # its slope counts in the parts without a point mass
+            if isinstance(dist, Mixture):
+                return Mixture([_through(transform, c) for c in dist.components], dist.logits)
+            if isinstance(dist, MixtureSameFamily):
+                event = len(dist.event_shape)
+
+                def spread(t: Tensor) -> Tensor:  # over the components
+                    return t.unsqueeze(-1 - event) if t.dim() > event else t
+
+                parts = _through(_map_params(spread, transform), dist.component_distribution)
+                return MixtureSameFamily(dist.mixture_distribution, parts, validate_args=False)
+    return Transformed(dist, transform, validate_args=False)
 
 
 def _follows(carried: Any, transform: Transform) -> bool:
@@ -110,7 +129,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     with ``propagate(units, dist)``. An affine transform keeps the family of ``dist``, whichever it
     is, and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``; both keep the mean and the
     variance. Any other transform gives a
-    :class:`~torch.distributions.transformed_distribution.TransformedDistribution`.
+    :class:`~torch.distributions.transformed_distribution.TransformedDistribution`. The values of
+    a count and the bounds of :func:`censor` keep their probabilities under each of them.
 
     **A function of a row**, such as a network, is linearized around the mean :math:`\mu` of the
     row, with :math:`\Sigma` its covariance:

@@ -47,6 +47,7 @@ from torch.types import _size
 from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
 from ..utils.numerics import matvec, row_blocks, traced
+from ._support import Transformed, _bounds
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -151,10 +152,15 @@ def _carry_bounds(
     carried = getattr(src, _SET, None)
     if not isinstance(carried, BoundsSet):
         return dst
-    lower, upper = image(carried.lower), image(carried.upper)
-    if isinstance(image, T.Transform):
-        lower = torch.where(image.domain.check(carried.lower), lower, -torch.inf)
-        upper = torch.where(image.domain.check(carried.upper), upper, torch.inf)
+
+    def moved(bound: Tensor, missing: float) -> Tensor:
+        if not isinstance(image, T.Transform):
+            return image(bound)
+        ends = [bound == end for end in _bounds(image.domain) if end is not None]  # 0 for a root
+        inside = torch.stack([image.domain.check(bound), *ends]).any(0)
+        return torch.where(inside, image(bound), missing)
+
+    lower, upper = moved(carried.lower, -torch.inf), moved(carried.upper, torch.inf)
     dst, alpha = copy.copy(dst), carried.alphas[0]
     _attach(dst, _SET, BoundsSet(lower, upper, alpha))
     _attach(dst, _LEVEL, alpha)
@@ -463,10 +469,12 @@ def _register_torch_families() -> None:
         names = ("base_dist", *(f"transforms[{i}]" for i in range(len(transforms))))
         return names, [base, *transforms], None
 
-    def transformed_build(children: list[Any], context: Any) -> Any:
-        return D.TransformedDistribution(children[0], children[1:], validate_args=False)
+    for cls in (D.TransformedDistribution, Transformed):
 
-    _register(D.TransformedDistribution, transformed_parts, transformed_build)
+        def transformed_build(children: list[Any], context: Any, cls: Any = cls) -> Any:
+            return cls(children[0], children[1:], validate_args=False)
+
+        _register(cls, transformed_parts, transformed_build)
 
 
 def _expand_param(value: Tensor | float, shape: torch.Size) -> Tensor | float:

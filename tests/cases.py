@@ -17,9 +17,10 @@ from torch.distributions import (
     AffineTransform,
     Binomial,
     Categorical,
+    ComposeTransform,
     Distribution,
+    ExpTransform,
     Gamma,
-    Geometric,
     Gumbel,
     Laplace,
     MixtureSameFamily,
@@ -234,6 +235,7 @@ def map_floats(fn: Callable[[Tensor], Tensor], obj: Any) -> Any:
 LOC = torch.linspace(-0.5, 1.0, N, dtype=torch.float64)
 Y = torch.linspace(-1.47, 2.03, N, dtype=torch.float64)
 UNITS = AffineTransform(0.2, 1.5)
+LOG1P = ComposeTransform([AffineTransform(1.0, 1.0), ExpTransform().inv])
 
 
 def _plane(t: Tensor) -> MultivariateNormal:
@@ -261,6 +263,12 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     ),
     "propagate[function]": lambda t, y: propagate(torch.sin, Normal(t, 0.1)).log_prob(y),
     "propagate[units]": lambda t, y: propagate(UNITS, Laplace(t, 0.1)).log_prob(y),
+    "propagate[counts]": lambda t, y: propagate(LOG1P, Poisson(t.exp())).log_prob(
+        y.exp().round().log1p()
+    ),
+    "propagate[limits]": lambda t, y: propagate(ExpTransform(), censor(Laplace(t, 1.0), -0.5)).cdf(
+        y.exp()
+    ),
     "censor": lambda t, y: censor(Normal(t, 1.0), -0.5, 1.0).log_prob(y.clamp(-0.5, 1.0)),
     "censor[counts]": lambda t, y: censor(Binomial(40, t.sigmoid()), 20.0).log_prob(
         (20.0 + 5.0 * y).round().clamp(min=20.0)
@@ -334,7 +342,10 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "crps[histogram]": lambda t, y: metrics.crps(_histogram(t), y),
     "crps[quadrature]": lambda t, y: metrics.crps(Gumbel(t, 1.0), y),
     "crps[mixed counts]": lambda t, y: metrics.crps(
-        mixture([Poisson(t.exp()), Geometric(t.sigmoid())]), y.exp().round()
+        mixture([Poisson(t.exp()), Binomial(9, t.sigmoid())]), y.exp().round()
+    ),
+    "crps[counts on a log scale]": lambda t, y: metrics.crps(
+        propagate(LOG1P, censor(Poisson(t.exp()), high=6.0)), y.exp().round().clamp(max=6.0).log1p()
     ),
     "dawid_sebastiani": lambda t, y: metrics.dawid_sebastiani(_plane(t), _pair(y)),
     "energy_score": lambda t, y: metrics.energy_score(_joint_draws(t), _pair(y)),

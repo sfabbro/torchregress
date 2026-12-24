@@ -22,6 +22,10 @@ from ..utils.validation import match_shape
 from ._special import _low_rank_terms, _observed_terms
 from ._support import (
     Density,
+    _back,
+    _endless,
+    _masses,
+    atoms,
     density,
     elementwise,
     into_support,
@@ -197,14 +201,20 @@ def _observed(dist: Any, target: Tensor, mask: Tensor) -> Density:
     if isinstance(dist, Mixture):
         lp, inside = stacked([_observed(c, target, mask) for c in dist.components])
         return pooled(dist.logits + lp, inside, -1)
+    maps = cast(list[Transform], elementwise(dist))
     log_jacobian, ok = torch.zeros_like(target), torch.ones_like(mask)
-    for t in reversed(cast(list[Transform], elementwise(dist))):
+    mass, same = target, torch.zeros_like(mask)
+    if atoms(dist):
+        start = _endless(*_back(maps, target))
+        mass, on, same = _masses(dist, target, start)
+        mass = torch.where(on, mass, start)
+    for t in reversed(maps):
         target, side = into_support(t.codomain, target)
         ok = ok if side is None else ok & (side == 0)
         before = t.inv(target)
         log_jacobian = log_jacobian + t.log_abs_det_jacobian(before, target)
         target = before
-    lp, inside = _observed(dist.base_dist, target, mask)
-    ok = (ok | ~mask).all(-1)
-    lp = lp - torch.where(mask, log_jacobian, 0.0).sum(-1)
+    lp, inside = _observed(dist.base_dist, torch.where(same, mass, target), mask)
+    ok = (ok | same | ~mask).all(-1)
+    lp = lp - torch.where(mask & ~same, log_jacobian, 0.0).sum(-1)
     return lp, ok if inside is None else ok & inside

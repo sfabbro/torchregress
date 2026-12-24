@@ -29,8 +29,9 @@ one.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
-  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target. A
-  distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
+  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, and counts
+  and limits keep their probabilities under it. A distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the
+  device and the dtype of the others.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and

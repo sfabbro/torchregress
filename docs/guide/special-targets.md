@@ -62,6 +62,8 @@ print(rmse(head(naive(x)).mean, truth), rmse(head(aware(x)).mean, truth))
 ```
 
 The error of the mean falls from 0.21 to 0.03. Bounds can differ from row to row; `inf` means that a row has none.
+They are in the units of the targets, so a change of units comes first:
+`censor(propagate(units, pred), high=limit)`.
 Keep the rows at the limit: dropping them biases the fit as much as believing them. If they never
 reached the table, use `truncate`.
 

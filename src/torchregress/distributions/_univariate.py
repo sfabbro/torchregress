@@ -34,7 +34,6 @@ from torch.distributions import (
     Normal,
     Poisson,
     StudentT,
-    TransformedDistribution,
     Weibull,
 )
 
@@ -49,38 +48,21 @@ from ..utils.numerics import (
 )
 from . import _elementary
 from ._special import _reg_inc_beta, _reg_inc_gamma
-from ._support import _bounds, _constraint, into_support, log_sum
+from ._support import (
+    _bounds,
+    _constraint,
+    _is_transformed,
+    _pull,
+    _push,
+    atoms,
+    counts,
+    into_support,
+    is_discrete,
+    log_sum,
+    nearest,
+)
 from .pytree import _kind
 from .student_t_mixture import _mixture_tail_quantile
-
-
-def _is_transformed(d: Distribution) -> bool:
-    """Whether ``d`` is a one-to-one image of another distribution of one target."""
-    return (
-        isinstance(d, TransformedDistribution)
-        and type(d) not in _elementary.FAMILIES
-        and not (hasattr(d, "_to_normal") or d.event_shape or d.base_dist.event_shape)
-        and all(t.bijective for t in d.transforms)
-    )
-
-
-def _pull(d: Any, y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
-    """Where ``y`` comes from in the base of a transformed ``d``, the sign of the map there, and
-    where ``y`` lies outside its range (see :func:`into_support`)."""
-    sign, outside = 1, None
-    for t in reversed(d.transforms):
-        y, side = into_support(t.codomain, y)
-        if side is not None:
-            side = sign * side
-            outside = side if outside is None else torch.where(outside == 0, side, outside)
-        y, sign = t.inv(y), sign * t.sign
-    return y, sign, outside
-
-
-def _push(d: Any, x: Tensor) -> Tensor:
-    for t in d.transforms:
-        x = t(x)
-    return x
 
 
 def _sign(d: Any, like: Tensor) -> Tensor:
@@ -95,10 +77,6 @@ def _by_sign(sign: Any, up: Callable[[], Tensor], down: Callable[[], Tensor]) ->
     if not traced() and bool((sign > 0).all()):
         return up()
     return torch.where(sign > 0, up(), down())
-
-
-def is_discrete(d: Distribution) -> bool:
-    return bool(getattr(_constraint(d), "is_discrete", False))
 
 
 def _inside(d: Distribution, x: Tensor) -> tuple[Tensor, Optional[Tensor]]:
@@ -155,8 +133,9 @@ def _log_tail(d: Any, x: Tensor, upper: bool) -> Tensor:
         return log_sum(log_w + each, -1)
     if _is_transformed(d):
         x, sign, side = _pull(d, x)
-        base = partial(_log_tail, d.base_dist, x)
-        log_tail = _by_sign(sign, partial(base, upper), partial(base, not upper))
+        base = d.base_dist
+        up, down = partial(_log_tail, base, x, upper), partial(_log_before, base, x, not upper)
+        log_tail = _by_sign(sign, up, down)
     else:
         x, side = _inside(d, x)
         log_tail = _own_tail(d, x, upper, log=True)
@@ -183,11 +162,21 @@ def _cdf(d: Any, x: Tensor) -> Tensor:
         return (each * cast(Tensor, d.mixture_distribution.probs)).sum(-1)
     if _is_transformed(d):
         x, sign, side = _pull(d, x)
-        c = _by_sign(sign, partial(_cdf, d.base_dist, x), lambda: _log_sf(d.base_dist, x).exp())
+        rest = partial(_log_before, d.base_dist, x, upper=True)
+        c = _by_sign(sign, partial(_cdf, d.base_dist, x), lambda: rest().exp())
     else:
         x, side = _inside(d, x)
         c = _own_tail(d, x)
     return c if side is None else torch.where(side == 0, c, (side > 0).to(c.dtype))
+
+
+def _log_before(d: Distribution, x: Tensor, upper: bool) -> Tensor:
+    """``log P(Y < x)``, or ``log P(Y >= x)`` if ``upper``: :func:`_log_tail` but for a point mass
+    at ``x``."""
+    if counts(d) or not atoms(d):
+        return _log_tail(d, x.ceil() - 1.0 if counts(d) else x, upper)
+    below = _cdf_ends(d, x)[0]
+    return torch.log1p(-below) if upper else below.log()
 
 
 def _cdf_ends(d: Distribution, x: Tensor) -> tuple[Tensor, Tensor]:
@@ -199,8 +188,15 @@ def _cdf_ends(d: Distribution, x: Tensor) -> tuple[Tensor, Tensor]:
         ends = _cdf_ends(d.component_distribution, x.unsqueeze(-1))
         upto = (ends[1] * w).sum(-1)
         return upto if ends[0] is ends[1] else (ends[0] * w).sum(-1), upto
+    if _is_transformed(d) and atoms(d):
+        x, sign, side = _pull(d, x)
+        ends = torch.stack(_cdf_ends(d.base_dist, x))
+        ends = _by_sign(sign, lambda: ends, lambda: 1.0 - ends.flip(0))
+        if side is not None:
+            ends = torch.where(side == 0, ends, (side > 0).to(ends.dtype))
+        return ends[0], ends[1]
     upto = _cdf(d, x)
-    return _cdf(d, x - 1.0) if is_discrete(d) else upto, upto
+    return _cdf(d, x.ceil() - 1.0) if is_discrete(d) else upto, upto
 
 
 def _quantile(
@@ -272,6 +268,8 @@ def _solve(
         return torch.where(upper, right, tail(x, False)) if below else right
 
     x = _search(d, torch.where(upper, -q.log(), q.log()), log_mass, upper)
+    if atoms(d) > 1:  # single values, onto which a map brings what is close to them
+        return nearest(d, x)
     return _implicit_gradient(d, x, _below_one(q, upper), cdf)
 
 
@@ -415,6 +413,8 @@ def landmarks(d: Distribution, like: Tensor) -> Tensor:
     """A few values ``[L, *d.batch_shape]`` that enclose all but 1e-4 of the mass on either side
     and lie where most of it is: quantiles where they are cheap, else the ends of
     :func:`_bracket` and values up to three standard deviations from the mean."""
+    if hasattr(d, "_landmarks"):
+        return d._landmarks(like)
     lead = (-1,) + (1,) * len(d.batch_shape)
     cheap = type(d) in _elementary.FAMILIES or hasattr(d, "_from_normal") or _is_transformed(d)
     z = [-3.7, -2.3, -1.3, 0.0, 1.3, 2.3, 3.7] if cheap else [-3.0, -1.5, -0.5, 0.5, 1.5, 3.0]

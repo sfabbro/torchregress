@@ -57,13 +57,20 @@ from . import _elementary
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
+    Transformed,
     _all,
     _bounds,
     _constraint,
+    _is_transformed,
+    atoms,
+    closest,
     density,
     elementwise,
+    is_discrete,
     log_density,
     log_sum,
+    nearest,
+    origin,
     pooled,
     stacked,
     within,
@@ -71,16 +78,16 @@ from ._support import (
 from ._univariate import (
     _cdf,
     _cdf_ends,
-    _is_transformed,
+    _log_before,
     _log_cdf,
     _log_sf,
     _log_tail,
     _quantile,
     _quantile_exp,
     _solve,
-    is_discrete,
+    landmarks,
 )
-from .crps import closed_form, crps_by_quadrature
+from .crps import closed_form
 from .empirical import Empirical, _LinearCDF
 from .families import AsymmetricLaplace, SkewNormal, SkewT, ZeroInflatedPoisson
 from .pytree import (
@@ -366,11 +373,9 @@ class Mixture(Distribution):
 
     @property
     def support(self) -> constraints.Constraint:  # type: ignore[override]
-        """The components' support when all of them are discrete, else the real line."""
-        supports = [c.support for c in self.components]
-        if all(s is not None and s.is_discrete for s in supports):
-            return supports[0]
-        return constraints.real
+        """The whole numbers when all components are discrete, else the real line."""
+        whole = all(is_discrete(c) for c in self.components)
+        return constraints.nonnegative_integer if whole else constraints.real
 
     @property
     def probs(self) -> Tensor:
@@ -382,6 +387,15 @@ class Mixture(Distribution):
     def _weighted(self, values: Tensor) -> Tensor:
         w = self.probs.reshape(self.probs.shape + (1,) * len(self.event_shape))
         return (w * values).sum(_event_axis(self))
+
+    @property
+    def _atoms(self) -> int:
+        kinds = [atoms(c) for c in self.components]
+        return 2 if min(kinds) > 1 else min(1, max(kinds))
+
+    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+        near = self._stack([nearest(c, x, masses) for c in self.components])
+        return closest(near, x, _event_axis(self))
 
     @property
     def mean(self) -> Tensor:
@@ -714,29 +728,18 @@ def convolve(
     """
     dist, noise = _together([as_dist(d, "convolve(dist, noise)") for d in (dist, noise)])
     noise = _in_layout(noise, dist)
-    if _has_atoms(noise) and not _has_atoms(dist):
+    if atoms(noise) and not atoms(dist):
         dist, noise = noise, dist
     exact = _closed_convolution(dist, noise)
     exact = _noisy_counts(dist, noise) if exact is None else exact
     return exact if exact is not None else Convolved(dist, noise, n_samples=n_samples)
 
 
-def _has_atoms(d: Distribution) -> bool:
-    """Whether single values of ``d`` have a probability above 0."""
-    if isinstance(d, Mixture):
-        return any(_has_atoms(c) for c in d.components)
-    if isinstance(d, MixtureSameFamily):
-        return _has_atoms(d.component_distribution)
-    if _is_transformed(d):
-        return _has_atoms(cast(TransformedDistribution, d).base_dist)
-    return is_discrete(d) or isinstance(d, Censored)
-
-
 def _noisy_counts(d: Any, e: Distribution) -> Optional[Distribution]:
     """``d + e`` for a ``d`` with point masses that is a mixture, or that has other units."""
     from ._affine import AffineTransformed, _apply, _Map, shift
 
-    if not _has_atoms(d):
+    if not atoms(d):
         return None
     if isinstance(d, Mixture):
         return _conv_components(d, e)
@@ -788,7 +791,7 @@ class Convolved(Distribution):
         self.n_samples = None if n_samples is None else int(n_samples)
         names = f"{type(base).__name__} + {type(noise).__name__}"
         if self._one_target:
-            if _has_atoms(noise) or (_has_atoms(base) and type(base) not in _COUNTS):
+            if atoms(noise) or (atoms(base) and type(base) not in _COUNTS):
                 raise ValueError(
                     f"{names}: these point masses have no density to convolve. Censor after the "
                     "convolution; for other values k, mix the noise around each: "
@@ -1070,11 +1073,12 @@ class _Bounded(Distribution):
             x = torch.minimum(x, self.high)
         return x
 
-    def _before(self, bound: Optional[Tensor]) -> Optional[Tensor]:
-        """Where the CDF of the base is ``P(Y < bound)``: at the count before it, for counts."""
-        if bound is None or not is_discrete(self.base):
-            return bound
-        return bound.ceil() - 1.0
+    @property
+    def _atoms(self) -> int:
+        return atoms(self.base)
+
+    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+        return nearest(self.base, x, masses)
 
 
 def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distribution:
@@ -1086,7 +1090,29 @@ def _bounded(cls: type, dist: Distribution, low: _Bound, high: _Bound) -> Distri
     if type(dist) is Independent:
         inner = _bounded(cls, dist.base_dist, low, high)
         return Independent(inner, dist.reinterpreted_batch_ndims, validate_args=False)
+    if _is_transformed(dist) and atoms(dist):
+        return _bounded_image(cls, dist, low, high)
     return cast(Distribution, cls(dist, low, high))
+
+
+def _bounded_image(cls: type, dist: Any, low: _Bound, high: _Bound) -> Distribution:
+    """The image of the base with the limits, where its point masses can be compared with them."""
+    from ._affine import AffineTransformed
+
+    sign = math.prod(t.sign for t in dist.transforms)
+    by_row = isinstance(sign, Tensor)  # it may differ from row to row: both limits are needed
+    if by_row:
+        low, high = -math.inf if low is None else low, math.inf if high is None else high
+    ends = [_bound(limit, dist) for limit in (low, high)]
+    a, b = (None if end is None else origin(dist, end) for end in ends)
+    if by_row and a is not None and b is not None:
+        a, b = torch.where(sign > 0, a, b), torch.where(sign > 0, b, a)
+    elif not by_row and sign < 0:
+        a, b = b, a
+    inner = _bounded(cls, dist.base_dist, a, b)
+    if isinstance(dist, AffineTransformed):
+        return AffineTransformed(inner, dist._affine, validate_args=False)
+    return Transformed(inner, dist.transforms, validate_args=False)
 
 
 def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distribution:
@@ -1103,7 +1129,9 @@ def censor(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Distr
     a row with ``low=limit`` and ``y = limit``, a saturated value one with
     ``high=level`` and ``y = level``, also for counts. Bounds are per row (they
     broadcast against the batch shape, and ``[N]`` and ``[N, 1]`` are the same for
-    one target); ``-inf``/``inf`` means none.
+    one target); ``-inf``/``inf`` means none. Censor last, in the units of the
+    targets, as in ``censor(propagate(units, dist), low)``: a bound that goes through
+    a change of units may miss its targets by a rounding error.
     ``log_prob`` is the censored log-likelihood: the log density between the
     bounds and the log mass at them. ``Independent`` distributions are censored
     component by component.
@@ -1132,6 +1160,18 @@ class Censored(_Bounded):
         super().__init__(base, low, high)
 
     @property
+    def _atoms(self) -> int:
+        return max(1, atoms(self.base))
+
+    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+        ends = [torch.where(b.isinf(), math.nan, b) for b in (self.low, self.high) if b is not None]
+        near = torch.broadcast_tensors(self._clamp(nearest(self.base, x, masses)), *ends)
+        return closest(torch.stack(near, -1), x, -1)
+
+    def _beyond(self, x: Tensor) -> Tensor:
+        return (self._clamp(x) != x) & ~x.isnan()
+
+    @property
     def has_rsample(self) -> bool:  # type: ignore[override]
         return bool(self.base.has_rsample)
 
@@ -1144,8 +1184,8 @@ class Censored(_Bounded):
             inside = None if inside is None else inside | at
         if self.high is not None:
             at = value >= self.high
-            last = cast(Tensor, self._before(self.high))
-            lp = torch.where(at, _log_sf(self.base, torch.where(at, last, value)), lp)
+            rest = _log_before(self.base, torch.where(at, self.high, value), upper=True)
+            lp = torch.where(at, rest, lp)
             inside = None if inside is None else inside | at
         return lp, inside
 
@@ -1177,6 +1217,9 @@ class Censored(_Bounded):
         q = self._value(value)
         q = q.expand(torch.broadcast_shapes(q.shape, self.batch_shape))
         return self._clamp(_quantile(self.base, q))
+
+    def _landmarks(self, like: Tensor) -> Tensor:
+        return self._clamp(landmarks(self.base, like))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         return self._clamp(self.base.rsample(sample_shape))
@@ -1210,10 +1253,11 @@ def truncate(dist: Distribution, low: _Bound = None, high: _Bound = None) -> Dis
 
 
 def _tails(
-    d: Distribution, low: Optional[Tensor], high: Optional[Tensor]
+    d: Distribution, low: Optional[Tensor], high: Optional[Tensor], closed: bool
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """``log F`` at ``low`` and ``high``, then ``log(1 - F)``. A missing or infinite bound gets a
-    finite stand-in, so that no gradient passes through ``F(inf)``."""
+    """``log F`` at ``low`` and ``high``, then ``log(1 - F)``, where a point mass at ``low`` lies
+    above it if ``closed``. A missing or infinite bound gets a finite stand-in, so that no
+    gradient passes through ``F(inf)``."""
     ref = low if low is not None else high
     assert ref is not None
     lo = torch.full_like(ref, -math.inf) if low is None else low
@@ -1221,17 +1265,21 @@ def _tails(
     no_lo, no_hi = torch.isinf(lo), torch.isinf(hi)
     lo = torch.where(no_lo, torch.where(no_hi, 0.0, hi - 1.0), lo)
     hi = torch.where(no_hi, lo + 1.0, hi)
+    start = _log_before if closed else _log_tail
     return (
-        torch.where(no_lo, -math.inf, _log_cdf(d, lo)),
+        torch.where(no_lo, -math.inf, start(d, lo, False)),
         torch.where(no_hi, 0.0, _log_cdf(d, hi)),
-        torch.where(no_lo, 0.0, _log_sf(d, lo)),
+        torch.where(no_lo, 0.0, start(d, lo, True)),
         torch.where(no_hi, -math.inf, _log_sf(d, hi)),
     )
 
 
-def _log_interval_mass(d: Distribution, low: Optional[Tensor], high: Optional[Tensor]) -> Tensor:
-    """``log(F(high) - F(low))``, from whichever tail keeps the precision."""
-    below_lo, below_hi, above_lo, above_hi = _tails(d, low, high)
+def _log_interval_mass(
+    d: Distribution, low: Optional[Tensor], high: Optional[Tensor], closed: bool = True
+) -> Tensor:
+    """``log P(low <= Y <= high)``, or without ``low`` itself unless ``closed``, from whichever
+    tail keeps the precision."""
+    below_lo, below_hi, above_lo, above_hi = _tails(d, low, high, closed)
 
     def difference(log_a: Tensor, log_b: Tensor) -> Tensor:  # log(a - b)
         log_ratio = torch.where(log_a == -math.inf, -1.0, log_b - log_a)
@@ -1265,7 +1313,7 @@ class Truncated(_Bounded):
     @property
     def log_mass(self) -> Tensor:
         """``log P(low <= Y <= high)`` under the base."""
-        return _log_interval_mass(self.base, self._before(self.low), self.high)
+        return _log_interval_mass(self.base, self.low, self.high)
 
     def _density(self, value: Tensor) -> Density:
         value = self._value(value)
@@ -1279,13 +1327,15 @@ class Truncated(_Bounded):
 
     def _log_tail(self, x: Tensor, upper: bool) -> Tensor:
         """``log F(x)``, or ``log(1 - F(x))`` if ``upper``, from masses of the base."""
-        x, start = self._value(x), self._before(self.low)
+        x = self._value(x)
         x = x.floor() if is_discrete(self.base) else x
         inside = self._clamp(x)
-        ends = (inside, self.high) if upper else (start, inside)
-        out = (_log_interval_mass(self.base, *ends) - self.log_mass).clamp_max(0.0)
-        if start is not None:
-            out = torch.where(x <= start, 0.0 if upper else -math.inf, out)
+        ends = (inside, self.high) if upper else (self.low, inside)
+        out = _log_interval_mass(self.base, *ends, closed=not upper) - self.log_mass
+        out = out.clamp_max(0.0)
+        if self.low is not None:
+            none = x < self.low if atoms(self.base) else x <= self.low
+            out = torch.where(none, 0.0 if upper else -math.inf, out)
         if self.high is not None:
             out = torch.where(x >= self.high, -math.inf if upper else 0.0, out)
         return out
@@ -1296,8 +1346,8 @@ class Truncated(_Bounded):
     def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
         """The value with mass ``q`` below it, or above it where ``upper``. Solved in the tail of
         the base on whose side the interval lies, where levels do not round to 1."""
-        ends = self._before(self.low), self.high
-        below_lo, below_hi, above_lo, above_hi = _tails(self.base, *ends)
+        ends = _tails(self.base, self.low, self.high, closed=True)
+        below_lo, below_hi, above_lo, above_hi = ends
         right = above_lo < below_hi
         share = torch.where(right == upper, q, 1.0 - q).log() + self.log_mass
         level = torch.logaddexp(torch.where(right, above_hi, below_lo), share)
@@ -1396,20 +1446,11 @@ def _standardized(d: _Bounded, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tenso
 
 
 @closed_form(Censored)
-def _crps_censored(d: Any, y: Tensor) -> Tensor:
+def _crps_censored(d: Any, y: Tensor) -> Optional[Tensor]:
     r"""Between the bounds the CDF is that of the base; for a Normal
     :math:`\int_a^b (\Phi(t) - 1\{t \ge z\})^2 dt + |z - z_c|`."""
     if type(d.base) is not Normal:
-        between = d._clamp(y)
-        out = crps_by_quadrature(d.base, between, d._clamp) + (y - between).abs()
-        if is_discrete(d.base):  # a bound between two counts cuts a step of the CDF
-            if d.low is not None:
-                part = (d.low - d.low.floor()).nan_to_num()
-                out = out - part * _cdf(d.base, d.low).square()
-            if d.high is not None:
-                part = (d.high - d.high.floor()).nan_to_num()
-                out = out + part * (1.0 - _cdf(d.base, d.high)).square()
-        return out
+        return None
     z, a, b, zc = _standardized(d, y)
     std = _ndtr_k(zc) - _ndtr_k(a) + _ndtr_k(-zc) - _ndtr_k(-b) + (z - zc).abs()
     return d.base.scale * std
@@ -1573,6 +1614,7 @@ def _marginal_empirical(d: Empirical, idx: list[int], squeeze: bool) -> Distribu
     return Empirical(draws, event_dims=1, validate_args=False)
 
 
+@_register_marginal(Transformed)
 @_register_marginal(TransformedDistribution)
 def _marginal_transformed(
     d: TransformedDistribution, idx: list[int], squeeze: bool
@@ -1595,7 +1637,7 @@ def _marginal_transformed(
         t, shape = _expand_transform(t, shape)
         transforms.append(_map_params(pick, t))
     base = marginal(d.base_dist, idx[0] if squeeze else idx)
-    return TransformedDistribution(base, transforms, validate_args=False)
+    return Transformed(base, transforms, validate_args=False)
 
 
 def _t_components(df: Tensor, loc: Tensor, scale: Tensor) -> Distribution:

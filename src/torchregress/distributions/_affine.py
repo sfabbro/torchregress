@@ -26,6 +26,7 @@ from torch.distributions.transforms import AffineTransform
 from torch.types import _size
 
 from ._recalibrated import Recalibrated, RecalibratedJoint, Reweighted
+from ._support import Transformed, counts
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
 from .operators import (
@@ -201,7 +202,7 @@ def _recalibrated_joint(d: RecalibratedJoint, f: _Map) -> Distribution:
     return RecalibratedJoint(_apply(d.base, f), cast(Recalibrated, _recalibrated(d.marginals, f)))
 
 
-class AffineTransformed(D.TransformedDistribution):
+class AffineTransformed(Transformed):
     """``loc + scale * Y`` for ``Y ~ base_dist`` (``scale > 0``), with ``mean`` and ``variance``.
 
     torch's :class:`~torch.distributions.TransformedDistribution` has neither, which
@@ -243,6 +244,15 @@ class AffineTransformed(D.TransformedDistribution):
         return cov * k.unsqueeze(-1) * k.unsqueeze(-2)
 
 
+@_rule(Transformed, AffineTransformed)
+def _transformed(d: Any, f: _Map) -> Distribution:
+    if type(d) is AffineTransformed:
+        t = d._affine
+        t = AffineTransform(f.loc(t.loc), f.scale(t.scale), event_dim=t.event_dim)
+        return AffineTransformed(d.base_dist, t, validate_args=False)
+    return Transformed(d.base_dist, [*d.transforms, _transform(d, f)], validate_args=False)
+
+
 @_register_marginal(AffineTransformed)
 def _marginal_affine(d: AffineTransformed, idx: list[int], squeeze: bool) -> Distribution:
     part = cast(D.TransformedDistribution, _marginal_transformed(d, idx, squeeze))
@@ -250,15 +260,16 @@ def _marginal_affine(d: AffineTransformed, idx: list[int], squeeze: bool) -> Dis
     return _apply(part.base_dist, _Map(k=t.scale, delta=t.loc))
 
 
-def _wrap(d: Distribution, f: _Map) -> Distribution:
+def _transform(d: Distribution, f: _Map) -> AffineTransform:
     loc = f.center + f.delta - f.k * f.center  # y -> loc + k * y
-    transform = AffineTransform(loc, f.k, event_dim=len(d.event_shape))
-    return AffineTransformed(d, transform, validate_args=False)
+    return AffineTransform(loc, f.k, event_dim=len(d.event_shape))
 
 
 def _apply(d: Distribution, f: _Map) -> Distribution:
     rule = _RULES.get(type(d))
-    return rule(d, f) if rule is not None else _wrap(d, f)
+    if rule is None or (counts(d) and type(d) is not D.Independent):  # counts stay whole numbers
+        return AffineTransformed(d, _transform(d, f), validate_args=False)
+    return rule(d, f)
 
 
 def shift(dist: Distribution, delta: _Num) -> Distribution:

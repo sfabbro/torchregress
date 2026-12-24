@@ -13,7 +13,8 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, TransformedDistribution
 
-from .distributions._univariate import _quantile, is_discrete
+from .distributions._support import atoms
+from .distributions._univariate import _quantile
 from .distributions.pytree import _reference_tensor
 from .utils.validation import as_dist, match_shape
 
@@ -104,9 +105,9 @@ def scalar_base(dist: Distribution) -> Distribution:
 
 
 def continuous(dist: Distribution, who: str) -> None:
-    """Refuse a discrete distribution, which calibration would take off its support."""
+    """Refuse counts, in any units, which calibration would take off their values."""
     base = scalar_base(as_dist(dist, who))
-    if is_discrete(base):
+    if atoms(base) > 1:
         raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
 
 

@@ -498,7 +498,8 @@ class CTI(_Predictor):
     tests membership, and :func:`~torchregress.distributions.interval` gives the smallest
     interval that holds a set.
 
-    With a :class:`~torchregress.distributions.Histogram`, the sets are its densest bins.
+    With a :class:`~torchregress.distributions.Histogram`, the sets are its densest bins, and
+    with a distribution over counts its most probable values.
     For several targets (an event axis), the sets are joint: they have ``contains`` but no
     interval; :class:`~torchregress.joint.JointConformal` also gives their volumes and
     bounding boxes, and scores whose sets adapt to each row.
