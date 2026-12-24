@@ -47,7 +47,7 @@ from torch.distributions import (
 from torch.types import _size
 
 from ..utils.validation import as_dist
-from ._special import _icdf_by_bisection, _log1mexp
+from ._special import _icdf_by_bisection, _log1mexp, _traced
 from ._support import (
     Density,
     _bounds,
@@ -405,7 +405,7 @@ class Mixture(Distribution):
         # as many draws as the row that takes most from it.
         shape = self._extended_shape(torch.Size(sample_shape))
         m, event = torch.Size(sample_shape).numel(), (1,) * len(self.event_shape)
-        traced = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+        traced = _traced()
         with torch.no_grad():
             pick = Categorical(logits=self.logits, validate_args=False).sample((m,))
             out = None

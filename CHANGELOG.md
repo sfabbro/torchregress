@@ -42,16 +42,22 @@ one.
   `conditional_coverage` show where intervals fail.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
+- **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
+  level, not once per row. A million Student-t intervals with one `df` take a second.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used.
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
-  can nest its bins.
+  can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
   estimate, so `interval(estimate, alpha)` is its confidence interval.
+- **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
+  (`labeled_pred_mask`), which count with their label alone, and independent Gaussian measurements that depend on the
+  same parameters (`external`). `PPIEstimate` has the effective numbers of rows (`n_eff`) and a test that the gold and
+  the unlabelled rows agree in their predicted score (`balance`, `balance_pvalue`).
 - **Shift**: `LabelShift` and `DensityRatio`, and `BayesianLinearHead(forgetting=...)` for streams that drift.
 - **Documentation**: a quick start, short guides, a cookbook, a gallery of examples, the full mathematical definitions,
   and an API reference made from the docstrings. The tests run the code of every page.
@@ -369,6 +375,11 @@ The names stay, but the numbers differ from 0.5.0.
   median.
 - `EstimatingEquationPPI` draws the resamples of its bootstrap on the CPU, so that a seed gives the same region on every
   device.
+- `EstimatingEquationPPI` raises an error if the rows do not identify every free parameter, and names those that they
+  leave open. It returned one of the solutions, which one depended on the start, with `converged=True` and a small
+  standard error.
+- `EstimatingEquationPPI` shortens a step that leaves the domain of the score, where the score raises a `ValueError` or
+  returns NaN; the error ended the fit. `converged` is judged by the full step, not by the part of it that was taken.
 
 ### Fixed
 

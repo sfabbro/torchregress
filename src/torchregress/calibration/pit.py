@@ -12,6 +12,7 @@ from torch.distributions import Distribution, Independent
 
 from .._predictions import continuous, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
+from .._state import _Saved
 from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, score_map
 from ..distributions._support import density
 from ..distributions._univariate import _normal_scores
@@ -75,7 +76,8 @@ def _fit_maps(
     if draws is None:
         w = _normal_scores(base, y)
         lp, inside = density(base, y)
-        possible = torch.isfinite(lp) if inside is None else torch.isfinite(lp) & inside
+        possible = torch.isfinite(w) & torch.isfinite(lp)
+        possible = possible if inside is None else possible & inside
     else:
         event = tuple(dist.event_shape)
         draws, rows = draws.reshape((draws.shape[0], -1) + event), y.reshape((-1,) + event)
@@ -89,7 +91,7 @@ def _fit_maps(
         seen = w[mine & possible]
         if seen.numel() == 0:
             raise ValueError(f"{who}: no calibration target has a density under its prediction")
-        # A target where the prediction has no mass counts as the most extreme of the others.
+        # A target at or beyond an end of the prediction counts as the most extreme of the others.
         maps.append(score_map(w[mine].clamp(*seen.aminmax()), n_knots))
     return tuple(maps)
 
@@ -124,7 +126,7 @@ def _check_knots(n_knots: Any) -> None:
 
 
 @dataclass
-class PITCalibrator:
+class PITCalibrator(_Saved):
     r"""Recalibrates each target of a prediction through its PIT values (Kuleshov et al. 2018).
 
     ``fit(pred, y)`` takes the probability integral transforms :math:`u_i = F(y_i \mid x_i)` of
@@ -249,7 +251,7 @@ def _target_index(pred: Distribution, device: torch.device) -> Tensor:
 
 
 @dataclass
-class BinnedPITCalibrator:
+class BinnedPITCalibrator(_Saved):
     r"""Recalibrates through PIT values separately in bins of covariates.
 
     One map makes the PIT values uniform on average, and trades a region where the predictions
@@ -271,6 +273,8 @@ class BinnedPITCalibrator:
         n_knots, n_samples: As in :class:`PITCalibrator`.
 
     Attributes:
+        edges_: The inner edges ``[1, n_bins - 1]`` of the bins of each covariate column. With
+            ``nested`` they have a row for each cell of the columns before it.
         maps_: One fitted map per cell.
 
     Example:
@@ -298,8 +302,7 @@ class BinnedPITCalibrator:
 
     def __post_init__(self) -> None:
         _check_knots(self.n_knots)
-        self._edges: Optional[list[Tensor]] = None
-        self._bins: tuple[int, ...] = ()
+        self.edges_: tuple[Tensor, ...] = ()
         self.maps_: tuple[_Spline, ...] = ()
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
@@ -316,14 +319,14 @@ class BinnedPITCalibrator:
 
     def cells(self, covariates: Tensor) -> Tensor:
         """Cell index of each row, in ``[0, prod(n_bins))``."""
-        if self._edges is None:
+        if not self.edges_:
             raise not_fitted(self, "fit(pred, y, covariates)")
         c = self._columns(covariates)
-        if c.shape[1] != len(self._edges):
-            raise ValueError(f"fitted on {len(self._edges)} covariate columns, got {c.shape[1]}")
+        if c.shape[1] != len(self.edges_):
+            raise ValueError(f"fitted on {len(self.edges_)} covariate columns, got {c.shape[1]}")
         cell = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
-        for x, b, edges in zip(c.unbind(1), self._bins, self._edges, strict=True):
-            cell = cell * b + self._column_bin(x, edges.to(c.device), cell)
+        for x, edges in zip(c.unbind(1), self.edges_, strict=True):
+            cell = cell * (edges.shape[1] + 1) + self._column_bin(x, edges.to(c.device), cell)
         return cell
 
     def _column_bin(self, x: Tensor, edges: Tensor, parent: Tensor) -> Tensor:
@@ -352,7 +355,7 @@ class BinnedPITCalibrator:
         bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
         if len(bins) != c.shape[1] or min(bins) < 1:
             raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
-        self._bins, self._edges = bins, []
+        edges: list[Tensor] = []
         cell = torch.zeros(n, dtype=torch.long, device=c.device)
         for j, (x, b) in enumerate(zip(c.unbind(1), bins, strict=True)):
             levels = torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
@@ -365,8 +368,8 @@ class BinnedPITCalibrator:
                         f"column {j}: parent cell {small[0]} holds {groups[small[0]].numel()} "
                         f"calibration rows (< min_count={self.min_count}); use fewer bins"
                     )
-            self._edges.append(torch.stack([torch.quantile(g, levels) for g in groups]))
-            cell = cell * b + self._column_bin(x, self._edges[j], cell)
+            edges.append(torch.stack([torch.quantile(g, levels) for g in groups]))
+            cell = cell * b + self._column_bin(x, edges[j], cell)
         counts = torch.bincount(cell, minlength=math.prod(bins))
         if int(counts.min()) < self.min_count:
             k = int(counts.argmin())
@@ -376,6 +379,7 @@ class BinnedPITCalibrator:
             )
         cell = cell.reshape(pred.batch_shape).to(y.device)
         self.maps_ = _fit_maps(pred, y, cell, len(counts), self.n_knots, self.n_samples, who)
+        self.edges_ = tuple(edges)
         self._rows = row_keys(pred, y, rows)
         return self
 

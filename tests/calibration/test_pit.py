@@ -22,7 +22,9 @@ from torchregress.distributions import (
     StudentTMixture,
     interval,
     marginal,
+    mixture,
     tree_map,
+    truncate,
 )
 from torchregress.models import create_flow_model
 
@@ -141,6 +143,28 @@ def test_targets_beyond_the_support_count_as_the_most_extreme() -> None:
     assert float(q) == pytest.approx(0.5, abs=0.08)
     with pytest.raises(ValueError, match="density"):
         PITCalibrator().fit(pred, y + 20.0)
+
+
+@pytest.mark.parametrize("family", ["uniform", "mixture", "histogram", "truncated"])
+def test_the_cdf_is_0_and_1_at_the_ends_of_the_support(family: str) -> None:
+    """Also with targets that pile up there, and those exactly at an end move no knot."""
+    n = 2000
+    zero, two = torch.zeros(n, dtype=F64), torch.full((n,), 2.0, dtype=F64)
+    pred = {
+        "uniform": Uniform(zero, two),
+        "mixture": mixture([Uniform(zero, two), Uniform(zero, 0.5 * two)]),
+        "histogram": Histogram(torch.linspace(0.0, 2.0, 6, dtype=F64), torch.ones(n, 5)),
+        "truncated": truncate(Normal(zero, 1.0), 0.0, 2.0),
+    }[family]
+    g = torch.Generator().manual_seed(0)
+    y = 2.0 * torch.special.ndtr(3.0 * torch.randn(n, dtype=F64, generator=g))
+    extreme = y.clone()
+    extreme[y.argmin()], extreme[y.argmax()] = 0.0, 2.0
+    new, moved = (PITCalibrator().fit(pred, t)(pred) for t in (y, extreme))
+    for out in (new, moved):
+        assert (out.cdf(zero) == 0.0).all() and (out.cdf(two) == 1.0).all()
+        assert not out.log_prob(torch.stack([zero, two])).isnan().any()
+    torch.testing.assert_close(moved.cdf(y), new.cdf(y), atol=2.0 / n, rtol=0)
 
 
 def test_rows_survive_tree_map() -> None:

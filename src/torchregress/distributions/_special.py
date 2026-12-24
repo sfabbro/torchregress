@@ -17,6 +17,11 @@ from torch.distributions import Distribution
 from ..utils.numerics import to_f64, work_dtype
 
 
+def _traced() -> bool:
+    """Whether ``torch.compile`` or ``torch.func`` traces, and nothing may depend on a value."""
+    return torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+
+
 def _log1mexp(x: Tensor) -> Tensor:
     """``log(1 - exp(x))`` for ``x < 0`` (Maechler 2012, "Accurately computing
     log(1 - exp(-|a|))"). Each formula sees its own values only, so the gradient is finite."""
@@ -71,7 +76,7 @@ def _icdf_by_bisection(
         lo, hi, _ = torch.broadcast_tensors(lo, hi, q)
         # torch.compile and vmap cannot stop on a value: they double the bracket a fixed 24
         # times (2**24 initial widths), which changes nothing once the bracket holds q.
-        fixed = torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active()
+        fixed = _traced()
         for _ in range(24 if fixed else 60):
             below = cdf(lo) > q
             above = cdf(hi) < q

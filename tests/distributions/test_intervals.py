@@ -16,6 +16,9 @@ from scipy import stats
 import torchregress.metrics as M
 from torchregress.distributions import (
     Empirical,
+    SkewNormal,
+    SkewT,
+    _univariate,
     censor,
     contains,
     interval,
@@ -197,6 +200,45 @@ def test_bisected_bounds_carry_the_implicit_gradient() -> None:
             with torch.no_grad():
                 numeric.view(-1)[i] = (objective(*plus) - objective(*minus)) / (2 * eps)
         torch.testing.assert_close(leaf.grad, numeric, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        lambda loc, scale, k: D.StudentT(k, loc, scale),
+        SkewNormal,
+        lambda loc, scale, k: SkewT(loc, scale, 0.5 * k, k),
+        lambda loc, scale, k: D.Gamma(k, scale),
+    ],
+    ids=["StudentT", "SkewNormal", "SkewT", "Gamma"],
+)
+def test_rows_that_share_a_shape_share_one_solved_quantile(family, monkeypatch) -> None:
+    solved = []
+    for name, level in (("_icdf_by_bisection", 1), ("_mixture_tail_quantile", 0)):
+
+        def solve(*args, _run=getattr(_univariate, name), _level=level, **kwargs):
+            solved.append(args[_level].numel())
+            return _run(*args, **kwargs)
+
+        monkeypatch.setattr(_univariate, name, solve)
+    params = [_r(30), _r(30, seed=1).exp(), torch.tensor([3.0, 5.0], dtype=F64).repeat(15)]
+    dist = family(*params)
+    lo, hi = interval(dist, alpha=0.2)
+    assert sum(solved) == 4  # two shapes, two bounds
+    for bound, level in ((lo, 0.1), (hi, 0.9)):
+        torch.testing.assert_close(_univariate._cdf(dist, bound), torch.full_like(bound, level))
+
+    # Each row keeps its own gradient, also for a shape that it shares. That of torch for the
+    # shape of a gamma is right to 1e-4.
+    leaves = [p.clone().requires_grad_() for p in params]
+    interval(family(*leaves), alpha=0.2)[1].sum().backward()
+    for k, leaf in enumerate(leaves):
+        up, down = (
+            interval(family(*(p + eps * (i == k) for i, p in enumerate(params))), alpha=0.2)[1]
+            for eps in (1e-6, -1e-6)
+        )
+        grad = torch.zeros_like(leaf) if leaf.grad is None else leaf.grad
+        torch.testing.assert_close(grad, (up - down) / 2e-6, rtol=1e-3, atol=1e-6)
 
 
 def test_implicit_gradient_leaves_values_unchanged() -> None:

@@ -195,7 +195,9 @@ class DistributionPPI:
       (the regression estimator of survey sampling);
     * :math:`b_i = a_i\, p_T(x_i) / p_G(x_i)` for labels from another population :math:`G` with the
       same :math:`p(y \mid x)` (:func:`cross_fit_density_ratio`). The estimate is then right when
-      the ratio or the prediction is (Robins, Rotnitzky and Zhao, 1994).
+      the ratio is, and with ``lam=1`` also when only the prediction is (Robins, Rotnitzky and
+      Zhao, 1994). Any other ``lam``, the default included, keeps :math:`1 - \Lambda` times the
+      difference between the weighted gold rows and the target.
 
     Features that sum to one (a histogram) leave their last coordinate out of the equation, and
     the estimate restores it.
@@ -211,7 +213,8 @@ class DistributionPPI:
             ``a * r(x)`` under covariate shift).
         unlabeled_weights: Target analysis weights ``a`` ``[N]``.
         labeled_blocks, unlabeled_blocks: Shared integer block labels.
-        lam: As in :class:`EstimatingEquationPPI`; default ``"auto_diag"``.
+        lam: As in :class:`EstimatingEquationPPI`; default ``"auto_diag"``. Use ``1`` where the
+            weights are estimated.
         sum_to_one: Drop the implied last coordinate.  Default: the feature map's
             ``partition_of_unity`` attribute (``False`` for a plain callable).  When
             set, every feature row (true and predicted) must sum to one within

@@ -20,15 +20,23 @@ icon: lucide/gauge
 ::: torchregress.calibration.BinnedPITCalibrator
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]
 
 ::: torchregress.calibration.IsotonicMeanCalibrator
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]
 
 ::: torchregress.calibration.PITCalibrator
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]
 
 ::: torchregress.calibration.VarianceTemperatureScaler
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]

@@ -73,11 +73,21 @@ $$
 \tag{I4}
 $$
 
+A labelled row without a prediction has \(m_i = 0\), and the first term is then multiplied by the
+share of \(\sum_i b_i\) that has one (`labeled_pred_mask`).
+
 The weights carry the design: \(b_i = a_i / \pi_i\) for a labelled sample drawn with
 probability \(\pi_i\), and \(b_i = a_i\, p_T(x_i) / p_G(x_i)\) when the labels come from
-another population \(G\) than the target \(T\). Dependent rows share a *block*
-\(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised contribution of block \(k\) to
-(I4),
+another population \(G\) than the target \(T\). If \(\E[\psi(\theta; z) \given x] = 0\) for
+every \(x\), as in a regression that holds everywhere, all populations have the same
+\(\theta\). It is then better to keep \(b_i = 1\) and to weight the unlabelled rows,
+\(a_j \propto p_G(x_j) / p_T(x_j)\): nothing blows up where labels are rare, and rows where there
+are none get no weight. The estimate reports the difference of the two sums over \(m\) in
+standard errors (`balance`): away from zero, the weights do not match the samples, and the
+predictions bias the estimate.
+
+Dependent rows share a *block* \(k = 1, \dots, K\). With \(\mathrm{IF}_k\) the linearised
+contribution of block \(k\) to (I4),
 
 <a id="eq-ppi-region"></a>
 
@@ -94,6 +104,15 @@ The confidence region is \(\{\theta_0 : T(\theta_0) \le c\}\), with \(c\) a quan
 [Stock and Wright 2000](https://doi.org/10.1111/1468-0262.00151)). It needs no
 consistent point estimate, so it stays valid when \(\theta\) is hardly identified.
 Nuisance coordinates are profiled, and each takes one degree of freedom.
+
+An independent measurement that depends on \(\theta\), with residual \(r(\theta)\), zero on average
+at the truth, and Gaussian errors of covariance \(C = L L^\top\), adds the equations
+\(L^{-1} r(\theta) = 0\) with unit covariance (`external`). It may have parameters of its own. There
+are then more equations than parameters: \(\hat\theta\) minimises \(T\), as in least squares, and the
+minimum measures the misfit. The region leaves the misfit out. With \(H\) the derivative of all the
+equations \(\hat U\) by \(\theta\), it uses
+\(T = \hat U^\top \hat\Sigma^{-1} H (H^\top \hat\Sigma^{-1} H)^{-1} H^\top \hat\Sigma^{-1} \hat U\) with
+\(P\) degrees of freedom.
 
 [`DistributionPPI`][torchregress.inference.DistributionPPI] is the case
 \(\psi = h(y) - \theta\): bins of a histogram, values of a CDF or coefficients of a

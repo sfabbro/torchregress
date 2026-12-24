@@ -3,6 +3,62 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-24: recalibration, faster and saved (fa9144a)
+
+Done, from the same audit of cosmodist:
+
+- Quantiles of a Student-t, a skew-normal, a skew-t and a gamma are solved once
+  for each distinct shape and level: a million Student-t intervals take 0.6 s
+  instead of 43 s (2f37473).
+- A recalibrated CDF is 0 and 1 at the ends of the support. It stopped at 0.998
+  for bounded laws, and one calibration target exactly at an end turned every
+  value into NaN (8407aa7).
+- `PITCalibrator` and `BinnedPITCalibrator` are 1.2 to 2.8 times faster, about
+  the speed of 0.5 (261c8e8).
+- `state_dict()` and `load_state_dict()` on the six fitted calibrators, so that
+  cosmodist no longer writes their private attributes (fa9144a).
+- Checks: ruff check and format; calibration, conformal, distributions, joint,
+  inference, API contracts, estimators, compile, memory, docstring and docs
+  tests (2,320 passed, 14 skipped, 3 expected failures); `gen_api_pages.py`
+  changes nothing; `ty check src` as before. Losses, models, metrics and viz
+  tests not run: no change touches them.
+- cosmodist's lock moves to this revision.
+
+Open questions: none.
+
+## 2026-12-24: estimating equations for the cosmology fit (4b3cf20)
+
+Done, all in `inference.EstimatingEquationPPI`, found by the audit of cosmodist:
+
+- A fit whose rows do not identify every parameter raises, and names the
+  direction. Before, the pseudo-inverse returned a point and a finite
+  covariance (82d8d2d).
+- A step that leaves the domain of the score (a negative matter density, for
+  one) is shortened instead of ending the fit; 5 to 29 % of realistic small
+  samples failed on it (2e4cb9a).
+- Rounding errors no longer stall the solver when there are more equations than
+  parameters: `converged` came out false after 50 steps of 25 halvings each. A region
+  of cosmodist's cosmology fit with 20,000 rows takes 2 s per point instead of 14
+  (bc5e99a).
+- `labeled_pred_mask`: gold rows without a prediction count with their label
+  alone (a980276).
+- `PPIEstimate.balance`, `balance_pvalue` and `n_eff`: does the predicted score
+  agree between the gold and the unlabelled rows, and how many rows is each
+  sample worth after its weights (7ddc01f).
+- `external`: independent Gaussian measurements of functions of the same
+  parameters, such as BAO distances. The region statistic leaves their misfit
+  out, so its degrees of freedom stay the parameters of interest (4b3cf20).
+- Why: with gold and unlabelled rows of different depth and default weights,
+  the 95 % region of cosmodist's `distance_redshift_ppi` covered the truth 2 to
+  57 % of the time. Weights `pi(x)` on the unlabelled rows restore 96 %;
+  `balance` shows the problem before it costs a run.
+- Checks: ruff check and format; inference, public API, docs reference and docs
+  text tests (172 passed), code in docs and docstrings about inference (12
+  passed); `ty check src` as before (14 errors, 118 warnings, none in the
+  changed file); `gen_api_pages.py` changes nothing. Full suite not run.
+
+Open questions: none.
+
 ## 2026-12-10: doubly robust self-training loss
 
 Done:

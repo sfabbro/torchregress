@@ -67,9 +67,10 @@ def _between(low: Any, high: Any, discrete: bool) -> Any:
     return torch.where(torch.isinf(high), low + 1, 0.5 * (low + high))
 
 
-def into_support(constraint: Any, y: Tensor) -> tuple[Tensor, Optional[Tensor]]:
+def into_support(constraint: Any, y: Tensor, ends: bool = True) -> tuple[Tensor, Optional[Tensor]]:
     """``y`` with the values outside the bounds of ``constraint`` moved to a point between them,
-    and where each was: -1 below, 1 above, 0 inside. ``None`` if there are no bounds."""
+    and where each was: -1 below, 1 above, 0 inside. ``None`` if there are no bounds, which
+    themselves count as outside unless ``ends``."""
     low, high = _bounds(constraint)
     if low is None and high is None:
         return y, None
@@ -77,6 +78,8 @@ def into_support(constraint: Any, y: Tensor) -> tuple[Tensor, Optional[Tensor]]:
         _between(low, high, constraint.is_discrete), dtype=y.dtype, device=y.device
     )
     inside = constraint.check(y) | y.isnan()  # NaN stays NaN
+    for end in () if ends else (low, high):
+        inside = inside if end is None else inside & (y != end)
     side = torch.where(inside, 0, torch.where(y < point, -1, 1))
     return torch.where(inside, y, point), side
 

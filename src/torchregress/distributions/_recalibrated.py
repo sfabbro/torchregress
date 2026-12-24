@@ -27,6 +27,7 @@ from ..utils.numerics import (
     to_f64,
     work_dtype,
 )
+from ._special import _traced
 from ._support import Density, density, log_density, within
 from ._univariate import _from_normal_scores, _ndtri_exp, _normal_scores
 from .masking import _observed, exact_marginals
@@ -35,6 +36,7 @@ from .pytree import _map_params, _reference_tensor, _register
 
 _NODES = 256  # quadrature nodes of the moments, over normal scores
 _SPAN = 8.0  # normal scores within which they lie
+_END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
 
 
 class _Spline:
@@ -167,12 +169,19 @@ class Recalibrated(Distribution):
         r""":math:`\tilde G`, or its inverse, of ``w [*S, *batch]``, and the log slope there."""
         if len(self.maps) == 1:
             return self.maps[0](w, inverse)
-        w = w.expand(torch.broadcast_shapes(w.shape, self.cell.shape))
+        shape = torch.broadcast_shapes(w.shape, self.cell.shape)
+        w = w.expand(shape).reshape(-1, self.cell.numel())
         out, log_slope = torch.zeros_like(w), torch.zeros_like(w)
-        for c, spline in enumerate(self.maps):
-            mine = self.cell == c
-            out[..., mine], log_slope[..., mine] = spline(w[..., mine], inverse)
-        return out, log_slope
+        for spline, rows in zip(self.maps, self._cells(), strict=True):
+            out[:, rows], log_slope[:, rows] = spline(w[:, rows], inverse)
+        return out.reshape(shape), log_slope.reshape(shape)
+
+    def _cells(self) -> Sequence[Tensor]:
+        """Which elements of the flat batch each map is for."""
+        cell, n = self.cell.reshape(-1), len(self.maps)
+        if _traced():  # a list of sizes would depend on the values
+            return [(cell == c).nonzero()[:, 0] for c in range(n)]
+        return cell.argsort(stable=True).split(torch.bincount(cell, minlength=n).tolist())
 
     def _to_normal(self, y: Tensor) -> Tensor:
         """The normal scores of ``y``."""
@@ -187,7 +196,7 @@ class Recalibrated(Distribution):
         """The normal scores that ``y`` has here, its log density and whether it lies in the
         support."""
         lp, inside = density(self.base, y)
-        w = _normal_scores(self.base, y)
+        w = _normal_scores(self.base, y).nan_to_num(math.nan, _END, -_END)
         w = w if inside is None else torch.where(inside, w, 0.0)
         new, log_slope = self._map(w)
         return new, (lp + log_slope + 0.5 * (w.square() - new.square()), inside)

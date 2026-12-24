@@ -118,24 +118,38 @@ def test_single_precision_rows_reach_the_score_in_double():
     torch.testing.assert_close(single.se, double.se)
 
 
-def _brute_force_score(ee, theta, lam, rows_g, rows_u):
+def _some_without_prediction(n, kind):
+    """Which of ``n`` gold rows have a prediction: all, or a share that differs between blocks."""
+    return torch.ones(n, dtype=torch.bool) if kind == "all" else torch.arange(n) % 11 % 3 > 0
+
+
+def _brute_force_score(theta, lam, y, f, fu, has, rows_g, rows_u):
     """Score recomputed from resampled rows (block bootstrap by duplication)."""
-    psi = ee.score_fn(theta, ee.labeled[rows_g])
-    mg = ee.score_fn(theta, ee.labeled_pred[rows_g])
-    mu = ee.score_fn(theta, ee.unlabeled_pred[rows_u])
-    return (psi - lam * mg).mean(0) + lam * mu.mean(0)
+    psi, m = y[rows_g] - theta, torch.where(has[:, None], f - theta, 0.0)[rows_g]
+    share = has[rows_g].double().mean()
+    return (psi - lam * m).mean(0) + lam * share * (fu[rows_u] - theta).mean(0)
 
 
-def test_exact_bootstrap_matches_resampling():
+@pytest.mark.parametrize("predicted", ["all", "some"])
+def test_exact_bootstrap_matches_resampling(predicted):
     y, f, fu = _mean_data(n=60, big_n=400, d=2)
     gb = torch.arange(60) % 7
     ub = torch.arange(400) % 7
-    ee = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
+    has = _some_without_prediction(60, predicted)
+    ee = EstimatingEquationPPI(
+        mean_score,
+        y,
+        torch.where(has[:, None], f, math.nan),
+        fu,
+        labeled_pred_mask=has,
+        labeled_blocks=gb,
+        unlabeled_blocks=ub,
+    )
     theta = torch.tensor([0.9, 1.1], dtype=DT)
-    tot = ee.block_totals(theta)
+    tot = ee.block_totals(theta, jacobian=True)
     lam = 0.7
-    counts = ee._counts(5, seed=3)
-    u_fast, _ = ee._resampled_statistic(tot, lam, counts, None, tot.score(lam))
+    counts = ee._counts(5, torch.Generator().manual_seed(3))
+    u_fast, _ = ee._resampled_statistic(tot, lam, counts, torch.zeros(5, 0), ())
     for b in range(5):
         rows_g = torch.cat(
             [
@@ -149,7 +163,56 @@ def test_exact_bootstrap_matches_resampling():
                 for k, c in enumerate(counts[b])
             ]
         )
-        torch.testing.assert_close(u_fast[b], _brute_force_score(ee, theta, lam, rows_g, rows_u))
+        want = _brute_force_score(theta, lam, y, f, fu, has, rows_g, rows_u)
+        torch.testing.assert_close(u_fast[b], want)
+
+
+@pytest.mark.parametrize("predicted", ["all", "some"])
+@pytest.mark.parametrize("lam", [0.7, torch.tensor([0.2, 0.9], dtype=DT)])
+def test_influence_is_the_derivative_by_the_weight_of_a_block(predicted, lam):
+    y, f, fu = _mean_data(n=60, big_n=400, d=2)
+    gb, ub = torch.arange(60) % 7, torch.arange(400) % 7
+    has = _some_without_prediction(60, predicted)
+    theta = torch.tensor([0.9, 1.1], dtype=DT)
+
+    def totals(block, change):  # with the weights of one block changed by a small factor
+        ppi = EstimatingEquationPPI(
+            mean_score,
+            y,
+            f,
+            fu,
+            labeled_pred_mask=has,
+            labeled_weights=1.0 + change * (gb == block).double(),
+            unlabeled_weights=1.0 + change * (ub == block).double(),
+            labeled_blocks=gb,
+            unlabeled_blocks=ub,
+        )
+        return ppi.block_totals(theta)
+
+    step = 1e-5
+    for block, want in enumerate(totals(0, 0.0).influence(lam)):
+        up, down = (totals(block, change).score(lam) for change in (step, -step))
+        torch.testing.assert_close((up - down) / (2 * step), want, rtol=1e-6, atol=1e-9)
+
+
+def test_gold_rows_without_a_prediction_count_with_their_label():
+    g = torch.Generator().manual_seed(7)
+    y, yu = (1.0 + torch.randn(m, 1, generator=g, dtype=DT) for m in (300, 20_000))
+    f, fu = (v + 2.0 * torch.randn(len(v), 1, generator=g, dtype=DT) for v in (y, yu))
+    has = _some_without_prediction(300, "some")
+    f = torch.where(has[:, None], f, math.nan)
+    est = EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=has).fit([0.0])
+    share = float(has.double().mean())
+    want = y.mean() - est.lam * share * (f[has].mean() - fu.mean())
+    assert est.theta.item() == pytest.approx(float(want), abs=1e-9)
+    # Var = [sum of (1 - rho^2) over the rows with a prediction + the others] / n^2, rho^2 = 1/5.
+    assert est.variance_ratio.item() == pytest.approx(1 - share / 5, abs=0.05)
+    fewer = EstimatingEquationPPI(mean_score, y[has], f[has], fu).fit([0.0])
+    assert est.se.item() < 0.9 * fewer.se.item()
+    with pytest.raises(ValueError, match="no gold row has a prediction"):
+        EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=~has & has)
+    with pytest.raises(ValueError, match="300 entries"):
+        EstimatingEquationPPI(mean_score, y, f, fu, labeled_pred_mask=has[1:])
 
 
 def _clustered(seed, n_blocks=40, per_gold=10, per_unl=200, tau=0.6):
@@ -251,6 +314,113 @@ def test_cross_fit_predict_is_out_of_fold():
     assert pu[0].item() == pytest.approx(sum(float(y[folds != k].mean()) for k in range(4)) / 4)
 
 
+def test_labels_from_another_population_need_weights_on_the_unlabeled_rows():
+    """A regression holds in every population, so the unlabeled rows can be weighted to the gold
+    ones.  Without weights the estimate is biased, and the balance says so."""
+    g = torch.Generator().manual_seed(8)
+
+    def rows(m, mean):
+        x = torch.stack([torch.ones(m, dtype=DT), mean + torch.randn(m, generator=g, dtype=DT)], 1)
+        y = x @ torch.tensor([0.5, 1.0], dtype=DT) + 0.5 * torch.randn(m, generator=g, dtype=DT)
+        return {"x": x, "y": y}, {"x": x, "y": 0.6 * y + 0.2 * x[:, 1] ** 2}
+
+    (gold, gold_pred), (_, rest) = rows(400, 0.0), rows(20_000, 1.0)
+    ratio = torch.exp(0.5 - rest["x"][:, 1])  # p(x) of the gold rows over that of the others
+    plain = EstimatingEquationPPI(linear_score, gold, gold_pred, rest).fit(torch.zeros(2))
+    weighted = EstimatingEquationPPI(
+        linear_score, gold, gold_pred, rest, unlabeled_weights=ratio
+    ).fit(torch.zeros(2))
+    truth = torch.tensor([0.5, 1.0], dtype=DT)
+    assert float(((plain.theta - truth) / plain.se).abs().max()) > 5
+    assert plain.balance_pvalue < 1e-6 and float(plain.balance.abs().max()) > 5
+    assert float(((weighted.theta - truth) / weighted.se).abs().max()) < 3
+    assert weighted.balance_pvalue > 0.01
+    assert plain.n_eff == pytest.approx((400, 20_000))
+    share = float(ratio.sum() ** 2 / ratio.square().sum()) / 20_000
+    assert weighted.n_eff == pytest.approx((400, 20_000 * share)) and 0.2 < share < 0.6
+
+
+def test_balance_has_its_level_with_few_blocks():
+    """Hotelling's test on 12 blocks with a shared effect: a p-value below 0.1 in 10 % of them."""
+    low = 0
+    for seed in range(200):
+        y, f, fu, gb, ub = _clustered(seed, n_blocks=12, per_gold=8, per_unl=40)
+        ppi = EstimatingEquationPPI(mean_score, y, f, fu, labeled_blocks=gb, unlabeled_blocks=ub)
+        low += ppi.block_totals(torch.zeros(2)).balance()[1] < 0.1
+    assert 0.05 < low / 200 < 0.16  # binomial sd 0.02
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-7, 1e7])
+def test_an_external_measurement_joins_with_its_inverse_variance(unit):
+    """A mean from rows and a Gaussian measurement of it, in any units of the score."""
+    y, f, fu = _mean_data()
+    alone = EstimatingEquationPPI(mean_score, y, f, fu, lam=0.8).fit([0.0])
+    value, var = 1.2, 0.003
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: unit * mean_score(theta, z),
+        y,
+        f,
+        fu,
+        lam=0.8,
+        external=[(lambda theta: theta - value, torch.tensor([[var]], dtype=DT))],
+    )
+    est = ppi.fit([0.0])
+    weight = 1 / alone.cov.item(), 1 / var
+    want = (weight[0] * alone.theta.item() + weight[1] * value) / sum(weight)
+    assert est.converged
+    assert est.theta.item() == pytest.approx(want)
+    assert est.cov.item() == pytest.approx(1 / sum(weight))
+    # The misfit of the two is one degree of freedom, and the test of theta does not count it.
+    misfit = (alone.theta.item() - value) ** 2 / (alone.cov.item() + var)
+    assert est.statistic == pytest.approx(misfit)
+    away = est.theta + 2 * est.se
+    stat, critical, _, _ = ppi.test(away, lam=0.8, critical="chi2")
+    assert stat == pytest.approx(4.0) and critical == pytest.approx(3.841, abs=1e-3)
+
+
+def test_an_external_measurement_may_bring_a_parameter_of_its_own():
+    """The rows give a mean, the measurement its product with a factor that the rows ignore."""
+    y, f, fu = _mean_data()
+    alone = EstimatingEquationPPI(mean_score, y, f, fu).fit([0.0])
+    value, var = 3.0, 0.004
+    product = (lambda theta: theta[:1] * theta[1:] - value, torch.tensor([[var]], dtype=DT))
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: mean_score(theta[:1], z), y, f, fu, external=[product]
+    )
+    est = ppi.fit([0.5, 1.0])
+    mean, factor = est.theta.tolist()
+    assert est.lam == pytest.approx(alone.lam)
+    assert mean == pytest.approx(alone.theta.item())
+    assert est.se[0].item() == pytest.approx(alone.se.item())
+    assert factor == pytest.approx(value / mean)
+    propagated = var / mean**2 + (factor / mean * alone.se.item()) ** 2
+    assert est.cov[1, 1].item() == pytest.approx(propagated)
+
+
+def test_region_with_external_measurements_has_the_chi2_critical_value():
+    """Two parameters from one mean and three measurements, with many blocks."""
+    y, f, fu = _mean_data(n=600, big_n=6000, seed=2)
+    design = torch.tensor([[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=DT)
+    value = design @ torch.tensor([1.0, 2.0], dtype=DT) + torch.tensor([0.05, -0.05, 0.02])
+    cov = 0.003 * (torch.eye(3, dtype=DT) + 0.3)
+    ppi = EstimatingEquationPPI(
+        lambda theta, z: mean_score(theta[:1], z),
+        y,
+        f,
+        fu,
+        labeled_blocks=torch.arange(600) % 300,
+        unlabeled_blocks=torch.arange(6000) % 300,
+        external=[(lambda theta: design @ theta - value, cov)],
+    )
+    est = ppi.fit([0.0, 0.0])
+    grid = est.theta + torch.tensor([[0.0, 0.0], [0.04, 0.0], [0.0, 0.04]], dtype=DT)
+    region = ppi.region(est, grid, interest=[0, 1], n_boot=4000)
+    assert region.dof == 2
+    wald = [((x - est.theta) @ torch.linalg.solve(est.cov, x - est.theta)).item() for x in grid]
+    assert region.statistic.tolist() == pytest.approx(wald, abs=1e-6)
+    assert region.critical.tolist() == pytest.approx([5.99] * 3, rel=0.08)
+
+
 def test_input_validation():
     y, f, fu = _mean_data(n=10, big_n=20)
     with pytest.raises(ValueError):
@@ -282,3 +452,97 @@ def test_one_step_reports_convergence_from_the_tolerance():
 
     far = EstimatingEquationPPI(exp_mean_score, y1, f1, fu1).fit([5.0], method="one_step")
     assert not far.converged
+
+
+@pytest.mark.parametrize("outside", ["raises", "is NaN"])
+def test_a_step_out_of_the_domain_of_the_score_is_shortened(outside):
+    # The rate 1 of an exponential, from a start at 5: the first full step goes to -15.
+    g = torch.Generator().manual_seed(6)
+    y, yu = (-torch.log(torch.rand(m, 1, generator=g, dtype=DT)) for m in (400, 4000))
+
+    def score(rate, z):
+        if outside == "raises" and bool((rate <= 0).any()):
+            raise ValueError("a rate is positive")
+        return z - torch.exp(-torch.log(rate))
+
+    est = EstimatingEquationPPI(score, y, 0.5 * y, 0.5 * yu, lam=1.0).fit([5.0])
+    assert est.converged
+    mean = float(0.5 * yu.mean() + 0.5 * y.mean())
+    assert est.theta.item() == pytest.approx(1 / mean, rel=1e-9)
+
+
+def test_an_equation_without_a_solution_in_the_domain_does_not_converge():
+    y, f, fu = _mean_data()
+
+    def score(theta, z):
+        if bool((theta >= 0.5).any()):
+            raise ValueError("outside")
+        return z - theta  # solved by the mean, near 1
+
+    est = EstimatingEquationPPI(score, y, f, fu).fit([0.0], tol=1e-6)
+    assert not est.converged
+    assert 0.4 < est.theta.item() < 0.5
+
+
+def test_rounding_errors_do_not_stall_the_solver():
+    # Two equations for one parameter: the objective is not zero at the solution, and the last
+    # steps change it by less than its rounding errors.
+    calls = []
+
+    def score(theta, z):
+        calls.append(theta)
+        return z - torch.exp(theta)
+
+    prior = (lambda theta: theta - 0.3, torch.tensor([[0.01**2]], dtype=DT))
+    for seed in range(20):
+        g = torch.Generator().manual_seed(seed)
+        y, yu = (1 + torch.randn(m, 1, generator=g, dtype=DT) for m in (400, 4000))
+        ppi = EstimatingEquationPPI(score, y, 0.5 * y, 0.5 * yu, external=[prior])
+        assert ppi.fit([0.5]).converged
+    assert len(calls) < 20 * 100
+
+
+def _regression(columns, seed=5, n=400, big_n=4000):
+    """Rows of a linear model whose design is ``columns(u)`` for two standard normals ``u``."""
+    g = torch.Generator().manual_seed(seed)
+
+    def rows(m):
+        x = columns(torch.randn(m, 2, generator=g, dtype=DT))
+        y = x.sum(1) + torch.randn(m, generator=g, dtype=DT)
+        return {"x": x, "y": y}
+
+    gold, rest = rows(n), rows(big_n)
+    return gold, {"x": gold["x"], "y": 0.8 * gold["y"]}, {"x": rest["x"], "y": 0.8 * rest["y"]}
+
+
+@pytest.mark.parametrize("method", ["solve", "one_step"])
+@pytest.mark.parametrize("lam", ["auto", 0.0])
+def test_fit_refuses_parameters_that_the_rows_do_not_identify(method, lam):
+    # Columns 0 and 2 are the same up to their units: only one combination of the two slopes is
+    # identified, and the solution would depend on the start.
+    data = _regression(lambda u: torch.stack([u[:, 0], u[:, 1], 1e6 * u[:, 0]], 1))
+    ppi = EstimatingEquationPPI(linear_score, *data, lam=lam)
+    with pytest.raises(ValueError, match=r"\[0, 2\].*rank 2 of 3"):
+        ppi.fit(torch.zeros(3), method=method)
+    held = ppi.fit(torch.zeros(3), method=method, fixed=[2])
+    assert held.converged or method == "one_step"
+    assert bool((held.se[:2] > 0).all()) and float(held.se[2]) == 0.0
+
+
+def test_region_refuses_nuisances_that_the_rows_do_not_identify():
+    data = _regression(lambda u: torch.stack([u[:, 1], u[:, 0], -u[:, 0]], 1))
+    ppi = EstimatingEquationPPI(linear_score, *data, lam=0.5)
+    with pytest.raises(ValueError, match=r"\[1, 2\].*rank 1 of 2"):
+        ppi.test(torch.zeros(3), lam=0.5, nuisance=[1, 2], critical="chi2")
+    _, _, pvalue, _ = ppi.test(torch.zeros(3), lam=0.5, nuisance=[1], critical="chi2")
+    assert 0.0 <= pvalue <= 1.0
+
+
+def test_gold_rows_that_do_not_identify_a_parameter_leave_it_an_infinite_variance():
+    gold, gold_pred, rest = _regression(lambda u: u)
+    for rows in (gold, gold_pred):
+        rows["x"] = rows["x"] * torch.tensor([1.0, 0.0], dtype=DT)
+    est = EstimatingEquationPPI(linear_score, gold, gold_pred, rest, lam=1.0).fit(torch.zeros(2))
+    assert math.isfinite(float(est.cov_gold[0, 0])) and math.isinf(float(est.cov_gold[1, 1]))
+    assert float(est.variance_ratio[1]) == 0.0 < float(est.variance_ratio[0])
+    assert bool(torch.isfinite(est.cov).all())
