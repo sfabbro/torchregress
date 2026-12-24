@@ -14,7 +14,7 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
 from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
 from ._univariate import _from_normal_scores, _normal_scores
-from .operators import _no_marginals, _register_marginal
+from .operators import _register_marginal
 from .pytree import _register, _widest
 
 __all__ = ["FlowDistribution"]
@@ -205,7 +205,7 @@ _register(
 
 
 @_register_marginal(FlowDistribution)
-def _marginal_flow(d: FlowDistribution, idx: list[int], squeeze: bool) -> Distribution:
+def _marginal_flow(d: FlowDistribution, idx: list[int], squeeze: bool) -> Distribution | None:
     if d.event_shape != (1,):
-        raise _no_marginals(d)
+        return None
     return _FlowMarginal(d) if squeeze else d

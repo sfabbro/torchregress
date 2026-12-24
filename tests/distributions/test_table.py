@@ -119,6 +119,19 @@ def test_quantiles_match_icdf_and_rebuild() -> None:
     torch.testing.assert_close(back.icdf(torch.tensor(0.5, dtype=torch.float64)), d.mean)
 
 
+def test_the_quantiles_of_several_targets_are_those_of_each() -> None:
+    scale = torch.tensor([[1.0, 0.0], [3.0, 4.0]], dtype=torch.float64)
+    d = D.MultivariateNormal(torch.randn(4, 2, dtype=torch.float64), scale_tril=scale)
+    columns, meta = to_table(d, "quantiles", levels=[0.1, 0.5, 0.9])
+    assert {c.shape for c in columns.values()} == {(4, 2)}
+    each = D.Normal(d.mean, torch.tensor([1.0, 5.0], dtype=torch.float64))
+    q = torch.tensor(0.9, dtype=torch.float64)
+    torch.testing.assert_close(columns["q0.9"], each.icdf(q))
+    back = from_table(*_through_text(columns, meta))
+    assert isinstance(back, QuantileDistribution) and back.batch_shape == (4, 2)
+    torch.testing.assert_close(back.icdf(q), each.icdf(q))
+
+
 def test_default_levels_and_draws() -> None:
     d = D.Normal(torch.randn(5), 1.0)
     columns, _ = to_table(d, "quantiles")
@@ -255,13 +268,6 @@ def test_unregistered_distributions() -> None:
             "do not broadcast",
         ),
         (D.Laplace(0.0, 1.0), "mixture", {}, ValueError, "Gaussian mixtures"),
-        (
-            D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)),
-            "quantiles",
-            {"levels": [0.25, 0.5]},
-            ValueError,
-            "scalar event",
-        ),
         (
             D.VonMises(torch.zeros(2), torch.ones(2)),
             "quantiles",

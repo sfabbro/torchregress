@@ -8,7 +8,7 @@ an ensemble, CRPS of a piecewise-linear quantile function) use it.
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional, Self, Sequence, Union, cast
+from typing import Optional, Self, Sequence, Union, cast
 
 import torch
 from torch import Tensor
@@ -145,23 +145,39 @@ class Empirical(Distribution):
         if self.event_dims:
             raise NotImplementedError(f"{what} is defined for event_dims=0 only")
 
-    def _share(self, value: Tensor, compare: Callable[[Tensor, Tensor], Tensor]) -> Tensor:
+    def _ordered(self) -> Tensor:
+        """The draws of each row from the smallest to the largest, ``[*batch, S]``, NaN last. It
+        keeps them, as a quantile of a mixture asks for them many times."""
+        ordered = vars(self).get("_order")
+        if ordered is None:
+            ordered = self.samples.movedim(0, -1).contiguous().sort(dim=-1).values
+            if not (traced() or ordered.requires_grad):
+                self._order = ordered
+        return cast(Tensor, ordered)
+
+    def _share(self, value: Tensor, right: bool) -> Tensor:
+        """Share of the draws below ``value``, with those equal to it if ``right``."""
         self._univariate("cdf")
-        draws = self.samples.movedim(0, -1)  # batch + (draws,)
-        value = torch.as_tensor(value, dtype=draws.dtype, device=draws.device)
-        share = compare(draws, value.unsqueeze(-1)).to(draws.dtype).mean(dim=-1)
-        return share.masked_fill(draws.isnan().any(-1) | value.isnan(), torch.nan)
+        ordered, batch = self._ordered().detach(), self.batch_shape
+        value = torch.as_tensor(value, dtype=ordered.dtype, device=ordered.device)
+        shape = torch.broadcast_shapes(value.shape, batch)
+        if shape[len(shape) - len(batch) :] != batch:  # the points widen a batch axis of 1
+            ordered, batch = ordered.expand(shape + ordered.shape[-1:]).contiguous(), shape
+        points = value.detach().expand(shape).reshape((-1,) + batch).movedim(0, -1).contiguous()
+        share = torch.searchsorted(ordered, points, right=right).to(ordered) / self.n_samples
+        share = share.masked_fill(ordered[..., -1:].isnan() | points.isnan(), torch.nan)
+        return share.movedim(-1, 0).reshape(shape)
 
     def cdf(self, value: Tensor) -> Tensor:
-        return self._share(value, torch.le)
+        return self._share(value, right=True)
 
     def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
         """``P(Y < y)`` and ``P(Y <= y)``, which differ where ``y`` is one of the draws."""
-        return self._share(value, torch.lt), self._share(value, torch.le)
+        return self._share(value, right=False), self._share(value, right=True)
 
     def icdf(self, value: Tensor) -> Tensor:
         self._univariate("icdf")
-        ordered = self.samples.sort(dim=0).values.movedim(0, -1)  # batch + (draws,)
+        ordered = self._ordered()
         value = torch.as_tensor(value, dtype=ordered.dtype, device=ordered.device)
         shape, last = torch.broadcast_shapes(value.shape, self.batch_shape), self.n_samples - 1
         pos = (value.expand(shape) * (self.n_samples + 1) - 1.0).clamp(0, last)

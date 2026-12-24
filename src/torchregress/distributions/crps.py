@@ -77,17 +77,16 @@ def exact_crps(dist: Distribution, y: Tensor) -> Optional[Tensor]:
 
 
 def ensemble_crps(draws: Tensor, y: Tensor) -> Tensor:
-    """Fair CRPS of draws ``[S, ...]``: ``E|X - y| - E|X - X'| / 2`` with the
-    unbiased ``1 / (S (S - 1))`` pair average (sorted-rank form, O(S log S))."""
-    s = draws.shape[0]
-    term1 = (draws - y).abs().mean(dim=0)
-    if s < 2:
-        return term1
-    ordered = draws.sort(dim=0).values
-    j = torch.arange(s, device=draws.device, dtype=draws.dtype)
-    weights = (2.0 * j - s + 1.0).reshape((s,) + (1,) * (draws.dim() - 1))
-    half_pair = (weights * ordered).sum(dim=0) / (s * (s - 1))
-    return term1 - half_pair
+    """Fair CRPS of draws ``[S, ...]``: ``E|X - y| - E|X - X'| / 2`` without a bias."""
+    return _crps_empirical(Empirical(draws, validate_args=False), y)
+
+
+def half_difference(d: Empirical) -> Tensor:
+    """``E|X - X'| / 2`` from the ``S`` draws of ``d``, by the unbiased ``1 / (S (S - 1))`` average
+    over pairs, in sorted-rank form. 0 for one draw."""
+    ordered, s = d._ordered(), d.n_samples
+    rank = 2.0 * torch.arange(s, device=ordered.device, dtype=ordered.dtype) - s + 1.0
+    return (rank * ordered).sum(-1) / max(s * (s - 1), 1)
 
 
 def _half_ratio(x: Tensor) -> Tensor:
@@ -216,7 +215,7 @@ def _crps_affine(d: Any, y: Tensor) -> Optional[Tensor]:
 
 @closed_form(Empirical)
 def _crps_empirical(d: Any, y: Tensor) -> Tensor:
-    return ensemble_crps(d.samples, y)
+    return (d.samples - y).abs().mean(dim=0) - half_difference(d)
 
 
 @closed_form(_LinearCDF)

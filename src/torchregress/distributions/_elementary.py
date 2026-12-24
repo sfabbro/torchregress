@@ -111,8 +111,9 @@ def _poisson(rate: Tensor, k: Tensor) -> Tensor:
 
 def _log_failure(d: Geometric) -> Tensor:
     """``log(1 - probs)``, without a slope where it is infinite."""
-    sure = d.probs == 1.0
-    return torch.log1p(-torch.where(sure, 0.0, d.probs)).masked_fill(sure, -math.inf)
+    probs = cast(Tensor, d.probs)
+    sure = probs == 1.0
+    return torch.log1p(-torch.where(sure, 0.0, probs)).masked_fill(sure, -math.inf)
 
 
 def _symmetric_log_cdf(d: Any, z: Tensor) -> Tensor:

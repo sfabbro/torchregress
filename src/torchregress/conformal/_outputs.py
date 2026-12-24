@@ -38,9 +38,9 @@ from ..distributions._affine import onto
 from ..distributions._recalibrated import Recalibrated, _Spline, score_map
 from ..distributions._support import atoms, log_density, nearest
 from ..distributions._univariate import _from_normal_scores
-from ..distributions.empirical import Histogram
+from ..distributions.empirical import Empirical, Histogram
 from ..distributions.intervals import _candidates, interval
-from ..distributions.operators import _per_target
+from ..distributions.operators import _kept_draws, _per_target
 from ..distributions.pytree import (
     _LEVEL,
     _SET,
@@ -49,7 +49,7 @@ from ..distributions.pytree import (
     _same_levels,
     tree_map,
 )
-from ..utils.numerics import normal_cdf, row_blocks, seeded, to_f64, traced
+from ..utils.numerics import row_blocks, to_f64, traced
 
 
 class ResidualLaw:
@@ -258,16 +258,14 @@ def _search_grid(dist: Distribution, like: Tensor, size: int) -> Tensor:
     """About ``size`` increasing values ``[G, *batch]`` of each row: quantiles from the level 1e-6
     to 1 - 1e-6, and values evenly spaced between any two of them. Heavy tails reach a million
     times further than most of the mass, and a narrow mode holds a quantile. Without a CDF, the
-    quantiles are those of 256 draws under a fixed seed (the caller's random state is kept)."""
-    batch, z = tuple(dist.batch_shape), like.new_tensor(_SCORES)
+    quantiles are those of draws, the same for equal predictions."""
+    batch, base = tuple(dist.batch_shape), _per_target(dist)
+    rows = base.batch_shape
+    z = like.new_tensor(_SCORES).reshape((-1,) + (1,) * len(rows)).expand((-1,) + rows)
     try:
-        base = _per_target(dist)
-        rows = base.batch_shape
-        knots = _from_normal_scores(base, z.reshape((-1,) + (1,) * len(rows)).expand((-1,) + rows))
-    except (TypeError, NotImplementedError):
-        with seeded(0):
-            draws = dist.sample((256,))
-        knots = draws.sort(0).values[(normal_cdf(z) * 255).round().long()]
+        knots = _from_normal_scores(base, z)
+    except NotImplementedError:
+        knots = _from_normal_scores(Empirical(_kept_draws(base), validate_args=False), z)
     largest = torch.finfo(like.dtype).max / 4
     knots = knots.reshape((-1,) + batch).to(like.dtype).clamp(-largest, largest)
     per = max(1, size // (len(_SCORES) - 1))

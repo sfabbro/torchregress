@@ -1209,5 +1209,17 @@ def test_marginal_rejects_what_it_cannot_do() -> None:
         marginal(D.Normal(0.0, 1.0), 0)
     with pytest.raises(ValueError, match="out of range"):
         marginal(D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)), 2)
-    with pytest.raises(NotImplementedError, match="no closed-form marginals"):
-        marginal(D.Dirichlet(torch.ones(3)), 0)
+
+
+def test_without_a_closed_form_the_marginal_is_that_of_kept_draws() -> None:
+    torch.manual_seed(0)
+    law = D.Dirichlet(torch.tensor([[1.0, 2.0, 3.0], [4.0, 0.5, 0.5]]))
+    one, pair = marginal(law, 0), marginal(law, [0, 2])
+    assert isinstance(one, Empirical) and one.batch_shape == (2,) and one.event_shape == ()
+    assert isinstance(pair, Empirical) and pair.event_shape == (2,)
+    assert torch.equal(pair.samples[..., 0], one.samples)  # the same draws
+    # 1,000 of them: within four standard errors of the Beta marginal.
+    exact = D.Beta(torch.tensor([1.0, 4.0]), torch.tensor([5.0, 1.0]))
+    x = exact.sample((50,))
+    u = torch.from_numpy(stats.beta.cdf(x, exact.concentration1, exact.concentration0))
+    assert float((one.cdf(x) - u).abs().max()) < 4 * 0.5 / math.sqrt(1000)

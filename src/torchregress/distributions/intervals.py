@@ -87,8 +87,8 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
     interval score can train a mixture head. The bounds for counts are counts, and hold at
     least ``1 - alpha``.
 
-    For several targets (``Independent``, a multivariate Normal, draws) each gets the
-    interval of its marginal; see :mod:`torchregress.joint` for joint regions.
+    For several targets each gets the interval of its :func:`marginal`, from draws where that
+    has no closed form; see :mod:`torchregress.joint` for joint regions.
 
     For the output of a conformal predictor ``alpha`` defaults to the level it was
     calibrated for, and the interval at that level is the conformal set, with its coverage
@@ -97,9 +97,8 @@ def interval(dist: Distribution, alpha: Optional[float] = None) -> tuple[Tensor,
     tests membership in the set itself.
 
     Args:
-        dist: A predictive distribution with a scalar event, one over a vector of
-            targets that :func:`marginal` takes, or an output of
-            :mod:`torchregress.conformal`.
+        dist: A predictive distribution of one target or of a vector of targets, or an
+            output of :mod:`torchregress.conformal`.
         alpha: Miscoverage rate in ``(0, 1)``. Default: the calibrated level of a
             conformal output, else ``0.1``.
 

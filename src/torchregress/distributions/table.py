@@ -40,6 +40,7 @@ from torch.distributions import Categorical, Distribution, MixtureSameFamily, No
 from ..utils.numerics import to_f64
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
+from .operators import _per_target
 from .pytree import _draw, _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
@@ -61,7 +62,8 @@ def to_table(
     Args:
         dist: The predictive distribution.
         kind: ``"params"`` (exact), ``"mixture"`` (exact, for a Normal or a Gaussian mixture),
-            ``"quantiles"``, ``"samples"`` or ``"histogram"`` (needs ``edges``).
+            ``"quantiles"`` (of each target, if there are several), ``"samples"`` or
+            ``"histogram"`` (needs ``edges``).
         levels: Quantile levels in ``(0, 1)``. Default: those that the rows of a
             :class:`QuantileDistribution` share, else 0.05, 0.10, ..., 0.95.
         n_samples: Draws per row. Default: all draws of an :class:`Empirical`, else 1000.
@@ -262,7 +264,7 @@ def _cdf_or_raise(dist: Distribution, x: Tensor, kind: str) -> Tensor:
 
 
 def _quantiles(dist: Distribution, levels: Any, info: dict[str, Any]) -> dict[str, Tensor]:
-    _univariate(dist, "quantiles")
+    dist = _per_target(dist)
     if levels is None:
         levels = torch.arange(1, 20, dtype=torch.float64) / 20
         if isinstance(dist, QuantileDistribution):

@@ -27,12 +27,15 @@ from torch.distributions import (
 )
 
 from torchregress.calibration import PITCalibrator
+from torchregress.conformal import SplitConformal
 from torchregress.distributions import (
     Empirical,
     QuantileDistribution,
+    from_table,
     interval,
     marginal,
     mixture,
+    to_table,
     tree_map,
 )
 from torchregress.joint import (
@@ -43,7 +46,7 @@ from torchregress.joint import (
     as_joint,
 )
 from torchregress.joint._common import moment_draws
-from torchregress.joint.predictive import GaussianJoint, SampleJoint, rescale
+from torchregress.joint.predictive import GaussianJoint, rescale
 from torchregress.losses import (
     EvidentialRegressionLoss,
     FlowMatchingLoss,
@@ -52,7 +55,17 @@ from torchregress.losses import (
     MixtureDensityLoss,
     NormalizingFlowLoss,
 )
-from torchregress.metrics import energy_score, hpd_level, nll, pit_ks
+from torchregress.metrics import (
+    coverage,
+    crps,
+    energy_score,
+    hpd_level,
+    interval_score,
+    nll,
+    pinball,
+    pit,
+    pit_ks,
+)
 from torchregress.models import FlowMatchingMLP, create_flow_model
 
 F64 = torch.float64
@@ -313,17 +326,13 @@ def test_moments(case: Case) -> None:
 
 def test_per_target_marginals(case: Case) -> None:
     family, _, joint = case
-    if not family.marginals and family.density:
-        with pytest.raises(NotImplementedError, match="closed-form marginals"):
-            interval(joint, 0.2)
-        return
-    if not family.density and not isinstance(joint, SampleJoint):
-        return
     lower, upper = interval(joint, 0.2)
     torch.manual_seed(3)
     draws = joint.sample((8000,) if family.density else (400,))
     inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
-    torch.testing.assert_close(inside, torch.full((N, D), 0.8, dtype=F64), atol=0.03, rtol=0)
+    # The interval of a flow over several targets is that of 1,000 draws.
+    atol = 0.03 if family.marginals or not family.density else 0.06
+    torch.testing.assert_close(inside, torch.full((N, D), 0.8, dtype=F64), atol=atol, rtol=0)
 
 
 def test_rows_devices_and_pickles(case: Case) -> None:
@@ -566,6 +575,38 @@ def test_draws_have_no_density_inside_a_mixture_or_a_transform() -> None:
     assert not as_joint(mixture([draws, gaussian])).has_density
     assert not as_joint(TransformedDistribution(draws, [ExpTransform()])).has_density
     assert as_joint(TransformedDistribution(gaussian, [ExpTransform()])).has_density
+
+
+def test_every_function_takes_a_mixture_with_a_flow_in_it() -> None:
+    """The marginals of a flow over several targets have no closed form, and its mixture with
+    another prediction, such as the default of ``JointRegressor``, has them all the same."""
+    torch.manual_seed(0)
+    n = 400
+    rows = MultivariateNormal(torch.zeros(n, D, dtype=F64), scale_tril=_factor(1)[0])
+    flow = rescale(
+        as_joint(
+            NormalizingFlowLoss(create_flow_model(D, 1, "maf", n_transforms=1))
+            .double()
+            .distribution(torch.zeros(n, 1, dtype=F64))
+        ),
+        torch.zeros(D, dtype=F64),
+        rows.stddev[0],
+    )
+    pred, y = mixture([as_joint(rows), flow], logits=torch.tensor([0.7, 0.3]).log()), rows.sample()
+    draws = pred.sample((20_000,))
+    lower, upper = interval(pred)
+    inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
+    assert float((inside - 0.9).abs().max()) < 0.04
+    assert torch.equal(interval(pred)[0], lower)  # from the same draws of the flow
+    each = Empirical(draws)
+    for score in (crps, pinball, interval_score):
+        torch.testing.assert_close(score(pred, y), score(each, y), rtol=0.02, atol=0)
+    torch.testing.assert_close(pit(pred, y), pit(each, y), rtol=0, atol=0.04)
+    table = from_table(*to_table(pred, "quantiles", levels=[0.05, 0.5, 0.95]))
+    torch.testing.assert_close(table.icdf(torch.tensor(0.05, dtype=F64)), lower)
+    assert abs(float(coverage(PITCalibrator().fit(pred, y)(pred), y, alpha=0.1)) - 0.9) < 0.02
+    lower, upper = interval(SplitConformal().fit(pred, y)(pred))  # a box for all targets
+    assert abs(float(((y >= lower) & (y <= upper)).all(-1).double().mean()) - 0.9) < 0.03
 
 
 def test_errors_name_the_layout() -> None:

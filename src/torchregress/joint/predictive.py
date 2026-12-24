@@ -44,7 +44,6 @@ from torch.distributions import (
 from torch.types import _size
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
-from ..distributions import marginal
 from ..distributions._affine import _apply, _Map
 from ..distributions._recalibrated import RecalibratedJoint
 from ..distributions._special import _lower_factor
@@ -59,10 +58,13 @@ from ..distributions.masking import (
     fill_masked,
 )
 from ..distributions.operators import (
+    _MARGINAL_DRAWS,
     Mixture,
+    _closed_marginal,
     _covariance,
     _diag_normal,
-    _no_marginals,
+    _kept_draws,
+    _marginal_draws,
     _per_target,
     _register_marginal,
     _register_mixture,
@@ -217,7 +219,7 @@ class JointPredictive(Distribution):
 
     def _per_target(self) -> Distribution:
         """The marginals as one univariate distribution of batch shape ``[n, d]``."""
-        raise _no_marginals(self)
+        return Empirical(_kept_draws(self), validate_args=False)
 
     def _monte_carlo_moments(self, covariance: bool) -> tuple[Tensor, Optional[Tensor]]:
         """Mean ``[n, d]`` and, if asked, covariance ``[n, d, d]`` from draws.
@@ -572,10 +574,8 @@ class DistributionJoint(JointPredictive):
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> JointPredictive:
         idx = target_index(dims, self.event_dim)
-        try:
-            return as_joint(marginal(self.distribution, idx))
-        except NotImplementedError:
-            return super().marginal(idx)
+        exact = _closed_marginal(self.distribution, idx, False)
+        return super().marginal(idx) if exact is None else as_joint(exact)
 
     def _per_target(self) -> Distribution:
         return _per_target(self.distribution)
@@ -877,7 +877,11 @@ class MixtureJoint(Mixture, JointPredictive):
         return MixtureJoint([c.marginal(idx) for c in self._joints], self.logits)
 
     def _per_target(self) -> Distribution:
-        return mixture([_per_target(c) for c in self.components], self.logits.unsqueeze(-2))
+        parts = []
+        for i, k in enumerate(self._component_draws(_MARGINAL_DRAWS.get()[0])):
+            with _marginal_draws(k, i):
+                parts.append(_per_target(self.components[i]))
+        return mixture(parts, self.logits.unsqueeze(-2))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

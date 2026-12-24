@@ -29,7 +29,8 @@ one.
   distribution of one target has a `mean` and a `variance`, also after a transform or a truncation.
 - **Operators**: `mixture`, `convolve` (add known noise, to counts too), `propagate` (send a distribution through a
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
-  elsewhere. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
+  elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that holds
+  one. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
   `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, and counts
   and limits keep their probabilities under it. A distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the
   device and the dtype of the others.

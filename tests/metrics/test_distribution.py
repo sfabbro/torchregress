@@ -198,6 +198,17 @@ def test_crps_without_a_cdf_is_estimated_without_bias():
         assert abs(got.mean() - want) < 4 * got.std() / 20_000**0.5
 
 
+def test_crps_of_draws_in_a_mixture_has_no_bias():
+    torch.manual_seed(0)
+    n, log_w = 40_000, torch.tensor([0.3, 0.7], dtype=torch.float64).log()
+    y = 1.3 * torch.randn(n, dtype=torch.float64)
+    known, other = Normal(torch.zeros_like(y), 1.0), Normal(torch.ones_like(y), 0.5)
+    exact = M.crps(mixture([known, other], log_w), y, reduction="none")
+    drawn = M.crps(mixture([known, Empirical(other.sample((10,)))], log_w), y, reduction="none")
+    error = drawn - exact  # 0.7**2 * 0.28 / 10 = 0.014 if the ten draws were the distribution
+    assert abs(float(error.mean())) < 3.5 * float(error.std()) / math.sqrt(n) < 0.003
+
+
 def test_crps_of_a_vector_is_that_of_each_marginal():
     cov = torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=torch.float64)
     mu, y = t(np.random.default_rng(0).normal(size=(2, 9, 2)))
@@ -381,8 +392,9 @@ def test_a_law_of_the_user_is_scored():
     )
     torch.testing.assert_close(M.hpd_level(law, y), M.hpd_level(gaussian, y), atol=0.2, rtol=0)
     torch.testing.assert_close(M.crps(law, y), M.crps(gaussian, y), atol=0.03, rtol=0)
-    with pytest.raises(NotImplementedError, match="Empirical"):  # needs exact CDFs
-        M.pit(law, y)
+    torch.testing.assert_close(M.pit(law, y), M.pit(gaussian, y), atol=0.08, rtol=0)
+    with pytest.raises(NotImplementedError, match="Empirical"):  # one target needs its CDF
+        M.pit(_UsersLaw(Normal(loc, 1.0)), y)
 
 
 def test_scores_reject_bare_tensors():

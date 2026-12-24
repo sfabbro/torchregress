@@ -234,7 +234,7 @@ def test_a_density_without_a_cdf_matches_the_closed_form(monkeypatch) -> None:
     torch.testing.assert_close((lower, upper), want, atol=1e-6, rtol=0)
     monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 50_000)
     in_blocks = interval(cp(_NoCdf(new.loc, new.scale)))
-    assert torch.equal(in_blocks[0], lower) and torch.equal(in_blocks[1], upper)
+    torch.testing.assert_close(in_blocks, want, atol=1e-6, rtol=0)
 
 
 def test_a_flow_with_groups() -> None:

@@ -18,7 +18,7 @@ from ..distributions._support import density
 from ..distributions._univariate import _score_ends
 from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
-from ..distributions.operators import _per_target
+from ..distributions.operators import _kept_draws, _marginal_draws, _per_target
 from ..distributions.pytree import _reference_tensor
 from ..utils.numerics import row_blocks, to_f64, traced, work_dtype
 from ..utils.validation import as_dist
@@ -39,12 +39,19 @@ def _univariate(
             f"{tuple(dist.event_shape)}. Elements on batch axes share one map: pass "
             "dist.base_dist of an Independent distribution"
         )
-    try:
+    with _marginal_draws(n_samples):
         base = _per_target(dist)
-    except NotImplementedError:
-        draws = dist.sample(torch.Size([n_samples]))
-        return Empirical(draws, validate_args=False), draws
+        if _drawn(base) and not isinstance(base, Empirical):  # a mixture with draws in it
+            base = Empirical(_kept_draws(dist), validate_args=False)
     return base, base.samples if isinstance(base, Empirical) else None
+
+
+def _drawn(dist: Any) -> bool:
+    """Whether draws are a part of ``dist``, which has no density then."""
+    if hasattr(dist, "components"):
+        return any(_drawn(c) for c in dist.components)
+    inner = getattr(dist, "base", getattr(dist, "base_dist", None))
+    return isinstance(dist, Empirical) if inner is None else _drawn(inner)
 
 
 class _Smoothed(QuantileDistribution):

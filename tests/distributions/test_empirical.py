@@ -62,6 +62,33 @@ def test_draws_have_the_empirical_cdf_and_the_quantiles_of_one_more_draw() -> No
         dist.log_prob(at)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, F64])
+def test_shares_of_draws_count_ties_and_name_the_unknown(dtype: torch.dtype) -> None:
+    draws = torch.randint(0, 4, (30, 5)).to(dtype)
+    draws[3, 1] = math.nan
+    dist = Empirical(draws)
+    at = torch.arange(-1, 5).to(dtype).unsqueeze(-1)  # six values for every row
+    below, upto = _cdf_ends(dist, at)
+    for share, compare in ((below, torch.lt), (upto, torch.le), (dist.cdf(at), torch.le)):
+        expected = compare(draws.unsqueeze(1), at).to(dtype).mean(0)
+        expected[:, 1] = math.nan  # one draw of this row is NaN
+        torch.testing.assert_close(share, expected, equal_nan=True)
+    assert dist.cdf(torch.full((5,), math.nan, dtype=dtype)).isnan().all()
+    one, five = Empirical(draws[:, :1]), at[:5, 0]  # five values widen its single row
+    torch.testing.assert_close(one.cdf(five), one.cdf(at[:5])[:, 0])
+
+
+def test_sorted_draws_are_kept_unless_they_carry_gradients() -> None:
+    dist = Empirical(torch.randn(50, 3))
+    q = torch.tensor(0.3)
+    assert dist._ordered() is dist._ordered()
+    draws = torch.randn(50, 3, requires_grad=True)
+    dist = Empirical(draws)
+    for _ in range(2):  # a kept graph would be gone the second time
+        (grad,) = torch.autograd.grad(dist.icdf(q).sum(), draws)
+        torch.testing.assert_close(grad.sum(0), torch.ones(3))
+
+
 def test_the_axis_of_the_draws_can_be_anywhere() -> None:
     draws = torch.randn(5, 20, 3)  # rows, draws, targets
     dist = Empirical(draws, sample_dim=1, event_dims=1)

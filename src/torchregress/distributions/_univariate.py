@@ -123,7 +123,10 @@ def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tens
     try:
         c = d.cdf(x)
     except NotImplementedError as err:
-        raise NotImplementedError(f"{type(d).__name__} has no cdf") from err
+        name = type(d).__name__
+        raise NotImplementedError(
+            f"{name} has no cdf; use draws of it, Empirical(dist.sample((1000,)))"
+        ) from err
     if upper:  # a multiple of eps / 2: 0 only says that it is smaller
         c = (1.0 - c).clamp_min(torch.finfo(c.dtype).eps / 2)
     return c.clamp_min(torch.finfo(c.dtype).tiny).log() if log else c

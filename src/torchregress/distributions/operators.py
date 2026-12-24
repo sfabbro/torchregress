@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any, Optional, Union, cast
 
 import numpy as np
@@ -51,10 +53,10 @@ from torch.distributions import (
 )
 from torch.types import _size
 
-from ..utils.numerics import traced, work_dtype
+from ..utils.numerics import seeded, traced, work_dtype
 from ..utils.validation import as_dist
 from . import _elementary
-from ._quadrature import moments
+from ._quadrature import crps_by_quadrature, moments
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
@@ -88,7 +90,7 @@ from ._univariate import (
     _solve,
     landmarks,
 )
-from .crps import closed_form
+from .crps import closed_form, half_difference
 from .empirical import Empirical, _LinearCDF
 from .families import AsymmetricLaplace, SkewNormal, SkewT, ZeroInflatedPoisson
 from .pytree import (
@@ -1472,6 +1474,17 @@ def _standardized(d: _Bounded, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tenso
     return z, a, b, torch.maximum(torch.minimum(z, b), a)
 
 
+@closed_form(Mixture)
+def _crps_mixture(d: Any, y: Tensor) -> Tensor:
+    """By quadrature, without the bias of draws among the components, as for draws alone: the
+    square of a CDF from ``S`` of them is too large by ``F (1 - F) / S`` on average."""
+    score = crps_by_quadrature(d, y)
+    for k, c in enumerate(d.components):
+        if isinstance(c, Empirical):
+            score = score - d.probs[..., k].square() * half_difference(c) / c.n_samples
+    return score
+
+
 @closed_form(Censored)
 def _crps_censored(d: Any, y: Tensor) -> Optional[Tensor]:
     r"""Between the bounds the CDF is that of the base; for a Normal
@@ -1511,7 +1524,8 @@ def _crps_truncated(d: Any, y: Tensor) -> Optional[Tensor]:
 # marginal
 # ---------------------------------------------------------------------------
 
-_Marg = Callable[[Any, list[int], bool], Distribution]
+# A rule returns None for what has no closed form.
+_Marg = Callable[[Any, list[int], bool], Optional[Distribution]]
 _MARGINALS: dict[type, _Marg] = {}
 # Rules matched with isinstance when the exact type has none: a base class whose
 # subclasses share one rule (JointPredictive, registered by torchregress.joint).
@@ -1526,6 +1540,45 @@ def _register_marginal(cls: type, *, subclasses: bool = False) -> Callable[[_Mar
     return decorator
 
 
+# The number of draws, and the random stream that they come from.
+_MARGINAL_DRAWS: ContextVar[tuple[int, int]] = ContextVar(
+    "torchregress_marginal_draws", default=(1000, 0x5DEECE66)
+)
+
+
+@contextmanager
+def _marginal_draws(n_samples: int, part: int = 0) -> Generator[None]:
+    """Within the block, marginals without a closed form are those of ``n_samples`` draws, which
+    are independent for each ``part`` of a mixture."""
+    if torch.compiler.is_compiling():  # it cannot set a context variable
+        yield
+        return
+    token = _MARGINAL_DRAWS.set((n_samples, 97 * _MARGINAL_DRAWS.get()[1] + part))
+    try:
+        yield
+    finally:
+        _MARGINAL_DRAWS.reset(token)
+
+
+def _kept_draws(dist: Distribution) -> Tensor:
+    """Draws ``[S, *batch, *event]`` for the marginals of ``dist``. It keeps them, so that every
+    function sees the same ones and a flow is sampled once. Equal predictions get equal draws."""
+    kept, (n_samples, seed) = vars(dist).get("_draws"), _MARGINAL_DRAWS.get()
+    if kept is None or len(kept) < n_samples:
+        with torch.no_grad(), nullcontext() if traced() else seeded(seed % 2**63):
+            kept = _draw(dist, n_samples)
+        if not traced():
+            vars(dist)["_draws"] = kept
+    return cast(Tensor, kept)
+
+
+def _closed_marginal(dist: Distribution, idx: list[int], squeeze: bool) -> Optional[Distribution]:
+    fn = _MARGINALS.get(type(dist))
+    if fn is None:
+        fn = next((f for base, f in _MARGINAL_BASES.items() if isinstance(dist, base)), None)
+    return None if fn is None else fn(dist, idx, squeeze)
+
+
 def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distribution:
     r"""Marginal distribution of the event components ``dims``, with the others integrated out.
 
@@ -1533,9 +1586,10 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     Exact for multivariate Normals (full and low-rank), ``Independent``
     distributions, mixtures of these, :class:`StudentTMixture`, draws
     (:class:`Empirical`), the results of :func:`convolve` and :func:`mixture`, and any of
-    these after transforms that act on one target at a time.
-    A :class:`~torchregress.joint.JointPredictive` takes a sequence and returns
-    its own ``marginal(dims)`` (exact where it has ``exact_marginals``).
+    these after transforms that act on one target at a time. Any other distribution, such as a
+    flow over several targets, gives the marginal of 1,000 of its draws, which it keeps for the
+    next call. For a sequence, a :class:`~torchregress.joint.JointPredictive` returns its own
+    ``marginal(dims)``.
 
     Example:
         >>> import torch
@@ -1556,20 +1610,11 @@ def marginal(dist: Distribution, dims: Union[int, Sequence[int]]) -> Distributio
     if not idx or any(not -size <= i < size for i in idx):
         raise ValueError(f"dims {dims} out of range for event size {size}")
     idx = [i % size for i in idx]
-    fn = _MARGINALS.get(type(dist))
-    if fn is None:
-        fn = next((f for base, f in _MARGINAL_BASES.items() if isinstance(dist, base)), None)
-    if fn is None:
-        raise _no_marginals(dist)
     at = idx[0] if squeeze else idx
-    return _carry_bounds(dist, fn(dist, idx, squeeze), lambda bound: bound[..., at])
-
-
-def _no_marginals(dist: Distribution) -> NotImplementedError:
-    return NotImplementedError(
-        f"{type(dist).__name__} has no closed-form marginals; use those of its draws, "
-        "Empirical(dist.sample((n,)), event_dims=1)"
-    )
+    found = _closed_marginal(dist, idx, squeeze)
+    if found is None:
+        found = Empirical(_kept_draws(dist)[..., at], event_dims=int(not squeeze))
+    return _carry_bounds(dist, found, lambda bound: bound[..., at])
 
 
 @_register_marginal(MultivariateNormal)
@@ -1706,7 +1751,8 @@ def _marginal_student_t_mixture(d: StudentTMixture, idx: list[int], squeeze: boo
 
 def _per_target(dist: Distribution) -> Distribution:
     """The marginals of a distribution over ``D`` targets, as one univariate distribution with
-    batch shape ``[*batch, D]``. A univariate distribution is returned as it is."""
+    batch shape ``[*batch, D]``: those of its draws where they have no closed form. A univariate
+    distribution is returned as it is."""
     if hasattr(dist, "_per_target"):  # a joint predictive
         return dist._per_target()
     while isinstance(dist, Independent):
@@ -1720,7 +1766,10 @@ def _per_target(dist: Distribution) -> Distribution:
     if isinstance(dist, StudentTMixture):
         log_w, df = dist.log_weights.unsqueeze(-2), dist.df.unsqueeze(-2)
         return _t_mixture(log_w, df, dist.loc.mT, dist.component_scale.mT)
-    marginals = [marginal(dist, j) for j in range(math.prod(dist.event_shape))]
+    size = dist.event_shape[0] if len(dist.event_shape) == 1 else 0
+    marginals = [_closed_marginal(dist, [j], True) for j in range(size)]
+    if not marginals or marginals[0] is None:
+        return Empirical(_kept_draws(dist), validate_args=False)
     axis = len(dist.batch_shape)
     return _map_params(lambda *t: torch.stack(t, dim=axis), *marginals)
 
