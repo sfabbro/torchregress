@@ -298,9 +298,9 @@ class BinnedPITCalibrator(_Saved):
     rows at quantiles of the covariates and fits the map of :class:`PITCalibrator` in each cell
     :math:`c`. The calibrated CDF :math:`G_{c(x)}(F(y \mid x))` has PIT values that are uniform
     given the cell (the taxonomies of Vovk et al. 2005).
-    ``fit(pred, y, covariates)`` and ``cal(pred, covariates)`` take one row ``[n]`` or ``[n, d]``
-    of covariates for each prediction of one target. Covariates are functions of the inputs or
-    of the prediction, such as its width, never of the target.
+    ``fit(pred, y, x)`` and ``cal(pred, x)`` take one row ``[n]`` or ``[n, d]`` of covariates for
+    each prediction of one target. They are functions of the inputs or of the prediction, such
+    as its width, never of the target.
 
     Args:
         n_bins: Quantile bins of each covariate column, or a tuple with one number per column.
@@ -346,40 +346,40 @@ class BinnedPITCalibrator(_Saved):
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @staticmethod
-    def _columns(covariates: Tensor) -> Tensor:
-        c = to_f64(covariates.detach())
+    def _columns(x: Tensor) -> Tensor:
+        c = to_f64(x.detach())
         if c.ndim == 1:
             c = c[:, None]
         if c.ndim != 2:
-            raise ValueError(f"covariates must be [n] or [n, d], got {tuple(covariates.shape)}")
+            raise ValueError(f"x must be [n] or [n, d], got {tuple(x.shape)}")
         if not traced() and not torch.isfinite(c).all():
-            raise ValueError("covariates must be finite")
+            raise ValueError("x must be finite")
         return c
 
-    def cells(self, covariates: Tensor) -> Tensor:
+    def cells(self, x: Tensor) -> Tensor:
         """Cell index of each row, in ``[0, prod(n_bins))``."""
         if not self.edges_:
-            raise not_fitted(self, "fit(pred, y, covariates)")
-        c = self._columns(covariates)
+            raise not_fitted(self, "fit(pred, y, x)")
+        c = self._columns(x)
         if c.shape[1] != len(self.edges_):
-            raise ValueError(f"fitted on {len(self.edges_)} covariate columns, got {c.shape[1]}")
+            raise ValueError(f"fitted on {len(self.edges_)} columns of x, got {c.shape[1]}")
         cell = torch.zeros(c.shape[0], dtype=torch.long, device=c.device)
-        for x, edges in zip(c.unbind(1), self.edges_, strict=True):
-            cell = cell * (edges.shape[1] + 1) + self._column_bin(x, edges.to(c.device), cell)
+        for column, edges in zip(c.unbind(1), self.edges_, strict=True):
+            cell = cell * (edges.shape[1] + 1) + self._column_bin(column, edges.to(c.device), cell)
         return cell
 
-    def _column_bin(self, x: Tensor, edges: Tensor, parent: Tensor) -> Tensor:
+    def _column_bin(self, column: Tensor, edges: Tensor, parent: Tensor) -> Tensor:
         """Bin of each value, among ``edges [parent cells, bins - 1]``: one row of edges for
         each cell of the columns before it, or a single one for all (not ``nested``)."""
         own = edges[parent if self.nested else torch.zeros_like(parent)]
-        return torch.searchsorted(own, x[:, None].contiguous(), right=True)[:, 0]
+        return torch.searchsorted(own, column[:, None].contiguous(), right=True)[:, 0]
 
     @records_fit
     def fit(
         self,
         pred: Distribution,
         y: Tensor,
-        covariates: Tensor,
+        x: Tensor,
         *,
         rows: Optional[Tensor] = None,
     ) -> "BinnedPITCalibrator":
@@ -388,19 +388,19 @@ class BinnedPITCalibrator(_Saved):
         who = "BinnedPITCalibrator.fit"
         n = self._n_rows(pred, who)
         y = target_like(y, pred.batch_shape, _reference_tensor(pred).device, who)
-        c = self._columns(covariates)
+        c = self._columns(x)
         if c.shape[0] != n:
-            raise ValueError(f"{n} predictions but {c.shape[0]} covariate rows")
+            raise ValueError(f"{n} predictions but {c.shape[0]} rows of x")
         bins = (self.n_bins,) * c.shape[1] if isinstance(self.n_bins, int) else tuple(self.n_bins)
         if len(bins) != c.shape[1] or min(bins) < 1:
-            raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} covariate columns")
+            raise ValueError(f"n_bins {self.n_bins!r} does not fit {c.shape[1]} columns of x")
         edges: list[Tensor] = []
         cell = torch.zeros(n, dtype=torch.long, device=c.device)
-        for j, (x, b) in enumerate(zip(c.unbind(1), bins, strict=True)):
+        for j, (column, b) in enumerate(zip(c.unbind(1), bins, strict=True)):
             levels = torch.linspace(0, 1, b + 1, dtype=c.dtype, device=c.device)[1:-1]
-            groups = [x]
+            groups = [column]
             if self.nested:
-                groups = [x[cell == k] for k in range(math.prod(bins[:j]))]
+                groups = [column[cell == k] for k in range(math.prod(bins[:j]))]
                 small = [k for k, g in enumerate(groups) if g.numel() < max(self.min_count, 1)]
                 if small:
                     raise ValueError(
@@ -408,7 +408,7 @@ class BinnedPITCalibrator(_Saved):
                         f"calibration rows (< min_count={self.min_count}); use fewer bins"
                     )
             edges.append(torch.stack([torch.quantile(g, levels) for g in groups]))
-            cell = cell * b + self._column_bin(x, edges[j], cell)
+            cell = cell * b + self._column_bin(column, edges[j], cell)
         counts = torch.bincount(cell, minlength=math.prod(bins))
         if int(counts.min()) < self.min_count:
             k = int(counts.argmin())
@@ -428,13 +428,13 @@ class BinnedPITCalibrator(_Saved):
             raise TypeError(f"{who} takes a scalar-event distribution")
         return math.prod(pred.batch_shape)
 
-    def __call__(self, pred: Distribution, covariates: Tensor) -> Distribution:
+    def __call__(self, pred: Distribution, x: Tensor) -> Distribution:
         """The recalibrated distribution: CDF ``G_c(F(y))`` with each row's cell ``c``."""
         who = "BinnedPITCalibrator"
         n = self._n_rows(pred, who)
-        cell = self.cells(covariates)
+        cell = self.cells(x)
         if cell.shape[0] != n:
-            raise ValueError(f"{n} predictions but {cell.shape[0]} covariate rows")
+            raise ValueError(f"{n} predictions but {cell.shape[0]} rows of x")
         cell = cell.reshape(pred.batch_shape).to(_reference_tensor(pred).device)
         out = _apply_maps(pred, self.maps_, cell, self.n_samples, who)
-        return mark(out, pred, self, covariates=covariates)
+        return mark(out, pred, self, x=x)

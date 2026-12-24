@@ -353,11 +353,11 @@ def test_binned_calibrator_fails_closed() -> None:
     with pytest.raises(RuntimeError, match="fitted"):
         BinnedPITCalibrator()(model, c)
     cal = BinnedPITCalibrator(n_bins=2, min_count=10).fit(model, y, c)
-    with pytest.raises(ValueError, match="covariate columns"):
+    with pytest.raises(ValueError, match="columns of x"):
         cal(model, torch.stack([c, c], 1))
     with pytest.raises(ValueError, match="finite"):
         cal(model, torch.full_like(c, float("nan")))
-    with pytest.raises(ValueError, match="covariate rows"):
+    with pytest.raises(ValueError, match="rows of x"):
         cal(model, c[:10])
     with pytest.raises(ValueError, match="n_bins"):
         BinnedPITCalibrator(n_bins=(2, 2)).fit(model, y, c)
