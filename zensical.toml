@@ -106,6 +106,7 @@ nav = [
     { "See through noise and limits" = "examples/measurement-model.md" },
     { "Predict several targets together" = "examples/joint-targets.md" },
     { "Intervals for patients of another kind" = "examples/covariate-shift.md" },
+    { "Intervals that follow a time series" = "examples/time-series.md" },
     { "Leave the hardest cases to a person" = "examples/selective-prediction.md" },
     { "Estimate a mean from few labels" = "examples/prediction-powered-mean.md" },
     { "Estimate the effect of a treatment" = "examples/causal-effect.md" },

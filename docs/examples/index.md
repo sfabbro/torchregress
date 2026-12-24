@@ -89,6 +89,12 @@ few seconds on a laptop: open one, copy the code, change the data.
 
     When the new patients differ from those used for calibration, conformal intervals lose their coverage; weights restore most of it.
 
+-   [![Intervals that follow a time series](../assets/gallery/time-series.png)](time-series.md)
+
+    :lucide-activity: **[Intervals that follow a time series](time-series.md)**
+
+    The rows that calibrated an interval stop standing for the new ones when the world changes; one line per new label keeps the coverage.
+
 -   [![Leave the hardest cases to a person](../assets/gallery/selective-prediction.png)](selective-prediction.md)
 
     :lucide-filter: **[Leave the hardest cases to a person](selective-prediction.md)**

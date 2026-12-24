@@ -99,6 +99,9 @@ gives narrower intervals.
 | for new inputs that are spread differently | `weights=` and `test_weights=` from a [`DensityRatio`][torchregress.test_time.DensityRatio]: [Shifted inputs](shift.md) |
 | while the relation of `y` to `x` drifts, up to a stated amount | [`experimental.drift`](experimental.md) |
 
+In a time series or another stream, `cp.update(pred, y)` after each new target keeps the coverage over
+time, however the data drift: [Intervals for a stream](shift.md#intervals-for-a-stream).
+
 For several targets, `per_target=True` makes each interval cover its own target. By default, the
 intervals of a row together cover its whole vector, each with a width in the units of its target.
 
@@ -133,7 +136,8 @@ A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conf
 - **On average over rows**, and over calibration sets. For one calibration set of \(n\) rows the
   coverage scatters by about \(\sqrt{\alpha(1-\alpha)/n}\): 0.013 for 500 rows at 90%.
 - **If the rows are exchangeable** with the new ones. Time series, spatial blocks and other
-  populations are not.
+  populations are not; for a time series, `update` keeps an average over time instead
+  ([C9](../math/conformal.md#eq-conformal-stream)).
 - **If nothing was fitted on the calibration rows.** The steps of torchregress remember their rows,
   and `fit` raises when it meets them again. It cannot know the rows of your own network.
 - **At the level of the fit.** `interval(out)` uses it by default; other levels carry no promise.

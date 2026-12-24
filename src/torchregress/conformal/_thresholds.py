@@ -318,6 +318,26 @@ class Calibration:
                 out[part] = _weighted(self.scores[rows], self.alphas, near[..., rows], weight)
         return out
 
+    def spread(self) -> Tensor:
+        """Distance ``[G, K]`` between two quantiles of the scores, one on each side of the
+        threshold (of all, where these are equal), in double precision on the CPU."""
+        alpha, out = self.alphas[0], []
+        for rows in self._members():
+            s = self.scores[rows]
+            s = s[torch.isfinite(s).all(-1)].cpu().double().sort(0).values
+            low, high = (s[int(p * len(s))] for p in (0.5 - 0.5 * alpha, 1.0 - 0.5 * alpha))
+            out.append(torch.where(high > low, high - low, s[-1] - s[0]))
+        width = torch.stack(out)
+        if not bool((width > 0).all()):
+            raise ValueError(f"{self.who}: the calibration rows all have the same score")
+        return width
+
+    def position(self, groups: Any, n: int) -> Tensor:
+        """Position ``[n]`` of the group of each new row in ``table``."""
+        if groups is None:
+            return torch.zeros(n, dtype=torch.long)
+        return self._index(groups, n).cpu()
+
     def _index(self, groups: Any, n: int) -> Tensor:
         """Position of the group of each new row among ``group_ids``."""
         assert self.group_ids is not None

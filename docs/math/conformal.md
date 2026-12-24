@@ -205,6 +205,38 @@ model: each step is refit without each fold, and a test row is predicted by the
 
 Several targets at once: [Joint prediction](joint.md#regions).
 
+## Streams
+
+In a stream the new rows drift away from the calibration rows, and (C2) says nothing about them.
+Where the target of each row is seen after its prediction, the threshold can follow
+([Gibbs and Candès 2021](https://arxiv.org/abs/2106.00170);
+[Angelopoulos, Candès and Tibshirani 2023](https://arxiv.org/abs/2307.16895); `update` of every
+predictor). With \(s_t\) the score of row \(t\) and \(e_t = 1\) if it is outside its set,
+\(s_t > \hat q_t\), and 0 if not,
+
+<a id="eq-conformal-stream"></a>
+
+$$
+\hat q_{t+1} = \hat q_t + \eta\, w\, (e_t - \alpha),
+\qquad
+\Big| \frac{1}{T} \sum_{t=1}^{T} e_t - \alpha \Big| \;\le\; \frac{1 + B / \eta}{T} .
+\tag{C9}
+$$
+
+\(\eta\) is the `rate`, and \(w\) the distance between the quantiles of the calibration scores at
+\((1 - \alpha)/2\) and \(1 - \alpha/2\), which gives the step the units of the score. No score is
+further than \(B w\) from the first threshold, that of `fit`.
+
+**Why.** The steps add up to \(\hat q_{T+1} - \hat q_1 = \eta\, w \sum_t (e_t - \alpha)\). Above all
+scores no row is outside, and the threshold falls; below all of them every row is, and it rises. So
+it never leaves \(\hat q_1\) by more than \((B + \eta)\, w\), and dividing by \(\eta\, w\, T\) gives
+the bound. It holds for every sequence, also one made to defeat it. It is an average over time, not a
+probability for one row, and a large \(\eta\) buys it with widths that vary more.
+
+With `groups=`, each group follows its own rows. With `weights=` or `x=`, the thresholds of all new
+rows move by the same amount. For several targets \(e_t = 1\) if any target is outside, and each
+\(\hat q_j\) moves in steps of its own \(w_j\); with `per_target=True` each follows its own target.
+
 ## References
 
 - Vovk, V., Gammerman, A. and Shafer, G. (2005). *Algorithmic Learning in a
@@ -229,6 +261,10 @@ Several targets at once: [Joint prediction](joint.md#regions).
 - Gupta, C., Kuchibhotla, A. K. and Ramdas, A. (2022). Nested conformal prediction
   and quantile out-of-bag ensemble methods. *Pattern Recognition* 127, 108496.
   [arXiv:1910.10562](https://arxiv.org/abs/1910.10562)
+- Gibbs, I. and Candès, E. (2021). Adaptive conformal inference under distribution shift.
+  *NeurIPS*. [arXiv:2106.00170](https://arxiv.org/abs/2106.00170)
+- Angelopoulos, A. N., Candès, E. J. and Tibshirani, R. J. (2023). Conformal PID control for time
+  series prediction. *NeurIPS*. [arXiv:2307.16895](https://arxiv.org/abs/2307.16895)
 - Angelopoulos, A. N. and Bates, S. (2023). Conformal prediction: a gentle
   introduction. *Foundations and Trends in ML* 16, 494-591.
   [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)

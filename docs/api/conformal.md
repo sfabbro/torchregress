@@ -23,13 +23,13 @@ icon: lucide/brackets
     options:
       heading_level: 2
       show_bases: false
-      inherited_members: [__call__, fit]
+      inherited_members: [__call__, fit, update]
 
 ::: torchregress.conformal.CTI
     options:
       heading_level: 2
       show_bases: false
-      inherited_members: [__call__, fit]
+      inherited_members: [__call__, fit, update]
 
 ::: torchregress.conformal.CVPlus
     options:
@@ -39,13 +39,13 @@ icon: lucide/brackets
     options:
       heading_level: 2
       show_bases: false
-      inherited_members: [__call__, fit]
+      inherited_members: [__call__, fit, update]
 
 ::: torchregress.conformal.SplitConformal
     options:
       heading_level: 2
       show_bases: false
-      inherited_members: [__call__, fit]
+      inherited_members: [__call__, fit, update]
 
 ::: torchregress.conformal.finite_sample_quantile
     options:

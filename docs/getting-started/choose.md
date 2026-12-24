@@ -35,6 +35,7 @@ beside it has the alternatives.
 | Rare targets that matter | [`DensityWeights`][torchregress.losses.DensityWeights] on any loss | [Rare targets](../guide/imbalanced.md) |
 | Missing targets | `mask=` on any loss | [In practice](../guide/practice.md) |
 | New inputs that differ from the old | [`DensityRatio`][torchregress.test_time.DensityRatio] | [Data that change](../guide/shift.md) |
+| A time series, or labels that keep coming | [`update`][torchregress.conformal.SplitConformal.update] of a conformal predictor, [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] | [Data that change](../guide/shift.md) |
 
 ## Three rules that save time
 

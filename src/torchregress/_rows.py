@@ -46,6 +46,7 @@ __all__ = [
     "Step",
     "carry_provenance",
     "check_fresh",
+    "forget_fit",
     "mark",
     "not_fitted",
     "provenance",
@@ -354,3 +355,8 @@ def records_fit(fit: _F) -> _F:
         return out
 
     return cast(_F, wrapper)
+
+
+def forget_fit(obj: Any) -> None:
+    """Drop the record of a fit that no longer says how to make ``obj`` again."""
+    setattr(obj, _FIT, None)
