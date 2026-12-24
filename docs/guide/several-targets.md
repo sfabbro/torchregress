@@ -15,7 +15,7 @@ calibrates its regions, each on rows of its own. For one target it does
 
 ```python
 import torch
-from torchregress.joint import JointRegressor
+from torchregress import JointRegressor, coverage
 
 
 def simulate(n, seed):
@@ -37,7 +37,7 @@ x_new, y_new = simulate(2000, seed=1)
 model = JointRegressor("gaussian").fit(x, y)  # NaN marks a missing target
 pred = model.predict(x_new)                   # one joint distribution per row
 region = model.region(x_new, alpha=0.1)       # one 90% region per row
-print(region.contains(y_new).float().mean())  # is the whole vector inside?
+print(coverage(region, y_new))                # is the whole vector inside?
 ```
 
 `"gaussian"` is quick and often enough. `JointRegressor()` also trains a mixture, a normalizing
@@ -83,7 +83,6 @@ Their `distribution(net(x))` predicts whole vectors, and
 [`JointConformal`][torchregress.joint.JointConformal] gives it regions with a guaranteed coverage:
 
 ```python
-from torchregress.distributions import contains
 from torchregress.joint import JointConformal
 from torchregress.losses import MultivariateGaussianLoss
 from torchregress.metrics import report
@@ -106,7 +105,7 @@ with torch.no_grad():
     mine_cal, mine = loss_fn.distribution(net(x_cal)), loss_fn.distribution(net(x_new))
 conformal = JointConformal(alpha=0.1).fit(mine_cal, y_cal)
 out = conformal(mine)                         # the predictions, carrying their regions
-print(contains(out, y_new).float().mean(), report(mine, y_new))
+print(coverage(out, y_new), report(mine, y_new))
 ```
 
 The score decides the shape of the region, and the calibration its size:

@@ -82,7 +82,8 @@ and other fitted models join through
 | A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], or [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] with a spread head that sends [no gradient](../math/likelihood.md#eq-faithful) into the shared layers |
 | A good training score, a bad test score | an over-confident variance | early stopping, weight decay, an [ensemble](ensembles.md), [recalibration](calibration.md) |
 | Right coverage on average, wrong in groups | one threshold for all rows | a predicted spread, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
-| Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] with `cv=` |
+| `ValueError: … too few calibration rows` | fewer than `1 / alpha - 1` of them, in all or in a group | a larger `alpha`, fewer groups, [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] with `cv=` |
+| Infinite intervals, with a warning | new rows unlike any calibration row, when weights correct for a [shift](shift.md) | labels for such rows |
 | Coverage that drops on new data | the data changed | [Data that change](shift.md) |
 | Zero, infinite or NaN scores of very small or large targets | PyTorch squares scales, which leaves the range of single precision beyond about 1e-19 and 1e19 | other units, or double precision |
 

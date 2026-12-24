@@ -92,12 +92,10 @@ does all of this: it trains a residual network with early stopping, recalibrates
 aside for the guarantee.
 
 ```python
-from torchregress.joint import JointRegressor
-
 rows = torch.cat([train, cal])
-model = JointRegressor("gaussian").fit(X[rows], y[rows])
-auto = model.predict(X[test])                                 # a distribution per patient
-low, high = model.region(X[test], alpha=0.1).bounding_box()   # intervals that hold
+model = tr.JointRegressor("gaussian").fit(X[rows], y[rows])
+auto = model.predict(X[test])                              # a distribution per patient
+low, high = tr.interval(model.region(X[test], alpha=0.1))  # intervals that hold
 print("CRPS", tr.crps(auto, y[test]), "coverage", tr.coverage((low, high), y[test]))
 ```
 

@@ -48,11 +48,12 @@ for net in (ignored, modelled):
     print(rmse(pred.mean, truth), pred.stddev.mean())  # the true scatter is 0.1
 ```
 
-Any noise distribution works, not only a Gaussian one. When the noise of the targets of a row is
-correlated, give its covariance: `convolve(pred, MultivariateNormal(zeros, C))`. When what is measured
-is a function of the target, such as a flux for its logarithm, put it in between:
-`convolve(propagate(ExpTransform(), pred), Normal(0.0, err))`. Around it, `censor` adds the detection
-limit of the instrument: [See through noise and limits](../examples/measurement-model.md).
+Any noise distribution works, not only a Gaussian one: for labels of which some are far off, add a
+[`mixture`][torchregress.distributions.mixture] of a narrow and a wide Gaussian. When the noise of the
+targets of a row is correlated, give its covariance: `convolve(pred, MultivariateNormal(zeros, C))`.
+When what is measured is a function of the target, such as a flux for its logarithm, put it in
+between: `convolve(propagate(ExpTransform(), pred), Normal(0.0, err))`. Around it, `censor` adds the
+detection limit of the instrument: [See through noise and limits](../examples/measurement-model.md).
 
 ## Noisy inputs
 
@@ -124,7 +125,7 @@ smooth = torch.linalg.lstsq(basis, rest.T).solution.T @ basis.T
 print(rmse(smooth, baseline))
 ```
 
-The error of the height falls from 1.4 to 0.09.
+The error of the height falls from 1.5 to 0.09.
 
 ## From measurements back to labels
 

@@ -75,9 +75,7 @@ missing targets and `weights=`.
 === "Arrays in, distributions out"
 
     ```python
-    from torchregress.joint import JointRegressor
-
-    auto = JointRegressor("gaussian").fit(X_train, y_train)  # trains, stops early, recalibrates
+    auto = tr.JointRegressor("gaussian").fit(X_train, y_train)  # trains, stops early, recalibrates
     auto_pred = auto.predict(X_test)
     ```
 
@@ -264,7 +262,7 @@ the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metr
 
     ```python
     Y_train = torch.cat([y_train, 0.8 * y_train + 0.3 * torch.randn_like(y_train)], 1)
-    model = JointRegressor("gaussian").fit(X_train, Y_train)
+    model = tr.JointRegressor("gaussian").fit(X_train, Y_train)
     joint = model.predict(X_test)               # one distribution over both targets, per row
     region = model.region(X_test, alpha=0.1)    # 90% regions for the pair
     ```
@@ -281,3 +279,39 @@ the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metr
 
 The prediction keeps the link between the targets ([L6](math/likelihood.md#eq-lowrank)). See
 [Several targets](guide/several-targets.md) for other shapes, missing targets and checks.
+
+## A table with gaps and text, in scikit-learn
+
+```python
+import numpy as np
+import pandas as pd
+from sklearn.compose import make_column_transformer
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+table = pd.DataFrame(X_train.numpy(), columns=list("abcde"))
+table["city"] = np.where(table["c"] > 0, "Paris", "Rome")
+table.loc[::7, "b"] = np.nan
+
+prepare = make_column_transformer(
+    (OneHotEncoder(handle_unknown="ignore"), ["city"]),
+    remainder=SimpleImputer(add_indicator=True),  # fills a gap, and says where it was
+)
+pipe = make_pipeline(prepare, tr.JointRegressor("gaussian"))
+
+
+def crps(model, X, y):
+    return -float(tr.crps(model.predict(X), y))   # scikit-learn wants the largest score
+
+
+print(cross_val_score(pipe, table, y_train, cv=3, scoring=crps))
+model = tr.ConformalRegressor(pipe).fit(table, y_train)
+table_low, table_high = model.predict_interval(table)
+```
+
+`JointRegressor` and `ConformalRegressor` are scikit-learn estimators, for its pipelines,
+`cross_val_score` and `GridSearchCV`. Without `scoring=`, these compare the R² of the means, which does
+not see the spreads. `ConformalRegressor` takes any estimator, a whole pipeline included. A gap in the
+targets (NaN) needs no step of its own: `JointRegressor` learns from the others.

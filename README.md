@@ -55,17 +55,27 @@ low, high = tr.interval(cp(pred))
 print("coverage", tr.coverage((low, high), y[test]))
 ```
 
+Predictions compose. Here the labels carry a known error and stop at a detection limit: say so, and the network
+learns the target behind them.
+
+```python
+from torch.distributions import Normal
+from torchregress.distributions import censor, convolve
+
+measured = convolve(loss_fn.distribution(net(x)), Normal(0.0, 0.3))  # the target plus the error of its label
+reading = censor(measured, low=-2.0)                                 # on an instrument that stops at -2
+loss = tr.nll(reading, y.clamp(min=-2.0))
+```
+
 With a table and no network of your own, `JointRegressor` trains one, for one target or for several
 together. Several get one region per row for the whole vector:
 
 ```python
-from torchregress.joint import JointRegressor
-
 targets = torch.cat([y, 0.5 * y + 0.2 * torch.randn_like(y)], dim=1)
-model = JointRegressor("gaussian").fit(x[:2000], targets[:2000])  # tensors or arrays
+model = tr.JointRegressor("gaussian").fit(x[:2000], targets[:2000])  # tensors or arrays
 joint = model.predict(x[test])               # one joint distribution per row
 region = model.region(x[test], alpha=0.1)    # 90% regions
-print(region.contains(targets[test]).float().mean())
+print("coverage", tr.coverage(region, targets[test]))
 ```
 
 <p align="center">

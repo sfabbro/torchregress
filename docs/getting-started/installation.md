@@ -36,7 +36,7 @@ git clone https://github.com/astroai/torchregress.git
 cd torchregress
 pixi install
 
-pixi run test        # pytest with coverage
+pixi run test        # pytest
 pixi run lint        # ruff
 pixi run typecheck   # ty
 pixi run docs        # zensical build --strict

@@ -19,8 +19,49 @@ object, so predictions compose as Python calls. Six operators make new distribut
 A noise scale, a limit or the weights of a mixture can differ from row to row. For one target their shape
 is `[N]` or `[N, 1]`, whichever of the two the prediction has.
 
-The page builds one model from such pieces: labels with known errors and upper limits, constraints, an
-ensemble, a recalibrated conformal interval and a table on disk. The example
+## In a line or two
+
+```python
+import torch
+from torch.distributions import AffineTransform, ExpTransform, Normal, Poisson
+from torchregress.distributions import cdf, censor, convolve, mixture, propagate, truncate
+
+torch.manual_seed(0)
+x = torch.linspace(-1, 1, 100)[:, None]
+err = 0.1 + 0.2 * torch.rand(100, 1)               # an error bar per row
+p, q = Normal(0.5 + x, 0.3), Normal(0.2 * x, 0.5)  # the predictions of two models
+
+# a target that cannot be negative
+positive = truncate(p, low=0.0)
+
+# a model of the log of a flux; the noise and the detection limit are those of the flux
+flux = convolve(propagate(ExpTransform(), p), Normal(0.0, err))
+seen = censor(flux, low=2 * err)
+
+# labels of which 5% are far off
+errors = mixture([Normal(0.0, err), Normal(0.0, 10 * err)], torch.tensor([3.0, 0.0]))
+labels = convolve(p, errors)
+
+# photons, with the noise of the detector
+counts = convolve(Poisson(p.mean.exp()), Normal(0.0, 3.0))
+
+# p minus q, if they are independent, and the chance that p is the larger one
+gap = convolve(p, propagate(AffineTransform(0.0, -1.0), q))
+larger = 1 - cdf(gap, 0.0)
+
+# p for large x, q for small x
+gated = mixture([p, q], torch.cat([x, -x], -1))
+
+# one distribution for all rows together
+everyone = mixture(p, dim=0)
+```
+
+Each result is a prediction again: train with its `nll`, score it, take its `interval`, or go on. The
+pieces can hold learned parameters, such as the scale of the noise, the share of bad labels, or the
+weights of `gated` from a network, which is then a mixture of experts.
+
+The rest of the page builds one model from such pieces: labels with known errors and upper limits,
+constraints, an ensemble, a recalibrated conformal interval and a table on disk. The example
 [See through noise and limits](../examples/measurement-model.md) has the first two alone, with a figure.
 
 ## Sample data
@@ -30,9 +71,6 @@ training labels below their detection limit are reported as upper limits. The
 calibration and test rows are all measured.
 
 ```python
-import torch
-from torch.distributions import Normal
-
 torch.manual_seed(0)
 n = 3000
 x = 4 * torch.rand(n, 1) - 2
@@ -87,7 +125,6 @@ output, so the gradient of the summed mean is the slope at each row;
 ## Noisy labels and upper limits
 
 ```python
-from torchregress.distributions import censor, convolve
 from torchregress.metrics import nll
 
 noise = Normal(0.0, err[train])
@@ -123,8 +160,6 @@ import copy
 
 from torch.func import functional_call, stack_module_state, vmap
 
-from torchregress.distributions import mixture
-
 members = [make_net() for _ in range(5)]
 params, buffers = stack_module_state(members)  # each weight stacked, [5, ...]
 skeleton = copy.deepcopy(members[0]).to("meta")
@@ -158,7 +193,7 @@ mixture with batch shape `[n, 1]` ([ensembles](ensembles.md)).
 ```python
 from torchregress.calibration import VarianceTemperatureScaler
 from torchregress.conformal import CQR
-from torchregress.distributions import interval
+from torchregress.metrics import coverage
 
 
 def measured(x_new, err_new):
@@ -174,8 +209,8 @@ except ValueError as error:
     print(error)  # the rows were already used upstream
 
 cqr = CQR(alpha=0.1).fit(vts(measured(x[cal], err[cal])), y[cal], folds=5)
-lo, hi = interval(cqr(vts(measured(x[test], err[test]))))
-coverage = ((y[test] >= lo) & (y[test] <= hi)).float().mean()  # about 0.9
+out = cqr(vts(measured(x[test], err[test])))
+print(coverage(out, y[test]))  # about 0.9
 ```
 
 A fitted object takes a prediction and returns one, so a chain is nested calls. A

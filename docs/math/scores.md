@@ -143,6 +143,10 @@ rule with four nodes finishes each. In our tests the relative error is about \(1
 precision too, and up to \(10^{-3}\) where a narrow component sits inside a wide mixture. For counts
 the integral is a sum over whole numbers, and for censored values it stops at the bounds.
 
+What lies beyond the two quantiles is left out, which changes nothing for a distribution with a
+mean. The exponential of a Student-t has none: its score is infinite, and the number given is that
+of all but \(2 \cdot 10^{-4}\) of its mass.
+
 ### From samples
 
 From \(S\) draws \(x_1, \dots, x_S\) of \(F\), the fair (unbiased) estimator

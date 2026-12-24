@@ -14,8 +14,8 @@ live in `torchregress.experimental`, one module each, and their names can change
 | [`semi_supervised`][torchregress.experimental.semi_supervised] | Few labels and many inputs: a teacher, a student, and doubly robust pseudo-labels |
 | [`ppi_selection`][torchregress.experimental.ppi_selection] | Prediction-powered inference when the chance to be labelled depends on the label |
 | [`imbalanced`][torchregress.experimental.imbalanced] | ConR, a contrastive loss for rare targets |
-| `quantile` | A mean from many quantiles, less prone to overfit noisy regions |
-| `sls` | The region of smallest volume for several targets, learned without a density |
+| [`quantile`][torchregress.experimental.quantile] | A mean from many quantiles, less prone to overfit noisy regions |
+| [`sls`][torchregress.experimental.sls] | The region of smallest volume for several targets, learned without a density |
 | [`multisource`][torchregress.experimental.multisource] | Smooth offsets between surveys or instruments |
 | [`wifi`][torchregress.experimental.wifi] | Error bars of a learned density ratio, from an ensemble |
 | [`multiple_testing`][torchregress.experimental.multiple_testing] | Many hypotheses at once: false discovery rates |

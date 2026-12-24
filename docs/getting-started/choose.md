@@ -33,6 +33,7 @@ beside it has the alternatives.
 | Limits: "below 0.1", "still alive" | [`censor`][torchregress.distributions.censor] the prediction | [Special targets](../guide/special-targets.md) |
 | Counts, amounts that are often zero, ratings | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss], [`TweedieLoss`][torchregress.losses.TweedieLoss], [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] | [Special targets](../guide/special-targets.md) |
 | Rare targets that matter | [`DensityWeights`][torchregress.losses.DensityWeights] on any loss | [Rare targets](../guide/imbalanced.md) |
+| Several of these at once | the operators, one inside the other: `censor(convolve(p, noise), low=limit)` | [Compose](../guide/compose.md) |
 | Missing targets | `mask=` on any loss | [In practice](../guide/practice.md) |
 | New inputs that differ from the old | [`DensityRatio`][torchregress.test_time.DensityRatio] | [Data that change](../guide/shift.md) |
 | A time series, or labels that keep coming | [`update`][torchregress.conformal.SplitConformal.update] of a conformal predictor, [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] | [Data that change](../guide/shift.md) |

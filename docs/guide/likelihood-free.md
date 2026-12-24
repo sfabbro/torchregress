@@ -51,6 +51,8 @@ print(hpd_coverage(posterior, new_theta, credibility=(0.5, 0.9)))
 print(rank_pvalues(sbc_ranks(posterior, new_theta), 256, n_bins=16))  # small: not uniform
 ```
 
+One small p-value among several can be chance: look again with other simulations.
+
 ```python
 from torchregress.viz import plot_corner
 

@@ -26,6 +26,7 @@ and what trips people up.
 | `TransformedTargetRegressor` | train on `t.inv(y)`, predict with [`propagate(t, pred)`][torchregress.distributions.propagate] |
 | `IsotonicRegression` on held-out rows | [`IsotonicMeanCalibrator`][torchregress.calibration.IsotonicMeanCalibrator] |
 | a fitted estimator, plus intervals | [`ConformalRegressor(model)`][torchregress.estimators.ConformalRegressor]: arrays in, intervals out |
+| `make_pipeline`, `cross_val_score`, `GridSearchCV` | the same: they take `JointRegressor` and `ConformalRegressor` ([recipe](../cookbook.md#a-table-with-gaps-and-text-in-scikit-learn)) |
 
 Apart from `JointRegressor` there is no trainer: a model is an `nn.Module` and the loop is yours.
 Results are tensors; `float(...)` gives the number.

@@ -140,11 +140,9 @@ pip install torchregress
 === "In one call"
 
     ```python
-    from torchregress.joint import JointRegressor  # for a table, with no network of your own
-
-    model = JointRegressor("gaussian").fit(x, y)   # one target or several
-    pred_new = model.predict(x_new)                # a distribution per row
-    low, high = model.region(x_new, alpha=0.1).bounding_box()
+    model = tr.JointRegressor("gaussian").fit(x, y)  # a table, with no network of your own
+    pred_new = model.predict(x_new)                  # a distribution per row, of one target or several
+    low, high = tr.interval(model.region(x_new, alpha=0.1))  # 90% of new targets fall inside
     ```
 
 ## Why torchregress
