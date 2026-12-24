@@ -19,6 +19,7 @@ and what trips people up.
 | `mean_absolute_error(y, p)`, `r2_score` | [`mae(p, y)`][torchregress.metrics.mae], [`r2`][torchregress.metrics.r2] |
 | `mean_pinball_loss(y, q, alpha=a)` | [`pinball(QuantileDistribution(levels, q), y)`][torchregress.metrics.pinball], over several levels |
 | `sample_weight=` | `weights=`; also `mask=` for missing targets |
+| `MLPRegressor().fit(X, y).predict(X)` | [`JointRegressor().fit(X, y).predict(X)`][torchregress.joint.JointRegressor], a distribution per row |
 | `HuberRegressor` | [`WeightedHuberLoss`][torchregress.losses.WeightedHuberLoss] in your training loop |
 | `GradientBoostingRegressor(loss="quantile")`, one model per level | [`MultiQuantileLoss(levels)`][torchregress.losses.MultiQuantileLoss], one network for all |
 | `GaussianProcessRegressor.predict(X, return_std=True)` | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] for the noise, an [ensemble](../guide/ensembles.md) for the model |
@@ -26,8 +27,8 @@ and what trips people up.
 | `IsotonicRegression` on held-out rows | [`IsotonicMeanCalibrator`][torchregress.calibration.IsotonicMeanCalibrator] |
 | a fitted estimator, plus intervals | [`ConformalRegressor(model)`][torchregress.estimators.ConformalRegressor]: arrays in, intervals out |
 
-There is no trainer: a model is an `nn.Module` and the loop is yours. Results are tensors;
-`float(...)` gives the number.
+Apart from `JointRegressor` there is no trainer: a model is an `nn.Module` and the loop is yours.
+Results are tensors; `float(...)` gives the number.
 
 ## MAPIE
 

@@ -51,7 +51,8 @@ for net in (ignored, modelled):
 Any noise distribution works, not only a Gaussian one. When the noise of the targets of a row is
 correlated, give its covariance: `convolve(pred, MultivariateNormal(zeros, C))`. When what is measured
 is a function of the target, such as a flux for its logarithm, put it in between:
-`convolve(propagate(ExpTransform(), pred), Normal(0.0, err))`.
+`convolve(propagate(ExpTransform(), pred), Normal(0.0, err))`. Around it, `censor` adds the detection
+limit of the instrument: [See through noise and limits](../examples/measurement-model.md).
 
 ## Noisy inputs
 

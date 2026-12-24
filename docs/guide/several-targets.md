@@ -10,7 +10,8 @@ between them: when one is high, it knows what to expect of the others.
 ## From arrays
 
 [`JointRegressor`][torchregress.joint.JointRegressor] trains a network, recalibrates it and
-calibrates its regions, each on rows of its own:
+calibrates its regions, each on rows of its own. For one target it does
+[the same](../getting-started/quickstart.md#or-in-one-call):
 
 ```python
 import torch

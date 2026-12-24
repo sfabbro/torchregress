@@ -10,7 +10,8 @@ and returns a new distribution. None gives calibration at every single \(x\).
 ## Variance scaling
 
 A prediction with mean \(\mu_i\) and variance \(v_i\) gets the variance \(T v_i\)
-([`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler]):
+([`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler]), the counterpart
+for regression of temperature scaling for classes ([Guo et al. 2017](https://arxiv.org/abs/1706.04599)):
 
 <a id="eq-temperature"></a>
 

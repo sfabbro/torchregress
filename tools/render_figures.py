@@ -40,6 +40,7 @@ GALLERY = [
     "robust-losses",
     "mixture-density",
     "censored-targets",
+    "measurement-model",
     "joint-targets",
     "covariate-shift",
     "selective-prediction",
@@ -80,7 +81,7 @@ icon: lucide/images
 
 # Examples
 
-Fifteen figures with the code that draws them, most of them on real data. Each runs as it is in a
+Figures with the code that draws them, most of them on real data. Each runs as it is in a
 few seconds on a laptop: open one, copy the code, change the data.
 
 <!-- generated below: tools/render_figures.py -->

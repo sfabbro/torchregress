@@ -70,6 +70,24 @@ pip install torchregress
 
     [:octicons-arrow-right-24: Several targets](guide/several-targets.md)
 
+-   :lucide-blocks:{ .lg .middle } **Predictions that compose**
+
+    ---
+
+    Average an ensemble, add a known error, cut at a detection limit, change the units: each step
+    takes a distribution and returns one.
+
+    [:octicons-arrow-right-24: Compose](guide/compose.md)
+
+-   :lucide-table:{ .lg .middle } **A table, in one call**
+
+    ---
+
+    Arrays in, distributions out: several networks, trained, weighted by their scores and
+    recalibrated, for one target or several.
+
+    [:octicons-arrow-right-24: One call](getting-started/quickstart.md#or-in-one-call)
+
 </div>
 
 ## At a glance
@@ -119,6 +137,16 @@ pip install torchregress
     kelvin = propagate(AffineTransform(273.15, 1.0), measured)
     ```
 
+=== "In one call"
+
+    ```python
+    from torchregress.joint import JointRegressor  # for a table, with no network of your own
+
+    model = JointRegressor("gaussian").fit(x, y)   # one target or several
+    pred_new = model.predict(x_new)                # a distribution per row
+    low, high = model.region(x_new, alpha=0.1).bounding_box()
+    ```
+
 ## Why torchregress
 
 | You need | In plain PyTorch | With torchregress |
@@ -130,7 +158,8 @@ pip install torchregress
 | A number for a paper | a mean of predictions, with their bias | [prediction-powered and doubly robust estimates](guide/inference.md), with confidence intervals |
 
 There is no trainer to adopt: losses are modules, metrics are functions, and predictions are
-`torch.distributions` objects. The [benchmarks](benchmarks/index.md) compare the results with MAPIE,
+`torch.distributions` objects. For a table, [`JointRegressor`][torchregress.joint.JointRegressor]
+trains the networks for you. The [benchmarks](benchmarks/index.md) compare the results with MAPIE,
 LightGBM, TabPFN and other libraries.
 
 ## Where to go next
@@ -154,6 +183,18 @@ LightGBM, TabPFN and other libraries.
     ---
 
     Short recipes, next to the scikit-learn, MAPIE or torchmetrics code that does the same.
+
+-   :lucide-image:{ .lg .middle } **[Examples](examples/index.md)**
+
+    ---
+
+    Figures, most of them on real data, and the code that draws them.
+
+-   :lucide-lightbulb:{ .lg .middle } **[Concepts](getting-started/concepts.md)**
+
+    ---
+
+    The few ideas and conventions behind every call.
 
 -   :lucide-sigma:{ .lg .middle } **[Math](math/index.md)**
 

@@ -20,7 +20,8 @@ A noise scale, a limit or the weights of a mixture can differ from row to row. F
 is `[N]` or `[N, 1]`, whichever of the two the prediction has.
 
 The page builds one model from such pieces: labels with known errors and upper limits, constraints, an
-ensemble, a recalibrated conformal interval and a table on disk.
+ensemble, a recalibrated conformal interval and a table on disk. The example
+[See through noise and limits](../examples/measurement-model.md) has the first two alone, with a figure.
 
 ## Sample data
 

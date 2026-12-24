@@ -103,6 +103,7 @@ nav = [
     { "Losses that resist bad labels" = "examples/robust-losses.md" },
     { "Targets with several modes" = "examples/mixture-density.md" },
     { "Targets cut off at a limit" = "examples/censored-targets.md" },
+    { "See through noise and limits" = "examples/measurement-model.md" },
     { "Predict several targets together" = "examples/joint-targets.md" },
     { "Intervals for patients of another kind" = "examples/covariate-shift.md" },
     { "Leave the hardest cases to a person" = "examples/selective-prediction.md" },

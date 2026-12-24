@@ -74,7 +74,9 @@ $$
 $$
 
 in which the mean learns only from the squared error and the variance only
-from the likelihood.
+from the likelihood. If both heads read the same layers, the variance still moves the mean through
+them: Stirn et al. give the variance head the features without their gradient,
+`torch.cat([mean_head(h), spread_head(h.detach())], -1)`.
 
 ### Full and low-rank covariance
 
@@ -284,9 +286,6 @@ whatever the other rows are, and the error falls as \(n^{-2}\).
 
 ## References
 
-- Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
-  prediction, and estimation. *JASA* 102, 359-378.
-  [doi:10.1198/016214506000001437](https://doi.org/10.1198/016214506000001437)
 - Nix, D. A. and Weigend, A. S. (1994). Estimating the mean and variance of the
   target probability distribution. *ICNN*.
   [doi:10.1109/icnn.1994.374138](https://doi.org/10.1109/icnn.1994.374138)
@@ -295,6 +294,9 @@ whatever the other rows are, and the error falls as \(n^{-2}\).
   [arXiv:2203.09168](https://arxiv.org/abs/2203.09168)
 - Stirn, A. et al. (2023). Faithful heteroscedastic regression with neural
   networks. *AISTATS*. [arXiv:2212.09184](https://arxiv.org/abs/2212.09184)
+- Pourahmadi, M. (1999). Joint mean-covariance models with applications to longitudinal data:
+  unconstrained parameterisation. *Biometrika* 86, 677-690.
+  [doi:10.1093/biomet/86.3.677](https://doi.org/10.1093/biomet/86.3.677)
 - Bishop, C. M. (1994). Mixture density networks. Technical report NCRG/94/004,
   Aston University.
   [publications.aston.ac.uk/id/eprint/373](https://publications.aston.ac.uk/id/eprint/373/)

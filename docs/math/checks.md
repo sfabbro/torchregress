@@ -348,6 +348,9 @@ two models, let \(T\) be the difference of their scores.
 - Gneiting, T., Balabdaoui, F. and Raftery, A. E. (2007). Probabilistic forecasts, calibration and
   sharpness. *JRSS B* 69, 243-268.
   [doi:10.1111/j.1467-9868.2007.00587.x](https://doi.org/10.1111/j.1467-9868.2007.00587.x)
+- Hamill, T. M. (2001). Interpretation of rank histograms for verifying ensemble forecasts.
+  *Monthly Weather Review* 129, 550-560.
+  [doi:10.1175/1520-0493(2001)129<0550:IORHFV>2.0.CO;2](https://doi.org/10.1175/1520-0493%282001%29129%3C0550:IORHFV%3E2.0.CO;2)
 - Harrell, F. E., Califf, R. M., Pryor, D. B., Lee, K. L. and Rosati, R. A. (1982). Evaluating the
   yield of medical tests. *JAMA* 247, 2543-2546.
   [doi:10.1001/jama.1982.03320430047030](https://doi.org/10.1001/jama.1982.03320430047030)

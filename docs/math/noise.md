@@ -175,6 +175,8 @@ $$
   inferring complete distribution functions from noisy, heterogeneous and
   incomplete observations. *Annals of Applied Statistics* 5, 1657-1677.
   [doi:10.1214/10-AOAS439](https://doi.org/10.1214/10-AOAS439)
+- Nikiforov, A. F., Suslov, S. K. and Uvarov, V. B. (1991). *Classical Orthogonal Polynomials of a
+  Discrete Variable*. Springer. [doi:10.1007/978-3-642-74748-9](https://doi.org/10.1007/978-3-642-74748-9)
 - Carroll, R. J. et al. (2006). *Measurement Error in Nonlinear Models*, 2nd ed.
   Chapman and Hall. [doi:10.1201/9781420010138](https://doi.org/10.1201/9781420010138)
 - Cook, J. R. and Stefanski, L. A. (1994). Simulation-extrapolation estimation in parametric

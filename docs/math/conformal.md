@@ -185,6 +185,8 @@ Several targets at once: [Joint prediction](joint.md#regions).
 
 - Vovk, V., Gammerman, A. and Shafer, G. (2005). *Algorithmic Learning in a
   Random World*. Springer. [doi:10.1007/b106715](https://doi.org/10.1007/b106715)
+- Vovk, V. (2012). Conditional validity of inductive conformal predictors. *ACML*.
+  [PMLR 25](https://proceedings.mlr.press/v25/vovk12.html)
 - Lei, J. et al. (2018). Distribution-free predictive inference for regression.
   *JASA* 113, 1094-1111. [arXiv:1604.04173](https://arxiv.org/abs/1604.04173)
 - Romano, Y., Patterson, E. and Candès, E. (2019). Conformalized quantile

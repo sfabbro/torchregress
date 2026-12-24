@@ -36,7 +36,7 @@ train, cal, test = torch.arange(3000).split([1500, 500, 1000])
 net = torch.nn.Sequential(torch.nn.Linear(4, 64), torch.nn.SiLU(), torch.nn.Linear(64, 2))
 loss_fn = tr.GaussianNLLLoss()
 opt = torch.optim.Adam(net.parameters(), lr=1e-2)
-for _ in range(300):
+for _ in range(200):
     opt.zero_grad()
     loss_fn(net(x[train]), y[train]).backward()
     opt.step()
@@ -55,13 +55,14 @@ low, high = tr.interval(cp(pred))
 print("coverage", tr.coverage((low, high), y[test]))
 ```
 
-Several targets are predicted together, with one region per row for the whole vector:
+With a table and no network of your own, `JointRegressor` trains one, for one target or for several
+together. Several get one region per row for the whole vector:
 
 ```python
 from torchregress.joint import JointRegressor
 
 targets = torch.cat([y, 0.5 * y + 0.2 * torch.randn_like(y)], dim=1)
-model = JointRegressor("gaussian").fit(x[:2000], targets[:2000])
+model = JointRegressor("gaussian").fit(x[:2000], targets[:2000])  # tensors or arrays
 joint = model.predict(x[test])               # one joint distribution per row
 region = model.region(x[test], alpha=0.1)    # 90% regions
 print(region.contains(targets[test]).float().mean())
