@@ -7,13 +7,13 @@ import torch
 import torch.utils._pytree as pytree
 from torch.distributions import Normal
 
-from torchregress._rows import check_fresh, provenance, row_keys
+from torchregress._rows import _FIT, check_fresh, provenance, row_keys
 from torchregress.calibration import (
     IsotonicMeanCalibrator,
     PITCalibrator,
     VarianceTemperatureScaler,
 )
-from torchregress.conformal import SplitConformal
+from torchregress.conformal import CQR, SplitConformal
 from torchregress.distributions import tree_map
 
 
@@ -45,7 +45,8 @@ def test_outputs_carry_their_base_and_upstream_rows():
     carried = provenance(out)
     assert carried.base is pred
     keys, _ = row_keys(pred, y)
-    assert torch.isin(keys, carried.fitted).all()
+    ((fitted, ids),) = carried.fitted
+    assert fitted.equal(keys) and ids is None
     # the same rows seen through the calibrated prediction give the same keys
     through, _ = row_keys(out, y)
     torch.testing.assert_close(through, keys, rtol=0, atol=0)
@@ -63,10 +64,8 @@ def test_chains_accumulate_upstream_rows():
     vts = VarianceTemperatureScaler().fit(pred_a, y_a)
     pit = PITCalibrator().fit(vts(pred_b), y_b)
     out = pit(vts(pred_b))
-    fitted = provenance(out).fitted
-    assert fitted.numel() == 600
-    assert torch.isin(row_keys(pred_a, y_a)[0], fitted).all()
-    assert torch.isin(row_keys(pred_b, y_b)[0], fitted).all()
+    (first, _), (second, _) = provenance(out).fitted
+    assert first.equal(row_keys(pred_a, y_a)[0]) and second.equal(row_keys(pred_b, y_b)[0])
     with pytest.raises(ValueError, match="300 of 300"):
         check_fresh(out, row_keys(out, y_b)[0], None, "cp")
 
@@ -83,6 +82,40 @@ def test_explicit_row_ids_are_checked_too():
         check_fresh(vts(rerun), keys, ids, "cp")
     with pytest.raises(ValueError, match="rows= has 3 ids"):
         row_keys(out, y, rows=torch.arange(3))
+
+
+def test_ids_tell_rows_apart_that_look_the_same():
+    """Trees give many rows the same prediction, and counts the same target."""
+    g = torch.Generator().manual_seed(1)
+    leaf = torch.randint(3, (400,), generator=g).double()
+    y = torch.randint(5, (400,), generator=g).double()
+    first, second = torch.arange(200), torch.arange(200, 400)
+    vts = VarianceTemperatureScaler().fit(Normal(leaf[first], 1.0), y[first], rows=first)
+    out = vts(Normal(leaf[second], 1.0))
+    with pytest.raises(ValueError, match="of 200 calibration rows were already used"):
+        SplitConformal(alpha=0.1).fit(out, y[second])
+    SplitConformal(alpha=0.1).fit(out, y[second], rows=second)
+    with pytest.raises(ValueError, match="200 of 200"):
+        SplitConformal(alpha=0.1).fit(vts(Normal(leaf[first], 1.0)), y[first], rows=first)
+
+
+def test_a_fitted_object_keeps_no_graph():
+    """The activations of the network would stay in memory with it."""
+    net, x, y = torch.nn.Linear(2, 2), torch.randn(400, 2), torch.randn(400)
+
+    def pred(rows):
+        out = net(x[rows])
+        return Normal(out[:, 0], out[:, 1].exp())
+
+    vts = VarianceTemperatureScaler().fit(pred(slice(200)), y[:200])
+    held = vts(pred(slice(200, None)))
+    assert held.mean.requires_grad  # the prediction itself still trains the network
+    cp = SplitConformal(alpha=0.1).fit(held, y[200:])
+    for record in (getattr(vts, _FIT), getattr(cp, _FIT), provenance(cp(held)).steps[0].fit):
+        kept = [record.pred, provenance(record.pred).base, record.y]
+        assert not any(t.requires_grad for t in pytree.tree_leaves(kept))
+    # and the record still refits the calibrator
+    CQR(alpha=0.1).fit(vts(pred(slice(200))), y[:200], folds=4)
 
 
 def test_point_predictions_carry_rows():

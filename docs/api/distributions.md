@@ -32,6 +32,7 @@ icon: lucide/chart-area
 | [`marginal`][torchregress.distributions.marginal] | Marginal distribution of the event components ``dims``, with the others integrated out. |
 | [`mixture`][torchregress.distributions.mixture] | Mixture of predictive distributions. |
 | [`propagate`][torchregress.distributions.propagate] | Distribution of ``fn(Y)`` for ``Y ~ dist``. |
+| [`quantile`][torchregress.distributions.quantile] | Quantiles \(F^{-1}(q)\) of a predictive distribution. |
 | [`to_table`][torchregress.distributions.to_table] | Columns and metadata that store ``dist``, one row per batch element. |
 | [`tree_map`][torchregress.distributions.tree_map] | Apply ``fn`` to every tensor of a distribution (or any pytree of them). |
 | [`truncate`][torchregress.distributions.truncate] | ``dist`` restricted to ``[low, high]`` and renormalised. |
@@ -122,6 +123,10 @@ icon: lucide/chart-area
       heading_level: 2
 
 ::: torchregress.distributions.propagate
+    options:
+      heading_level: 2
+
+::: torchregress.distributions.quantile
     options:
       heading_level: 2
 

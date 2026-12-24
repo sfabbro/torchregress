@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 import torch
 from torch import Tensor
 
-from ..utils.numerics import row_blocks, traced, work_dtype
+from ..utils.numerics import normal_log_cdf, row_blocks, traced, work_dtype
 from ._support import _is_transformed, _push, atoms, counts, is_discrete, nearest, origin
 from ._univariate import _cdf, _cdf_ends, _from_normal_scores, _quantile, landmarks
 from .pytree import _map_params, _reference_tensor
@@ -53,9 +53,32 @@ def moments(dist: Any) -> tuple[Tensor, Tensor]:
     dist = _map_params(lambda t: t.to(double) if t.is_floating_point() else t, dist)
     at, x, weight, tail, above = _rule(dist)
     area = torch.where(above, weight, -weight) * tail
-    mean = at + area.sum((0, 1))
-    variance = (at - mean).square() + 2.0 * (area * (x - mean)).sum((0, 1))
-    return mean.to(ref.dtype), variance.to(ref.dtype)
+    index, area_beyond, x_beyond = _ends(dist, at)
+    area, x = torch.cat([area.flatten(0, 1), area_beyond]), torch.cat([x.flatten(0, 1), x_beyond])
+    mean = at + area.sum(0)
+    variance = (at - mean).square() + 2.0 * (area * (x - mean)).sum(0)
+    low, high = index <= 1.0
+    mean = torch.where(high, math.inf, torch.where(low, -math.inf, mean))
+    mean = mean.masked_fill(low & high, math.nan)
+    return mean.to(ref.dtype), variance.masked_fill((index <= 2.0).any(0), math.inf).to(ref.dtype)
+
+
+def _ends(dist: Any, at: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    r"""What :func:`moments` has beyond its last nodes, below and above ``[2, *shape]``: the index
+    :math:`a` of the power law :math:`p \propto |x - m|^{-a}` that the tail follows there, from its
+    last two scores; the integral of the probability; and the place that gives the second moment
+    with it. For light tails :math:`a` is large and nothing is left; the mean is infinite for
+    :math:`a \le 1` and the variance for :math:`a \le 2`."""
+    z = at.new_tensor([[-8.0, 8.0], [-7.0, 7.0]]).reshape((4,) + (1,) * at.dim())
+    x = _from_normal_scores(dist, z.expand(4, *at.shape)).detach() - at
+    (far, near), log_p = x.unflatten(0, (2, 2)), normal_log_cdf(-z.abs()).unflatten(0, (2, 2))
+    index = (log_p[1] - log_p[0]) / (far / near).log() - 1e-6
+    index = torch.where((far == near) | (near == 0.0), math.inf, index).masked_fill(
+        far.isinf(), 0.0
+    )
+    area = torch.where(far == 0.0, 0.0, log_p[0].exp() * far / (index - 1.0))
+    beyond = torch.where(index == math.inf, 1.0, (index - 1.0) / (index - 2.0))
+    return index, area, at + far * beyond
 
 
 def _rule(dist: Any, y: Optional[Tensor] = None) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:

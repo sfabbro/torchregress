@@ -228,14 +228,14 @@ class SLSConformal(JointConformal):
         x: Any,
         *,
         groups: Optional[Tensor] = None,
-        test_weights: Optional[Tensor] = None,
+        test_weights: Union[Tensor, float, None] = None,
     ) -> JointRegion:
         """The calibrated regions of rows with contexts ``x [m, C]``.
 
         Args:
             x: Contexts of the new rows.
             groups: ``[m]`` groups of the new rows, after a fit with ``groups``.
-            test_weights: ``[m]`` weights of the new rows, on the scale of ``weights``.
-                Default: the mean weight of the calibration rows.
+            test_weights: ``[m]`` weights of the new rows, or one number, on the scale of
+                ``weights``, after a fit with these.
         """
         return self._bounded_region(x, groups=groups, test_weights=test_weights, x=None)

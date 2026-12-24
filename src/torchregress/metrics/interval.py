@@ -1,12 +1,10 @@
 r"""Scores of prediction intervals.
 
-``pred`` is a ``(lower, upper)`` tuple or a :class:`torch.distributions.Distribution`,
-whose central ``1 - alpha`` interval is :func:`torchregress.distributions.interval`
-(the calibrated set, for the output of a conformal predictor). :func:`coverage` of a
-distribution is :func:`torchregress.distributions.contains`, so for the output of a
-level-set conformal predictor it counts membership in the set itself. As everywhere in
-torchregress, ``alpha`` is the miscoverage rate (``0.1`` is a 90% interval); it
-defaults to the calibrated level of a conformal output, and to ``0.1`` otherwise.
+``pred`` is a ``(lower, upper)`` tuple or a :class:`torch.distributions.Distribution`. As
+everywhere in torchregress, ``alpha`` is the miscoverage rate: ``alpha=0.1`` scores the central 90%
+interval of a distribution, :func:`torchregress.distributions.interval`. The output of a
+conformal predictor needs no ``alpha``. It has one level, that of its calibrated set, and
+:func:`coverage` counts membership in the set itself (:func:`torchregress.distributions.contains`).
 """
 
 from __future__ import annotations
@@ -17,7 +15,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from torchregress.distributions.intervals import _check_alpha, _level, contains, interval
+from torchregress.distributions.intervals import _level, contains, interval
 from torchregress.distributions.pytree import _reference_tensor
 from torchregress.utils.numerics import traced
 
@@ -27,11 +25,9 @@ __all__ = ["coverage", "interval_score", "interval_width"]
 
 
 def _bounds(pred: Any, alpha: Optional[float]) -> tuple[Tensor, Tensor]:
-    """``(lower, upper)`` of a tuple or of a distribution at ``alpha``."""
+    """``(lower, upper)`` of a tuple, or of a distribution at ``alpha``."""
     if isinstance(pred, Distribution):
-        return interval(pred, alpha)
-    if alpha is not None:
-        _check_alpha(alpha)
+        return interval(pred, alpha=alpha)
     if not isinstance(pred, (tuple, list)) or len(pred) != 2:
         raise TypeError(
             f"pred must be a (lower, upper) tuple or a Distribution, got {type(pred).__name__}"
@@ -58,6 +54,7 @@ def _targets(y_true: Any, lo: Tensor) -> Tensor:
 def interval_score(
     pred: Any,
     y_true: Any,
+    /,
     *,
     alpha: Optional[float] = None,
     mask: Any = None,
@@ -68,7 +65,7 @@ def interval_score(
 
     .. math:: (u - l) + \tfrac{2}{\alpha}\big[(l - y)_+ + (y - u)_+\big]
 
-    ``alpha`` defaults to the calibrated level of a conformal output, else ``0.1``.
+    ``alpha`` is needed, for a tuple too, except for the output of a conformal predictor.
 
     Example:
         >>> import torch
@@ -76,16 +73,18 @@ def interval_score(
         >>> interval_score((torch.zeros(2), torch.ones(2)), torch.tensor([0.5, 2.0]), alpha=0.5)
         tensor(3.)
     """
+    alpha = _level(pred, alpha, "interval_score")
     lo, hi = _bounds(pred, alpha)
     y = _targets(y_true, lo)
     miss = (lo - y).clamp_min(0) + (y - hi).clamp_min(0)
-    score = (hi - lo) + (2.0 / _level(pred, alpha)) * miss
+    score = (hi - lo) + (2.0 / alpha) * miss
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
 
 
 def coverage(
     pred: Any,
     y_true: Any,
+    /,
     *,
     alpha: Optional[float] = None,
     mask: Any = None,
@@ -94,11 +93,19 @@ def coverage(
 ) -> Tensor:
     r"""Fraction of targets inside the prediction set, :math:`\overline{\mathbf 1\{y \in C(x)\}}`.
 
-    For a distribution, membership is :func:`~torchregress.distributions.contains`: in
-    the calibrated set of a level-set conformal output (one answer per row), else in
-    the central ``1 - alpha`` interval, per component. ``alpha`` only matters for a
-    distribution, and defaults to the calibrated level of a conformal output, else
-    ``0.1``; a tuple is used as given.
+    For a distribution, membership is :func:`~torchregress.distributions.contains`: in the
+    central ``1 - alpha`` interval, target by target, or in the set of a conformal output. That
+    set may cover whole rows, and the result is then the fraction of rows with every target
+    inside, which is what the predictor guarantees (of the rows without a masked target).
+
+    Args:
+        pred: A distribution, or a tuple ``(lower, upper)``, which is used as given.
+        y_true: Targets.
+        alpha: Miscoverage rate of the interval of a distribution. Needed, except for the output
+            of a conformal predictor.
+        mask: True where a target was observed.
+        weights: Weights of the rows or of the targets.
+        reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Example:
         >>> import torch
@@ -108,7 +115,8 @@ def coverage(
         tensor(0.7500)
     """
     if isinstance(pred, Distribution):
-        inside = contains(pred, y_true, alpha).to(as_float(_reference_tensor(pred)).dtype)
+        inside = contains(pred, y_true, alpha=alpha)
+        inside = inside.to(as_float(_reference_tensor(pred)).dtype)
     else:
         lo, hi = _bounds(pred, alpha)
         y = _targets(y_true, lo)
@@ -118,6 +126,7 @@ def coverage(
 
 def interval_width(
     pred: Any,
+    /,
     *,
     alpha: Optional[float] = None,
     mask: Any = None,
@@ -127,7 +136,7 @@ def interval_width(
     r"""Mean width of the intervals, :math:`\overline{u(x) - l(x)}`: lower is sharper.
 
     For the output of a level-set conformal predictor, the width of the smallest interval
-    that holds its set. ``alpha`` defaults as in :func:`coverage`.
+    that holds its set. ``alpha`` is needed for a distribution, as in :func:`coverage`.
 
     Example:
         >>> import torch

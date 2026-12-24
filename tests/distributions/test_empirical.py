@@ -212,7 +212,8 @@ def test_intervals_of_draws_cover_one_more_draw(n: int) -> None:
         cover = float(((z[n] >= lower) & (z[n] <= upper)).double().mean())
         assert cover == pytest.approx(1.0 - alpha, abs=0.006)
     if n == 19:
-        torch.testing.assert_close(interval(Empirical(z[:n]), 0.1), (z[:n].amin(0), z[:n].amax(0)))
+        ends = z[:n].amin(0), z[:n].amax(0)
+        torch.testing.assert_close(interval(Empirical(z[:n]), alpha=0.1), ends)
 
 
 def test_the_pit_among_draws() -> None:

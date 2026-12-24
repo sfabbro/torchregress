@@ -121,7 +121,8 @@ print(torch.stack(inside).mean())
 As calibrated, the intervals cover 32% of the targets, and 85% with `update`: it runs behind errors
 that never stop growing, less so with a larger `rate=`. These intervals are wide, because `update`
 leaves the prediction alone. Calibrate and update on `head.distribution(features)` instead, and they
-cover 90% with a quarter of the width. Every predictor has `update`, and so has
+cover 90% with a quarter of the width. Every predictor with one threshold has `update` (not
+[`CVPlus`][torchregress.conformal.CVPlus]), and so has
 [`ConformalRegressor`][torchregress.estimators.ConformalRegressor]. Example:
 [a time series](../examples/time-series.md).
 

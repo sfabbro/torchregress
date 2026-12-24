@@ -6,7 +6,7 @@ icon: lucide/scale
 
 Estimates of a parameter \(\theta\) with a confidence interval. An estimate is
 returned as the distribution of its uncertainty, so
-`interval(estimate, alpha)` is the \(1 - \alpha\) confidence interval.
+`interval(estimate, alpha=alpha)` is the \(1 - \alpha\) confidence interval.
 
 ## Few labels, many predictions
 

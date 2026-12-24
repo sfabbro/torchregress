@@ -91,7 +91,7 @@ def test_binned_density_learns_the_histogram() -> None:
     want = torch.linspace(0, 1, 11).sqrt().diff()
     torch.testing.assert_close(logits.softmax(-1).detach(), want, atol=0.01, rtol=0)
     # Uniform inside a bin: 10% of the mass lies in the first 0.1 / 0.316 of the first bin.
-    low, high = interval(loss.distribution(logits.detach()), 0.2)
+    low, high = interval(loss.distribution(logits.detach()), alpha=0.2)
     assert low.item() == pytest.approx(0.1 * 0.1 / 0.316, abs=1e-3)
     assert high.item() == pytest.approx(0.81, abs=0.01)
 

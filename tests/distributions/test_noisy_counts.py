@@ -167,7 +167,7 @@ def test_a_mixture_of_counts_and_a_density() -> None:
 def test_quantiles_scores_and_draws(shape: tuple[int, ...]) -> None:
     torch.manual_seed(0)
     law = convolve(D.Poisson(MEAN.reshape(shape)), D.Normal(torch.tensor(0.0, dtype=F64), 0.5))
-    low, high = interval(law, 0.1)
+    low, high = interval(law, alpha=0.1)
     torch.testing.assert_close(law.cdf(low), torch.full(shape, 0.05, dtype=F64))
     torch.testing.assert_close(law.cdf(high), torch.full(shape, 0.95, dtype=F64))
     draws = law.sample((20_000,))

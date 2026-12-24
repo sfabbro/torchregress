@@ -126,7 +126,7 @@ reading = 2.0 * Poisson(rate).sample() + 100 + 3.0 * torch.randn_like(x)
 ccd = PoissonGaussianLoss(gain=2.0, offset=100.0, read_noise_variance=9.0, log_input=True)
 net = train(make_net(1), lambda out: ccd(out, reading))
 print(rmse(net(x).exp(), rate) / rate.mean())
-print(coverage(ccd.distribution(net(x)), reading))     # of the 90% interval of a reading
+print(coverage(ccd.distribution(net(x)), reading, alpha=0.1))   # of the 90% interval of a reading
 ```
 
 ## Amounts that are often zero
@@ -150,7 +150,7 @@ def amount(out):
 net = train(make_net(3), lambda out: nll(amount(out), rain))
 pred = amount(net(x))
 print(rmse(pred.cdf(torch.zeros_like(x)), torch.sigmoid(2 * x)))   # error of the chance of a dry day
-print(coverage(pred, rain))
+print(coverage(pred, rain, alpha=0.1))
 ```
 
 At zero the loss is the log probability of a zero, elsewhere the log density of the amount. Every

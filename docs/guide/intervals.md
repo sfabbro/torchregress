@@ -73,8 +73,7 @@ calibrated = {
 }
 noisy = x[test, 0].abs() > 1.5
 for name, c in calibrated.items():
-    covered = contains(c, y[test])[:, 0]
-    split = coverage_by_group(covered, noisy.long())["coverage"]
+    split = coverage_by_group(contains(c, y[test]), noisy.long())["coverage"]
     print(f"{name:25s} {coverage(c, y[test]):.3f} {split[0]:.3f} {split[1]:.3f} {interval_width(c):.2f}")
 ```
 
@@ -126,7 +125,7 @@ print(coverage((low, high), y[test]))
 ```
 
 [`CVPlus`][torchregress.conformal.CVPlus] does the same for networks that you train yourself. If
-only a recalibration step shares its rows with the conformal one, pass `cv=5` to `fit` of the
+only a recalibration step shares its rows with the conformal one, pass `folds=5` to `fit` of the
 predictor: it cross-fits that step ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
 
 ## What is promised
@@ -139,16 +138,19 @@ A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conf
   populations are not; for a time series, `update` keeps an average over time instead
   ([C9](../math/conformal.md#eq-conformal-stream)).
 - **If nothing was fitted on the calibration rows.** The steps of torchregress remember their rows,
-  and `fit` raises when it meets them again. It cannot know the rows of your own network.
-- **At the level of the fit.** `interval(out)` uses it by default; other levels carry no promise.
-- **In other units too.** An interval follows `propagate(units, out)` and `marginal(out, j)`. The
-  sets of `CTI` and the joint regions do not: change the units before you calibrate them.
+  and `fit` raises when it meets them again. It cannot know the rows of your own network, nor those
+  of a step before a `convolve`, a `mixture` or a table, which drop the record.
+- **At the level of the fit.** `interval(out)` takes no other level. `quantile(out, q)` takes any, with
+  no promise.
+- **In other units too.** An interval follows `propagate(units, out)` and `marginal(out, j)`, and
+  `censor(out, low=0.0)` cuts it at zero. The sets of `CTI` and the joint regions do not: change the
+  units before you calibrate them.
 - **With at least \(1/\alpha - 1\) rows**, per group if there are groups: 9 at 90%, 99 at 99%. With
   fewer, `fit` raises.
 - **For counts, limits and exact zeros too.** An interval holds the values at its ends. If many
   targets share a value, it can cover more than \(1 - \alpha\), as one count more or less changes
   the coverage by a step.
-- **With `cv=`**, what is proven is weaker, about \(1 - 2\alpha\)
+- **With `cv=` or `folds=`**, what is proven is weaker, about \(1 - 2\alpha\)
   ([C8](../math/conformal.md#eq-cvplus-bound)); in practice coverage is close to \(1 - \alpha\).
 
 Definitions: [conformal prediction](../math/conformal.md). API:

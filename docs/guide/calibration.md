@@ -99,7 +99,7 @@ The numbers of rows are rough guides.
 
 - **Each step needs its own rows.** The training rows look better than new ones, and so do rows
   that an earlier step was fitted on. A conformal step after a calibrator can share its rows with
-  `cv=5` ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
+  `folds=5` ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
 - **Calibration is a repair, not a promise.** For a guaranteed coverage, end the chain with a
   [conformal step](intervals.md).
 - **Calibrated on average is not calibrated everywhere.** A flat histogram can hide a region where

@@ -83,7 +83,8 @@ def test_zero_budget_is_bitwise_weighted_conformal(budget: DriftBudget, dtype: t
     weights = torch.exp(torch.randn(300, generator=g, dtype=torch.float64)).to(dtype)
     test_w = torch.exp(torch.randn(40, generator=g, dtype=torch.float64)).to(dtype)
     cp = DriftRobustConformal(ALPHA, budget).fit(scores, weights)
-    expected = finite_sample_quantile(scores, ALPHA, weights=weights)
+    # without the weight of the new row, that of the largest calibration weight
+    expected = finite_sample_quantile(scores, ALPHA, weights=weights, test_weights=weights.max())
     assert torch.equal(cp.threshold_, expected)
     expected = finite_sample_quantile(scores, ALPHA, weights=weights, test_weights=test_w)
     assert torch.equal(cp.thresholds(test_w), expected)

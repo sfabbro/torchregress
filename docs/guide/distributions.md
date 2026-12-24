@@ -60,7 +60,7 @@ Some losses hold parameters of their own (a flow, a learned scale), so the optim
 
 ```python
 from torchregress import losses
-from torchregress.distributions import SinhArcsinh, interval
+from torchregress.distributions import SinhArcsinh, interval, quantile
 from torchregress.metrics import report
 from torchregress.models import create_flow_model
 
@@ -76,6 +76,7 @@ for name, pred in preds.items():
     print(f"{name:13s} NLL {scores['nll']:.3f}  CRPS {scores['crps']:.3f}")
 
 low, high = interval(preds["mixture of 3"], alpha=0.1)  # its central 90% interval
+median = quantile(preds["mixture of 3"], 0.5)           # or any other quantiles: [0.16, 0.84]
 ```
 
 On this run:

@@ -151,7 +151,7 @@ def test_report_of_each_kind_of_prediction():
     y = t(mu + sd * rng.normal(size=200))
     pred = normal(mu, sd)
     assert set(M.report(pred.mean, y)) == POINT
-    assert set(M.report(interval(pred, 0.1), y)) == INTERVAL
+    assert set(M.report(interval(pred, alpha=0.1), y)) == INTERVAL
     full = M.report(pred, y, alpha=0.2)
     assert set(full) == POINT | INTERVAL | {"nll", "crps", "calibration_error", "pit_ks"}
     assert full["rmse"] == pytest.approx(skm.root_mean_squared_error(y, mu))

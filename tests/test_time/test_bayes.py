@@ -119,7 +119,7 @@ def test_intervals_cover_with_few_rows():
         y = 3 + x @ beta + 0.5 * torch.randn(10)
         label = 3 + new @ beta + 0.5 * torch.randn(20)
         dist = BayesianLinearHead().fit(x, y).distribution(new)
-        hits.append(contains(dist, label, 0.1).double().mean())
+        hits.append(contains(dist, label, alpha=0.1).double().mean())
     # The prior precision is a plug-in estimate, so the level is nearly exact, not exact.
     assert 0.85 < float(torch.stack(hits).mean()) < 0.92
 

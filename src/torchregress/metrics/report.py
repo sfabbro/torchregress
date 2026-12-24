@@ -10,6 +10,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from ..distributions import tree_map
+from ..distributions.intervals import _level
 from ..distributions.masking import match_target
 from ..utils.reduction import effective_weights
 from .calibration import calibration_error, hpd_level, pit, pit_ks
@@ -98,6 +99,7 @@ def report(
         scores["bias"] = lambda: bias(point, y_true, **row)
         scores["nmad"] = lambda: nmad(point, y_true, mask=mask)
     if point is None or isinstance(pred, Distribution):
+        alpha = _level(pred, alpha, "report", default=0.1)
         scores["coverage"] = lambda: coverage(pred, y_true, alpha=alpha, **row)
         scores["interval_width"] = lambda: interval_width(pred, alpha=alpha, **row)
         scores["interval_score"] = lambda: interval_score(pred, y_true, alpha=alpha, **row)

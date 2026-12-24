@@ -65,7 +65,7 @@ def test_scipy_agrees(name) -> None:
     cdf = dist.cdf(torch.from_numpy(y))
     torch.testing.assert_close(cdf, torch.from_numpy(ref.cdf(y)), rtol=1e-9, atol=1e-11)
     for alpha in (0.02, 0.5):
-        low, high = interval(dist, alpha)
+        low, high = interval(dist, alpha=alpha)
         assert low.item() == pytest.approx(ref.ppf(alpha / 2), abs=1e-8)
         assert high.item() == pytest.approx(ref.ppf(1 - alpha / 2), abs=1e-8)
 

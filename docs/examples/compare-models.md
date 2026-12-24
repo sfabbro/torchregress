@@ -42,7 +42,7 @@ def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
 
 
 squared_error = losses.DistributionNLLLoss(partial(Normal, scale=1.0))
-quantiles = losses.MultiQuantileLoss(torch.linspace(0.05, 0.95, 19).tolist())
+quantiles = losses.MultiQuantileLoss()  # 19 levels, 0.05 to 0.95
 
 
 def predictions(steps):

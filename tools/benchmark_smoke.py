@@ -124,7 +124,7 @@ def cases() -> dict[str, Callable[[], Any]]:
         "energy_score": lambda: metrics.energy_score(joint_draws, yd),
         "hpd_level": lambda: metrics.hpd_level(MultivariateNormal(yd.flip(0), cov), yd),
         "report": lambda: metrics.report(normal, y),
-        "mixture_interval": lambda: interval(mixture(members, dim=0), 0.1),
+        "mixture_interval": lambda: interval(mixture(members, dim=0), alpha=0.1),
         "split_conformal": lambda: interval(
             conformal.SplitConformal(0.1).fit(mean[:half], y[:half])(mean[half:])
         ),

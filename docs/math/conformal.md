@@ -198,7 +198,7 @@ The same holds for any score whose sets \(\{y : s(x, y) \le t\}\) are nested
 intervals \([\ell_t(x), u_t(x)]\) (Gupta et al. 2022): take the order statistics of
 \(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where \(R_i\) is the score of row
 \(i\) under the fit without its fold. The CQR score and the normalized residual
-\(|y - \mu|/\sigma\) are of this kind. `fit(..., cv=K)` uses this to cross-fit the
+\(|y - \mu|/\sigma\) are of this kind. `fit(..., folds=K)` uses this to cross-fit the
 post-hoc steps upstream of a conformal predictor (a recalibrator, say) instead of the
 model: each step is refit without each fold, and a test row is predicted by the
 \(K\) chains of refitted steps.
@@ -210,8 +210,8 @@ Several targets at once: [Joint prediction](joint.md#regions).
 In a stream the new rows drift away from the calibration rows, and (C2) says nothing about them.
 Where the target of each row is seen after its prediction, the threshold can follow
 ([Gibbs and Candès 2021](https://arxiv.org/abs/2106.00170);
-[Angelopoulos, Candès and Tibshirani 2023](https://arxiv.org/abs/2307.16895); `update` of every
-predictor). With \(s_t\) the score of row \(t\) and \(e_t = 1\) if it is outside its set,
+[Angelopoulos, Candès and Tibshirani 2023](https://arxiv.org/abs/2307.16895); `update` of the
+predictors). With \(s_t\) the score of row \(t\) and \(e_t = 1\) if it is outside its set,
 \(s_t > \hat q_t\), and 0 if not,
 
 <a id="eq-conformal-stream"></a>

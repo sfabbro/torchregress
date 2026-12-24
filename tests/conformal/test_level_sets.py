@@ -76,7 +76,7 @@ def test_the_sets_are_density_level_sets() -> None:
     given = _rows(pred, new)
     out = cp(given)
     assert type(out) is Normal and out.loc.equal(pred.loc[new])  # the prediction, unchanged
-    assert interval(given)[0].equal(interval(_rows(pred, new))[0])  # and the input left alone
+    assert not hasattr(given, "_torchregress_set")  # and the input left alone
     assert contains(out, y[new]).equal(-out.log_prob(y[new]) <= cp.threshold_)
     lower, upper = interval(out)
     want = _normal_level_set(out, cp.threshold_)

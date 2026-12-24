@@ -117,7 +117,7 @@ def test_the_corrected_density_is_normalized():
     )
     mean = torch.trapezoid(density * grid[:, None], grid, dim=0)
     torch.testing.assert_close(dist.mean[:, 0], mean, atol=2e-3, rtol=0)
-    low, high = interval(dist, 0.2)
+    low, high = interval(dist, alpha=0.2)
     torch.testing.assert_close(dist.cdf(low), torch.full((3, 1), 0.1, dtype=DT), atol=1e-4, rtol=0)
     torch.testing.assert_close(dist.cdf(high), torch.full((3, 1), 0.9, dtype=DT), atol=1e-4, rtol=0)
     # The density ratio of the correction is the weight of the label, up to a constant.
@@ -184,8 +184,9 @@ def test_weights_restore_conformal_coverage():
         (x, y), (unlabelled, _), (new, label) = _line(500, 0.0), _line(3000, 1.0), _line(300, 1.0)
         shift = LabelShift().fit(_model(x), _model(unlabelled))
         plain.append(contains(SplitConformal().fit(_model(x), y)(_model(new)), label))
-        cp = SplitConformal().fit(_model(x), y, weights=shift.weights(y))
-        weighted.append(contains(cp(_model(new)), label))
+        weights = shift.weights(y)  # that of a new row depends on its label: the largest is safe
+        cp = SplitConformal().fit(_model(x), y, weights=weights)
+        weighted.append(contains(cp(_model(new), test_weights=weights.max()), label))
     assert float(torch.stack(plain).double().mean()) < 0.83
     assert 0.87 < float(torch.stack(weighted).double().mean()) < 0.92
 

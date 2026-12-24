@@ -17,8 +17,9 @@ icon: lucide/wrench
 3. **Fit a baseline** with squared error, and check that it beats a constant and a linear model.
 4. **Predict a distribution**, Gaussian first, and compare [`nll`][torchregress.metrics.nll] and
    [`crps`][torchregress.metrics.crps] with the baseline. The mean should not get worse.
-5. **Calibrate** on the calibration rows, then report the error, a proper score, the coverage and
-   the width on the test rows. [`report`][torchregress.metrics.report] prints them together.
+5. **Calibrate** on the calibration rows. Then report on the test rows: the error and a proper score
+   of the prediction ([`report`][torchregress.metrics.report] prints them together), and the coverage
+   and the width of the calibrated intervals.
 
 ```python
 import torch
@@ -26,7 +27,7 @@ from torch.distributions import AffineTransform
 from torchregress.conformal import SplitConformal
 from torchregress.distributions import propagate
 from torchregress.losses import GaussianNLLLoss
-from torchregress.metrics import report
+from torchregress.metrics import coverage, interval_width, report
 
 torch.manual_seed(0)
 x = torch.randn(4000, 3)
@@ -50,13 +51,17 @@ def predict(x):                                          # in the units of y
     return propagate(units, loss_fn.distribution(net(x)))
 
 
-rows = seen[cal][:, 0]
-cp = SplitConformal(alpha=0.1).fit(predict(x[cal][rows]), y[cal][rows])
-for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items():
+pred = predict(x[test])
+for name, score in report(pred, y[test], mask=seen[test]).items():
     print(f"{name:18} {score:.3f}")
+
+rows = seen[cal][:, 0]
+out = SplitConformal(alpha=0.1).fit(predict(x[cal][rows]), y[cal][rows])(pred)
+print(coverage(out, y[test], mask=seen[test]), interval_width(out, mask=seen[test]))
 ```
 
-The intervals cover 0.890 of the test targets with a mean width of 105. Every loss and metric takes
+Compare models by the scores of their own predictions, and use the conformal step for the intervals:
+here they cover about 90% of the test targets, with a mean width near 110. Every loss and metric takes
 `mask` (true where the target was observed; the other values may be NaN) and `weights`.
 
 Any `torch.nn.Module` can take the place of the small network. For a table,
@@ -77,7 +82,7 @@ and other fitted models join through
 | A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], or [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] with a spread head that sends [no gradient](../math/likelihood.md#eq-faithful) into the shared layers |
 | A good training score, a bad test score | an over-confident variance | early stopping, weight decay, an [ensemble](ensembles.md), [recalibration](calibration.md) |
 | Right coverage on average, wrong in groups | one threshold for all rows | a predicted spread, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
-| Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, `cv=` |
+| Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, [`ConformalRegressor`][torchregress.estimators.ConformalRegressor] with `cv=` |
 | Coverage that drops on new data | the data changed | [Data that change](shift.md) |
 | Zero, infinite or NaN scores of very small or large targets | PyTorch squares scales, which leaves the range of single precision beyond about 1e-19 and 1e19 | other units, or double precision |
 

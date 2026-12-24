@@ -39,12 +39,12 @@ from ..distributions._recalibrated import Recalibrated, _Spline, score_map
 from ..distributions._support import atoms, log_density, nearest
 from ..distributions._univariate import _from_normal_scores
 from ..distributions.empirical import Empirical, Histogram
-from ..distributions.intervals import _candidates, interval
+from ..distributions.intervals import _central
 from ..distributions.operators import _kept_draws, _per_target
 from ..distributions.pytree import (
-    _LEVEL,
     _SET,
     BoundsSet,
+    _candidates,
     _reference_tensor,
     _same_levels,
     tree_map,
@@ -92,6 +92,7 @@ class ResidualLaw:
 UNBOUNDED_HINT = "test weights too large; raise alpha or calibrate on more rows"
 LOCAL_HINT = "too few calibration rows near them; widen bandwidth= or calibrate on more rows"
 TAIL_HINT = "the threshold is beyond the tails that numbers can resolve; use CQR"
+SPREAD_HINT = "no finite mean or standard deviation; use CQR or DistributionalConformal"
 
 
 # Warnings point at the first frame outside the package: the user's call.
@@ -147,14 +148,16 @@ def pin(
     upper: Tensor,
     who: str,
     hint: str = UNBOUNDED_HINT,
+    joint: bool = False,
 ) -> Distribution:
     """``base`` mapped affinely so that its central ``1 - alpha`` interval is
-    ``[lower, upper]`` (value shape), and carrying these bounds (:class:`BoundsSet`).
+    ``[lower, upper]`` (value shape), and carrying these bounds (:class:`BoundsSet`), one box
+    for the targets of each row if ``joint``.
 
     Where no such map exists, the distribution only comes close: it stays as it is where the
     set is unbounded, with a warning, and if it has point masses, and it moves to the middle of
     the set where the interval of ``base`` is a point."""
-    q_lo, q_hi = interval(base, alpha)
+    q_lo, q_hi = _central(base, alpha)
     width = q_hi - q_lo
     if not traced() and not bool((width >= 0).all()):
         raise ValueError(f"{who}: some predicted {1 - alpha:.0%} intervals are NaN")
@@ -165,7 +168,8 @@ def pin(
     # Rounded outward: with many equal targets (claims of zero) the threshold is the score of
     # all of them, and one unit in the last place would put all of them outside.
     slack = rounding(q_lo, q_hi, lower, upper)
-    carried = BoundsSet(lower - slack, upper + slack, alpha)
+    several = joint and math.prod(lower.shape[1:]) > 1
+    carried = BoundsSet(lower - slack, upper + slack, alpha, lower.dim() - 1 if several else 0)
     unbounded = ~(torch.isfinite(lower) & torch.isfinite(upper))
     warn_unbounded(
         unbounded,
@@ -180,15 +184,6 @@ def pin(
     # a sliver of width keeps the map invertible
     upper = torch.maximum(upper, lower + torch.finfo(width.dtype).eps * width)
     return with_set(onto(base, (q_lo, q_hi), (lower, upper)), carried)
-
-
-def set_level(out: Distribution, alpha: float) -> Distribution:
-    """Record the calibrated level on ``out``, which ``interval`` uses by default."""
-    try:
-        setattr(out, _LEVEL, float(alpha))
-    except AttributeError:
-        pass
-    return out
 
 
 # ---------------------------------------------------------------------------

@@ -78,9 +78,9 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     ``tree_map(lambda *t: torch.stack(t), d1, d2)`` stacks two distributions of the
     same structure.
 
-    What a prediction carries follows the map: the calibrated level and the set of a
-    conformal output, and the record of the post-hoc steps that made it (so that a
-    conformal fit on selected rows still refuses rows used upstream). ``fn`` maps the
+    What a prediction carries follows the map: the calibrated set of a conformal output, and
+    the record of the post-hoc steps that made it (so that a conformal fit on selected rows
+    still refuses rows used upstream). ``fn`` maps the
     rows of that record the same way, and integer and boolean tensors keep their
     dtype. torch's own pytree functions drop what a prediction carries.
 
@@ -112,30 +112,53 @@ def _map_params(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     return _pytree.tree_map(fn, tree, *rests)
 
 
-# What a prediction carries (see ``tree_map``): the calibrated level and set of a
-# conformal output (``intervals``), and the provenance of its post-hoc steps (``_rows``).
-_LEVEL, _SET, _PROVENANCE = "_torchregress_alpha", "_torchregress_set", "_torchregress_provenance"
+# What a prediction carries (see ``tree_map``): the calibrated set of a conformal output
+# (``intervals``), and the provenance of its post-hoc steps (``_rows``).
+_SET, _PROVENANCE = "_torchregress_set", "_torchregress_provenance"
+
+
+def _candidates(y: Any, shape: torch.Size, like: Tensor) -> Tensor:
+    """``y`` as values of a prediction whose sets have ``shape``, with optional leading
+    sample axes (``[n]`` and ``[n, 1]`` agree for one target per row)."""
+    y = torch.as_tensor(y, device=like.device)
+    if not y.is_floating_point():
+        y = y.to(like.dtype)
+    if tuple(y.shape[y.dim() - len(shape) :]) == tuple(shape) and y.dim() >= len(shape):
+        return y
+    if y.numel() == shape.numel():
+        return y.reshape(shape)
+    raise ValueError(
+        f"y has shape {tuple(y.shape)}, but the prediction sets have shape {tuple(shape)} "
+        "(y may lead with sample axes)"
+    )
 
 
 class BoundsSet:
     """The interval ``[lower, upper]`` of each value of a prediction, which the output of an
     interval predictor carries. The quantiles of its distribution are these bounds up to
     rounding, which matters where many targets sit on a bound (claims of zero), and an
-    unbounded interval has no quantiles at all."""
+    unbounded interval has no quantiles at all. The intervals over the last ``joint`` axes are
+    one box, whose coverage counts only where it holds all of them."""
 
-    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
+    def __init__(self, lower: Tensor, upper: Tensor, alpha: float, joint: int = 0) -> None:
         self.lower = lower
         self.upper = upper
         self.alphas = (float(alpha),)
+        self.joint = joint
 
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
         return self.lower, self.upper
+
+    def contains(self, y: Tensor, alpha: float) -> Tensor:
+        y = _candidates(y, self.lower.shape, self.lower)
+        inside = (self.lower <= y) & (y <= self.upper)
+        return inside.flatten(-self.joint).all(-1) if self.joint else inside
 
     def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
         sets = (self, *others)
         _same_levels(sets)
         lower = fn(*(s.lower for s in sets))
-        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
+        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0], self.joint)
 
 
 def _same_levels(sets: tuple[Any, ...]) -> None:
@@ -147,8 +170,9 @@ def _carry_bounds(
     src: Distribution, dst: Distribution, image: Callable[[Tensor], Tensor]
 ) -> Distribution:
     """``dst``, whose values an operator made one by one from those of ``src``, with the
-    calibrated interval of ``src`` if it has one, its bounds mapped by the increasing ``image``.
-    A bound outside the domain of a transform (the logarithm of a negative one) is infinite."""
+    calibrated interval of ``src`` if it has one, its bounds mapped by ``image``, a function that
+    is affine or never decreases. A bound outside the domain of a transform (the logarithm of a
+    negative one) is infinite."""
     carried = getattr(src, _SET, None)
     if not isinstance(carried, BoundsSet):
         return dst
@@ -160,10 +184,11 @@ def _carry_bounds(
         inside = torch.stack([image.domain.check(bound), *ends]).any(0)
         return torch.where(inside, image(bound), missing)
 
-    lower, upper = moved(carried.lower, -torch.inf), moved(carried.upper, torch.inf)
-    dst, alpha = copy.copy(dst), carried.alphas[0]
-    _attach(dst, _SET, BoundsSet(lower, upper, alpha))
-    _attach(dst, _LEVEL, alpha)
+    a, b = moved(carried.lower, -torch.inf), moved(carried.upper, torch.inf)
+    ends = torch.minimum(a, b), torch.maximum(a, b)  # an affine function may exchange them
+    # one axis less for the marginal of one target, and more where the function has more rows
+    dst, joint = copy.copy(dst), carried.joint - max(carried.lower.dim() - ends[0].dim(), 0)
+    _attach(dst, _SET, BoundsSet(*ends, carried.alphas[0], joint))
     return dst
 
 
@@ -173,7 +198,7 @@ def _is_prediction(x: Any) -> bool:
 
 def _carries(obj: Any) -> bool:
     attrs = getattr(obj, "__dict__", None)
-    return bool(attrs) and any(name in attrs for name in (_LEVEL, _SET, _PROVENANCE))
+    return bool(attrs) and any(name in attrs for name in (_SET, _PROVENANCE))
 
 
 def _attach(obj: Any, name: str, value: Any) -> None:
@@ -187,11 +212,7 @@ def _carry(fn: Callable[..., Any], src: Any, dst: Any, others: list[Any]) -> Non
     """Carry onto ``dst = fn(src, *others)`` what ``src`` carries."""
     if not _is_prediction(dst) or dst is src:
         return
-    trees = [src, *others]
-    level = getattr(src, _LEVEL, None)
-    if level is not None and all(getattr(t, _LEVEL, None) == level for t in others):
-        _attach(dst, _LEVEL, level)
-    first, *rest = [getattr(t, _SET, None) for t in trees]
+    first, *rest = [getattr(t, _SET, None) for t in (src, *others)]
     if first is not None or any(s is not None for s in rest):
         if first is None or any(s is None for s in rest):
             raise TypeError(

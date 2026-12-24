@@ -27,6 +27,7 @@ from torch.distributions import (
 from torchregress.conformal import CQR, CTI, SplitConformal
 from torchregress.distributions import (
     Histogram,
+    censor,
     contains,
     interval,
     marginal,
@@ -39,7 +40,7 @@ from torchregress.joint import JointConformal
 ALPHA = 0.2
 F64 = torch.float64
 IDX = torch.tensor([0, 3, 4, 9])
-CARRIED = ("_torchregress_alpha", "_torchregress_set", "_torchregress_provenance")
+CARRIED = ("_torchregress_set", "_torchregress_provenance")
 
 
 def _rows(n: int, seed: int) -> tuple[Tensor, Tensor]:
@@ -166,6 +167,30 @@ def test_a_bound_outside_the_domain_becomes_infinite():
     want = torch.where(lower > 0, lower.log(), -torch.inf)
     _close(interval(logs), (want, upper.log()))
     assert contains(logs, Y_TEST).equal(contains(out, Y_TEST.exp()))
+
+
+def test_limits_cut_a_calibrated_interval():
+    """The interval of a target that cannot be negative ends at zero, and covers as many rows."""
+    pred, y = _model(X_CAL), Y_CAL.clamp_min(0.0)
+    out = SplitConformal(alpha=ALPHA).fit(pred, y)(_model(X_TEST))
+    lower, upper = interval(out)
+    cut = censor(out, low=0.0, high=X_TEST + 1)
+    _close(interval(cut), (lower.clamp_min(0.0), torch.minimum(upper, X_TEST + 1)))
+    assert bool((lower < 0).any())
+    assert contains(censor(out, low=0.0), y_test := Y_TEST.clamp_min(0.0)).equal(
+        contains(out, y_test)
+    )
+
+    def pair(x: Tensor) -> Independent:
+        return Independent(Normal(torch.stack([x, -x], -1), 0.3), 1)
+
+    cp = SplitConformal(alpha=ALPHA).fit(pair(X_CAL), torch.stack([Y_CAL, -Y_CAL], -1))
+    both = censor(cp(pair(X_TEST)), low=torch.tensor([0.0, -torch.inf], dtype=F64))
+    lower, upper = interval(cp(pair(X_TEST)))
+    _close(interval(both), (torch.stack([lower[:, 0].clamp_min(0.0), lower[:, 1]], -1), upper))
+    assert contains(both, torch.stack([Y_TEST, -Y_TEST], -1)).shape == (40,)  # whole rows still
+    more = censor(cp(pair(X_TEST)), low=torch.zeros(3, 1, 1, dtype=F64))  # three limits per row
+    assert contains(more, torch.stack([Y_TEST, -Y_TEST], -1).expand(3, 40, 2)).shape == (3, 40)
 
 
 def test_the_marginal_of_calibrated_targets_keeps_its_interval():

@@ -1,10 +1,11 @@
-"""The package root: subpackages and top-level names load on first use."""
+"""The package root loads its names on first use, and the public API is the one written down."""
 
 from __future__ import annotations
 
 import importlib
 import subprocess
 import sys
+from pathlib import Path
 
 import torchregress as tr
 
@@ -29,3 +30,13 @@ def test_every_exported_name_resolves() -> None:
 def test_top_level_names_resolve_to_their_subpackage() -> None:
     for name, package in tr._TOP_LEVEL.items():
         assert getattr(tr, name) is getattr(getattr(tr, package), name), name
+
+
+def test_the_public_api_is_the_snapshot() -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "public_api.py"
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=True)
+    assert not done.stdout, (
+        "names, arguments or defaults have changed. If that is meant, run "
+        "`pixi run python scripts/public_api.py --write` and add a line to CHANGELOG.md\n"
+        + done.stdout
+    )

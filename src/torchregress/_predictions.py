@@ -76,18 +76,12 @@ def center(pred: Prediction, who: str) -> Tensor:
     return torch.as_tensor(pred)
 
 
-def spread(dist: Distribution, who: str) -> Tensor:
-    """Standard deviations."""
-    try:
-        return dist.stddev
-    except NotImplementedError as err:
-        raise _lacks(dist, "standard deviation", who) from err
-
-
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
-    """Those of a prediction whose values a calibrator moves."""
-    continuous(dist, who)
+    """Both from one integral, for the distributions that have no formula."""
+    base: Any = scalar_base(dist)
     try:
+        if getattr(base, "_by_quadrature", False):
+            return base._moments()
         return dist.mean, dist.variance
     except NotImplementedError as err:
         raise _lacks(dist, "mean and variance", who) from err
