@@ -54,7 +54,6 @@ __all__ = [
     "nll",
     "pinball",
     "reduced_chi2",
-    "task_agnostic_correlations",
     "variogram_score",
 ]
 
@@ -62,6 +61,7 @@ __all__ = [
 def nll(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     mask: Any = None,
     weights: Any = None,
@@ -104,6 +104,7 @@ def nll(
 def crps(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     n_samples: int = 256,
     mask: Any = None,
@@ -165,6 +166,7 @@ def _energy(draws: Tensor, y: Tensor, beta: float) -> Tensor:
 def energy_score(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     beta: float = 1.0,
     n_samples: int = 256,
@@ -245,6 +247,7 @@ def _gaussian_variogram(dist: Distribution, p: float) -> Optional[Tensor]:
 def variogram_score(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     p: float = 0.5,
     n_samples: int = 256,
@@ -299,6 +302,7 @@ def variogram_score(
 def dawid_sebastiani(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     mask: Any = None,
     weights: Any = None,
@@ -332,6 +336,7 @@ def dawid_sebastiani(
 def reduced_chi2(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     mask: Any = None,
     weights: Any = None,
@@ -396,6 +401,7 @@ def reduced_chi2(
 def pinball(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     levels: Optional[Union[Sequence[float], Tensor]] = None,
     mask: Any = None,
@@ -432,6 +438,7 @@ def pinball(
 def cde_loss(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     mask: Any = None,
     weights: Any = None,
@@ -457,45 +464,4 @@ def cde_loss(
     y = match_target(dist, y_true)
     integral = (dist.probs.square() / dist.widths).sum(-1)
     score = integral - 2.0 * dist.log_prob(y).exp()
-    return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)
-
-
-def task_agnostic_correlations(
-    pred: Distribution,
-    y_true: Any,
-    *,
-    mask: Any = None,
-    weights: Any = None,
-    reduction: str = "mean",
-) -> Tensor:
-    r"""Error of each target predicted from the others through the predictive covariance.
-
-    Given the other targets, the predicted Gaussian puts target :math:`i` at its
-    conditional mean; the error is :math:`|(P r)_i / P_{ii}|` with the residual
-    :math:`r = y - \mu` and the precision :math:`P = \Sigma^{-1}` (task-agnostic
-    correlations, Shukla et al. 2024, arXiv:2310.18953). It rewards a covariance that
-    helps to predict, whatever its scale. ``pred`` has event shape ``[D]`` and a
-    ``covariance_matrix``; a relative ridge of :math:`10^{-6}` keeps the inverse finite.
-    One error per target, so ``reduction="none"`` returns ``[N, D]``.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import MultivariateNormal
-        >>> from torchregress.metrics import task_agnostic_correlations as tac
-        >>> _ = torch.manual_seed(0)
-        >>> cov = torch.tensor([[1.0, 0.9], [0.9, 1.0]])
-        >>> y = MultivariateNormal(torch.zeros(2), cov).sample((500,))
-        >>> right = MultivariateNormal(torch.zeros(500, 2), cov)
-        >>> independent = MultivariateNormal(torch.zeros(500, 2), torch.eye(2))
-        >>> bool(tac(right, y) < tac(independent, y))
-        True
-    """
-    dist = as_dist(pred, "task_agnostic_correlations")
-    cov = _covariance_of(dist, "task_agnostic_correlations")
-    y = match_target(dist, y_true)
-    ridge = 1e-6 * cov.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).abs()
-    ridge = ridge.clamp_min(torch.finfo(cov.dtype).tiny).expand(cov.shape[:-1])
-    precision = torch.linalg.inv(cov + torch.diag_embed(ridge))
-    pull = (precision @ (y - dist.mean).unsqueeze(-1)).squeeze(-1)
-    score = (pull / precision.diagonal(dim1=-2, dim2=-1)).abs()
     return reduce_scores(score, mask=mask, weights=weights, reduction=reduction)

@@ -120,7 +120,7 @@ def partially_linear_effect(
     Both hold with many terms, so there are as many as a quarter of the rows, up to 39 for each
     confounder. In simulations with smooth effects of one to five confounders, at least 30 rows
     for each and noise of three kinds, 90% intervals covered 90% of the time, and 83 to 95% in
-    every one of 246 settings.
+    every one of 210 settings.
 
     Confounders that act together, as in :math:`g(z) = z_1 z_2`, need a ``model``, and so do many
     of them with few rows. Its residuals are out of fold, and :math:`h_i = 0`.

@@ -24,7 +24,6 @@ NO_VMAP = {
     "RankSimLoss": "averages the rows of equal targets, whose number depends on the batch",
     "BinnedPITCalibrator": "takes the rows of each bin, whose number depends on the batch",
     "concordance_index": "takes the rows whose event was seen",
-    "quadratic_weighted_kappa": "counts the classes",
     "stacking_weights": "stops when the weights have converged",
     "stacking_weights[crps]": "stops when the weights have converged",
     "report": "returns numbers",

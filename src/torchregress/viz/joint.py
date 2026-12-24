@@ -455,9 +455,8 @@ def plot_joint_diagnostics(
             slab = worst_slab_coverage(inside, x, seed=seed)
             _panel_slab(axes["slab"], slab, n - n // 2, 1.0 - alpha)
             axes["gap"] = fig.add_subplot(cells[3])
-            _panel_gap(
-                axes["gap"], conditional_coverage_gap(inside, x, alpha, seed=seed), 1.0 - alpha
-            )
+            gap = conditional_coverage_gap(inside, x, alpha=alpha, seed=seed)
+            _panel_gap(axes["gap"], gap, 1.0 - alpha)
 
     pits = f"the PITs of {len(shown)} targets" + (
         f" (of {d}, those with the smallest p-values)" if len(shown) < d else ""

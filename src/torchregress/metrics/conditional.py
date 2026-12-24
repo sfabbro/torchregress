@@ -78,7 +78,9 @@ def _logistic(basis: Tensor, hits: Tensor, penalty: Tensor) -> tuple[Tensor, Ten
     return beta, torch.linalg.inv((basis.mT * (p * (1.0 - p))) @ basis + ridge)
 
 
-def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> dict[str, Tensor]:
+def coverage_by_group(
+    covered: Any, group: Any, /, *, confidence: float = 0.95
+) -> dict[str, Tensor]:
     r"""Coverage in each group of rows, with intervals that hold for all groups at once.
 
     Wilson score intervals at level :math:`1 - (1 - \texttt{confidence}) / G` for :math:`G`
@@ -134,6 +136,7 @@ def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> 
 def conditional_coverage(
     covered: Any,
     x: Any,
+    /,
     at: Any = None,
     *,
     degree: int = 3,
@@ -205,8 +208,9 @@ def conditional_coverage(
 def conditional_coverage_gap(
     covered: Any,
     x: Any,
-    alpha: float,
+    /,
     *,
+    alpha: float,
     n_splits: int = 5,
     n_fourier: int = 64,
     ridge: float = 1e-3,
@@ -247,9 +251,9 @@ def conditional_coverage_gap(
         >>> x = torch.randn(2000, 2)
         >>> even = torch.rand(2000) < 0.9
         >>> uneven = torch.rand(2000) < torch.where(x[:, 0] > 0, 0.98, 0.82)  # 0.9 on average
-        >>> bool(conditional_coverage_gap(even, x, 0.1)["p_value"] > 0.05)
+        >>> bool(conditional_coverage_gap(even, x, alpha=0.1)["p_value"] > 0.05)
         True
-        >>> bool(conditional_coverage_gap(uneven, x, 0.1)["p_value"] < 0.001)
+        >>> bool(conditional_coverage_gap(uneven, x, alpha=0.1)["p_value"] < 0.001)
         True
     """
     hits, features = _inputs(covered, x)
@@ -287,6 +291,7 @@ def conditional_coverage_gap(
 def worst_slab_coverage(
     covered: Any,
     x: Any,
+    /,
     *,
     delta: float = 0.2,
     n_directions: int = 1000,

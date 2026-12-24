@@ -319,25 +319,6 @@ def test_dawid_sebastiani_of_a_vector():
     np.testing.assert_allclose(got.numpy(), want, rtol=1e-9)
 
 
-def test_task_agnostic_correlations_is_the_error_of_each_conditional_mean():
-    mean, cov, y = _vectors()
-    want = np.empty_like(mean)
-    for i in range(len(mean)):
-        for j in range(3):
-            o = [k for k in range(3) if k != j]
-            pull = np.linalg.solve(cov[i][np.ix_(o, o)], y[i, o] - mean[i, o])
-            want[i, j] = abs(y[i, j] - mean[i, j] - cov[i, j, o] @ pull)
-    pred = MultivariateNormal(t(mean), t(cov))
-    got = M.task_agnostic_correlations(pred, t(y), reduction="none")
-    np.testing.assert_allclose(got.numpy(), want, rtol=1e-3)  # a 1e-6 ridge
-    small = MultivariateNormal(1e-4 * t(mean), 1e-8 * t(cov))  # the ridge follows the units
-    torch.testing.assert_close(
-        1e4 * M.task_agnostic_correlations(small, 1e-4 * t(y)), got.mean(), rtol=1e-6, atol=0
-    )
-    with pytest.raises(ValueError, match="vector event"):
-        M.task_agnostic_correlations(Normal(t(mean), 1.0), t(y))
-
-
 # ── masks and weights ─────────────────────────────────────────────────────────
 
 

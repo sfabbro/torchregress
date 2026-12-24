@@ -1,14 +1,23 @@
-"""Variance decomposition, selective prediction, feature distance and the report."""
+"""Variance decomposition, selective prediction and the report."""
+
+import math
 
 import numpy as np
 import pytest
 import sklearn.metrics as skm
 import torch
-from scipy.spatial.distance import mahalanobis
-from torch.distributions import Gumbel, Independent, MultivariateNormal, Normal, StudentT
+from torch.distributions import (
+    Exponential,
+    Gumbel,
+    Independent,
+    MultivariateNormal,
+    Normal,
+    StudentT,
+)
 
 import torchregress.metrics as M
-from torchregress.distributions import Empirical, interval, mixture
+from torchregress.conformal import SplitConformal
+from torchregress.distributions import Empirical, interval, mixture, tree_map
 
 from ._reference import normal, t
 
@@ -122,27 +131,10 @@ def test_rows_with_the_same_uncertainty_count_with_their_mean_risk():
     torch.testing.assert_close(flat["risk"], risk.mean().expand(100))
 
 
-@pytest.mark.parametrize("scale", [1.0, 1e-8])
-def test_mahalanobis_distance(scale):
-    rng = np.random.default_rng(22)
-    a = rng.normal(size=(3, 3))
-    cov = (a @ a.T + 0.3 * np.eye(3)) * scale
-    mean = rng.normal(size=3) * np.sqrt(scale)
-    x = mean + rng.normal(size=(50, 3)) * np.sqrt(scale)
-    want = [mahalanobis(row, mean, np.linalg.inv(cov)) for row in x]
-    np.testing.assert_allclose(M.mahalanobis_distance(t(x), t(mean), t(cov)), want, rtol=1e-5)
-
-
-def test_mahalanobis_distance_of_a_singular_covariance_is_finite():
-    cov = torch.tensor([[1.0, 1.0], [1.0, 1.0]])
-    far = M.mahalanobis_distance([[1.0, -1.0], [1.0, 1.0]], torch.zeros(2), cov)
-    assert bool(torch.isfinite(far).all()) and far[0] > 100 * far[1]
-
-
 # ── report ────────────────────────────────────────────────────────────────────
 
 POINT = {"rmse", "mae", "r2", "bias", "nmad"}
-INTERVAL = {"coverage", "interval_width", "interval_score"}
+INTERVAL = {"alpha", "coverage", "interval_width", "interval_score"}
 
 
 def test_report_of_each_kind_of_prediction():
@@ -159,6 +151,7 @@ def test_report_of_each_kind_of_prediction():
         assert full[name] == float(getattr(M, name)(pred, y))
     for name in ("coverage", "interval_score"):
         assert full[name] == float(getattr(M, name)(pred, y, alpha=0.2))
+    assert full["alpha"] == 0.2 and M.report(pred, y)["alpha"] == 0.1
     assert full["pit_ks"] == float(M.pit_ks(M.pit(pred, y)))
     w = torch.rand(200)
     assert M.report(pred, y, weights=w)["crps"] == float(M.crps(pred, y, weights=w))
@@ -179,8 +172,21 @@ def test_report_scores_vectors_jointly_and_skips_what_does_not_apply():
     y = torch.randn(50)
     assert "nll" not in M.report(Empirical(torch.randn(64, 50)), y)
     assert "crps" in M.report(Gumbel(torch.zeros(50), 1.0), y)
-    heavy = M.report(StudentT(1.0, torch.zeros(50), 1.0), y)  # no mean: no point scores
-    assert "rmse" not in heavy and "nll" in heavy
+    heavy = M.report(StudentT(1.0, torch.zeros(50), 1.0), y)  # no mean, but a median
+    assert "rmse" not in heavy and heavy["mae"] == pytest.approx(float(y.abs().mean()))
+
+
+def test_report_scores_the_median_and_the_calibrated_level():
+    y = torch.rand(400).log().neg()
+    skewed = Exponential(torch.ones(400))
+    out = M.report(skewed, y)
+    assert out["rmse"] == pytest.approx(float((y - 1.0).square().mean().sqrt()))
+    assert out["mae"] == pytest.approx(float((y - math.log(2.0)).abs().mean()))
+    cp = SplitConformal(alpha=0.3).fit(tree_map(lambda v: v[:200], skewed), y[:200])
+    out = M.report(cp(tree_map(lambda v: v[200:], skewed)), y[200:])
+    assert out["alpha"] == 0.3 and abs(out["coverage"] - 0.7) < 0.12
+    with pytest.raises(ValueError, match="NaN"):  # points are not left out
+        M.report(torch.full((400,), torch.nan), y)
 
 
 def test_report_scores_the_observed_targets_only():

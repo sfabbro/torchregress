@@ -14,7 +14,7 @@ from ..distributions._support import log_density
 from ..distributions.operators import _alike, _per_row, mixture
 from ._common import as_float
 
-__all__ = ["mahalanobis_distance", "risk_coverage_curve", "uncertainty_decomposition"]
+__all__ = ["risk_coverage_curve", "uncertainty_decomposition"]
 
 
 def uncertainty_decomposition(
@@ -138,7 +138,9 @@ def _entropies(
     return {"aleatoric": aleatoric, "epistemic": total - aleatoric, "total": total}
 
 
-def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> dict[str, Tensor]:
+def risk_coverage_curve(
+    risk: Any, uncertainty: Any, /, *, n_points: int = 100
+) -> dict[str, Tensor]:
     r"""Mean risk of the rows a model keeps when it rejects its most uncertain ones.
 
     With the rows sorted from the most certain to the least, the risk at coverage :math:`k / n`
@@ -189,40 +191,3 @@ def risk_coverage_curve(risk: Any, uncertainty: Any, *, n_points: int = 100) -> 
     tied = (total[end] - total[first]) / (end - first)  # the last row kept and its equals
     mean_risk = (total[first] + (kept - first) * tied) / kept
     return {"coverage": share, "risk": mean_risk, "aurc": torch.trapezoid(mean_risk, share)}
-
-
-def mahalanobis_distance(x: Any, mean: Any, cov: Any, *, jitter: float = 1e-6) -> Tensor:
-    r"""Distance :math:`\sqrt{(x - \mu)^\top \Sigma^{-1} (x - \mu)}` of each row from a Gaussian.
-
-    A simple out-of-distribution score for features: fit ``mean`` and ``cov`` on the
-    training rows, and large distances mark rows unlike them. ``jitter`` times the mean
-    variance is added to the diagonal, so the distance does not depend on the units; a
-    covariance that is still not positive definite has its eigenvalues floored there.
-
-    Args:
-        x: Rows ``[N, D]``.
-        mean: Reference mean ``[D]``.
-        cov: Reference covariance ``[D, D]``.
-        jitter: Ridge relative to the mean variance.
-
-    Returns:
-        One distance per row, ``[N]``.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.metrics import mahalanobis_distance
-        >>> cov = torch.tensor([[4.0, 0.0], [0.0, 1.0]])
-        >>> mahalanobis_distance(torch.tensor([[2.0, 0.0], [0.0, 2.0]]), torch.zeros(2), cov)
-        tensor([1.0000, 2.0000])
-    """
-    rows = as_float(x)
-    sigma = as_float(cov).to(rows)
-    residual = (rows - as_float(mean).to(rows)).mT
-    floor = (jitter * sigma.diagonal().mean().abs()).clamp_min(torch.finfo(rows.dtype).tiny)
-    chol, info = torch.linalg.cholesky_ex(sigma + torch.diag(floor.expand(sigma.shape[0])))
-    if int(info):
-        values, vectors = torch.linalg.eigh(sigma)
-        white = (vectors.mT @ residual) / values.clamp_min(floor).sqrt().unsqueeze(-1)
-    else:
-        white = torch.linalg.solve_triangular(chol, residual, upper=False)
-    return torch.linalg.vector_norm(white, dim=0)

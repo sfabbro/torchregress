@@ -227,6 +227,7 @@ With \(e_i = \yhat_i - y_i\), and \(\langle \cdot \rangle\) the weighted mean ([
 | [`nmad`][torchregress.metrics.nmad] | \(1.4826 \operatorname{med} \lvert e - \operatorname{med}(e) \rvert\) | \(\sigma\) for Gaussian errors; outliers do not move it |
 | [`outlier_fraction`][torchregress.metrics.outlier_fraction] | \(\langle \1\{\lvert e \rvert > t\} \rangle\) | |
 
+Of a distribution, `mse`, `rmse`, `r2` and `bias` score the mean, and the others the median.
 `relative=True` divides \(e_i\) by \(1 + y_i\), the convention for photometric redshifts.
 
 **Order.** The share of comparable pairs that the prediction orders correctly, ties counting half

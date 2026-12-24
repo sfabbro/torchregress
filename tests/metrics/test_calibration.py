@@ -171,15 +171,12 @@ def test_tarp_and_sbc_flag_wrong_posteriors_only(wrong):
 # ── distance from uniform ─────────────────────────────────────────────────────
 
 
-def test_pit_ks_and_cvm_match_scipy():
+def test_pit_ks_matches_scipy():
     u = np.random.default_rng(0).beta(1.2, 1.0, 500)
     assert float(M.pit_ks(u)) == pytest.approx(st.kstest(u, "uniform").statistic, rel=1e-12)
-    # SciPy's statistic is n times the integral.
-    want = st.cramervonmises(u, "uniform").statistic / 500
-    assert float(M.pit_cvm(u)) == pytest.approx(want, rel=1e-12)
     for bad in ([], [float("nan")], [-0.1], [1.1]):
         with pytest.raises(ValueError, match="levels"):
-            M.pit_cvm(bad)
+            M.pit_ks(bad)
 
 
 # ── nominal against empirical ─────────────────────────────────────────────────
@@ -205,16 +202,6 @@ def test_calibration_error_is_the_mean_gap_of_quantile_coverage():
     assert float(M.calibration_error(q, t(y))) == pytest.approx(gap(levels))
     vector = Independent(QuantileDistribution(levels, q.values[:, None]), 1)
     assert float(M.calibration_error(vector, t(y))) == pytest.approx(gap(levels))
-
-
-def test_marginal_calibration_error_compares_the_stacked_cdf():
-    mu, sd, y = _gaussian(400)
-    tau = np.linspace(0.051, 0.951, 19)
-    at = np.quantile(y, tau, method="inverted_cdf")
-    stacked = st.norm.cdf(at[:, None], mu, sd).mean(1)
-    want = np.abs(stacked - (y <= at[:, None]).mean(1)).mean()
-    got = M.marginal_calibration_error(normal(mu, sd), t(y), levels=tau)
-    assert float(got) == pytest.approx(want)
 
 
 def test_hpd_coverage():

@@ -424,7 +424,7 @@ ESTIMATES: dict[str, tuple[Callable[[Tensor, Tensor, Tensor], Any], int, int]] =
         0,
     ),
     "conditional_coverage_gap": (
-        lambda x, y, p: metrics.conditional_coverage_gap(HIT, x, 0.2)["gap"],
+        lambda x, y, p: metrics.conditional_coverage_gap(HIT, x, alpha=0.2)["gap"],
         0,
         0,
     ),
@@ -433,8 +433,6 @@ ESTIMATES: dict[str, tuple[Callable[[Tensor, Tensor, Tensor], Any], int, int]] =
         0,
         0,
     ),
-    "neighbour_target_gap": (lambda x, y, p: metrics.neighbour_target_gap(x, y), 0, 0),
-    "target_ordering": (lambda x, y, p: metrics.target_ordering(x, y), 0, 0),
     "stacking_weights": (
         lambda x, y, p: stacking_weights([Normal(p, y.std()), Laplace(-p, y.std())], y),
         0,
@@ -517,8 +515,6 @@ MOVED = {
     "conditional_coverage": 0,
     "conditional_coverage_gap": 0,
     "worst_slab_coverage": 0,
-    "neighbour_target_gap": 0,
-    "target_ordering": 0,
     "partially_linear_effect": 0,
     "ppi_mean": 1,
     "ppi_quantile": 1,

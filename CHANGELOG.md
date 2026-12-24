@@ -44,7 +44,8 @@ one.
   may be given by their number (`MultiQuantileLoss(19)`, the default: 0.05 to 0.95), and a `proper` flag on every loss.
   Targets may be in double precision, as NumPy makes them: losses and metrics keep the precision of the prediction.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
-  distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `crps` needs no draws
+  distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `rmse`, `r2` and `bias`
+  score the mean of a distribution, `mae` and `nmad` its median, for which they are least. `crps` needs no draws
   for a distribution with a CDF: it uses a closed form, or else a quadrature with an error near 1e-5 of the score.
   `coverage_by_group` and `conditional_coverage` show where intervals fail.
 - **Units**: predictions, scores, intervals and estimates are the same in any units and far from zero, for a flux of
@@ -164,7 +165,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 
 | 0.5.0 | 0.7.0 |
 |:--|:--|
-| The torchmetrics classes: `ContinuousRankedProbabilityScore`, `DawidSebastianiScore`, `EnergyScore`, `VariogramScore`, `VarioScore`, `PinballMetric`, `GaussianNLLEnsemble`, `IntervalScore`, `Sharpness`, `MeanPredictionIntervalWidth`, `PredictionIntervalCoverageProbability`, `EnsembleIntervalMetrics`, `RiskCoverageCurve`, `TaskAgnosticCorrelations`, `MahalanobisDistance`, `calibration.ExpectedCalibrationError`, `calibration.MarginalCalibrationError` | The functions. To add up batches, pass `reduction="none"` and update a `torchmetrics.MeanMetric` |
+| The torchmetrics classes: `ContinuousRankedProbabilityScore`, `DawidSebastianiScore`, `EnergyScore`, `VariogramScore`, `VarioScore`, `PinballMetric`, `GaussianNLLEnsemble`, `IntervalScore`, `Sharpness`, `MeanPredictionIntervalWidth`, `PredictionIntervalCoverageProbability`, `EnsembleIntervalMetrics`, `RiskCoverageCurve`, `calibration.ExpectedCalibrationError` | The functions. To add up batches, pass `reduction="none"` and update a `torchmetrics.MeanMetric` |
 | `mean_squared_error`, `mean_absolute_error`, `r2_score`, `median_absolute_deviation`, `MedianAbsoluteDeviation` | `mse`, `mae`, `r2`, `nmad` |
 | `NormalizedMedianAbsoluteDeviation`, `OutlierFraction(threshold=t)` | `nmad(y_pred, y, relative=True)`, `outlier_fraction(y_pred, y, threshold=t, relative=True)` |
 | `tail_mae(y_pred, y)`, `tail_rmse(y_pred, y)` | `mae(y_pred, y, mask=tail_mask(y))`, `rmse(y_pred, y, mask=tail_mask(y))` |
@@ -173,7 +174,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `dss_score(mean, std, y)` | `dawid_sebastiani(Normal(mean, std), y)` |
 | `pinball_loss(level, q, y)`, `pinball_metric(quantiles, y)` | `pinball(QuantileDistribution(levels, values), y)` |
 | `energy_score(samples, y)`, `variogram_score(samples, y)`, `vario_score` | `energy_score(Empirical(samples, event_dims=1), y)`, `variogram_score(Empirical(samples, event_dims=1), y)` |
-| `probability_integral_transform(cdf, y)`, `kolmogorov_smirnov_uniform_statistic(u)`, `pit_cvm(u, normalized=True)` | `pit(dist, y)`, `pit_ks(u)`, `6 * len(u) * pit_cvm(u)` |
+| `probability_integral_transform(cdf, y)`, `kolmogorov_smirnov_uniform_statistic(u)`, `pit_cvm(u, normalized=True)` | `pit(dist, y)`, `pit_ks(u)`, `6 * scipy.stats.cramervonmises(u, "uniform").statistic` |
 | `highest_posterior_density_level`, `sample_hpd_level`, `model_hpd_level` | `hpd_level(dist, y)` |
 | `highest_posterior_density_coverage`, `sample_hpd_coverage` | `hpd_coverage(dist, y, credibility=...)` |
 | `conditional_density_estimation_loss(support, density, y)` | `cde_loss(Histogram(edges, probs), y)` |
@@ -181,16 +182,18 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `prediction_interval_coverage_probability(low, high, y)`, `sharpness(intervals)` | `coverage((low, high), y)`, `interval_width((low, high))` |
 | `ensemble_interval_bounds`, `ensemble_interval_metrics`, `ensemble_mean`, `ensemble_std`, `ensemble_statistics` | The metrics, `interval`, `mean` and `stddev` of `mixture(members)` |
 | `uncertainty_decomposition(means, variances)`, `ensemble_variance_decomposition` | `uncertainty_decomposition(Normal(means, variances.sqrt()), dim=0)`: `aleatoric`, `epistemic`, `total` |
-| `task_agnostic_correlations(y_pred, y, cov)` | `task_agnostic_correlations(MultivariateNormal(y_pred, cov), y)` |
 | `simulation_based_calibration_ranks(samples, truth)`, `sbc_uniformity_pvalue(ranks)`, `sbc_rank_histogram` | `sbc_ranks(posterior, truth)`, `rank_pvalues(ranks, n_samples)`, `torch.bincount(ranks)` |
 | `tarp_coverage(samples, truth, reference)` | `tarp_level(posterior, truth, reference)`: uniform when the posterior is calibrated |
 | `risk_coverage_curve(y_pred, y, uncertainty)` | `risk_coverage_curve(mse(y_pred, y, reduction="none"), uncertainty)` |
 | `ordinal_accuracy(y_pred, y)`, `mean_absolute_class_error(y_pred, y)` | `(y_pred == y).float().mean()`, `mae(y_pred, y)` |
 | `concordance_index(y_pred, y, c)`, `observed_mae(y_pred, y, c)` | `concordance_index(y_pred, y, censoring=c)`, `mae(y_pred, y, mask=c == 0)` |
-| `paired_bootstrap_ci(a, b)` | `block_bootstrap_ci(lambda rows: (a - b)[rows].mean(), range(len(a)))` |
+| `paired_bootstrap_ci(a, b)`, `block_bootstrap_indices(blocks, n)` | `block_bootstrap_ci(lambda rows: (a - b)[rows].mean(), range(len(a)))`, `block_bootstrap_ci(statistic, blocks)` |
 | `noisy_target_gaussian_nll(mean, var, y, var_y)`, `uncertain_gt_metrics_report` | `nll(convolve(Normal(mean, var.sqrt()), Normal(0.0, var_y.sqrt())), y)` |
 | `regression_metrics_report`, `distribution_metrics_report`, `interval_metrics_report`, `calibration.calibration_metrics_report`, `comparison.compute_point_metrics` | `report(pred, y)` |
-| `calibration.calibration_score(y, mean, std)`, `calibration.expected_calibration_error(quantiles, y)`, `calibration.marginal_calibration_error(samples, y)`, `calibration.bias` | `calibration_error(dist, y)`, `marginal_calibration_error(dist, y)` and `bias(y_pred, y)`, in `metrics` |
+| `calibration.calibration_score(y, mean, std)`, `calibration.expected_calibration_error(quantiles, y)`, `calibration.bias` | `calibration_error(dist, y)` and `bias(y_pred, y)`, in `metrics` |
+| `calibration.marginal_calibration_error(samples, y)`, `calibration.MarginalCalibrationError` | `(dist.cdf(t[:, None]).mean(1) - (y <= t[:, None]).float().mean(1)).abs().mean()` at a few values `t` |
+| `quadratic_weighted_kappa(y_pred, y)`, `attenuation_factor(y_pred, y)` | `sklearn.metrics.cohen_kappa_score(y, y_pred, weights="quadratic")`, `numpy.polyfit(y, y_pred, 1)[0]` |
+| `mahalanobis_distance(x, mean, cov)`, `MahalanobisDistance` | `scipy.spatial.distance.cdist(x, mean[None], "mahalanobis", VI=numpy.linalg.inv(cov))` |
 
 #### Conformal prediction and calibration
 
@@ -370,6 +373,8 @@ These have no replacement.
 | `experimental.transport` (`ShiftFactoredPredictiveTransport`, `ShiftFactoredTransportConfig`, `ShiftFactoredTransportState`), `experimental.joint_tta` (`JointDistributionalTTA`, `JointTTAResult`) | Research code that is not ready for a library |
 | `algorithms.WarmupMCTrainer`, `algorithms.GroupDROTrainer`, `models.fit_tabular`, `models.fit_tabular_ensemble`, `models.TabularFit`, `models.TabularEnsembleFit`, `models.TabularMLP`, `models.PeriodicEmbedding`, `models.TabularPreprocessor` | Training loops and tabular networks: use your own |
 | `metrics.huber_loss`, `metrics.HuberMetric`, `metrics.normalized_rmse`, `metrics.NormalizedRMSE`, `metrics.median_absolute_error`, `metrics.MedianAbsoluteError`, `metrics.trimmed_mean_squared_error`, `metrics.TrimmedMeanSquaredError`, `metrics.MultivariateMAE`, `metrics.MultivariateRMSE`, `metrics.wasserstein_gaussian_p2`, `metrics.WassersteinGaussian`, `metrics.censoring_rate`, `metrics.interval_overlap_rate`, `metrics.consistency_error`, `metrics.pseudo_label_acceptance_rate`, `metrics.RejectionPolicy`, `metrics.entropy_score`, `metrics.EntropyScore`, `metrics.kernel_density_score`, `metrics.KernelDensityScore`, `metrics.typicality_score`, `metrics.TypicalityScore`, `metrics.ood_metrics_report` | One line of torch, or a duplicate of another package |
+| `metrics.task_agnostic_correlations`, `metrics.TaskAgnosticCorrelations` | Rarely used. `nll` and `energy_score` judge a covariance |
+| `metrics.frozen_readout_metrics`, `metrics.representation_geometry_report`, `metrics.target_ordering`, `metrics.neighbour_target_gap` | Diagnostics of learned features, which only our benchmarks used |
 | `viz.plot_residuals`, `viz.plot_qq_plot`, `viz.plot_residual_histogram`, `viz.plot_calibration_curve`, `viz.plot_target_density_error_overlap`, `viz.plot_conditional_density_slices`, `viz.plot_censored_survival_curves`, `viz.plot_learning_curves`, `viz.plot_validation_metrics`, `viz.plot_early_stopping`, `viz.plot_lr_find_results`, `viz.plot_performance_comparison`, `viz.plot_parameter_sensitivity`, `viz.plot_feature_importance`, `viz.plot_model_ensemble_contributions`, `viz.plot_simex_extrapolation`, `viz.plot_causal_uplift_qini`, `viz.set_style`, `viz.save_figure` | General plots that say nothing about uncertainty |
 | `utils.CDFBasis`, `utils.LinearSplineBasis`, `utils.Augmentation`, `utils.Adversarial`, `utils.generate_pseudo_labels` | Not used by any method of the library |
 | `comparison` (`timed_call`, `print_comparison_summary`, `print_fairness_notes`, `set_comparison_seed`, `write_comparison_summary_json`), `torchregress.health` and the command `torchregress-health` | Tools for benchmarks and installation |
@@ -412,8 +417,8 @@ The names stay, but the numbers differ from 0.5.0.
 - `HPDScore` ranks the targets that are less likely than all its draws by their density, where they were tied. For draws
   without a density the region is a level set of a kernel density, not balls around the draws: 13% smaller per target
   at the same coverage in our tests.
-- `frozen_readout_metrics` and `representation_geometry_report` use lower-case keys, and their NMAD is centred on the
-  median.
+- `block_bootstrap_ci` gives a 95% interval by default, not 68%, and tensors in the shape of the statistic. The statistic
+  receives the numbers of the rows as a tensor.
 - `EstimatingEquationPPI` draws the resamples of its bootstrap on the CPU, so that a seed gives the same region on every
   device.
 - `cov`, `se` and `cov_gold` of `EstimatingEquationPPI` and `DistributionPPI` are those of the jackknife over the blocks,
@@ -459,8 +464,8 @@ Repeat the run if you used one of these in 0.5.0.
   checkpoint did not hold its step counter.
 - `RecursiveBayesianHead` forgot once per call, so its answer depended on the batch size, and `auto_noise=True` ignored the
   data.
-- On an Apple GPU, which has no double precision, the PPI functions, the stacking weights and the metrics of
-  representations raised an error. They now take their sums on the CPU.
+- On an Apple GPU, which has no double precision, the PPI functions and the stacking weights raised an error. They now
+  take their sums on the CPU.
 - Neural copulas, `fit_tabular_ensemble`, `ForwardInversionRegressor`, `GroupDROTrainer` and `VIRRegressor` left the
   generator of the GPU at their own seed, so that what a script drew there next did not depend on the seed of the script.
 - `energy_score` and `variogram_score` held every pair of draws, or of targets, at once: 5 GB for 20,000 rows of three

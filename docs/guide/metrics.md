@@ -17,7 +17,7 @@ x = torch.randn(1000)
 y = x + (0.5 + 0.5 * x.abs()) * torch.randn(1000)        # noisier away from zero
 pred = Normal(x, 1.0)                                    # one spread for every row
 
-print(rmse(pred.mean, y), crps(pred, y), coverage(pred, y, alpha=0.1))
+print(rmse(pred, y), crps(pred, y), coverage(pred, y, alpha=0.1))
 for name, value in report(pred, y).items():
     print(f"{name:18} {value:.3f}")
 ```
@@ -28,7 +28,7 @@ for name, value in report(pred, y).items():
 |:--|:--|
 | How good is the whole distribution? | [`crps`][torchregress.metrics.crps], [`nll`][torchregress.metrics.nll]; from quantiles [`pinball`][torchregress.metrics.pinball], from a histogram [`cde_loss`][torchregress.metrics.cde_loss], from a mean and covariance alone [`dawid_sebastiani`][torchregress.metrics.dawid_sebastiani] |
 | How good is the interval? | [`interval_score`][torchregress.metrics.interval_score]; its two sides are [`coverage`][torchregress.metrics.coverage] and [`interval_width`][torchregress.metrics.interval_width] |
-| How far off is the point prediction? | [`rmse`][torchregress.metrics.rmse], [`mse`][torchregress.metrics.mse], [`mae`][torchregress.metrics.mae], [`r2`][torchregress.metrics.r2], [`bias`][torchregress.metrics.bias]; with outliers [`nmad`][torchregress.metrics.nmad], [`outlier_fraction`][torchregress.metrics.outlier_fraction] |
+| How far off is the point prediction? | The mean of a distribution: [`rmse`][torchregress.metrics.rmse], [`mse`][torchregress.metrics.mse], [`r2`][torchregress.metrics.r2], [`bias`][torchregress.metrics.bias]; its median: [`mae`][torchregress.metrics.mae], and with outliers [`nmad`][torchregress.metrics.nmad], [`outlier_fraction`][torchregress.metrics.outlier_fraction] |
 | Several targets together? | [`energy_score`][torchregress.metrics.energy_score] with [`variogram_score`][torchregress.metrics.variogram_score]; correlations [`dependence_error`][torchregress.metrics.dependence_error] |
 | Is it calibrated? | [`pit`][torchregress.metrics.pit] with [`pit_ks`][torchregress.metrics.pit_ks], [`calibration_error`][torchregress.metrics.calibration_error]; several targets [`hpd_coverage`][torchregress.metrics.hpd_coverage], [`reduced_chi2`][torchregress.metrics.reduced_chi2] |
 | Where does the coverage fail? | [`coverage_by_group`][torchregress.metrics.coverage_by_group], [`conditional_coverage`][torchregress.metrics.conditional_coverage], [`conditional_coverage_gap`][torchregress.metrics.conditional_coverage_gap], [`worst_slab_coverage`][torchregress.metrics.worst_slab_coverage] |
@@ -48,7 +48,7 @@ for name, value in report(pred, y).items():
 ```python
 from torchregress.metrics import coverage_by_group
 
-print(rmse(pred.mean, y, mask=y > y.quantile(0.9)))          # the largest 10% of the targets
+print(rmse(pred, y, mask=y > y.quantile(0.9)))               # the largest 10% of the targets
 inside = coverage(pred, y, alpha=0.1, reduction="none")
 bins = coverage_by_group(inside, torch.bucketize(x.abs(), torch.tensor([0.5, 1.0, 1.5])))
 print(bins["coverage"])                                      # near zero to far from it
@@ -68,7 +68,7 @@ from torchregress.metrics import block_bootstrap_ci
 field = torch.arange(1000) // 25                         # 40 fields of 25 rows
 better = Normal(x, 0.5 + 0.5 * x.abs())                  # the right spread for each row
 gain = crps(pred, y, reduction="none") - crps(better, y, reduction="none")
-out = block_bootstrap_ci(lambda rows: gain[rows].mean(), field, alpha=0.05, n_boot=500, seed=0)
+out = block_bootstrap_ci(lambda rows: gain[rows].mean(), field)
 print(out["value"], out["lower"], out["upper"])
 ```
 

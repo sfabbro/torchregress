@@ -3,7 +3,7 @@ r"""Calibration of predictive distributions.
 Three functions map a prediction and its target to a *level* that is uniform on
 ``[0, 1]`` when the predictions are calibrated: :func:`pit` (each target, from the CDF),
 :func:`hpd_level` (any dimension, from the density) and :func:`tarp_level` (any
-dimension, from draws). :func:`pit_ks` and :func:`pit_cvm` measure how far a set of
+dimension, from draws). :func:`pit_ks` measures how far a set of
 levels is from uniform, and :func:`calibration_error` and :func:`hpd_coverage` compare
 the share of levels below nominal values with those values.
 
@@ -40,7 +40,7 @@ from torch.distributions import (
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
 from torchregress.distributions._support import log_density
-from torchregress.distributions._univariate import _cdf, _cdf_ends
+from torchregress.distributions._univariate import _cdf_ends
 from torchregress.distributions.masking import match_target
 from torchregress.distributions.operators import _covariance, _diag_normal, _per_target
 from torchregress.distributions.pytree import _draw
@@ -54,10 +54,8 @@ __all__ = [
     "dependence_error",
     "hpd_coverage",
     "hpd_level",
-    "marginal_calibration_error",
     "multivariate_ranks",
     "pit",
-    "pit_cvm",
     "pit_ks",
     "rank_pvalues",
     "sbc_ranks",
@@ -72,7 +70,7 @@ Levels = Union[Sequence[float], Tensor]
 # ---------------------------------------------------------------------------
 
 
-def pit(pred: Distribution, y_true: Any, *, seed: int = 0) -> Tensor:
+def pit(pred: Distribution, y_true: Any, /, *, seed: int = 0) -> Tensor:
     r"""Probability integral transform :math:`F(y)`, one value per target.
 
     For a calibrated prediction the values are uniform on ``[0, 1]``. A vector event gives
@@ -156,7 +154,7 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     return torch.special.gammainc(torch.full_like(half_m2, 0.5 * dist.event_shape[-1]), half_m2)
 
 
-def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tensor:
+def hpd_level(pred: Distribution, y_true: Any, /, *, n_samples: int = 256) -> Tensor:
     r"""Mass of the smallest highest-density region that contains ``y``.
 
     .. math::
@@ -257,7 +255,7 @@ def _sorted_levels(levels: Any) -> Tensor:
     return torch.sort(u).values
 
 
-def pit_ks(levels: Any) -> Tensor:
+def pit_ks(levels: Any, /) -> Tensor:
     r"""Kolmogorov-Smirnov distance of levels from uniform, :math:`\max_u |\hat F(u) - u|`.
 
     ``levels`` come from :func:`pit`, :func:`hpd_level` or :func:`tarp_level`.
@@ -274,23 +272,6 @@ def pit_ks(levels: Any) -> Tensor:
     return torch.maximum((rank / n - u).max(), (u - (rank - 1) / n).max())
 
 
-def pit_cvm(levels: Any) -> Tensor:
-    r"""Cramér-von Mises distance of levels from uniform, :math:`\int_0^1 (\hat F(u) - u)^2 du`.
-
-    Its mean for ``n`` calibrated rows is :math:`1 / (6 n)`.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.metrics import pit_cvm
-        >>> pit_cvm(torch.tensor([0.1, 0.4, 0.6, 0.9]))
-        tensor(0.0058)
-    """
-    u = _sorted_levels(levels)
-    n = u.numel()
-    middle = (torch.arange(n, device=u.device, dtype=u.dtype) + 0.5) / n
-    return (u - middle).square().mean() + 1.0 / (12.0 * n * n)
-
-
 # ---------------------------------------------------------------------------
 # Nominal against empirical
 # ---------------------------------------------------------------------------
@@ -299,6 +280,7 @@ def pit_cvm(levels: Any) -> Tensor:
 def calibration_error(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     levels: Optional[Levels] = None,
     mask: Any = None,
@@ -342,47 +324,10 @@ def calibration_error(
     return (torch.stack(shares) - tau).abs().mean()
 
 
-def marginal_calibration_error(
-    pred: Distribution, y_true: Any, *, levels: Optional[Levels] = None
-) -> Tensor:
-    r"""Mean gap between the average predictive CDF and the distribution of the targets.
-
-    .. math:: \frac1K \sum_{k=1}^{K} \Bigl| \tfrac1N \sum_i F_i(q_k) - \hat G(q_k) \Bigr|
-
-    with :math:`\hat G` the empirical CDF of the targets and :math:`q_k` its quantiles at
-    ``levels`` (default 0.05, 0.1, ..., 0.95). It asks whether the stacked predictions
-    reproduce the overall distribution of ``y``, such as a redshift distribution from
-    individual photometric-redshift densities, which predictions that are calibrated row
-    by row do too.
-
-    Example:
-        >>> import torch
-        >>> from torch.distributions import Normal
-        >>> from torchregress.metrics import marginal_calibration_error
-        >>> _ = torch.manual_seed(0)
-        >>> mean = torch.randn(2000)
-        >>> y = mean + 0.5 * torch.randn(2000)
-        >>> right, narrow = Normal(mean, 0.5), Normal(mean, 0.01)
-        >>> bool(marginal_calibration_error(right, y) < marginal_calibration_error(narrow, y))
-        True
-    """
-    dist = as_dist(pred, "marginal_calibration_error")
-    if dist.event_shape:
-        raise ValueError(
-            "marginal_calibration_error takes one target at a time: pass marginal(pred, j)"
-        )
-    y = match_target(dist, y_true)
-    flat = torch.sort(y.reshape(-1)).values
-    tau = _levels(torch.linspace(0.05, 0.95, 19) if levels is None else levels, y)
-    at = flat[(tau * flat.numel()).ceil().long().clamp(1, flat.numel()) - 1]
-    share = torch.searchsorted(flat, at, right=True).to(y.dtype) / flat.numel()
-    stacked = torch.stack([_cdf(dist, q.expand_as(y)).mean() for q in at])
-    return (stacked - share).abs().mean()
-
-
 def hpd_coverage(
     pred: Distribution,
     y_true: Any,
+    /,
     *,
     credibility: Union[float, Levels] = (0.5, 0.68, 0.9, 0.95),
     n_samples: int = 256,
@@ -438,7 +383,7 @@ def _rank(value: Tensor, draws: Tensor, generator: torch.Generator) -> Tensor:
     return below + shift.to(below.device)
 
 
-def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: int = 0) -> Tensor:
+def sbc_ranks(pred: Distribution, y_true: Any, /, *, n_samples: int = 256, seed: int = 0) -> Tensor:
     r"""Rank :math:`\#\{s : \theta_s < \theta^\star\}` of each target among its draws.
 
     Simulation-based calibration: draw true parameters from the prior and simulate one data
@@ -484,7 +429,7 @@ def _mean_distance(pool: Tensor) -> Tensor:
 
 
 def multivariate_ranks(
-    pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: int = 0
+    pred: Distribution, y_true: Any, /, *, n_samples: int = 256, seed: int = 0
 ) -> dict[str, Tensor]:
     r"""Ranks of each observation among its draws by six summaries of all the targets.
 
@@ -610,7 +555,9 @@ def rank_pvalues(ranks: Any, n_samples: int, *, n_bins: Optional[int] = None) ->
     return torch.special.gammaincc(dof, chi2 / 2.0).to(r)
 
 
-def dependence_error(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> dict[str, Tensor]:
+def dependence_error(
+    pred: Distribution, y_true: Any, /, *, n_samples: int = 256
+) -> dict[str, Tensor]:
     r"""Predicted correlations of the targets against those of the residuals.
 
     With the predictive mean :math:`m_i` and standard deviations :math:`s_i` of row

@@ -335,13 +335,11 @@ def _splines(t: Tensor) -> Distribution:
 METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     **{
         name: getattr(metrics, name)
-        for name in ("attenuation_factor bias concordance_index mae mse nmad r2 rmse".split())
+        for name in ("bias concordance_index mae mse nmad r2 rmse".split())
     },
     "mae[tail]": lambda t, y: metrics.mae(t, y, mask=metrics.tail_mask(y, quantile=0.8)),
     "outlier_fraction": lambda t, y: metrics.outlier_fraction(t, y, threshold=0.5),
-    "quadratic_weighted_kappa": lambda t, y: metrics.quadratic_weighted_kappa(
-        t.round().long() + 1, y.round().long().clamp(-1, 1) + 1, num_classes=3
-    ).to(t),
+    "mae[distribution]": lambda t, y: metrics.mae(Gumbel(t, 1.0), y),
     "nll": lambda t, y: metrics.nll(Normal(t, 1.0), y),
     "nll[vector]": lambda t, y: metrics.nll(_plane(t), _pair(y)),
     "nll[masked rows]": lambda t, y: metrics.nll(_splines(t), _pair(y), mask=y > 0.0),
@@ -362,34 +360,23 @@ METRICS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "pinball": lambda t, y: metrics.pinball(_quantiles(t), y),
     "cde_loss": lambda t, y: metrics.cde_loss(_histogram(t), y),
     "reduced_chi2": lambda t, y: metrics.reduced_chi2(Normal(t, 1.0), y),
-    "task_agnostic_correlations": lambda t, y: metrics.task_agnostic_correlations(
-        _plane(t), _pair(y)
-    ),
     "interval_score": lambda t, y: metrics.interval_score(Normal(t, 1.0), y),
     "interval_score[bounds]": lambda t, y: metrics.interval_score((t - 1.0, t + 1.0), y),
     "interval_width": lambda t, y: metrics.interval_width(Normal(t, 1.0)),
     "coverage": lambda t, y: metrics.coverage(Normal(t, 1.0), y),
     "pit": lambda t, y: metrics.pit(Normal(t, 1.0), y),
     "pit_ks": lambda t, y: metrics.pit_ks(metrics.pit(Normal(t, 1.0), y)),
-    "pit_cvm": lambda t, y: metrics.pit_cvm(metrics.pit(Normal(t, 1.0), y)),
     "hpd_level[histogram]": lambda t, y: metrics.hpd_level(_histogram(t), y),
     "hpd_level[Gaussian]": lambda t, y: metrics.hpd_level(_plane(t), _pair(y)),
     "hpd_coverage": lambda t, y: metrics.hpd_coverage(_histogram(t), y),
     "tarp_level": lambda t, y: metrics.tarp_level(_joint_draws(t), _pair(y), _pair(-y)),
     "sbc_ranks": lambda t, y: metrics.sbc_ranks(_joint_draws(t), _pair(y)),
     "calibration_error": lambda t, y: metrics.calibration_error(_quantiles(t), y),
-    "marginal_calibration_error": lambda t, y: metrics.marginal_calibration_error(
-        Normal(t, 1.0), y
-    ),
     "dependence_error": lambda t, y: metrics.dependence_error(_plane(t), _pair(y)),
     "uncertainty_decomposition": lambda t, y: metrics.uncertainty_decomposition(
         Normal(torch.stack([t, y]), 1.0), dim=0
     ),
     "risk_coverage_curve": lambda t, y: metrics.risk_coverage_curve(y.abs(), t.exp(), n_points=5),
-    "neighbour_target_gap": lambda t, y: metrics.neighbour_target_gap(_pair(t), y, k=2).to(t),
-    "mahalanobis_distance": lambda t, y: metrics.mahalanobis_distance(
-        _pair(t), _pair(y), _plane(t).covariance_matrix[0]
-    ),
     "stacking_weights": lambda t, y: stacking_weights([Normal(t, 1.0), Laplace(-t, 0.5)], y),
     "stacking_weights[crps]": lambda t, y: stacking_weights(
         [Normal(t, 1.0), Normal(-t, 0.5)], y, score="crps"
