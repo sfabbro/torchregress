@@ -20,15 +20,15 @@ from torch.distributions import (
     Distribution,
     Gamma,
     Independent,
-    LowRankMultivariateNormal,
+    Kumaraswamy,
     MixtureSameFamily,
-    StudentT,
     Transform,
     TransformedDistribution,
+    Weibull,
     constraints,
 )
 
-from ._special import _low_rank_terms, _t_log_density
+from . import _elementary
 
 
 class _OpenInterval(constraints.interval):
@@ -43,7 +43,7 @@ def _constraint(dist: Distribution) -> Any:
     """
     if isinstance(dist, Gamma):
         return constraints.positive
-    if isinstance(dist, Beta):
+    if isinstance(dist, (Beta, Kumaraswamy)):
         return _OpenInterval(0.0, 1.0)
     try:
         return dist.support
@@ -153,6 +153,7 @@ def density(dist: Distribution, y: Tensor) -> Density:
     if (
         isinstance(dist, TransformedDistribution)
         and type(dist).log_prob is TransformedDistribution.log_prob
+        and type(dist) not in (Weibull, Kumaraswamy)
     ):
         event, log_det, ok = len(dist.event_shape), torch.zeros((), device=y.device), None
         for t in reversed(dist.transforms):
@@ -165,15 +166,9 @@ def density(dist: Distribution, y: Tensor) -> Density:
         event -= len(dist.base_dist.event_shape)
         lp, inside = density(dist.base_dist, y)
         return _sum(lp, event) - log_det, _all(ok, inside, event)
-    if type(dist) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
-        z = (y - dist.loc) / dist.scale
-        return _t_log_density(z.square(), dist.scale.log(), dist.df, torch.ones_like(dist.df)), None
-    if type(dist) is LowRankMultivariateNormal:  # torch: 10 nats off where the diagonal is 1e-6
-        factor, diag = dist._unbroadcasted_cov_factor, dist._unbroadcasted_cov_diag
-        quad, half_log_det = _low_rank_terms(factor, diag, y - dist.loc)
-        return -0.5 * (quad + y.shape[-1] * math.log(2.0 * math.pi)) - half_log_det, None
     y, side = into_support(_constraint(dist), y)
-    return dist.log_prob(y), None if side is None else side == 0
+    lp = _elementary.log_density(dist, y)
+    return dist.log_prob(y) if lp is None else lp, None if side is None else side == 0
 
 
 def stacked(parts: Sequence[Density]) -> Density:
@@ -188,9 +183,9 @@ def stacked(parts: Sequence[Density]) -> Density:
 
 def log_sum(parts: Tensor, dim: int) -> Tensor:
     """``logsumexp`` whose gradient is 0, and not NaN, where every part is ``-inf``."""
-    none = (parts == -math.inf).all(dim, keepdim=True)
-    total = torch.logsumexp(torch.where(none, 0.0, parts), dim=dim)
-    return torch.where(none.squeeze(dim), -math.inf, total)
+    least = torch.finfo(parts.dtype).min
+    total = torch.logsumexp(parts.clamp_min(least), dim=dim)
+    return torch.where(total < 0.5 * least, -math.inf, total)
 
 
 def pooled(parts: Tensor, inside: Optional[Tensor], dim: int) -> Density:

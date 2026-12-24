@@ -29,8 +29,12 @@ from torch.distributions import Distribution, constraints
 from torch.distributions.utils import broadcast_all
 from torch.types import _size
 
-from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf
+from ..utils.numerics import normal_cdf, normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
+    _both_tails,
+    _box_cox,
+    _exp,
+    _gumbel_log_tail,
     _lgamma_ratio,
     _log1mexp,
     _nodes_at_once,
@@ -51,7 +55,6 @@ __all__ = [
 _SQRT2 = math.sqrt(2.0)
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 _EULER_GAMMA = 0.5772156649015329
-_GUMBEL_XI_THRESHOLD = 1e-6
 
 _Param = Union[Tensor, float]
 
@@ -476,7 +479,7 @@ class SinhArcsinh(_NormalMap):
 
 
 class GEV(_Family):
-    r"""Generalized extreme value (Coles), Gumbel limit for :math:`|\xi| < 10^{-6}`.
+    r"""Generalized extreme value (Coles), a Gumbel distribution at :math:`\xi = 0`.
 
     :math:`F(y) = \exp(-t^{-1/\xi})`, :math:`t = 1 + \xi (y - \mu)/\sigma`; values outside
     the support ``t > 0`` have zero density (``log_prob`` is ``-inf``).
@@ -507,58 +510,41 @@ class GEV(_Family):
 
     @property
     def mean(self) -> Tensor:
-        xi = self.shape
-        gumbel = xi.abs() < _GUMBEL_XI_THRESHOLD
-        xi_safe = torch.where(gumbel, torch.full_like(xi, 0.5), xi)
-        gev = self.loc + self.scale * (torch.exp(torch.lgamma(1.0 - xi_safe)) - 1.0) / xi_safe
-        gev = torch.where(xi < 1.0, gev, torch.full_like(gev, float("inf")))
-        return torch.where(gumbel, self.loc + self.scale * _EULER_GAMMA, gev)
+        xi = self.shape.to(work_dtype(self.shape.device))
+        small = xi.abs() < 1e-5
+        far = torch.where(small, 0.5, xi)
+        m = torch.where(
+            small, _EULER_GAMMA + 0.98905599533 * xi, torch.expm1(torch.lgamma(1.0 - far)) / far
+        )
+        return self.loc + self.scale * torch.where(xi < 1.0, m, math.inf).to(self.loc.dtype)
+
+    def _score(self, value: Tensor) -> tuple[Tensor, Tensor]:
+        """``w`` with ``F(y) = exp(-exp(-w))``, and whether ``y`` is in the support."""
+        z = (value - self.loc) / self.scale
+        inside = ~(self.shape * z <= -1.0)
+        return _box_cox(torch.where(inside, z, 0.0), self.shape, inverse=True), inside
 
     def log_prob(self, value: Tensor) -> Tensor:
         if self._validate_args:
             self._validate_sample(value)
-        sigma, xi = self.scale, self.shape
-        z = (value - self.loc) / sigma
-        use_gumbel = xi.abs() < _GUMBEL_XI_THRESHOLD
-        # torch.where does not short-circuit and its backward multiplies the
-        # unused branch's local derivative by 0 (0 * inf = NaN), so each branch
-        # only sees inputs it is valid for.
-        z_gumbel = torch.where(use_gumbel, z, torch.zeros_like(z))
-        gumbel = torch.log(sigma) + z_gumbel + torch.exp(-z_gumbel)
-        xz = xi * z
-        supported = xz > -1.0
-        use_gev = (~use_gumbel) & supported
-        xi_safe = torch.where(use_gev, xi, torch.full_like(xi, _GUMBEL_XI_THRESHOLD))
-        xz_safe = torch.where(use_gev, xz, torch.zeros_like(xz))
-        # log t = log1p(xi z): forming t = 1 + xi z first loses the low bits of
-        # xi z, an error 1/xi amplifies just above the Gumbel threshold.
-        log_t = torch.log1p(xz_safe)
-        gev_raw = torch.log(sigma) + (1.0 + 1.0 / xi_safe) * log_t + torch.exp(-log_t / xi_safe)
-        gev = torch.where(supported, gev_raw, torch.full_like(gev_raw, float("inf")))
-        return -torch.where(use_gumbel, gumbel, gev)
+        w, inside = self._score(value)
+        out = -torch.log(self.scale) - (1.0 + self.shape) * w - _exp(-w)
+        return torch.where(inside, out, -math.inf)
+
+    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
+        w, inside = self._score(value)
+        none = (self.shape < 0) == upper  # of the mass is in that tail beyond the end
+        return torch.where(inside, _gumbel_log_tail(w, upper), torch.where(none, -math.inf, 0.0))
 
     def cdf(self, value: Tensor) -> Tensor:
-        xi = self.shape
-        z = (value - self.loc) / self.scale
-        use_gumbel = xi.abs() < _GUMBEL_XI_THRESHOLD
-        gumbel = torch.exp(-torch.exp(-torch.where(use_gumbel, z, torch.zeros_like(z))))
-        xi_safe = torch.where(use_gumbel, torch.full_like(xi, 1.0), xi)
-        xz = xi_safe * z
-        supported = xz > -1.0
-        log_t = torch.log1p(torch.where(supported, xz, torch.zeros_like(xz)))
-        gev = torch.exp(-torch.exp(-log_t / xi_safe))
-        outside = torch.where(xi_safe > 0, torch.zeros_like(gev), torch.ones_like(gev))
-        gev = torch.where(supported, gev, outside)
-        return torch.where(use_gumbel, gumbel, gev)
+        return self._log_tail(value, upper=False).exp()
+
+    def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
+        gumbel = -(-_both_tails(q, upper)[0]).log()
+        return self.loc + self.scale * _box_cox(gumbel, self.shape)
 
     def icdf(self, value: Tensor) -> Tensor:
-        xi = self.shape
-        use_gumbel = xi.abs() < _GUMBEL_XI_THRESHOLD
-        neg_log_p = -torch.log(value)
-        gumbel = self.loc - self.scale * torch.log(neg_log_p)
-        xi_safe = torch.where(use_gumbel, torch.full_like(xi, 1.0), xi)
-        gev = self.loc + self.scale * torch.expm1(-xi_safe * torch.log(neg_log_p)) / xi_safe
-        return torch.where(use_gumbel, gumbel, gev)
+        return self._tail_quantile(value, torch.zeros_like(value, dtype=torch.bool))
 
 
 class AsymmetricLaplace(_Family):
@@ -616,23 +602,28 @@ class AsymmetricLaplace(_Family):
         )
         return log_norm - rate * torch.abs(u)
 
-    def cdf(self, value: Tensor) -> Tensor:
+    def _log_tail(self, value: Tensor, upper: bool) -> Tensor:
         # P(Y < loc) = 1 / (1 + kappa^2); rates sqrt2 kappa / sigma below the location
         # and sqrt2 / (sigma kappa) above it.
-        kappa, sigma = self.kappa, self.scale
-        k2 = kappa.square()
-        u = value - self.loc
-        below = torch.exp(_SQRT2 * kappa / sigma * u.clamp(max=0.0)) / (1.0 + k2)
-        above = 1.0 - k2 / (1.0 + k2) * torch.exp(-_SQRT2 / (sigma * kappa) * u.clamp(min=0.0))
-        return torch.where(u < 0.0, below, above)
+        u, rate, k2 = value - self.loc, _SQRT2 / self.scale, self.kappa.square()
+        below = rate * self.kappa * u.clamp(max=0.0) - torch.log1p(k2)
+        above = -rate / self.kappa * u.clamp(min=0.0) - torch.log1p(1.0 / k2)
+        if upper:
+            return torch.where(u < 0.0, _log1mexp(below), above)
+        return torch.where(u < 0.0, below, _log1mexp(above))
+
+    def cdf(self, value: Tensor) -> Tensor:
+        return self._log_tail(value, upper=False).exp()
+
+    def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
+        log_f, log_sf = _both_tails(q, upper)
+        k2 = self.kappa.square()
+        low = (log_f + torch.log1p(k2)) / self.kappa
+        high = -(log_sf + torch.log1p(1.0 / k2)) * self.kappa
+        return self.loc + self.scale / _SQRT2 * torch.where(log_f < -torch.log1p(k2), low, high)
 
     def icdf(self, value: Tensor) -> Tensor:
-        kappa, sigma = self.kappa, self.scale
-        k2 = kappa.square()
-        p0 = 1.0 / (1.0 + k2)
-        low = self.loc + sigma / (_SQRT2 * kappa) * torch.log(value * (1.0 + k2))
-        high = self.loc - sigma * kappa / _SQRT2 * torch.log((1.0 - value) * (1.0 + k2) / k2)
-        return torch.where(value < p0, low, high)
+        return self._tail_quantile(value, torch.zeros_like(value, dtype=torch.bool))
 
 
 class ZeroInflatedPoisson(_Family):

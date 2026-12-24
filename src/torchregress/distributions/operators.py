@@ -51,6 +51,7 @@ from ..utils.validation import as_dist
 from ._special import _log1mexp, _lower_factor, _sum_factor
 from ._support import (
     Density,
+    _all,
     _bounds,
     _constraint,
     density,
@@ -73,7 +74,7 @@ from ._univariate import (
 )
 from .crps import closed_form, crps_by_quadrature
 from .empirical import Empirical, _LinearCDF
-from .families import SkewNormal, SkewT
+from .families import AsymmetricLaplace, SkewNormal, SkewT
 from .pytree import (
     _carry_bounds,
     _draw,
@@ -559,7 +560,7 @@ for _noise_type in (MultivariateNormal, LowRankMultivariateNormal, Independent):
 # The density of the sum of two univariate laws is an integral over the noise. Between two
 # neighbouring marks of either law, both densities are smooth enough for four Gauss-Legendre
 # nodes; so the nodes follow the narrower law, whichever it is, and wherever the value lies.
-_NODES = tuple(zip(*(a.tolist() for a in np.polynomial.legendre.leggauss(4)), strict=True))
+_NODES, _WEIGHTS = (a / 2 for a in np.polynomial.legendre.leggauss(4))  # on an interval of length 1
 _LEVELS = (0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99, 0.999)
 _LADDER = (0.0, 0.15, 0.7, 1.5, 3.0, 6.0, 12.0, 30.0)
 _STEPS = {  # marks at loc +- step * scale, for the families whose quantiles take a solver
@@ -570,25 +571,44 @@ _STEPS = {  # marks at loc +- step * scale, for the families whose quantiles tak
 }
 
 
-def _marks(d: Any) -> Tensor:
-    """Points ``[J, *batch]`` of a univariate ``d`` between which its density is smooth: some that
-    follow its width and its tails, and those where it jumps. Only the latter carry a gradient,
-    since the sum of the integrals between them depends on their places."""
+_Marks = tuple[Tensor, bool, list[tuple[Tensor, Tensor]]]
+_Parts = tuple[list[Any], list[_Marks], list[Tensor]]
+
+
+def _marks(d: Any) -> _Marks:
+    """Points ``[J, *batch]`` of a univariate ``d``, in ascending order, between which its density
+    is smooth: some that follow its width and its tails, and those where it jumps. Only the latter
+    carry a gradient, since the sum of the integrals between them depends on their places.
+
+    Then whether it jumps anywhere, and its bounds, each with the power ``k <= 1`` of the distance
+    to it that the probability beyond a point follows; the density is infinite there if ``k < 1``.
+    """
     with torch.no_grad():
         if type(d) in _STEPS:
             half = _STEPS[type(d)]
             steps = d.loc.new_tensor([*(-k for k in half[:0:-1]), *half])
-            return d.loc + d.scale * steps.reshape((-1,) + (1,) * d.loc.dim())
+            return d.loc + d.scale * steps.reshape((-1,) + (1,) * d.loc.dim()), False, []
         levels = _ref(d).new_tensor(_LEVELS).reshape((-1,) + (1,) * len(d.batch_shape))
         q = _quantile(d, levels.expand((-1, *d.batch_shape)))
         middle, ends = q[len(_LEVELS) // 2], q[[0, -1]]
         marks = [q, *(middle + k * (ends - middle) for k in (1.7, 3.5))]
-    if isinstance(d, _LinearCDF):  # a histogram, or a law given by its quantiles
+        if type(d) is AsymmetricLaplace:  # its peak has a corner, away from the median
+            marks.append(d.loc.expand(1, *d.batch_shape))
+    if jumps := isinstance(d, _LinearCDF):  # a histogram, or a law given by its quantiles
         marks.append(d._x.expand((*d.batch_shape, d._x.shape[-1])).movedim(-1, 0))
     low, high = (d.low, d.high) if isinstance(d, Truncated) else _bounds(_constraint(d))
-    out = torch.cat(marks)
-    out = out if low is None else torch.maximum(out, torch.as_tensor(low).to(out))
-    return out if high is None else torch.minimum(out, torch.as_tensor(high).to(out))
+    out, bounds = torch.cat(marks), []
+    for bound, inside, near in ((low, torch.gt, q[1:3]), (high, torch.lt, q[[-2, -3]])):
+        if bound is not None:
+            bound, jumps = torch.as_tensor(bound).to(out), True
+            out = torch.where(inside(out, bound), out, bound)
+            with torch.no_grad():  # from the points with probabilities 0.01 and 0.05 beyond them
+                gap = (near - bound).abs().clamp_min(torch.finfo(out.dtype).tiny)
+                k = math.log(5.0) / (gap[1] / gap[0]).log()
+                k = torch.where(k < 0.97, k, 1.0)
+            if traced() or bool((k < 1.0).any()):
+                bounds.append((bound, k))
+    return out.sort(0).values, jumps, bounds
 
 
 def convolve(
@@ -606,8 +626,9 @@ def convolve(
     diagonal, low-rank or full covariances, for a Gaussian mixture or an ``Empirical`` +
     Gaussian noise. For any other two distributions of one target, or of independent ones, a
     :class:`Convolved` integrates numerically, with nodes that follow both: it is accurate for
-    noise much narrower or much wider than ``dist``, and for outlying values. Only the
-    dependent targets of other families need ``n_samples`` draws of the noise.
+    noise much narrower or much wider than ``dist``, for densities that jump or are infinite at
+    a bound, and for outlying values. Only the dependent targets of other families need
+    ``n_samples`` draws of the noise.
 
     Args:
         dist: Predictive distribution of the noise-free target.
@@ -626,6 +647,11 @@ def convolve(
     noise = _in_layout(noise, dist)
     exact = _closed_convolution(dist, noise)
     return exact if exact is not None else Convolved(dist, noise, n_samples=n_samples)
+
+
+def _moves_with(moving: Tensor, value: Tensor) -> Tensor:
+    """``value`` with the derivative of ``moving``."""
+    return value.detach() + (moving - moving.detach())
 
 
 class Convolved(Distribution):
@@ -684,24 +710,81 @@ class Convolved(Distribution):
     def variance(self) -> Tensor:
         return self.base.variance + self.noise.variance
 
-    def _univariate(self) -> tuple[Distribution, Distribution]:
-        parts = (self.base, self.noise)
-        return parts if not self.event_shape else tuple(marginal(d, 0) for d in parts)
+    def _parts(self) -> _Parts:
+        """The base and the noise, their marks, and what was taken off both: a law with a location
+        is moved to 0, where the values near it keep all their digits."""
+        from ._affine import _LOC_SCALE
 
-    def _rule(self, marks: tuple[Tensor, Tensor], y: Tensor) -> tuple[Tensor, ...]:
-        """For ``y [*S, *batch]``: the marks of the base and of the noise as sorted values of the
-        noise, then the nodes ``[J, *S, *batch]`` between them and their log weights."""
+        parts, marks, moved = [], [], []
+        for d in (self.base, self.noise):
+            d = marginal(d, 0) if self.event_shape else d
+            if type(d) in _LOC_SCALE:
+                moved.append(d.loc)
+                values = {name: getattr(d, name) for name in _LOC_SCALE[type(d)]}
+                d = type(d)(**values | {"loc": torch.zeros_like(d.loc)}, validate_args=False)
+            parts.append(d)
+            marks.append(_marks(d))
+        return parts, marks, moved
+
+    def _rule(self, marks: list[_Marks], y: Tensor) -> tuple[Tensor, ...]:
+        """For ``y [*S, *batch]``: the values ``x`` of the base and ``e`` of the noise at the nodes
+        ``[J, *S, *batch]``, their log weights, and the marks of both as values of the base.
+
+        A small ``x`` has lost its digits in ``y - x``, and a small ``e`` in ``y - e``: so both are
+        kept for each mark, and each width is the difference of the smaller ones. As ``y`` moves, a
+        mark where a density jumps keeps its place in that law, and all others theirs in the
+        narrower law, whose steep slopes would cancel in the sum, but only to so many digits."""
         extra = (1,) * (y.dim() - len(self.batch_shape))
-        x, e = (m.reshape(m.shape[:1] + extra + m.shape[1:]) for m in marks)
-        cuts = torch.cat([y - x, e.expand(-1, *y.shape)]).sort(0).values
-        half = (0.5 * cuts.diff(dim=0)).clamp_min(torch.finfo(cuts.dtype).tiny)
-        nodes = torch.cat([cuts[:-1] + half * (1.0 + t) for t, _ in _NODES])
-        return cuts, nodes, torch.cat([(half * w).log() for _, w in _NODES])
+        x, e = (
+            m.reshape(m.shape[:1] + extra + m.shape[1:]).expand(-1, *y.shape) for m, *_ in marks
+        )
+        spread = [m[3 * len(m) // 4] - m[len(m) // 4] for m in (x, e)]
+        narrow = spread[0] < spread[1]
+        with_y, points = (torch.where(narrow, 0.0, y), torch.where(narrow, y, 0.0)), []
+        for at, (_, jumps, _) in zip([(x.flip(0), y - x.flip(0)), (y - e, e)], marks, strict=True):
+            if jumps:
+                points.append(at)
+            else:
+                points.insert(0, [_moves_with(v, a) for v, a in zip(with_y, at, strict=True)])
+        x, e = (torch.cat(p) for p in zip(*points, strict=True))
+        order = x.argsort(dim=0, descending=True, stable=True)
+        x, e = x.gather(0, order), e.gather(0, order)
+        order = e.argsort(dim=0, stable=True)  # where values of e round to the same, x decides
+        x, e = x.gather(0, order), e.gather(0, order)
+        if any(jumps for _, jumps, _ in marks):  # a mark that meets one of these moves with it
+            met = (x[1:] == x[:-1]) & (e[1:] == e[:-1])
+            x, e = (torch.cat([torch.where(met, m[1:], m[:-1]), m[-1:]]) for m in (x, e))
+        by_x, by_e = -x.diff(dim=0), e.diff(dim=0)
+        width = torch.where((x[1:] + x[:-1]).abs() < (e[1:] + e[:-1]).abs(), by_x, by_e)
+        width = width.clamp_min(torch.finfo(y.dtype).tiny)
+        width = _moves_with(torch.where(narrow, by_x, by_e), width)
+        t, w = (
+            torch.as_tensor(a, dtype=y.dtype, device=y.device).reshape((-1, 1) + (1,) * y.dim())
+            for a in (_NODES + 0.5, _WEIGHTS)
+        )
+        nodes, log_w = [x[:-1] - by_x * t, e[:-1] + by_e * t], width.log() + w.log()
+        for i, (*_, bounds) in enumerate(marks):
+            for bound, k in bounds:  # nodes at even steps of a power of the distance to the bound
+                one, two = (z - bound for z in ((x[1:], x[:-1]), (e[1:], e[:-1]))[i])
+                swap = one.abs() > two.abs()
+                near, far = torch.where(swap, two, one), torch.where(swap, one, two)
+                wide = 2.0 * near.abs() < far.abs()
+                near, far = torch.where(wide, near, 0.0), torch.where(wide, far, 1.0)
+                gap = 1.0 - (near / far).clamp_min(torch.finfo(y.dtype).tiny).pow(k)
+                u = 1.0 - gap * t
+                r = u.pow(1.0 / k)
+                new = bound + far * r
+                nodes[i] = torch.where(wide, new, nodes[i])
+                nodes[1 - i] = torch.where(wide, y - new, nodes[1 - i])
+                log_w = torch.where(wide, (far.abs() * gap / k * r / u * w).log(), log_w)
+        return *(n.flatten(0, 1) for n in nodes), log_w.flatten(0, 1), x
 
-    def _value(self, value: Tensor) -> Tensor:
+    def _value(self, value: Tensor, moved: list[Tensor]) -> Tensor:
         ref = _ref(self.noise)
         y = torch.as_tensor(value, dtype=ref.dtype, device=ref.device)
         y = y.squeeze(-1) if self.event_shape else y
+        for loc in moved:
+            y = y - loc
         return y.expand(torch.broadcast_shapes(y.shape, self.batch_shape))
 
     def _density(self, value: Tensor) -> Density:
@@ -711,28 +794,25 @@ class Convolved(Distribution):
             extra = (1,) * (value.dim() - e.dim() + 1)
             lp, inside = density(self.base, value - e.reshape(e.shape[:1] + extra + e.shape[1:]))
             return pooled(lp - math.log(self.n_samples), inside, 0)
-        y, (base, noise) = self._value(value), self._univariate()
-        _, e, log_w = self._rule((_marks(base), _marks(noise)), y)
-        lp, inside = stacked([density(base, y - e), density(noise, e)])
-        inside = None if inside is None else inside.all(-1)
-        return pooled(lp.sum(-1) + log_w, inside, 0)
+        (base, noise), marks, moved = self._parts()
+        x, e, log_w, _ = self._rule(marks, self._value(value, moved))
+        (lp, inside), (lq, too) = density(base, x), density(noise, e)
+        return pooled(lp + lq + log_w, _all(inside, too, 0), 0)
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def _log_tail(
-        self, value: Tensor, upper: bool, marks: Optional[tuple[Tensor, Tensor]] = None
-    ) -> Tensor:
+    def _log_tail(self, value: Tensor, upper: bool, parts: Optional[_Parts] = None) -> Tensor:
         """``log F(value)``, or ``log(1 - F(value))`` if ``upper``."""
         if self.event_shape:
             raise NotImplementedError("cdf is defined for a scalar event only")
-        y = self._value(value)
-        cuts, e, log_w = self._rule(marks or (_marks(self.base), _marks(self.noise)), y)
-        mass = log_density(self.base, y - e) + log_w
+        (base, noise), marks, moved = parts or self._parts()
+        x, e, log_w, cuts = self._rule(marks, self._value(value, moved))
+        mass = log_density(base, x) + log_w
 
         def tail(up: bool) -> Tensor:  # beyond the marks of the base, its own tail is enough
-            beyond = _log_tail(self.base, y - cuts[0 if up else -1], up)
-            return torch.logaddexp(log_sum(mass + _log_tail(self.noise, e, up), 0), beyond)
+            beyond = _log_tail(base, cuts[0 if up else -1], up)
+            return torch.logaddexp(log_sum(mass + _log_tail(noise, e, up), 0), beyond)
 
         low, high = tail(False), tail(True)
         return (high if upper else low) - torch.logaddexp(low, high)
@@ -741,8 +821,8 @@ class Convolved(Distribution):
         return self._log_tail(value, upper=False).exp()
 
     def _tail_quantile(self, q: Tensor, upper: Optional[Tensor] = None) -> Tensor:
-        marks = _marks(self.base), _marks(self.noise)  # once for every step of the search
-        return _solve(self, q, upper, functools.partial(self._log_tail, marks=marks))
+        parts = self._parts()  # once for every step of the search
+        return _solve(self, q, upper, functools.partial(self._log_tail, parts=parts))
 
     def icdf(self, value: Tensor) -> Tensor:
         ref = _ref(self.base)

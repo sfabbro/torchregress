@@ -27,6 +27,45 @@ def _log1mexp(x: Tensor) -> Tensor:
     return torch.where(none, -math.inf, out)
 
 
+def _exp(t: Tensor) -> Tensor:
+    """``e^t``, along its tangent from where its square would overflow: an infinite slope turns
+    the gradient of a term that weighs nothing into NaN, and an optimizer squares gradients."""
+    top = 0.5 * math.log(torch.finfo(t.dtype).max)
+    return t.clamp(max=top).exp() * (1.0 + (t - top).clamp(min=0.0))
+
+
+def _gumbel_log_tail(z: Tensor, upper: bool) -> Tensor:
+    """``log F(z) = -e^{-z}`` of a standard Gumbel, or ``log(1 - F(z))`` if ``upper``."""
+    r = _exp(-z)
+    if not upper:
+        return -r
+    small = r.clamp(torch.finfo(z.dtype).tiny, 1.0)
+    return torch.where(z > 0, torch.log(-torch.expm1(-small) / small) - z, _log1mexp(-r))
+
+
+def _both_tails(q: Tensor, upper: Tensor) -> tuple[Tensor, Tensor]:
+    """``log F`` and ``log(1 - F)`` where the mass ``q`` lies below, or above if ``upper``."""
+    near, far = q.log(), torch.log1p(-q)
+    return torch.where(upper, far, near), torch.where(upper, near, far)
+
+
+def _box_cox(x: Tensor, k: Tensor, inverse: bool = False) -> Tensor:
+    r"""``(e^{kx} - 1) / k``, or its inverse ``log(1 + kx) / k``. Both are ``x`` at ``k = 0``, near
+    which these formulas lose their digits and their slopes: there from a series."""
+    u = k * x
+    near = u.abs() < 0.1
+    s = torch.where(near, u, 0.0)
+    s = s if inverse else torch.expm1(s)
+    square, ratio = (s / (2.0 + s)).square(), 1.0 / 11.0
+    for n in (9, 7, 5, 3, 1):
+        ratio = 1.0 / n + square * ratio
+    ratio = 2.0 * ratio / (2.0 + s)  # log(1 + s) / s
+    near = near | (k == 0.0)
+    u, k = torch.where(near, 1.0, u), torch.where(near, 1.0, k)
+    far = (torch.log1p(u) if inverse else torch.expm1(u)) / k
+    return torch.where(near, x * ratio if inverse else x / ratio, far)
+
+
 class _LowerFactor(torch.autograd.Function):
     """:func:`_lower_factor` with the derivatives of an LQ decomposition (Seeger et al. 2017,
     arXiv:1710.08717). Those of ``torch.linalg.qr`` take ``Q``, one matrix at a time on CUDA;

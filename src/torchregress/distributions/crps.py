@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 import torch
 from torch import Tensor
 from torch.distributions import (
+    AffineTransform,
     Beta,
     Categorical,
     Cauchy,
@@ -30,12 +31,13 @@ from torch.distributions import (
     Normal,
     Poisson,
     StudentT,
+    TransformedDistribution,
 )
 
 from ..utils.numerics import row_blocks, traced, work_dtype
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import log_density
-from ._univariate import _cdf, _cdf_ends, is_discrete, landmarks
+from ._univariate import _cdf, _cdf_ends, _is_transformed, is_discrete, landmarks
 from .empirical import Empirical, _LinearCDF
 
 _INV_SQRT_PI = 1.0 / math.sqrt(math.pi)
@@ -254,6 +256,17 @@ def _crps_mixture(d: Any, y: Tensor) -> Optional[Tensor]:
 @closed_form(Independent)
 def _crps_independent(d: Any, y: Tensor) -> Optional[Tensor]:
     return exact_crps(d.base_dist, y)
+
+
+@closed_form(TransformedDistribution)
+def _crps_affine(d: Any, y: Tensor) -> Optional[Tensor]:
+    """An affine map of the outcome scales the score."""
+    *rest, last = d.transforms
+    if type(last) is not AffineTransform or not _is_transformed(d):
+        return None
+    base = TransformedDistribution(d.base_dist, rest, validate_args=False) if rest else d.base_dist
+    score = exact_crps(base, last.inv(y))
+    return None if score is None else score * abs(last.scale)
 
 
 @closed_form(Empirical)

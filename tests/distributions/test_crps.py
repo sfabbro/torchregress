@@ -121,6 +121,28 @@ def test_crps_of_awkward_shapes(name: str) -> None:
     torch.testing.assert_close(got, _integral(d, y), rtol=2e-3, atol=0)
 
 
+def test_crps_in_other_units() -> None:
+    """The score of ``a + b Y`` is that of ``Y`` times ``|b|``, by its formula if it has one."""
+    a, b, y = _t(0.5), _t(2.0, -0.4, 3.0), _t(1.7, -2.0, 8.0)
+    for d in (
+        D.Gamma(_t(0.3), _t(1.5)),
+        D.Poisson(_t(3.0)),
+        D.StudentT(3.0, _t(0.2)),
+        D.Gumbel(_t(0.2), 1.0),
+    ):
+        units = D.TransformedDistribution(d.expand((3,)), D.AffineTransform(a, b))
+        want = b.abs() * crps(d.expand((3,)), (y - a) / b, reduction="none")
+        torch.testing.assert_close(crps(units, y, reduction="none"), want, rtol=1e-12, atol=0)
+        twice = D.TransformedDistribution(units, [D.AffineTransform(1.0, 2.0)])
+        got = crps(twice, 1.0 + 2.0 * y, reduction="none")
+        torch.testing.assert_close(got, 2.0 * want, rtol=1e-12, atol=0)
+    log_y = D.TransformedDistribution(
+        D.Normal(_t(0.2), 0.7), [D.ExpTransform(), D.AffineTransform(a, 2.0)]
+    )
+    want = 2.0 * crps(D.LogNormal(_t(0.2), 0.7), _t(0.6), reduction="none")
+    torch.testing.assert_close(crps(log_y, _t(1.7), reduction="none"), want, rtol=1e-4, atol=0)
+
+
 def test_crps_of_a_flow_with_one_target() -> None:
     torch.manual_seed(0)
     flow = create_flow_model(1, 2).double()

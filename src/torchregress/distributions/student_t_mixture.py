@@ -919,22 +919,22 @@ def _mixture_tail_quantile(
     Gaussian form.  Shared by :meth:`StudentTMixture.marginal_quantile` and the
     quantiles of mixtures of Normals or Student-t's.
     """
-    q = torch.where(upper, 1.0 - tail, tail).unsqueeze(-1)
-    zq = normal_icdf(q)
+    tail_k, upper_k = tail.unsqueeze(-1), upper.unsqueeze(-1)
+    zq = normal_icdf(tail_k)
+    zq = torch.where(upper_k, -zq, zq)
     # A Gaussian mixture (every df infinite, no point mass) needs no Student-t
     # machinery: its component quantiles are closed form and bracket the root, and
     # log F and log f are a logsumexp of log_ndtr and of Gaussian log densities.
     gaussian = bool(torch.isinf(df).all()) and bool((scale > 0).all())
     if gaussian:
-        # Level q on the lower side is ndtri(q); on the upper side, where q rounds
-        # to 1, it is -ndtri(tail), exact relative to the tail mass.
-        zq = torch.where(upper.unsqueeze(-1), -normal_icdf(tail.unsqueeze(-1)), zq)
         component_quantiles = loc + zq * scale
         lo, hi = component_quantiles.amin(-1), component_quantiles.amax(-1)
     else:
-        # Bracket: every component's CDF is <= q at lo and >= q at hi.
-        lo = (loc - _t_tail_bound(q, df) * scale).amin(-1)
-        hi = (loc + _t_tail_bound(1.0 - q, df) * scale).amax(-1)
+        # Bracket: every component has at least the mass asked for on that side of it. The
+        # masses on both sides stay exact where the other one rounds to 1.
+        below, above = (torch.where(upper_k == far, 1.0 - tail_k, tail_k) for far in (True, False))
+        lo = (loc - _t_tail_bound(below, df) * scale).amin(-1)
+        hi = (loc + _t_tail_bound(above, df) * scale).amax(-1)
     w = logw.exp()
     ref = (w * scale).sum(-1)
     # Start: weighted average of approximate component quantiles (normal

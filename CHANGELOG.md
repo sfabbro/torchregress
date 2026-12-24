@@ -23,7 +23,9 @@ one.
 - **Distributions** (`torchregress.distributions`): the families that torch lacks (`SkewNormal`, `SkewT`, `JohnsonSU`,
   `SinhArcsinh`, `GEV`, `AsymmetricLaplace`, `ZeroInflatedPoisson`, `StudentTMixture`), and predictions given as draws
   (`Empirical`), quantiles (`QuantileDistribution`), bins (`Histogram`) or a flow (`FlowDistribution`).
-  `interval(dist, alpha)` and `contains(dist, y)` work on all of them.
+  `interval(dist, alpha)` and `contains(dist, y)` work on all of them. Densities, tails and quantiles keep their digits
+  far from the centre in single precision too, where some of PyTorch's own do not: the log density of a `Weibull` at a
+  small value, or the quantiles of a `Laplace` or a `Cauchy` below 1e-7.
 - **Operators**: `mixture`, `convolve` (add known noise), `propagate` (send a distribution through a function), `censor`,
   `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws elsewhere. Predictions
   and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
@@ -445,6 +447,8 @@ Repeat the run if you used one of these in 0.5.0.
   targets has the same fix.
 - `risk_coverage_curve` ordered rows with the same uncertainty by their position in the data, so that a constant
   uncertainty had an area above or below the mean risk by chance. They now count with their mean risk.
+- `GEVNLLLoss` gave no gradient to a shape of exactly 0, so that a network whose last layer starts at zero never learned
+  it.
 - Far below its centre, PyTorch's logarithm of the normal CDF has the wrong gradient: by 4% at 1,000 standard deviations
   in single precision, and zero at 100,000. Censored and truncated likelihoods now have the exact one. The gradient of
   a histogram with an empty bin and known noise is finite.

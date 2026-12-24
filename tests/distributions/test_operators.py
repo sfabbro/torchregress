@@ -8,6 +8,7 @@ scoringrules.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -15,11 +16,12 @@ import scoringrules as sr
 import torch
 import torch.distributions as D
 import torch.utils._pytree as pytree
-from scipy import stats
+from scipy import special, stats
 from torch.func import vmap
 
 import torchregress.metrics as M
 from torchregress.distributions import (
+    AsymmetricLaplace,
     Empirical,
     Histogram,
     QuantileDistribution,
@@ -350,6 +352,122 @@ def test_convolve_gradients_where_a_density_is_zero() -> None:
     lp = log_density(several, y)
     assert lp[0] == lp[2] == lp[3] == -math.inf
     assert torch.autograd.grad(lp.exp().sum(), logits)[0].isfinite().all()
+
+
+def _noisy(ref: Any, sigma: float, y: float) -> tuple[float, float]:
+    """Density and CDF at ``y`` of ``ref`` with Gaussian noise, by the substitution ``t = F(x)``,
+    which has no infinite density."""
+    z, w = np.polynomial.legendre.leggauss(40)
+    cuts = np.unique([0.0, 1.0, *ref.cdf(y + sigma * np.linspace(-12, 12, 97))])
+    width = np.diff(cuts)[:, None]
+    e = (y - ref.ppf(cuts[:-1, None] + width * (0.5 + 0.5 * z))) / sigma
+    share = 0.5 * w * width
+    return (share * stats.norm.pdf(e) / sigma).sum(), (share * stats.norm.cdf(e)).sum()
+
+
+_INFINITE = {
+    "gamma 0.1": (D.Gamma, (0.1, 1.0), stats.gamma(0.1)),
+    "gamma 0.5": (D.Gamma, (0.5, 1.0), stats.gamma(0.5)),
+    "weibull 0.3": (D.Weibull, (1.0, 0.3), stats.weibull_min(0.3)),
+    "beta 0.3 0.5": (D.Beta, (0.3, 0.5), stats.beta(0.3, 0.5)),
+    "beta 2 0.4": (D.Beta, (2.0, 0.4), stats.beta(2.0, 0.4)),
+}
+
+
+@pytest.mark.parametrize("sigma", [1e-3, 0.03, 1.0, 10.0])
+@pytest.mark.parametrize("name", _INFINITE)
+def test_noise_around_a_density_that_is_infinite_at_a_bound(name: str, sigma: float) -> None:
+    family, values, ref = _INFINITE[name]
+    y = [-2.0 * sigma, 0.0, 0.4 * sigma, *ref.ppf([0.2, 0.7, 0.99]), ref.ppf(0.99) + 2 * sigma]
+    pdf, cdf = np.array([_noisy(ref, sigma, v) for v in y]).T
+    base = family(*(torch.full((len(y),), v, dtype=F64) for v in values))
+    dist = convolve(base, D.Normal(0.0, sigma))
+    np.testing.assert_allclose(dist.log_prob(torch.tensor(y, dtype=F64)), np.log(pdf), atol=2e-3)
+    np.testing.assert_allclose(dist.cdf(torch.tensor(y, dtype=F64)), cdf, atol=3e-5)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_the_shape_of_a_noisy_gamma_learns(dtype: torch.dtype) -> None:
+    """Against the closed form, a parabolic cylinder function, for a density that is infinite at
+    zero."""
+
+    def exact(k: float, rate: float, sigma: float, y: float) -> float:
+        b = sigma * rate - y / sigma
+        scale = k * math.log(rate * sigma) - math.log(sigma) - 0.5 * math.log(2.0 * math.pi)
+        return scale + 0.25 * b * b - 0.5 * (y / sigma) ** 2 + math.log(special.pbdv(-k, b)[0])
+
+    at = [0.3, 1.3, 0.2]
+    for y in (-0.3, 0.0, 0.05, 1.0):
+        k, rate, sigma = (torch.tensor(v, dtype=dtype, requires_grad=True) for v in at)
+        got = convolve(D.Gamma(k, rate), D.Normal(0.0 * sigma, sigma)).log_prob(rate.new_tensor(y))
+        assert got.item() == pytest.approx(exact(*at, y), abs=1e-4)
+        for i, slope in enumerate(torch.autograd.grad(got, (k, rate, sigma))):
+            up, down = ([v * (1 + h * (i == j)) for j, v in enumerate(at)] for h in (1e-5, -1e-5))
+            want = (exact(*up, y) - exact(*down, y)) / (2e-5 * at[i])
+            assert slope.item() == pytest.approx(want, rel=2e-3, abs=1e-3)
+
+
+@pytest.mark.parametrize("sigma", [1e-3, 0.3, 30.0])
+def test_noise_around_a_peak_with_a_corner(sigma: float) -> None:
+    """The two sides of an asymmetric Laplace with noise are exponentially modified Gaussians."""
+    base = AsymmetricLaplace(*(torch.tensor(v, dtype=F64) for v in (0.0, 1.2, 1.7)))
+    up, down = math.sqrt(2.0) / (1.7 * 1.2), math.sqrt(2.0) * 1.7 / 1.2
+    y = np.concatenate([sigma * np.array([-3.0, -0.5, 0.0, 0.2, 2.0]), [-1.5, 0.1, 3.0]])
+    sides = [
+        stats.exponnorm.logpdf(sign * y, 1.0 / (rate * sigma), scale=sigma) + math.log(share)
+        for sign, rate, share in ((1, up, down / (up + down)), (-1, down, up / (up + down)))
+    ]
+    got = convolve(base, D.Normal(0.0, sigma)).log_prob(torch.from_numpy(y))
+    np.testing.assert_allclose(got, np.logaddexp(*sides), atol=2e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("width", [1e-3, 1e-6, 1e-10])
+@pytest.mark.parametrize("family", [D.Laplace, D.Gumbel, D.StudentT])
+def test_a_law_far_narrower_than_the_other(family, width: float, dtype: torch.dtype) -> None:
+    """In single precision ``y - e`` keeps nothing of a law a million times narrower than ``e``."""
+    df = (8.0,) if family is D.StudentT else ()
+    z = torch.tensor([-6.0, -1.0, 0.0, 0.3, 1.5, 4.0], dtype=dtype)
+    at = torch.full((6,), 3.0, dtype=dtype, requires_grad=True)
+    narrow, wide = (lambda loc, s: family(*df, loc, s)), (lambda loc: D.Normal(loc, 1.0))
+    y = 3.0 + z
+    for dist in (
+        convolve(narrow(at, width), wide(0.0 * z)),
+        convolve(wide(at), narrow(0 * z, width)),
+    ):
+        log_f = dist.log_prob(y)
+        torch.testing.assert_close(log_f, wide(at).log_prob(y), rtol=0, atol=10 * width + 2e-5)
+        torch.testing.assert_close(dist.cdf(y), wide(at).cdf(y), rtol=0, atol=width + 2e-6)
+        (slope,) = torch.autograd.grad(log_f.sum(), at)
+        torch.testing.assert_close(slope, z, rtol=0, atol=10 * width + 2e-4)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("sigma", [1e-3, 0.23, 5.0])
+def test_a_target_on_the_edge_of_a_bin(sigma: float, dtype: torch.dtype) -> None:
+    """There a node of the noise meets a jump of the prediction."""
+    edges, probs = torch.tensor([0.0, 0.5, 1.0, 2.0], dtype=dtype), torch.tensor([0.2, 0.5, 0.3])
+    y = edges.clone().requires_grad_()
+    bins = Histogram(edges, probs.to(dtype).expand(4, 3))
+    z = (y.detach().double()[:, None] - edges.double()) / sigma
+    height = probs.double() / edges.double().diff()
+    pdf = -(height * torch.special.ndtr(z).diff()).sum(-1)
+    slope = -(height * D.Normal(0.0, 1.0).log_prob(z).exp().diff()).sum(-1) / sigma
+    log_f = convolve(bins, D.Normal(0.0, sigma)).log_prob(y)
+    torch.testing.assert_close(log_f.double(), pdf.log(), rtol=0, atol=2e-6)
+    (got,) = torch.autograd.grad(log_f.sum(), y)
+    torch.testing.assert_close(sigma * got.double(), sigma * slope / pdf, rtol=0, atol=1e-5)
+    # A quantile of the prediction that equals the target.
+    levels, values = [0.1, 0.4, 0.6, 0.9], torch.tensor([-1.0, -0.2, 0.4, 1.5], dtype=F64)
+
+    def loss(v: torch.Tensor) -> torch.Tensor:
+        noise = D.Normal(0.0, sigma)
+        return convolve(QuantileDistribution(levels, v), noise).log_prob(v.new_tensor(0.4))
+
+    want = [(loss(values + h) - loss(values - h)) / 2e-6 for h in 1e-6 * torch.eye(4, dtype=F64)]
+    at = values.to(dtype, copy=True).requires_grad_()
+    (got,) = torch.autograd.grad(loss(at), at)
+    torch.testing.assert_close(sigma * got.double(), sigma * torch.stack(want), rtol=0, atol=1e-4)
 
 
 def test_convolve_keeps_both_tails_of_the_result() -> None:
@@ -817,6 +935,25 @@ def test_truncated_normal_crps_matches_scoringrules() -> None:
     np.testing.assert_allclose(
         M.crps(d, y, reduction="none").numpy(), expected, rtol=1e-8, atol=1e-12
     )
+
+
+@pytest.mark.parametrize("low", [-1.0, 0.0])
+def test_a_bound_that_cuts_nothing_changes_no_gradient(low: float) -> None:
+    """Every component has probability 0 below it, and a logarithm of 0 there."""
+    y = torch.tensor([0.3, 2.0, 9.0], dtype=F64)
+    logits, k, rate = (_pos(3, 2, seed=i).requires_grad_() for i in range(3))
+    dist = D.MixtureSameFamily(D.Categorical(logits=logits), D.Gamma(k, rate))
+    for cut in (truncate, censor):
+        want, got = (d.log_prob(y) for d in (dist, cut(dist, low=low)))
+        torch.testing.assert_close(got, want)
+        for a, b in zip(
+            *(
+                torch.autograd.grad(v.sum(), (logits, k, rate), retain_graph=True)
+                for v in (got, want)
+            ),
+            strict=True,
+        ):
+            torch.testing.assert_close(a, b)
 
 
 def test_truncate_gradients_stay_finite_with_open_bounds() -> None:

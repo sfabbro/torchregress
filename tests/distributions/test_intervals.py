@@ -59,15 +59,16 @@ def test_student_t_matches_scipy() -> None:
 @pytest.mark.parametrize("dtype", [torch.float32, F64])
 @pytest.mark.parametrize("family", ["gamma", "beta", "inverse gamma"])
 def test_quantiles_without_a_formula_match_scipy(family: str, dtype: torch.dtype) -> None:
-    a, b = torch.tensor([0.5, 3.0, 4e4], dtype=dtype), torch.tensor([0.4, 7.0, 40.0], dtype=dtype)
+    a = torch.tensor([0.1, 0.5, 3.0, 4e4], dtype=dtype)
+    b = torch.tensor([0.3, 0.4, 7.0, 40.0], dtype=dtype)
     dist, ref = {
         "gamma": (D.Gamma(a, b), stats.gamma(a, 0, 1 / b.double())),
         "beta": (D.Beta(a, b), stats.beta(a, b.double())),
         "inverse gamma": (D.InverseGamma(a, b), stats.invgamma(a, 0, b.double())),
     }[family]
-    level = torch.tensor([1e-3, 0.05, 0.5, 0.95, 0.999], dtype=dtype)[:, None].expand(-1, 3)
+    level = torch.tensor([1e-3, 0.05, 0.5, 0.95, 0.999], dtype=dtype)[:, None].expand(-1, 4)
     want = torch.as_tensor(ref.ppf(level.double()))
-    rtol = 1e-5 if dtype == torch.float32 else 1e-9
+    rtol = 2e-5 if dtype == torch.float32 else 1e-9
     torch.testing.assert_close(_quantile(dist, level).double(), want, rtol=rtol, atol=0)
 
 

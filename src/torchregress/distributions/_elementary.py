@@ -1,0 +1,145 @@
+"""Log densities, tails and quantiles of PyTorch's families that have a formula (private).
+
+PyTorch computes some of them from powers of the value, from ``1 - F``, or from a uniform variable
+that rounds to 1. In single precision a small target then has an infinite loss under a Weibull,
+and a level of 1e-8 an infinite quantile under a Laplace. Here they come from the logarithm of the
+nearer tail, and keep their digits at any distance. Each function takes values inside the support,
+and returns ``None`` for a family that it does not know.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Optional
+
+import torch
+from torch import Tensor
+from torch.distributions import (
+    Cauchy,
+    Exponential,
+    Geometric,
+    Gumbel,
+    HalfCauchy,
+    HalfNormal,
+    Kumaraswamy,
+    Laplace,
+    LowRankMultivariateNormal,
+    Normal,
+    StudentT,
+    Weibull,
+)
+
+from ..utils.numerics import normal_icdf, normal_log_cdf
+from ._special import (
+    _both_tails,
+    _exp,
+    _gumbel_log_tail,
+    _log1mexp,
+    _low_rank_terms,
+    _student_t_log_cdf_vec,
+    _t_log_density,
+)
+
+_LOG_2 = math.log(2.0)
+
+# The families whose tails and quantiles are both known.
+FAMILIES = (
+    Normal,
+    Laplace,
+    Cauchy,
+    Exponential,
+    Gumbel,
+    Weibull,
+    Kumaraswamy,
+    HalfNormal,
+    HalfCauchy,
+)
+
+
+def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
+    """``d.log_prob(y)``."""
+    if type(d) is StudentT:  # torch loses digits as df grows: 2e-2 at 1e5 in single precision
+        z = (y - d.loc) / d.scale
+        return _t_log_density(z.square(), d.scale.log(), d.df, torch.ones_like(d.df))
+    if type(d) is LowRankMultivariateNormal:  # torch: 10 nats off where the diagonal is 1e-6
+        factor, diag = d._unbroadcasted_cov_factor, d._unbroadcasted_cov_diag
+        quad, half_log_det = _low_rank_terms(factor, diag, y - d.loc)
+        return -0.5 * (quad + y.shape[-1] * math.log(2.0 * math.pi)) - half_log_det
+    if type(d) is Gumbel:
+        t = (d.loc - y) / d.scale
+        return t - _exp(t) - d.scale.log()
+    if type(d) is Weibull:
+        log_y, k = y.log(), d.concentration
+        t = k * (log_y - d.scale.log())
+        return t - _exp(t) + k.log() - log_y
+    if type(d) is Kumaraswamy:
+        log_y, a, b = y.log(), d.concentration1, d.concentration0
+        return a.log() + b.log() + (a - 1.0) * log_y + (b - 1.0) * _log1mexp(a * log_y)
+    return None
+
+
+def _symmetric_log_cdf(d: Any, z: Tensor) -> Tensor:
+    """``log F`` of a Normal, Student-t, Cauchy or Laplace at the standardized ``z``."""
+    if type(d) is Normal:
+        return normal_log_cdf(z)
+    if type(d) is StudentT:
+        return _student_t_log_cdf_vec(z, d.df).to(z.dtype)
+    if type(d) is Cauchy:
+        return (torch.atan2(torch.ones_like(z), -z) / math.pi).log()
+    right = torch.log1p(-0.5 * torch.exp(-z.clamp(min=0.0)))
+    return torch.where(z < 0.0, z.clamp(max=0.0) - _LOG_2, right)
+
+
+def log_tail(d: Any, x: Tensor, upper: bool) -> Optional[Tensor]:
+    """``log F(x)``, or ``log(1 - F(x))`` if ``upper``."""
+    if type(d) in (Normal, StudentT, Laplace, Cauchy):
+        return _symmetric_log_cdf(d, (d.loc - x if upper else x - d.loc) / d.scale)
+    if type(d) is Gumbel:
+        return _gumbel_log_tail((x - d.loc) / d.scale, upper)
+    if type(d) is Weibull:  # minus its logarithm is a Gumbel
+        return _gumbel_log_tail(d.concentration * (d.scale.log() - x.log()), not upper)
+    tiny = torch.finfo(x.dtype).tiny
+    if type(d) in (HalfNormal, HalfCauchy):
+        z = x / d.scale
+        if upper:
+            return _LOG_2 + _symmetric_log_cdf(d.base_dist, -z)
+        z = z.clamp_min(tiny)
+        if type(d) is HalfNormal:
+            return torch.erf(z / math.sqrt(2.0)).log()
+        return (z.atan() * (2.0 / math.pi)).log()
+    if type(d) is Exponential:
+        log_sf = -d.rate * x
+    elif type(d) is Geometric:
+        log_sf = (x + 1.0) * torch.log1p(-d.probs)
+    elif type(d) is Kumaraswamy:
+        log_sf = d.concentration0 * _log1mexp(d.concentration1 * x.log())
+        log_sf = log_sf.clamp(max=-tiny)  # where the power of x underflows
+    else:
+        return None
+    return log_sf if upper else _log1mexp(log_sf)
+
+
+def quantile(d: Any, q: Tensor, upper: Tensor) -> Optional[Tensor]:
+    """``F^{-1}(q)``, and ``F^{-1}(1 - q)`` where ``upper``."""
+    if type(d) is Normal:
+        z = normal_icdf(q)
+        return d.loc + d.scale * torch.where(upper, -z, z)
+    if type(d) in (Cauchy, HalfCauchy):
+        t = torch.tan((math.pi if type(d) is Cauchy else 0.5 * math.pi) * q)
+        if type(d) is Cauchy:
+            return d.loc - d.scale * torch.where(upper, -1.0 / t, 1.0 / t)
+        return d.scale * torch.where(upper, 1.0 / t, t)
+    if type(d) is HalfNormal:
+        return d.scale * torch.where(upper, -normal_icdf(0.5 * q), math.sqrt(2.0) * q.erfinv())
+    log_f, log_sf = _both_tails(q, upper)
+    if type(d) is Laplace:
+        return d.loc + d.scale * torch.where(log_f < log_sf, _LOG_2 + log_f, -_LOG_2 - log_sf)
+    if type(d) is Exponential:
+        return -log_sf / d.rate
+    if type(d) is Gumbel:
+        return d.loc - d.scale * (-log_f).log()
+    if type(d) is Weibull:
+        return d.scale * (-log_sf).pow(1.0 / d.concentration)
+    if type(d) is Kumaraswamy:
+        return (-torch.expm1(log_sf / d.concentration0)).pow(1.0 / d.concentration1)
+    return None

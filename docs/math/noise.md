@@ -35,10 +35,14 @@ $$
 
 The nodes are those of Gauss-Legendre rules of four points between marks: points
 that follow the width and the tails of \(g\), the same for \(f\), and the places
-where a density jumps. They resolve the narrower of the two densities, whether the
-noise is a hundredth or a hundred times the width of \(f\), and the values far from
-both. Several dependent targets without a closed form take the average of
-\(f(y - e)\) over `n_samples` draws of the noise.
+where a density jumps. Next to a bound where a density is infinite, as that of a Gamma
+with a shape below 1, they are even in the power of the distance that the CDF follows
+there. So they resolve the narrower of the two densities, whether the noise is a
+millionth or a million times the width of \(f\), and the values far from both. In our
+tests the relative error of the density is between \(10^{-7}\) and \(10^{-5}\) for most
+families, and up to \(10^{-3}\) for a log-normal with \(\sigma = 3\) or a Gamma with shape
+0.1. Several dependent targets without a closed form take the average of \(f(y - e)\)
+over `n_samples` draws of the noise.
 
 If the instrument measures a function \(t\) of the target, as a flux for its
 logarithm, \(f\) is the distribution of \(t(y^\ast)\):

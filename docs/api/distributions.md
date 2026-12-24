@@ -12,7 +12,7 @@ icon: lucide/chart-area
 
 | Name | What it is |
 |:--|:--|
-| [`GEV`][torchregress.distributions.GEV] | Generalized extreme value (Coles), Gumbel limit for \(\vert \xi\vert  < 10^{-6}\). |
+| [`GEV`][torchregress.distributions.GEV] | Generalized extreme value (Coles), a Gumbel distribution at \(\xi = 0\). |
 | [`AsymmetricLaplace`][torchregress.distributions.AsymmetricLaplace] | Asymmetric Laplace with location, scale and asymmetry ``kappa > 0``. |
 | [`Empirical`][torchregress.distributions.Empirical] | Equal-weight distribution of predictive draws. |
 | [`FlowDistribution`][torchregress.distributions.FlowDistribution] | The distribution over ``D`` targets that a flow gives for each row of its context. |

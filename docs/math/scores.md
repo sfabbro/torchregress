@@ -127,7 +127,8 @@ probability score \(\sum_{k=0}^{K-2} \big( F_k - \1\{y \le k\} \big)^2\)
 
 Censored and truncated Gaussians have (S15) and (S16) below, and mixtures of Gaussians a sum over
 the pairs of components ([Grimit et al. 2006](https://doi.org/10.1256/qj.05.235)). Draws, quantiles
-and histograms have an exact sum.
+and histograms have an exact sum. In other units, \(a + bY\) has the score of \(Y\) at
+\((y - a) / b\), times \(|b|\).
 
 ### By quadrature
 
