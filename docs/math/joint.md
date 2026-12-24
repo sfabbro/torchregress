@@ -51,11 +51,11 @@ of \(q\):
 | Model | \(q(z \given x)\) |
 |:--|:--|
 | [`IndependenceDependence`][torchregress.joint.IndependenceDependence] | \(\N(0, I)\) |
-| [`GaussianCopula`][torchregress.joint.GaussianCopula] | \(\N(0, R)\), \(R = (1 - \lambda) S + \lambda I\) with \(S\) the correlation of the scores and \(\lambda\) its Ledoit-Wolf shrinkage |
+| [`GaussianCopula`][torchregress.joint.GaussianCopula] | \(\N(0, R)\), \(R = (1 - \lambda) S + \lambda I\) with \(S\) the correlation of the scores and \(\lambda\) its shrinkage ([Ledoit and Wolf 2004](https://doi.org/10.1016/S0047-259X(03)00096-4)) |
 | [`ConditionalGaussianCopula`][torchregress.joint.ConditionalGaussianCopula] | \(\N(0, \Sigma(x))\) from a network |
 | [`MixtureDependence`][torchregress.joint.MixtureDependence] | a Gaussian mixture from a network |
 | [`FlowDependence`][torchregress.joint.FlowDependence] | a conditional spline flow |
-| [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | the ranks of the training scores; draws only |
+| [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | the ranks of the training scores ([Clark et al. 2004](https://doi.org/10.1175/1525-7541(2004)005%3C0243:TSSAMF%3E2.0.CO;2)); draws only |
 
 ## Regions
 
@@ -72,10 +72,13 @@ R(x) = \{ y : s(x, y) \le \hat q \},
 \tag{J3}
 $$
 
+[Dheur et al. 2025](https://arxiv.org/abs/2501.10533) compare such scores. Every one below gives
+(J3); they differ in the size and the shape of the region:
+
 | Score | \(s(x, y)\) | Region |
 |:--|:--|:--|
-| [`MahalanobisScore`][torchregress.joint.MahalanobisScore] | \(\sqrt{(y - \mu)^\top \Sigma^{-1} (y - \mu)}\) | ellipsoid |
-| [`HPDScore`][torchregress.joint.HPDScore] | \(\Prob_{y' \sim p(\cdot \given x)}\big( p(y' \given x) > p(y \given x) \big)\) | highest density, the same mass for every row |
+| [`MahalanobisScore`][torchregress.joint.MahalanobisScore] | \(\sqrt{(y - \mu)^\top \Sigma^{-1} (y - \mu)}\) | ellipsoid ([Braun et al. 2025](https://arxiv.org/abs/2507.20941)) |
+| [`HPDScore`][torchregress.joint.HPDScore] | \(\Prob_{y' \sim p(\cdot \given x)}\big( p(y' \given x) > p(y \given x) \big)\) | highest density, the same mass for every row ([Izbicki et al. 2022](https://arxiv.org/abs/2007.12778)) |
 | [`DensityScore`][torchregress.joint.DensityScore] | \(-\log p(y \given x)\) | highest density, the same level for every row |
 | [`LatentScore`][torchregress.joint.LatentScore] | \(\lVert T(y; x) \rVert\), with \(T\) the map to a standard normal | image of a ball |
 | [`MaxResidualScore`][torchregress.joint.MaxResidualScore] | \(\max_j \lvert y_j - \mu_j \rvert / \sigma_j\) | box |
@@ -102,28 +105,21 @@ prediction itself miss most of the region of a model that is too confident, so \
 with copies that are 2, 4 and 8 times as wide
 ([`JointRegion.log_volume`][torchregress.joint.JointRegion]).
 
-**Super-level sets.** [`SLSLoss`][torchregress.losses.SLSLoss] learns the region of smallest
-volume directly, without a density, and
-[`SLSConformal`][torchregress.joint.SLSConformal] scales it to its coverage.
-
 ## Calibration of the whole vector
 
 For a prediction with a map \(T\) to a standard normal, the norm
 \(L = \lVert T(y; x) \rVert\) follows a \(\chi_d\) distribution if the prediction is right
-([`latent_calibration_error`][torchregress.joint.latent_calibration_error];
-[Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
+([Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
 
 <a id="eq-latent-calibration"></a>
 
 $$
-u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1),
-\qquad
-\operatorname{LCE} = \int_0^1 \big| \hat F_u(a) - a \big|\, da .
+u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1) .
 \tag{J5}
 $$
 
 [`LatentRecalibrator`][torchregress.joint.LatentRecalibrator] moves each latent point
-radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) vanishes on the
+radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) holds on the
 calibration rows. Levels for predictions without such a map are in
 [Calibration and coverage](checks.md#several-targets).
 

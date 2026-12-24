@@ -17,7 +17,8 @@ $$
 and **strictly proper** if equality holds only for \(F = G\). A proper score
 cannot be improved by forecasting something other than what you believe, so it
 rewards calibration and sharpness together
-([Gneiting and Raftery 2007](https://doi.org/10.1198/016214506000001437)).
+([Gneiting and Raftery 2007](https://doi.org/10.1198/016214506000001437); for an introduction,
+[Gneiting and Katzfuss 2014](https://doi.org/10.1146/annurev-statistics-062713-085831)).
 Every score below is negatively oriented and averaged over rows.
 
 ## Log score
@@ -126,7 +127,8 @@ probability score \(\sum_{k=0}^{K-2} \big( F_k - \1\{y \le k\} \big)^2\)
 ([Murphy 1971](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)).
 
 Censored and truncated Gaussians have (S15) and (S16) below, and mixtures of Gaussians a sum over
-the pairs of components ([Grimit et al. 2006](https://doi.org/10.1256/qj.05.235)). Draws, quantiles
+the pairs of components ([Grimit et al. 2006](https://doi.org/10.1256/qj.05.235)). Draws
+([Hersbach 2000](https://doi.org/10.1175/1520-0434(2000)015%3C0559:DOTCRP%3E2.0.CO;2)), quantiles
 and histograms have an exact sum. In other units, \(a + bY\) has the score of \(Y\) at
 \((y - a) / b\), times \(|b|\).
 

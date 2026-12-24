@@ -138,8 +138,8 @@ $$
 
 A calibration offset, a background or a smooth trend adds \(U a\) to the residuals of a whole
 exposure, with a known basis \(U\) and coefficients \(a \sim \N(0, P^{-1})\). With the precisions
-\(\Lambda\) of the rows, \(a\) integrates out
-([`marginalize_linear_nuisance`][torchregress.losses.marginalize_linear_nuisance]):
+\(\Lambda\) of the rows, \(a\) integrates out, and leaves a covariance of low rank
+([an example](../guide/noise.md#an-unknown-smooth-term)):
 
 <a id="eq-nuisance"></a>
 
@@ -151,7 +151,8 @@ r = y - \yhat \sim \N\big( 0,\; \Lambda^{-1} + U P^{-1} U^\top \big),
 $$
 
 \(\Cov(a \given r) = A^{-1}\), and the Woodbury identity makes the cost linear in the number of
-rows. \(P = 0\) is a flat prior and gives the restricted likelihood (REML).
+rows. As \(P \to 0\) the prior becomes flat, and the likelihood the restricted one (REML), up to a
+constant.
 
 ## From measurements back to labels
 
@@ -175,6 +176,8 @@ $$
   inferring complete distribution functions from noisy, heterogeneous and
   incomplete observations. *Annals of Applied Statistics* 5, 1657-1677.
   [doi:10.1214/10-AOAS439](https://doi.org/10.1214/10-AOAS439)
+- Nikiforov, A. F., Suslov, S. K. and Uvarov, V. B. (1991). *Classical Orthogonal Polynomials of a
+  Discrete Variable*. Springer. [doi:10.1007/978-3-642-74748-9](https://doi.org/10.1007/978-3-642-74748-9)
 - Carroll, R. J. et al. (2006). *Measurement Error in Nonlinear Models*, 2nd ed.
   Chapman and Hall. [doi:10.1201/9781420010138](https://doi.org/10.1201/9781420010138)
 - Cook, J. R. and Stefanski, L. A. (1994). Simulation-extrapolation estimation in parametric

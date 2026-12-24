@@ -50,7 +50,6 @@ right coverage on held-out rows ([Intervals with coverage](intervals.md)).
 |:--|:--|
 | quantiles | [`MultiQuantileLoss`][torchregress.losses.MultiQuantileLoss]; its `crossing_penalty` discourages crossings in training |
 | a conditional mean that weighs one side more | [`MultiExpectileLoss`][torchregress.losses.MultiExpectileLoss]; the 0.5 expectile is the mean |
-| a mean less prone to overfit noisy regions, from many quantiles | [`AdaptiveQuantileLoss`][torchregress.losses.AdaptiveQuantileLoss] |
 | the mean loss of the worst rows | [`CVaRLoss`][torchregress.losses.CVaRLoss] around any loss |
 
 A quantile counts how many targets lie beyond it; an expectile also feels how far. Expectiles

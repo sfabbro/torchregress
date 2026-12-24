@@ -59,8 +59,10 @@ for name, score in report(cp(predict(x[test])), y[test], mask=seen[test]).items(
 The intervals cover 0.890 of the test targets with a mean width of 105. Every loss and metric takes
 `mask` (true where the target was observed; the other values may be NaN) and `weights`.
 
-Any `torch.nn.Module` can take the place of the small network. For tables with many columns there is a
-transformer, [`FTTransformer`][torchregress.models.FTTransformer], whose
+Any `torch.nn.Module` can take the place of the small network. For a table,
+[`JointRegressor`][torchregress.joint.JointRegressor] takes all five steps in
+[one call](../getting-started/quickstart.md#or-in-one-call), which makes it a good baseline too. For
+tables with many columns there is a transformer, [`FTTransformer`][torchregress.models.FTTransformer], whose
 [`FeatureTokenizer`][torchregress.models.FeatureTokenizer] makes one token per column. Boosted trees
 and other fitted models join through
 [their predictions](distributions.md#predictions-you-already-have).
@@ -72,7 +74,7 @@ and other fitted models join through
 | `NaN` in the loss | targets with NaN and no mask, or a learning rate that is too high | `mask=y.isfinite()`, a lower rate, `torch.nn.utils.clip_grad_norm_` |
 | `ValueError: … outside the support` | zeros under a `LogNormal`, negative counts | another family, or [`censor`][torchregress.distributions.censor] for limits |
 | `ValueError: target has shape …` | `[N]` against `[N, D]`, which would broadcast in plain PyTorch | give both the same shape; only `[N]` and `[N, 1]` match |
-| A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] |
+| A mean that is worse than with squared error | the variance head explains large errors away | [`BetaNLLLoss`][torchregress.losses.BetaNLLLoss], or [`FaithfulGaussianLoss`][torchregress.losses.FaithfulGaussianLoss] with a spread head that sends [no gradient](../math/likelihood.md#eq-faithful) into the shared layers |
 | A good training score, a bad test score | an over-confident variance | early stopping, weight decay, an [ensemble](ensembles.md), [recalibration](calibration.md) |
 | Right coverage on average, wrong in groups | one threshold for all rows | a predicted spread, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
 | Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, `cv=` |

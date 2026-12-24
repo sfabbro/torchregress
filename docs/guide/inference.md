@@ -39,9 +39,9 @@ print(interval(ppi_quantile(y, pred_lab, pred_new, q=0.9), alpha=0.05))  # truth
 ```
 
 The labelled rows must be a random part of the same population, and the model must not have been
-trained on them. If they were, predict them out of fold with
-[`cross_fit_predict`][torchregress.inference.cross_fit_predict], and keep dependent rows in one fold
-with [`block_folds`][torchregress.inference.block_folds]. If they were chosen differently,
+trained on them. If they were, predict them out of fold, as scikit-learn's `cross_val_predict` does;
+[`block_folds`][torchregress.inference.block_folds] keeps dependent rows in one fold. If they were
+chosen differently,
 weight them by one over their probability to be chosen (`labeled_weights`), or by
 [`cross_fit_density_ratio`][torchregress.inference.cross_fit_density_ratio].
 
@@ -94,8 +94,7 @@ print(hist.theta, hist.se)
 ```
 
 An estimated share can fall below zero, and a cumulative one can decrease. `hist.constrained()` gives
-the nearest valid histogram; [`project_simplex`][torchregress.inference.project_simplex] and
-[`project_monotone_cdf`][torchregress.inference.project_monotone_cdf] do the same for any estimate.
+the nearest valid histogram.
 
 ## Effects
 

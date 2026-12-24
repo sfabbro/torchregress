@@ -11,6 +11,7 @@ beside it has the alternatives.
 
 | You need | Start with | Guide |
 |:--|:--|:--|
+| A model for a table, with no network of your own | [`JointRegressor`][torchregress.joint.JointRegressor], for one target or several | [Quick start](quickstart.md#or-in-one-call) |
 | A good point prediction | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] | [In practice](../guide/practice.md) |
 | A spread that varies with the input | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | [Distributions](../guide/distributions.md) |
 | A skewed, heavy-tailed or two-peaked prediction | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with a family, [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] | [Distributions](../guide/distributions.md) |

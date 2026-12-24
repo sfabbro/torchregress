@@ -35,13 +35,12 @@ The last line holds since a target from the predicted distribution is one more o
 ([Hamill 2001](https://doi.org/10.1175/1520-0493%282001%29129%3C0550:IORHFV%3E2.0.CO;2)).
 
 **Distance from uniform.** With \(\hat F_u\) the empirical CDF of \(n\) levels
-([`pit_ks`][torchregress.metrics.pit_ks], [`pit_cvm`][torchregress.metrics.pit_cvm]):
+([`pit_ks`][torchregress.metrics.pit_ks]):
 
 <a id="eq-ks"></a>
 
 $$
-\mathrm{KS} = \max_{u} \big| \hat F_u(u) - u \big|, \qquad
-\mathrm{CvM} = \int_0^1 \big( \hat F_u(u) - u \big)^2 du .
+\mathrm{KS} = \max_{u} \big| \hat F_u(u) - u \big| .
 \tag{V2}
 $$
 
@@ -56,20 +55,10 @@ $$
 \tag{V3}
 $$
 
-**Marginal calibration.** Do the predictions, averaged over the rows, reproduce the distribution
-of the targets? With \(\hat G\) the empirical CDF of the targets and \(q_k\) its quantiles
-([`marginal_calibration_error`][torchregress.metrics.marginal_calibration_error];
-[Gneiting, Balabdaoui and Raftery 2007](https://doi.org/10.1111/j.1467-9868.2007.00587.x)):
-
-<a id="eq-marginal-calibration"></a>
-
-$$
-\mathrm{MCE} = \frac1K \sum_{k=1}^K \Big| \frac1n \sum_{i=1}^n F(q_k \given x_i) - \hat G(q_k) \Big| .
-\tag{V4}
-$$
-
 Calibration is necessary, not sufficient: predicting the distribution of all the targets for every
-row passes each of these checks and is useless. A [proper score](scores.md) sees the difference.
+row passes each of these checks and is useless. Among calibrated predictions, the sharpest is the best
+([Gneiting, Balabdaoui and Raftery 2007](https://doi.org/10.1111/j.1467-9868.2007.00587.x)), and a
+[proper score](scores.md) sees the difference.
 
 ## Coverage
 
@@ -80,7 +69,7 @@ The share of the targets inside their intervals or sets \(C(x_i)\)
 
 $$
 \widehat{c} = \frac{1}{n} \sum_{i=1}^n \1\{ y_i \in C(x_i) \},
-\tag{V5}
+\tag{V4}
 $$
 
 should be close to \(1 - \alpha\); its standard error is about \(\sqrt{\alpha(1-\alpha)/n}\).
@@ -96,7 +85,7 @@ probability \(\gamma\):
 
 $$
 \frac{1}{1 + z^2/n} \left[ \hat p + \frac{z^2}{2n} \pm z \sqrt{\frac{\hat p (1 - \hat p)}{n} + \frac{z^2}{4n^2}} \right] .
-\tag{V6}
+\tag{V5}
 $$
 
 **As a function of \(x\)** ([`conditional_coverage`][torchregress.metrics.conditional_coverage];
@@ -109,7 +98,7 @@ all \(x\) together (Scheffé):
 $$
 \operatorname{logit} \widehat{\Prob}(Z = 1 \given x) = \hat\beta^\top \phi(x)
 \pm \sqrt{\chi^2_{K,\gamma}\; \phi(x)^\top V\, \phi(x)} .
-\tag{V7}
+\tag{V6}
 $$
 
 **As one number** ([`conditional_coverage_gap`][torchregress.metrics.conditional_coverage_gap];
@@ -120,7 +109,7 @@ $$
 
 $$
 \mathrm{ERT} = \frac1n \sum_{i=1}^n \Big[ \big(1 - \alpha - Z_i\big)^2 - \big(h(x_i) - Z_i\big)^2 \Big] .
-\tag{V8}
+\tag{V7}
 $$
 
 A gap above its standard error shows that the coverage depends on \(x\), or is off on average. A
@@ -136,13 +125,13 @@ of the rows and measured on the other:
 $$
 \min_{v,\, a < b} \; \Prob\big( Z = 1 \given a \le v^\top x \le b \big)
 \quad \text{with} \quad \Prob( a \le v^\top x \le b ) \ge \delta .
-\tag{V9}
+\tag{V8}
 $$
 
 ## Several targets
 
 For a vector, a level in \([0, 1]\) replaces the PIT. Both levels below are uniform for a
-calibrated prediction; (V10) piles up near 1 for an over-confident one, (V11) near 0 and 1.
+calibrated prediction; (V9) piles up near 1 for an over-confident one, (V10) near 0 and 1.
 
 **Highest density** ([`hpd_level`][torchregress.metrics.hpd_level],
 [`hpd_coverage`][torchregress.metrics.hpd_coverage]): the mass of the smallest region that
@@ -152,7 +141,7 @@ contains \(y\),
 
 $$
 h = \Prob_{y' \sim F}\big( f(y') > f(y) \big) .
-\tag{V10}
+\tag{V9}
 $$
 
 **Distance to a reference** ([`tarp_level`][torchregress.metrics.tarp_level];
@@ -163,7 +152,7 @@ that does not depend on \(y\),
 
 $$
 t = \Prob_{y' \sim F}\big( \lVert y' - r \rVert < \lVert y - r \rVert \big) .
-\tag{V11}
+\tag{V10}
 $$
 
 **Ranks** ([`sbc_ranks`][torchregress.metrics.sbc_ranks];
@@ -174,7 +163,7 @@ right prediction, the rank of each target
 
 $$
 r_j = \#\{ s : y^{(s)}_j < y_j \} \sim \operatorname{Uniform}\{0, \dots, S\},
-\tag{V12}
+\tag{V11}
 $$
 
 with ties in random order. So is the rank of any summary of the whole vector
@@ -191,7 +180,7 @@ row:
 
 $$
 \chi^2_{\mathrm{red}} = \frac{\sum_i r_i^\top \Sigma_i^{-1} r_i}{\sum_i d_i},
-\tag{V13}
+\tag{V12}
 $$
 
 1 on average when the covariance is right, above 1 when it is too small. Correlations have their own
@@ -201,20 +190,8 @@ check, the predicted ones against those of the standardised residuals
 <a id="eq-dependence-error"></a>
 
 $$
-\Big\lVert \tfrac1n \textstyle\sum_i \rho(x_i) - \widehat{\operatorname{corr}}(r / \sigma) \Big\rVert_{\mathrm F} ,
-\tag{V14}
-$$
-
-and so does their use: the error of each target predicted from the others by the conditional
-Gaussian mean ([`task_agnostic_correlations`][torchregress.metrics.task_agnostic_correlations];
-[Shukla, Salzmann and Alahi 2024](https://arxiv.org/abs/2310.18953)), with the precision
-\(P_i = \Sigma_i^{-1}\):
-
-<a id="eq-tac"></a>
-
-$$
-\mathrm{TAC} = \frac{1}{nd} \sum_{i=1}^n \sum_{j=1}^d \left| \frac{(P_i r_i)_j}{(P_i)_{jj}} \right| .
-\tag{V15}
+\Big\lVert \tfrac1n \textstyle\sum_i \rho(x_i) - \widehat{\operatorname{corr}}(r / \sigma) \Big\rVert_{\mathrm F} .
+\tag{V13}
 $$
 
 ## Which rows to trust
@@ -230,23 +207,12 @@ count with their mean loss:
 $$
 R(c) = \frac{1}{cn} \sum_{i \,\in\, \text{lowest } cn} \ell_i, \qquad
 \mathrm{AURC} = \int_0^1 R(c)\, dc .
-\tag{V16}
+\tag{V14}
 $$
 
 An uninformative uncertainty gives the mean loss at every \(c\); sorting by the loss itself gives
 the best possible curve. Calibration and ranking are different: an uncertainty can have one without
 the other.
-
-Rows unlike the training data are far from its features in the metric of their covariance
-([`mahalanobis_distance`][torchregress.metrics.mahalanobis_distance];
-[Lee et al. 2018](https://arxiv.org/abs/1807.03888)):
-
-<a id="eq-mahalanobis"></a>
-
-$$
-m(h) = \sqrt{ (h - \bar h)^\top \hat\Sigma_h^{-1} (h - \bar h) } .
-\tag{V17}
-$$
 
 ## Point scores
 
@@ -260,7 +226,6 @@ With \(e_i = \yhat_i - y_i\), and \(\langle \cdot \rangle\) the weighted mean ([
 | [`bias`][torchregress.metrics.bias] | \(\langle e \rangle\) | |
 | [`nmad`][torchregress.metrics.nmad] | \(1.4826 \operatorname{med} \lvert e - \operatorname{med}(e) \rvert\) | \(\sigma\) for Gaussian errors; outliers do not move it |
 | [`outlier_fraction`][torchregress.metrics.outlier_fraction] | \(\langle \1\{\lvert e \rvert > t\} \rangle\) | |
-| [`attenuation_factor`][torchregress.metrics.attenuation_factor] | slope of \(\yhat\) on \(y\) by least squares | below 1: a compressed range |
 
 `relative=True` divides \(e_i\) by \(1 + y_i\), the convention for photometric redshifts.
 
@@ -273,39 +238,11 @@ With \(e_i = \yhat_i - y_i\), and \(\langle \cdot \rangle\) the weighted mean ([
 $$
 C = \frac{1}{|\mathcal P|} \sum_{(i, j) \in \mathcal P}
 \Big[ \1\{\yhat_i < \yhat_j\} + \tfrac12 \1\{\yhat_i = \yhat_j\} \Big] ,
-\tag{V18}
+\tag{V15}
 $$
 
 where \((i, j) \in \mathcal P\) if row \(i\) is observed and either \(j\) is observed with
 \(y_i < y_j\) or \(j\) is known only to be at least \(y_j \ge y_i\).
-
-**Ordered classes.** Agreement beyond chance between predicted and true classes, with the
-confusion matrix \(O\) and the one \(E\) expected from the class counts alone
-([`quadratic_weighted_kappa`][torchregress.metrics.quadratic_weighted_kappa];
-[Cohen 1968](https://doi.org/10.1037/h0026256)):
-
-<a id="eq-kappa"></a>
-
-$$
-\kappa = 1 - \frac{\sum_{jk} (j - k)^2\, O_{jk}}{\sum_{jk} (j - k)^2\, E_{jk}} .
-\tag{V19}
-$$
-
-## Frozen features
-
-Two numbers say whether features \(h_i\), standardised, are arranged by the target, before any
-readout is trained ([`representation_geometry_report`][torchregress.metrics.representation_geometry_report]).
-The gap between neighbours, over the \(k\) nearest rows \(\mathcal N_k(i)\), and the order of the
-distances:
-
-<a id="eq-neighbour-gap"></a>
-
-$$
-\frac{1}{\operatorname{sd}(y)} \operatorname*{med}_i \; \frac1k \sum_{j \in \mathcal N_k(i)} |y_i - y_j|,
-\qquad
-\operatorname{Spearman}\big( \lVert h_i - h_j \rVert,\; |y_i - y_j| \big)_{i < j} .
-\tag{V20}
-$$
 
 ## Error bars
 
@@ -318,7 +255,7 @@ reports the quantiles of the replicates \(T^*\):
 
 $$
 \big[\, Q_{\alpha/2}(T^*),\; Q_{1 - \alpha/2}(T^*) \,\big] .
-\tag{V21}
+\tag{V16}
 $$
 
 It needs tens of blocks, and covers the choice of the test rows, not a new training run. To compare
@@ -333,9 +270,6 @@ two models, let \(T\) be the difference of their scores.
 - Cauchois, M., Gupta, S. and Duchi, J. (2021). Knowing what you know: valid and validated
   confidence sets in multiclass and multilabel prediction. *JMLR* 22(81), 1-42.
   [arXiv:2004.10181](https://arxiv.org/abs/2004.10181)
-- Cohen, J. (1968). Weighted kappa: nominal scale agreement provision for scaled disagreement or
-  partial credit. *Psychological Bulletin* 70, 213-220.
-  [doi:10.1037/h0026256](https://doi.org/10.1037/h0026256)
 - Czado, C., Gneiting, T. and Held, L. (2009). Predictive model assessment for count data.
   *Biometrics* 65, 1254-1261.
   [doi:10.1111/j.1541-0420.2009.01191.x](https://doi.org/10.1111/j.1541-0420.2009.01191.x)
@@ -348,20 +282,17 @@ two models, let \(T\) be the difference of their scores.
 - Gneiting, T., Balabdaoui, F. and Raftery, A. E. (2007). Probabilistic forecasts, calibration and
   sharpness. *JRSS B* 69, 243-268.
   [doi:10.1111/j.1467-9868.2007.00587.x](https://doi.org/10.1111/j.1467-9868.2007.00587.x)
+- Hamill, T. M. (2001). Interpretation of rank histograms for verifying ensemble forecasts.
+  *Monthly Weather Review* 129, 550-560.
+  [doi:10.1175/1520-0493(2001)129<0550:IORHFV>2.0.CO;2](https://doi.org/10.1175/1520-0493%282001%29129%3C0550:IORHFV%3E2.0.CO;2)
 - Harrell, F. E., Califf, R. M., Pryor, D. B., Lee, K. L. and Rosati, R. A. (1982). Evaluating the
   yield of medical tests. *JAMA* 247, 2543-2546.
   [doi:10.1001/jama.1982.03320430047030](https://doi.org/10.1001/jama.1982.03320430047030)
 - Kuleshov, V., Fenner, N. and Ermon, S. (2018). Accurate uncertainties for deep learning using
   calibrated regression. *ICML*. [arXiv:1807.00263](https://arxiv.org/abs/1807.00263)
-- Lee, K., Lee, K., Lee, H. and Shin, J. (2018). A simple unified framework for detecting
-  out-of-distribution samples and adversarial attacks. *NeurIPS*.
-  [arXiv:1807.03888](https://arxiv.org/abs/1807.03888)
 - Lemos, P., Coogan, A., Hezaveh, Y. and Perreault-Levasseur, L. (2023). Sampling-based accuracy
   testing of posterior estimators for general inference. *ICML*.
   [arXiv:2302.03026](https://arxiv.org/abs/2302.03026)
-- Shukla, M., Salzmann, M. and Alahi, A. (2024). TIC-TAC: a framework for improved covariance
-  estimation in deep heteroscedastic regression. *ICML*.
-  [arXiv:2310.18953](https://arxiv.org/abs/2310.18953)
 - Talts, S., Betancourt, M., Simpson, D., Vehtari, A. and Gelman, A. (2018). Validating Bayesian
   inference algorithms with simulation-based calibration.
   [arXiv:1804.06788](https://arxiv.org/abs/1804.06788)

@@ -40,7 +40,7 @@ y_train, y_cal, y_test = y.split([2000, 500, 500])
             torch.nn.Linear(64, n_outputs),
         )
         opt = torch.optim.Adam(net.parameters(), lr=3e-3)
-        for _ in range(500):
+        for _ in range(200):
             opt.zero_grad()
             loss_fn(net(X_train), y).backward()
             opt.step()
@@ -70,6 +70,15 @@ missing targets and `weights=`.
     loss_fn = tr.GaussianNLLLoss()
     gauss = fit(loss_fn, 2)
     pred = loss_fn.distribution(gauss(X_test))  # a Normal per row
+    ```
+
+=== "Arrays in, distributions out"
+
+    ```python
+    from torchregress.joint import JointRegressor
+
+    auto = JointRegressor("gaussian").fit(X_train, y_train)  # trains, stops early, recalibrates
+    auto_pred = auto.predict(X_test)
     ```
 
 === "scikit-learn"
@@ -222,7 +231,8 @@ The epistemic part is the disagreement of the members
     ```python
     from torchregress.metrics import report
 
-    for name, p in {"Gaussian": pred, "quantiles": q_pred, "ensemble": ensemble}.items():
+    laws = {"Gaussian": pred, "quantiles": q_pred, "ensemble": ensemble, "one call": auto_pred}
+    for name, p in laws.items():
         print(f"{name:10s} CRPS {tr.crps(p, y_test):.3f}  coverage {tr.coverage(p, y_test, alpha=0.1):.3f}")
     print(tr.interval_score(out, y_test), tr.rmse(point(X_test), y_test))
     print(report(pred, y_test))                 # all of them
@@ -253,8 +263,6 @@ the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metr
 === "Arrays in, regions out"
 
     ```python
-    from torchregress.joint import JointRegressor
-
     Y_train = torch.cat([y_train, 0.8 * y_train + 0.3 * torch.randn_like(y_train)], 1)
     model = JointRegressor("gaussian").fit(X_train, Y_train)
     joint = model.predict(X_test)               # one distribution over both targets, per row

@@ -10,7 +10,8 @@ between them: when one is high, it knows what to expect of the others.
 ## From arrays
 
 [`JointRegressor`][torchregress.joint.JointRegressor] trains a network, recalibrates it and
-calibrates its regions, each on rows of its own:
+calibrates its regions, each on rows of its own. For one target it does
+[the same](../getting-started/quickstart.md#or-in-one-call):
 
 ```python
 import torch
@@ -77,7 +78,6 @@ the claim is about the object, use a region.
 | have outliers | the same with `df=5`: Student-t components, a [`StudentTMixture`][torchregress.distributions.StudentTMixture] |
 | are skewed, each in its way | [`GaussianCopulaSplineLoss`][torchregress.losses.GaussianCopulaSplineLoss] |
 | have any shape | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], or [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] on a [`FlowMatchingMLP`][torchregress.models.FlowMatchingMLP] |
-| are two or three, with any shape | [`JointBinnedDensityLoss`][torchregress.losses.JointBinnedDensityLoss] |
 
 Their `distribution(net(x))` predicts whole vectors, and
 [`JointConformal`][torchregress.joint.JointConformal] gives it regions with a guaranteed coverage:
@@ -119,8 +119,6 @@ The score decides the shape of the region, and the calibration its size:
 | [`LatentScore`][torchregress.joint.LatentScore], [`DensityScore`][torchregress.joint.DensityScore] | a ball in latent space, a density level set | flows, when `HPDScore` is too slow |
 
 `conformal.region(mine)` returns the region itself, with volumes, draws and bounding boxes.
-[`SLSConformal`][torchregress.joint.SLSConformal] calibrates the regions of a network that learns
-them directly, with [`SLSLoss`][torchregress.losses.SLSLoss].
 
 ## Check it
 
@@ -184,9 +182,8 @@ print(apart.log_prob(y_new).mean(), linked.log_prob(y_new).mean())
 
 [`ConditionalGaussianCopula`][torchregress.joint.ConditionalGaussianCopula],
 [`MixtureDependence`][torchregress.joint.MixtureDependence] and
-[`FlowDependence`][torchregress.joint.FlowDependence] let the link change with the input or bend;
-[`select_dependence`][torchregress.joint.select_dependence] picks the simplest one that held-out rows
-support. [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] reorders draws of the targets into the
+[`FlowDependence`][torchregress.joint.FlowDependence] let the link change with the input or bend: keep
+one if it raises the likelihood of held-out rows. [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] reorders draws of the targets into the
 ranks of past rows, as weather forecasters do. `JointRegressor("sklar", marginals=engine)` runs all of
 this for you, with any [engine][torchregress.joint.MarginalEngine] that predicts one distribution per
 target.
