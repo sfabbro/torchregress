@@ -3,6 +3,44 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-24: estimating equations for the cosmology fit (4b3cf20)
+
+Done, all in `inference.EstimatingEquationPPI`, found by the audit of cosmodist:
+
+- A fit whose rows do not identify every parameter raises, and names the
+  direction. Before, the pseudo-inverse returned a point and a finite
+  covariance (82d8d2d).
+- A step that leaves the domain of the score (a negative matter density, for
+  one) is shortened instead of ending the fit; 5 to 29 % of realistic small
+  samples failed on it (2e4cb9a).
+- `labeled_pred_mask`: gold rows without a prediction count with their label
+  alone (a980276).
+- `PPIEstimate.balance`, `balance_pvalue` and `n_eff`: does the predicted score
+  agree between the gold and the unlabelled rows, and how many rows is each
+  sample worth after its weights (7ddc01f).
+- `external`: independent Gaussian measurements of functions of the same
+  parameters, such as BAO distances. The region statistic leaves their misfit
+  out, so its degrees of freedom stay the parameters of interest (4b3cf20).
+- Why: with gold and unlabelled rows of different depth and default weights,
+  the 95 % region of cosmodist's `distance_redshift_ppi` covered the truth 2 to
+  57 % of the time. Weights `pi(x)` on the unlabelled rows restore 96 %;
+  `balance` shows the problem before it costs a run.
+- Checks: ruff check and format; inference, public API, docs reference and docs
+  text tests (172 passed), code in docs and docstrings about inference (12
+  passed); `ty check src` as before (14 errors, 118 warnings, none in the
+  changed file); `gen_api_pages.py` changes nothing. Full suite not run.
+
+Next (in progress, same audit):
+
+- `interval` of a mapped distribution solves location-scale families one row at
+  a time (44 s per million rows) and `PITCalibrator` is 2.5 to 4 times slower
+  than in 0.5; a public way to save and load fitted calibrators, which cosmodist
+  now does through private attributes; a recalibrated CDF that stops at 0.99993
+  where the training scores end.
+- cosmodist's lock moves from 0.5.0 to this revision.
+
+Open questions: none.
+
 ## 2026-12-10: doubly robust self-training loss
 
 Done:
