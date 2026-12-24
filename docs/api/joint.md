@@ -99,6 +99,8 @@ icon: lucide/chart-scatter
 ::: torchregress.joint.LatentRecalibrator
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]
 
 ::: torchregress.joint.LatentScore
     options:
@@ -144,6 +146,8 @@ icon: lucide/chart-scatter
 ::: torchregress.joint.ScaleRecalibrator
     options:
       heading_level: 2
+      show_bases: false
+      inherited_members: [load_state_dict, state_dict]
 
 ::: torchregress.joint.SchaakeShuffle
     options:

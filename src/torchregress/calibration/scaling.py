@@ -11,13 +11,14 @@ from torch.distributions import Distribution, Independent, Normal, StudentT
 
 from .._predictions import continuous, mean_and_variance, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
+from .._state import _Saved
 from ..distributions._affine import scale_about
 from ..utils.numerics import lbfgs, median, to_f64
 
 __all__ = ["VarianceTemperatureScaler"]
 
 
-class VarianceTemperatureScaler:
+class VarianceTemperatureScaler(_Saved):
     r"""Rescales the predictive variance to the errors of held-out rows.
 
     A prediction with mean :math:`\mu` and variance :math:`v` gets the variance :math:`T v`, and

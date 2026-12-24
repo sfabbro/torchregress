@@ -49,7 +49,7 @@ one.
   on the same rows; without it, a fit refuses rows that an earlier step has already used.
 - **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
   tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
-  can nest its bins.
+  can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the

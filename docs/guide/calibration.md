@@ -108,6 +108,10 @@ The numbers of rows are rough guides.
 - **Noisy labels** make good predictions look too narrow. Pass their variances as `target_var=` to
   `VarianceTemperatureScaler`, or compare `convolve(pred, noise)` with the labels
   ([Noisy labels and inputs](noise.md)).
+- **To keep a fitted calibrator**, save its options and numbers with
+  `torch.save(cal.state_dict(), path)`. `PITCalibrator().load_state_dict(torch.load(path))` gives
+  it back. A saved state does not say which rows were used, so a conformal step fitted later cannot
+  refuse them.
 - **The distribution of a population** is the average of the predictive distributions,
   `mixture(pred, dim=0)`. A histogram of the predicted means is always too narrow.
 

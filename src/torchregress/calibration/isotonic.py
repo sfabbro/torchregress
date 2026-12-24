@@ -12,6 +12,7 @@ from torch.distributions import Distribution
 
 from .._predictions import center, continuous, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
+from .._state import _Saved
 from ..distributions._affine import shift
 from ..utils.numerics import interp, to_f64
 
@@ -20,7 +21,7 @@ __all__ = ["IsotonicMeanCalibrator"]
 _P = TypeVar("_P", Distribution, Tensor)
 
 
-class IsotonicMeanCalibrator:
+class IsotonicMeanCalibrator(_Saved):
     r"""Corrects predictive means that are ordered well but biased.
 
     ``fit(pred, y)`` finds the non-decreasing map :math:`g` with the smallest squared error,
@@ -32,6 +33,9 @@ class IsotonicMeanCalibrator:
     steps :math:`g` is interpolated linearly, and beyond the calibration rows it is constant,
     as in ``sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")``. Calling the object
     returns :math:`g(\mu)`, or the distribution shifted to that mean.
+
+    Attributes:
+        x_, y_: The knots of :math:`g`: both ends of every step.
 
     Example:
         >>> import torch
@@ -52,8 +56,8 @@ class IsotonicMeanCalibrator:
     """
 
     def __init__(self) -> None:
-        self._x: Optional[Tensor] = None  # both ends of every step
-        self._y: Optional[Tensor] = None
+        self.x_: Optional[Tensor] = None
+        self.y_: Optional[Tensor] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @records_fit
@@ -67,17 +71,17 @@ class IsotonicMeanCalibrator:
         mean = np.bincount(inverse, weights=_numpy(y)) / counts  # equal predictions share a step
         step = isotonic_regression(mean, weights=counts)
         ends = np.stack([step.blocks[:-1], step.blocks[1:] - 1], 1).reshape(-1)
-        self._x, self._y = torch.from_numpy(x[ends]), torch.from_numpy(step.x[ends])
+        self.x_, self.y_ = torch.from_numpy(x[ends]), torch.from_numpy(step.x[ends])
         self._rows = row_keys(pred, y, rows)
         return self
 
     def __call__(self, pred: _P) -> _P:
         """``g(pred)`` for a tensor, or the distribution with mean ``g(pred.mean)``."""
-        if self._x is None or self._y is None:
+        if self.x_ is None or self.y_ is None:
             raise not_fitted(self)
         point = center(pred, "IsotonicMeanCalibrator")
         x = to_f64(point)
-        new = interp(x, self._x.to(x.device), self._y.to(x.device)).to(point)
+        new = interp(x, self.x_.to(x.device), self.y_.to(x.device)).to(point)
         if isinstance(pred, Distribution):
             continuous(pred, "IsotonicMeanCalibrator")
             return cast(_P, mark(shift(pred, new - point), pred, self))

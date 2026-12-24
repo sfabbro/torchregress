@@ -29,6 +29,7 @@ from torch.distributions import Distribution
 from torch.types import _size
 
 from .._rows import mark, not_fitted, records_fit, row_keys
+from .._state import _Saved
 from ..distributions._recalibrated import _Spline
 from ..distributions.pytree import _register
 from ..utils.numerics import lbfgs, seeded, to_f64
@@ -55,7 +56,7 @@ def _targets(joint: JointPredictive, y: Any) -> Tensor:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class ScaleRecalibrator:
+class ScaleRecalibrator(_Saved):
     r"""One scale factor per target about the centre of the prediction.
 
     The recalibrated distribution is the law of
@@ -335,7 +336,7 @@ _register(
 )
 
 
-class LatentRecalibrator:
+class LatentRecalibrator(_Saved):
     r"""Recalibrates the norm of the latent residuals (Dheur and Ben Taieb 2025).
 
     For a prediction with a latent map :math:`T` to a standard normal, the norm
