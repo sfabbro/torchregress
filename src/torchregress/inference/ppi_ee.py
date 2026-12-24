@@ -29,6 +29,9 @@ ScoreFn = Callable[[Tensor, Any], Tensor]
 _DTYPE = torch.float64
 # Above this many blocks the exact bootstrap is refused (it materialises [B, K] counts).
 _MAX_BOOTSTRAP_BLOCKS = 200_000
+# The step and the covariance invert H^T W H, whose condition number is the square of that of H.
+# Below this ratio of singular values of H it is singular in double precision.
+_RANK_TOL = math.sqrt(torch.finfo(_DTYPE).eps)
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +98,8 @@ class PPIEstimate:
             of the free coordinates, embedded in ``[P, P]`` (zeros on fixed ones).
             A diagnostic: the authoritative region is :meth:`EstimatingEquationPPI.region`.
         se: ``sqrt(diag(cov))``.
-        cov_gold: Same sandwich for the gold-only score (``lam=0``) at ``theta``.
+        cov_gold: Same sandwich for the gold-only score (``lam=0``) at ``theta``, with an
+            infinite variance where the gold rows alone do not identify a coordinate.
         lam: Power-tuning parameter used (a float, or ``[Q]`` for ``lam="auto_diag"``
             or a vector ``lam``).
         score_norm: ``||U(theta)||`` at the returned point.
@@ -501,6 +505,8 @@ class EstimatingEquationPPI:
         it = 0
         if not bool(free.any()):
             return theta, tot, True, 0
+        if single_step:  # the result rests on the derivative here, not only on the one it ends at
+            self._check_identified(tot, lam, free)
 
         def gauss_newton_step(tot: _BlockTotals) -> tuple[Tensor, Tensor, Tensor]:
             u = tot.score(lam)
@@ -545,6 +551,18 @@ class EstimatingEquationPPI:
                 free[idx.long()] = False
         return free
 
+    @staticmethod
+    def _check_identified(tot: _BlockTotals, lam: Lam, free: Tensor) -> None:
+        """Raise if some change of the free coordinates leaves the score as it is."""
+        rank, loose = _null_space(tot.jacobian(lam)[:, free])
+        if len(loose):
+            names = torch.nonzero(free).reshape(-1)[loose].tolist()
+            raise ValueError(
+                f"the rows do not identify the parameters {names} (positions in theta): the "
+                f"derivative of the score has rank {rank} of {int(free.sum())}. Hold some of them "
+                "fixed, or add rows that tell them apart"
+            )
+
     def _sandwich(self, tot: _BlockTotals, lam: Lam, free: Tensor) -> Tensor:
         p = free.numel()
         h = tot.jacobian(lam)[:, free]
@@ -553,6 +571,9 @@ class EstimatingEquationPPI:
         bread = torch.linalg.pinv(h.T @ w @ h)
         meat = h.T @ w @ sigma @ w @ h
         sub = bread @ meat @ bread.T
+        loose = _null_space(h)[1]
+        sub[loose, :] = sub[:, loose] = math.nan
+        sub[loose, loose] = math.inf
         cov = torch.zeros(p, p, dtype=_DTYPE, device=self.device)
         idx = torch.nonzero(free).reshape(-1)
         cov[idx[:, None], idx[None, :]] = sub
@@ -582,6 +603,10 @@ class EstimatingEquationPPI:
 
         With ``lam="auto"`` the equation is first solved at ``lam=1``, the PPI++
         ``lam`` is computed there, and the equation is solved again.
+
+        Raises:
+            ValueError: if the rows do not identify every free coordinate (the derivative of
+                the score is rank deficient). The message names the coordinates.
         """
         theta = to_f64(theta0).to(self.device).reshape(-1).clone()
         free = self._free_mask(theta.numel(), fixed)
@@ -606,6 +631,7 @@ class EstimatingEquationPPI:
         theta, tot, converged, n_iter = self._gauss_newton(
             theta, lam, free, max_iter=max_iter, tol=tol, single_step=single
         )
+        self._check_identified(tot, lam, free)
         u = tot.score(lam)
         w = self._weight_matrix(tot.covariance(lam))
         cov = self._sandwich(tot, lam, free)
@@ -697,7 +723,9 @@ class EstimatingEquationPPI:
     ) -> tuple[float, float, float, Tensor]:
         """Score test of ``theta`` (nuisance coordinates profiled from their values in it).
 
-        Returns ``(statistic, critical_value, pvalue, theta_profiled)``.
+        Returns ``(statistic, critical_value, pvalue, theta_profiled)``. As :meth:`fit`, it
+        raises an error if the rows do not identify the nuisance coordinates at ``theta``. The
+        others may be unidentified: the test keeps its level.
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
@@ -708,6 +736,8 @@ class EstimatingEquationPPI:
         if nuis:
             fixed[list(nuis)] = False
         theta, tot, _, _ = self._gauss_newton(theta, lam, ~fixed, max_iter=max_iter, tol=tol)
+        if nuis:
+            self._check_identified(tot, lam, ~fixed)
         u = tot.score(lam)
         q = u.numel()
         dof = q - len(nuis)
@@ -796,6 +826,23 @@ class EstimatingEquationPPI:
 # ---------------------------------------------------------------------------
 # Statistics helpers
 # ---------------------------------------------------------------------------
+
+
+def _null_space(h: Tensor) -> tuple[int, Tensor]:
+    """Rank of a Jacobian ``[Q, P]``, and the positions of the columns in its null space.
+
+    Rows and columns are scaled to unit length first, so that the units of the scores and of the
+    parameters do not matter.
+    """
+    if h.shape[1] == 0:
+        return 0, torch.zeros(0, dtype=torch.long, device=h.device)
+    for dim in (1, 0):
+        length = torch.linalg.vector_norm(h, dim=dim, keepdim=True)
+        h = h / torch.where(length > 0, length, torch.ones_like(length))
+    _, sv, vh = torch.linalg.svd(h, full_matrices=True)
+    rank = int((sv > _RANK_TOL * sv.max()).sum())
+    size = torch.linalg.vector_norm(vh[rank:], dim=0)
+    return rank, torch.nonzero(size > _RANK_TOL).reshape(-1)
 
 
 def _quadratic_statistic(delta: Tensor, sigma: Tensor, h_nuis: Tensor | None) -> Tensor:

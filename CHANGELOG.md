@@ -369,6 +369,9 @@ The names stay, but the numbers differ from 0.5.0.
   median.
 - `EstimatingEquationPPI` draws the resamples of its bootstrap on the CPU, so that a seed gives the same region on every
   device.
+- `EstimatingEquationPPI` raises an error if the rows do not identify every free parameter, and names those that they
+  leave open. It returned one of the solutions, which one depended on the start, with `converged=True` and a small
+  standard error.
 
 ### Fixed
 

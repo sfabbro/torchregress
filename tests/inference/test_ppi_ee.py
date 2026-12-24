@@ -282,3 +282,49 @@ def test_one_step_reports_convergence_from_the_tolerance():
 
     far = EstimatingEquationPPI(exp_mean_score, y1, f1, fu1).fit([5.0], method="one_step")
     assert not far.converged
+
+
+def _regression(columns, seed=5, n=400, big_n=4000):
+    """Rows of a linear model whose design is ``columns(u)`` for two standard normals ``u``."""
+    g = torch.Generator().manual_seed(seed)
+
+    def rows(m):
+        x = columns(torch.randn(m, 2, generator=g, dtype=DT))
+        y = x.sum(1) + torch.randn(m, generator=g, dtype=DT)
+        return {"x": x, "y": y}
+
+    gold, rest = rows(n), rows(big_n)
+    return gold, {"x": gold["x"], "y": 0.8 * gold["y"]}, {"x": rest["x"], "y": 0.8 * rest["y"]}
+
+
+@pytest.mark.parametrize("method", ["solve", "one_step"])
+@pytest.mark.parametrize("lam", ["auto", 0.0])
+def test_fit_refuses_parameters_that_the_rows_do_not_identify(method, lam):
+    # Columns 0 and 2 are the same up to their units: only one combination of the two slopes is
+    # identified, and the solution would depend on the start.
+    data = _regression(lambda u: torch.stack([u[:, 0], u[:, 1], 1e6 * u[:, 0]], 1))
+    ppi = EstimatingEquationPPI(linear_score, *data, lam=lam)
+    with pytest.raises(ValueError, match=r"\[0, 2\].*rank 2 of 3"):
+        ppi.fit(torch.zeros(3), method=method)
+    held = ppi.fit(torch.zeros(3), method=method, fixed=[2])
+    assert held.converged or method == "one_step"
+    assert bool((held.se[:2] > 0).all()) and float(held.se[2]) == 0.0
+
+
+def test_region_refuses_nuisances_that_the_rows_do_not_identify():
+    data = _regression(lambda u: torch.stack([u[:, 1], u[:, 0], -u[:, 0]], 1))
+    ppi = EstimatingEquationPPI(linear_score, *data, lam=0.5)
+    with pytest.raises(ValueError, match=r"\[1, 2\].*rank 1 of 2"):
+        ppi.test(torch.zeros(3), lam=0.5, nuisance=[1, 2], critical="chi2")
+    _, _, pvalue, _ = ppi.test(torch.zeros(3), lam=0.5, nuisance=[1], critical="chi2")
+    assert 0.0 <= pvalue <= 1.0
+
+
+def test_gold_rows_that_do_not_identify_a_parameter_leave_it_an_infinite_variance():
+    gold, gold_pred, rest = _regression(lambda u: u)
+    for rows in (gold, gold_pred):
+        rows["x"] = rows["x"] * torch.tensor([1.0, 0.0], dtype=DT)
+    est = EstimatingEquationPPI(linear_score, gold, gold_pred, rest, lam=1.0).fit(torch.zeros(2))
+    assert math.isfinite(float(est.cov_gold[0, 0])) and math.isinf(float(est.cov_gold[1, 1]))
+    assert float(est.variance_ratio[1]) == 0.0 < float(est.variance_ratio[0])
+    assert bool(torch.isfinite(est.cov).all())
