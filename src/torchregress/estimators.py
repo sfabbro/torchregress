@@ -15,6 +15,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ._parameters import Parameters
 from .conformal import CQR, CTI, CVPlus, SplitConformal
 from .conformal.predictors import _IntervalPredictor
 from .distributions import QuantileDistribution, interval, tree_map
@@ -22,7 +23,7 @@ from .distributions import QuantileDistribution, interval, tree_map
 __all__ = ["ConformalRegressor"]
 
 
-class ConformalRegressor:
+class ConformalRegressor(Parameters):
     r"""A regression model with conformal prediction intervals.
 
     ``fit`` holds rows out, trains a copy of the model on the others, and calibrates the
@@ -86,9 +87,6 @@ class ConformalRegressor:
         if not 0.0 < held_out < 1.0:
             raise ValueError(f"held_out must lie in (0, 1), got {held_out}")
         self.model = model
-        if predictor is None:
-            pair = isinstance(model, (list, tuple)) and predict is None
-            predictor = CQR() if pair else SplitConformal()
         self.predictor = predictor
         self.predict_fn = predict
         self.cv = cv
@@ -108,7 +106,7 @@ class ConformalRegressor:
                 of ``X``: ``groups``, ``weights`` or ``x``.
         """
         y = np.asarray(y, dtype=np.float64)
-        n = len(y)
+        n, predictor = len(y), self._predictor()
         order = np.random.default_rng(self.seed).permutation(n)
         if self.cv is not None:
             if rows:
@@ -120,7 +118,7 @@ class ConformalRegressor:
             preds = [self._predict(m, _take(X, fold)) for m, fold in zip(self.models_, folds)]
             held_out = np.concatenate(folds)
             labels = torch.arange(n) % self.cv
-            self.predictor_ = CVPlus(copy.deepcopy(self.predictor)).fit(
+            self.predictor_ = CVPlus(predictor).fit(
                 tree_map(lambda *parts: torch.cat(parts), *preds),
                 torch.as_tensor(y[held_out]),
                 folds=labels.sort().values,
@@ -131,7 +129,7 @@ class ConformalRegressor:
         else:
             size = max(1, round(self.held_out * n))
             held_out, self.models_ = order[:size], [self._trained(X, y, order[size:])]
-        self.predictor_ = copy.deepcopy(self.predictor).fit(
+        self.predictor_ = predictor.fit(
             self._predict(self.models_[0], _take(X, held_out)),
             torch.as_tensor(y[held_out]),
             **{name: torch.as_tensor(np.asarray(v)[held_out]) for name, v in rows.items()},
@@ -181,6 +179,13 @@ class ConformalRegressor:
         lower, upper = interval(self.distribution(X, **rows))
         return lower.numpy(), upper.numpy()
 
+    def _predictor(self) -> Union[_IntervalPredictor, CTI]:
+        """A copy of the predictor, or the default one."""
+        if self.predictor is not None:
+            return copy.deepcopy(self.predictor)
+        pair = isinstance(self.model, (list, tuple)) and self.predict_fn is None
+        return CQR() if pair else SplitConformal()
+
     def _fitted(self) -> Any:
         """The calibrated predictor."""
         if self.predictor_ is None:
@@ -200,7 +205,7 @@ class ConformalRegressor:
         if self.predict_fn is not None:
             pred = self.predict_fn(model, X)
         elif isinstance(model, (list, tuple)):
-            level = self.predictor.alpha / 2
+            level = self._predictor().alpha / 2
             values = np.stack([np.asarray(m.predict(X), dtype=np.float64) for m in model], axis=-1)
             pred = QuantileDistribution([level, 1.0 - level], torch.as_tensor(values))
         else:

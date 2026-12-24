@@ -18,8 +18,7 @@ rows exchangeable with them.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import Any, Literal, Optional
 
 import torch
@@ -32,14 +31,12 @@ from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
 from ..distributions._recalibrated import _Spline
 from ..distributions.pytree import _register
-from ..utils.numerics import lbfgs, seeded, to_f64
-from ._common import fixed_moment_seed, moment_draws
+from ..utils.numerics import lbfgs, to_f64
 from .predictive import JointPredictive, as_joint, rescale
 
 __all__ = ["LatentRecalibrator", "ScaleRecalibrator", "latent_calibration_error"]
 
 _F64 = torch.float64
-_SEED = 0  # of the draws behind the moments of a predictive without closed forms
 _LOG_TINY = -700.0  # log of the smallest latent norm (exp(-700) > 0 in float64)
 
 
@@ -80,8 +77,6 @@ class ScaleRecalibrator(_Saved):
 
     Args:
         objective: ``"variance"`` or ``"nll"``.
-        n_samples: Draws behind the mean and variance of a prediction without closed forms.
-        max_iter: L-BFGS iterations for ``"nll"``.
 
     Attributes:
         scale_: Fitted factors ``[d]``.
@@ -100,25 +95,12 @@ class ScaleRecalibrator(_Saved):
         torch.Size([400])
     """
 
-    def __init__(
-        self,
-        objective: Literal["variance", "nll"] = "variance",
-        n_samples: int = 1024,
-        max_iter: int = 100,
-    ):
+    def __init__(self, objective: Literal["variance", "nll"] = "variance") -> None:
         if objective not in ("variance", "nll"):
             raise ValueError(f"objective must be 'variance' or 'nll', got {objective!r}")
         self.objective = objective
-        self.n_samples, self.max_iter = int(n_samples), int(max_iter)
         self.scale_: Optional[Tensor] = None
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
-
-    @contextmanager
-    def _fixed_draws(self) -> Generator[None]:
-        """Moments without gradients, from draws that depend on the prediction alone."""
-        with torch.no_grad(), seeded(_SEED), fixed_moment_seed(_SEED):
-            with moment_draws(self.n_samples):
-                yield
 
     @records_fit
     def fit(
@@ -140,8 +122,7 @@ class ScaleRecalibrator(_Saved):
             seen = joint._check_mask(y, mask, density=self.objective == "nll")
             if not bool(seen.any(0).all()):
                 raise ValueError("every target needs at least one observed calibration value")
-        with self._fixed_draws():
-            # The variance first: moments from draws then draw once for both.
+        with torch.no_grad():
             var = joint.variance if self.objective == "variance" else None
             centre = joint.center.detach()
             expected = 1.0 if var is None else var + (joint.mean - centre).square()
@@ -171,7 +152,7 @@ class ScaleRecalibrator(_Saved):
             return out if math.isfinite(out) else math.inf
 
         none = torch.zeros_like(free)
-        fitted = free * lbfgs(lambda t: loss(free * t), none, max_iter=self.max_iter)
+        fitted = free * lbfgs(lambda t: loss(free * t), none, max_iter=100)
         best_value, best = min(((value(t), t) for t in (fitted, none)), key=lambda pair: pair[0])
 
         # A density with steps, as between quantiles, has only the slope of the Jacobian. The
@@ -196,15 +177,14 @@ class ScaleRecalibrator(_Saved):
         return best
 
     def __call__(self, dist: Distribution) -> Distribution:
-        """The law of :math:`c + s \\odot (Y - c)`, with all that ``dist`` can do. A mean that
-        comes from draws always comes from the same ones, so the result is reproducible."""
+        """The law of :math:`c + s \\odot (Y - c)`, with all that ``dist`` can do."""
         if self.scale_ is None:
             raise not_fitted(self)
         joint, d = as_joint(dist), len(self.scale_)
         if joint.event_dim != d:
             raise ValueError(f"dist has {joint.event_dim} targets, the fitted one had {d}")
-        with self._fixed_draws():
-            centre = joint.center.detach()
+        with torch.no_grad():
+            centre = joint.center
         scale = self.scale_.to(centre)
         return mark(rescale(joint, (1.0 - scale) * centre, scale), dist, self)
 

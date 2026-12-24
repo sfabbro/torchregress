@@ -8,13 +8,25 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from sklearn.base import clone, is_regressor
+from sklearn.compose import make_column_transformer
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import LinearRegression
-from torch.distributions import Normal
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.model_selection import GridSearchCV, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder
+from torch.distributions import Distribution, Normal
 
-from torchregress import ConformalRegressor
+from torchregress import ConformalRegressor, crps
 from torchregress.conformal import CQR, CTI, CVPlus, DistributionalConformal, SplitConformal
 from torchregress.distributions import QuantileDistribution, interval
+from torchregress.joint import JointRegressor
+
+TOOLS = {
+    "conformal": lambda: ConformalRegressor(Ridge(), SplitConformal(0.2)),
+    "joint": lambda: JointRegressor("gaussian", hidden_dim=16, max_epochs=20, device="cpu"),
+}
 
 
 def _data(n: int, seed: int, d: int = 3) -> tuple[np.ndarray, np.ndarray]:
@@ -79,8 +91,10 @@ def test_two_quantile_models_with_cqr(split):
     cr = ConformalRegressor(models, CQR(0.2), prefit=True).fit(Xc, yc)
     by_hand = CQR(0.2).fit(predict(Xc), torch.tensor(yc))
     _assert_same(cr.predict_interval(Xt), interval(by_hand(predict(Xt))))
-    assert isinstance(ConformalRegressor(models).predictor, CQR)  # what two models are for
-    assert isinstance(ConformalRegressor(models, predict=predict).predictor, SplitConformal)
+    default = ConformalRegressor(models, prefit=True).fit(Xc, yc)
+    assert isinstance(default.predictor_, CQR) and default.predictor_.alpha == 0.1
+    points = ConformalRegressor(models, predict=lambda m, X: m[0].predict(X), prefit=True)
+    assert isinstance(points.fit(Xc, yc).predictor_, SplitConformal)
 
 
 def test_level_sets_from_a_forest(split):
@@ -238,3 +252,44 @@ def test_errors(split):
         ConformalRegressor(model, cv=5).fit(X, y, groups=np.zeros(len(y)))
     with pytest.raises(ValueError, match="cv must lie between 2 and 400"):
         ConformalRegressor(model, cv=1).fit(X, y)
+
+
+@pytest.mark.parametrize("name", TOOLS)
+def test_tools_of_scikit_learn(name):
+    """A frame with gaps and text, in a pipeline, scored by cross-validation and tuned."""
+    X, y = _data(300, 5, d=2)
+    table = pd.DataFrame({"a": X[:, 0], "b": X[:, 1], "site": np.where(y > 0, "north", "south")})
+    table.loc[::7, "b"] = np.nan
+    fill = make_column_transformer(
+        (SimpleImputer(add_indicator=True), ["a", "b"]),
+        (OneHotEncoder(sparse_output=False), ["site"]),
+    )
+    pipeline = make_pipeline(fill, TOOLS[name]())
+
+    def score(model, X, y):
+        pred = model.predict(X)
+        y = torch.as_tensor(np.asarray(y))
+        if isinstance(pred, Distribution):
+            return -float(crps(pred, y[:, None]))
+        return -float((torch.as_tensor(pred) - y).abs().mean())
+
+    assert is_regressor(pipeline)
+    scores = cross_val_score(pipeline, table, y, cv=2, scoring=score)
+    assert np.isfinite(scores).all() and scores.min() > -1.0
+    step = {"joint": "jointregressor__n_blocks", "conformal": "conformalregressor__model__alpha"}
+    search = GridSearchCV(pipeline, {step[name]: [1, 2]}, scoring=score, cv=2).fit(table, y)
+    assert set(search.best_params_) == {step[name]}
+
+
+def test_parameters_are_kept_as_given():
+    cr = ConformalRegressor(Ridge(alpha=3.0), predict=_gaussian, held_out=0.5)
+    copy_ = clone(cr)
+    assert copy_.get_params(deep=False)["predict"] is _gaussian and copy_.predictor is None
+    assert copy_.get_params()["model__alpha"] == 3.0 and copy_.model is not cr.model
+    copy_.set_params(model__alpha=2.0, held_out=0.3)
+    assert (copy_.model.alpha, copy_.held_out, cr.model.alpha) == (2.0, 0.3, 3.0)
+    assert repr(ConformalRegressor(Ridge(), seed=3)) == "ConformalRegressor(model=Ridge(), seed=3)"
+    with pytest.raises(TypeError, match="colour"):
+        cr.set_params(colour="red")
+    joint = clone(JointRegressor("flow", hidden_dim=64, seed=5))
+    assert (joint.method, joint.hidden_dim, joint.seed, joint.device) == ("flow", 64, 5, None)

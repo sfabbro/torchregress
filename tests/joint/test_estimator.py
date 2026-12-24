@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import warnings
 from typing import Any
@@ -248,12 +249,13 @@ def test_units_do_not_matter() -> None:
     torch.testing.assert_close((moved.mean - shift) / scale, plain.mean, atol=2e-2, rtol=0)
 
 
-def test_sizes_of_the_splits() -> None:
+def test_sizes_of_the_splits(monkeypatch: pytest.MonkeyPatch) -> None:
     x, y = _data(4000, 7)
     small = JointRegressor("gaussian", **TINY).fit(x[:400], y[:400])
     assert (small.n_val_, small.n_recal_, small.n_conformal_) == (40, 20, 40)
     assert small.n_train_ == 300 and small.batch_size_ == 32  # 10 steps per epoch
-    capped = JointRegressor("gaussian", max_holdout=150, batch_size=500, **TINY).fit(x, y)
+    monkeypatch.setattr("torchregress.joint.estimator._MAX_HOLDOUT", 150)
+    capped = JointRegressor("gaussian", batch_size=500, **TINY).fit(x, y)
     assert (capped.n_val_, capped.n_recal_, capped.n_conformal_) == (150, 150, 150)
     assert capped.n_train_ == 3550 and capped.batch_size_ == 500
 
@@ -389,10 +391,7 @@ def test_recalibration_is_used_only_when_the_validation_rows_improve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     x, y = _data(300, 14)
-    plain = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
-    assert plain.scale_ is None
-    reference = plain.predict(x[:20])
-    for factor, kept in ((1.01, False), (30.0, False), (None, None)):
+    for factor in (1.01, 30.0, None):
         with monkeypatch.context() as patch:
             if factor is not None:
 
@@ -406,33 +405,26 @@ def test_recalibration_is_used_only_when_the_validation_rows_improve(
             model = JointRegressor("gaussian", **TINY).fit(x, y)
         assert model.scale_ is not None
         if factor is not None:  # too small to matter, or worse on the validation rows
-            assert (model._recalibrator is not None) is kept
+            assert model._recalibrator is None
             assert torch.equal(model.scale_, torch.ones(3))
-            torch.testing.assert_close(model.predict(x[:20]).mean, reference.mean)
-        elif model._recalibrator is not None:  # the fitted factors, about the mean
-            torch.testing.assert_close(
-                model.predict(x[:20]).variance, reference.variance * model.scale_.square()
-            )
+        else:  # the fitted factors, about the mean
+            assert model._recalibrator is not None
+            variance = model.predict(x[:20]).variance
+            model._recalibrator = None
+            before = model.predict(x[:20]).variance
+            torch.testing.assert_close(variance, before * model.scale_.square())
 
 
 def test_a_heavy_tailed_component_bounds_the_log_loss() -> None:
     x, y = _data(400, 15)
-    model = JointRegressor("gaussian", defensive=0.01, **TINY).fit(x, y)
-    pred = model.predict(x[:50])
-    assert isinstance(pred, MixtureJoint) and len(pred.components) == 2
-    torch.testing.assert_close(pred.logits.exp(), torch.tensor([0.99, 0.01]).expand(50, 2))
-    plain = pred.components[0]
-    assert bool((pred.log_prob(y[:50]) >= plain.log_prob(y[:50]) + math.log(0.99) - 1e-5).all())
+    pred = JointRegressor(**{**TINY, "n_members": 1}).fit(x, y).predict(x[:50])
+    weights = pred.logits.exp()
+    torch.testing.assert_close(weights[:, -1], torch.full((50,), 1e-3), rtol=1e-3, atol=0)
     far = torch.full((50, 3), 80.0)
-    assert float(pred.log_prob(far).min()) > -45.0
-    assert float(plain.log_prob(far).max()) < -200.0
-    # By default the stack is defended with a weight of 0.001 and a single head is not.
-    budget = {**TINY, "n_members": 1}
-    weights = JointRegressor(**budget).fit(x, y).predict(x[:2]).logits.exp()
-    torch.testing.assert_close(weights[:, -1], torch.full((2,), 1e-3), rtol=1e-3, atol=0)
+    assert float(pred.log_prob(far).min()) > -50.0
+    assert all(float(p.log_prob(far).max()) < -60.0 for p in pred.components[:-1])
+    # A single head keeps its closed form.
     assert isinstance(JointRegressor("gaussian", **TINY).fit(x, y).predict(x), GaussianJoint)
-    parts = JointRegressor(defensive=0.0, **budget).fit(x, y).predict(x[:2]).components
-    assert all(float(p.log_prob(far[:2]).max()) < -60.0 for p in parts)
 
 
 def test_robust_location_and_scale() -> None:
@@ -702,6 +694,36 @@ def test_a_refit_forgets_the_previous_one() -> None:
     assert model.marginal_engine_ is None and model.marginal_scores_ == {}
 
 
+@pytest.mark.parametrize("method", ["energy", "sklar"])
+def test_a_model_follows_map_location(method: str) -> None:
+    x, y = _data(200, 41)
+    model = JointRegressor(method, **TINY).fit(x, y)
+    if method == "sklar":  # a rung of the ladder that takes the features
+        copula = ConditionalGaussianCopula(max_epochs=2).fit(torch.randn(200, 3), x)
+        model._stacks[0].heads["sklar"][0].dependence = copula
+    saved = io.BytesIO()
+    torch.save(model, saved)
+
+    def load(place: str) -> JointRegressor:
+        saved.seek(0)
+        return torch.load(saved, map_location=place, weights_only=False)
+
+    want = model.predict(x[:9]).mean
+    for place in ("cpu", *["cuda"] * torch.cuda.is_available()):
+        torch.testing.assert_close(load(place).predict(x[:9]).mean.cpu(), want)
+    stack, there = load("meta")._stacks[0], x.to("meta")  # stands for any other device
+    assert stack.features(there).device.type == "meta"
+    if method == "sklar":
+        context = stack.heads["sklar"][0].dependence._context(200, there)
+        assert context.device.type == "meta"
+
+
+def test_no_rows_are_held_out_for_a_recalibration_that_is_off() -> None:
+    x, y = _data(400, 42)
+    model = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
+    assert (model.n_train_, model.n_recal_, model.scale_) == (320, 0, None)
+
+
 def test_the_representation_shows_what_is_not_a_default() -> None:
     assert repr(JointRegressor(device="cpu")) == "JointRegressor(device='cpu')"
     model = JointRegressor("flow", hidden_dim=64, cv=3, device="cpu")
@@ -713,17 +735,12 @@ def test_the_representation_shows_what_is_not_a_default() -> None:
     ("settings", "message"),
     [
         ({"method": "forest"}, "unknown method 'forest'"),
-        ({"val_fraction": 0.5, "recal_fraction": 0.3}, "sum to less than 0.9"),
+        ({"val_fraction": 0.5, "conformal_fraction": 0.4}, "sum to at most 0.8"),
         ({"batch_size": "big"}, "batch_size must be an integer of at least 1"),
-        ({"max_holdout": 4}, "max_holdout must be an integer of at least 8"),
         ({"cv": 1}, "cv must be an integer of at least 2"),
         ({"cv": 2.5}, "cv must be an integer"),
         ({"cv": True}, "cv must be an integer"),
-        ({"n_folds": 1}, "n_folds must be an integer of at least 2"),
         ({"n_members": 0}, "n_members must be an integer of at least 1"),
-        ({"noise_dim": 0}, "noise_dim must be an integer of at least 1"),
-        ({"energy_draws": 1}, "energy_draws must be an integer of at least 2"),
-        ({"defensive": 0.5}, r"defensive must be None or in \[0, 0.5\)"),
     ],
 )
 def test_settings_are_checked(settings: dict[str, Any], message: str) -> None:
@@ -749,7 +766,7 @@ def test_data_are_checked() -> None:
     for a, b, message in (
         (x[:, 0], y, r"got X \(100,\) and Y \(100, 3\)"),
         (x[:60], y, r"got X \(60, 4\) and Y \(100, 3\)"),
-        (torch.where(x > 2, math.inf, x), y, "X must be finite"),
+        (torch.where(x > 2, math.inf, x), y, "X must be finite; fill the gaps"),
         (x, torch.where(y > 1, math.inf, y), "mark missing targets with NaN"),
         (x, torch.where(torch.arange(3) == 1, math.nan, y), "at least one observed value"),
         (x[:40], y[:40], "at least 50 rows"),
@@ -758,8 +775,9 @@ def test_data_are_checked() -> None:
             model.fit(a, b)
     with pytest.raises(ValueError, match="exceeds the 60 rows"):
         JointRegressor("gaussian", cv=61, **TINY).fit(x[:60], y[:60])
-    with pytest.raises(ValueError, match="n_folds = 90 exceeds"):
-        JointRegressor("sklar", n_folds=90, **TINY).fit(x, y)
+    few = torch.where((torch.arange(100) > 1)[:, None] & (torch.arange(3) == 1), math.nan, y)
+    with pytest.raises(ValueError, match="at least 3 complete training rows"):
+        JointRegressor("sklar", **TINY).fit(x, few)
 
     model.fit(x, y)
     for new, message in (

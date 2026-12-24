@@ -45,6 +45,7 @@ import torch
 from torch import Tensor, nn
 from torch.distributions import Distribution
 
+from .._parameters import Parameters
 from ..conformal._thresholds import rows_needed
 from ..distributions._univariate import _normal_scores
 from ..distributions.empirical import Empirical
@@ -94,8 +95,18 @@ __all__ = ["JointRegressor"]
 _AUTO_FLOW_MAX_TARGETS = 32
 #: Degrees of freedom of the defensive component (finite mean and covariance, heavy tails).
 _DEFENSIVE_DF = 3.0
-#: Default defensive weight of ``method="auto"``.
-_DEFENSIVE_AUTO = 1e-3
+#: Its weight with ``method="auto"``; a single named head keeps its closed form.
+_DEFENSIVE_WEIGHT = 1e-3
+#: Share of the rows that fit the recalibration.
+_RECAL_FRACTION = 0.05
+#: Most rows of a held-out split: a conformal quantile from 20,000 rows is within 5e-5 of its
+#: level, and the other rows are worth more for the training.
+_MAX_HOLDOUT = 20_000
+#: Folds for the out-of-fold normal scores of the Sklar route.
+_SKLAR_FOLDS = 3
+#: Draws per row in the energy-score loss, the choice of Shen and Meinshausen (2024): the
+#: estimate has no bias for any number of at least 2.
+_ENERGY_DRAWS = 2
 #: Rows evaluated at once: a whole fold of a 10^7-row fit ran a 12 GB GPU out of memory.
 _CHUNK = 65_536
 
@@ -141,7 +152,10 @@ class _Table(NamedTuple):
                 f"rows, got X {tuple(x.shape)} and Y {tuple(y.shape)}"
             )
         if not bool(torch.isfinite(x).all()):
-            raise ValueError("X must be finite")
+            raise ValueError(
+                "X must be finite; fill the gaps first, for example with "
+                "sklearn.impute.SimpleImputer(add_indicator=True) in a pipeline"
+            )
         if bool(torch.isinf(y).any()):
             raise ValueError("Y contains +-inf; mark missing targets with NaN")
         observed = torch.isfinite(y)
@@ -247,10 +261,10 @@ class _SklarHead:
             split.complete(split.val),
             split.complete(split.train),
         )
-        if est.n_folds > len(train):
+        if len(train) < _SKLAR_FOLDS:
             raise ValueError(
-                f"n_folds = {est.n_folds} exceeds the {len(train)} complete training rows of "
-                "the Sklar route"
+                f"the Sklar route needs at least {_SKLAR_FOLDS} complete training rows, got "
+                f"{len(train)}"
             )
         order = torch.randperm(len(train), generator=split.generator).to(train.device)
         # Choose the engine from one fit of each on the training rows, by the held-out sum
@@ -266,8 +280,8 @@ class _SklarHead:
         self.engine: MarginalEngine = fitted[self.engine_name]
 
         scores, rows = [], []
-        for fold in range(est.n_folds):
-            held = order[fold :: est.n_folds]
+        for fold in range(_SKLAR_FOLDS):
+            held = order[fold::_SKLAR_FOLDS]
             keep = torch.ones_like(train, dtype=torch.bool)
             keep[held] = False
             engine = self._fit_engine(templates[self.engine_name], split, train[keep])
@@ -392,21 +406,21 @@ class _Stack:
         self.batch_size = (
             _auto_batch_size(len(x)) if est.batch_size == "auto" else int(est.batch_size)
         )
-        self.device = dev = est.device
+        dev = est.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self._like = torch.empty(0, dtype=torch.float32, device=dev)  # follows map_location
         self.x_units, self.y_units = units_of(x), _target_units(y, observed)
         self.x_range: Optional[tuple[Tensor, Tensor]] = None
         if est.clip_features:
             xs = self.features(x)
             self.x_range = xs.amin(0), xs.amax(0)
-        self.defensive = est.defensive
-        if self.defensive is None:
-            self.defensive = _DEFENSIVE_AUTO if est.method == "auto" else 0.0
+        self.defensive = _DEFENSIVE_WEIGHT if est.method == "auto" else 0.0
         self.robust = _robust_location_scale(y, observed)
 
         held_in = data.rows(torch.cat([train_rows, val_rows]))
         xs = self.features(held_in.x)
-        train, val = torch.arange(len(xs), device=dev).split([self.n_train, self.n_val])
-        split = _Split(xs, self.targets(held_in), held_in.observed.to(dev), train, val, generator)
+        train, val = torch.arange(len(xs), device=xs.device).split([self.n_train, self.n_val])
+        observed = held_in.observed.to(xs.device)
+        split = _Split(xs, self.targets(held_in), observed, train, val, generator)
         copies = est.n_members or (3 if est.method == "auto" and est.cv is None else 1)
         self.heads: dict[str, list[Union[Head, _SklarHead]]] = {}
         for offset, name in enumerate(names):
@@ -425,8 +439,8 @@ class _Stack:
     # ------------------------------------------------------------- units
     def features(self, x: Tensor) -> Tensor:
         """Features ``x [n, p]`` as the networks see them."""
-        loc, scale = self.x_units
-        xs = ((x - loc) / scale).to(self.device, torch.float32)
+        loc, scale = (unit.to(x.device) for unit in self.x_units)  # map_location moves them
+        xs = ((x - loc) / scale).to(self._like)
         if self.x_range is not None:
             xs = xs.clamp(*self.x_range)
         return xs
@@ -435,7 +449,7 @@ class _Stack:
         """Targets of the rows as the heads see them, zero where missing."""
         loc, scale = self.y_units
         ys = torch.where(data.observed, (data.y - loc) / scale, 0.0)
-        return ys.to(self.device, torch.float32)
+        return ys.to(self._like)
 
     # ------------------------------------------------------------- fit
     def _train(
@@ -482,7 +496,7 @@ class _Stack:
         elif name == "flow":
             head = FlowHead(*size, n_transforms=3)
         else:
-            head = EnergyHead(*size, est.noise_dim or d, est.energy_draws)
+            head = EnergyHead(*size, noise_dim=d, n_draws=_ENERGY_DRAWS)
         head = head.to(split.x.device)
         if not head.supports_missing:
             rows, val = split.complete(rows), split.complete(val)
@@ -554,7 +568,6 @@ class _Stack:
             if weight > 1e-4:
                 parts += [rescale(head.predictive(xs), *units) for head in copies]
                 shares += [weight / len(copies)] * len(copies)
-        assert self.defensive is not None
         if self.defensive > 0.0:
             centre, spread = (t.expand(len(xs), 1, -1) for t in robust)
             logits = centre.new_zeros(len(xs), 1)
@@ -632,8 +645,8 @@ class _Blocks(JointPredictive):
         return torch.cat([b.center for b in self.blocks])
 
     @property
-    def covariance_matrix(self) -> Tensor:
-        return torch.cat([b.covariance_matrix for b in self.blocks])
+    def variance(self) -> Tensor:
+        return torch.cat([b.variance for b in self.blocks])
 
 
 def _mean_score(predictive: JointPredictive, y: Tensor, seed: int) -> float:
@@ -660,7 +673,7 @@ def _most_frequent(names: Sequence[str]) -> Optional[str]:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class JointRegressor:
+class JointRegressor(Parameters):
     r"""Joint predictive distributions :math:`p(y \mid x)` for :math:`y \in \mathbb R^d`.
 
     Args:
@@ -674,7 +687,10 @@ class JointRegressor:
             conditional flow) or
             ``"energy"`` (engression: a generator :math:`g(x, \varepsilon)` trained by
             the energy score; draws only, see below).  ``"auto"`` never includes
-            ``"energy"`` (its stacking is by log score).
+            ``"energy"`` (its stacking is by log score).  It gives a weight of 0.001 to
+            independent Student-t distributions with 3 degrees of freedom around the
+            median of each target, 3 times as wide as the targets: a row far outside
+            what the heads learned then has a finite log density that means something.
         marginals: Marginal engine for the Sklar route (a :class:`MarginalEngine`),
             used as is.  ``None`` (default) fits three built-in engines,
             :class:`QuantileNetworkEngine` (``"quantile"``),
@@ -700,16 +716,12 @@ class JointRegressor:
             epoch would have fewer than 8 steps, down to 16 (below about 2,000 training
             rows), and doubled while it would take more than 400 steps, up to 4096
             (256 up to about 100,000 training rows, 4096 from about 800,000).
-        val_fraction, recal_fraction, conformal_fraction: Held-out shares for early
-            stopping and stacking, for recalibration, and for conformal calibration.
-        max_holdout: Cap on the rows of each held-out split.  Beyond it more
-            held-out rows add little (a conformal quantile from 20,000 rows is
-            within :math:`5 \times 10^{-5}` of its level) and the rows go to
-            training instead.
+        val_fraction, conformal_fraction: Held-out shares for early stopping and
+            stacking, and for conformal calibration, at most 20,000 rows each.
         cv: ``None`` (default): one split, as described below.  An integer
             :math:`K \ge 2`: cross-fitting for small data sets, see
             **Cross-fitting** below.  ``K`` fits instead of one.
-        recalibrate: Fit the per-target scale recalibration.
+        recalibrate: Fit the per-target scale recalibration, on 5% of the rows.
         clip_features: Clamp every feature to the range seen in the training rows
             before it enters the networks (default).  A network has no information
             beyond that range and extrapolates arbitrarily: one test row with a
@@ -717,23 +729,8 @@ class JointRegressor:
             data set) had a log density of :math:`-10^{11}` without it.  Rows inside
             the range are untouched; the clamp is applied to calibration and test
             rows alike, so the coverage statement of :meth:`region` is unchanged.
-        defensive: Weight :math:`\varepsilon` of a heavy-tailed defensive component
-            mixed into the predictive, :math:`(1 - \varepsilon)\, \hat p(y \mid x) +
-            \varepsilon\, s(y)`: independent Student-t distributions with 3 degrees of
-            freedom per target, centred at the training median with scale 3 times the
-            normalised median absolute deviation (training rows only).  A row far
-            outside what the heads learned then costs at most about
-            :math:`-\log \varepsilon - \log s(y)` instead of an unbounded log loss,
-            and every row costs at most :math:`-\log(1 - \varepsilon) \approx
-            \varepsilon` nats.  ``None`` (default): 0.001 for ``method="auto"``, 0 for a
-            single named head (which keeps its closed forms: a Gaussian head stays
-            Gaussian).  ``0`` turns it off.  On heavy-tailed targets (Student-t with 2
-            degrees of freedom, 4 targets, 4,000 training rows, five draws) it takes the
-            mean test log loss down by 0.02 nats and the largest loss of a row from 185 to
-            56; on Gaussian targets it costs 0.001 nats.
         score: Conformity score of :meth:`region`. Default: the choice of
             :class:`~torchregress.joint.JointConformal`.
-        n_folds: Folds for the out-of-fold normal scores of the Sklar route.
         n_members: Independently initialised copies of each network head (Gaussian,
             mixture, flow), averaged with equal weights: a deep ensemble
             (Lakshminarayanan et al. 2017).  ``None`` (default) means 3 for
@@ -741,14 +738,6 @@ class JointRegressor:
             than one copy the head's predictive is a mixture of its copies (a Gaussian
             head is then no longer a single Gaussian); stacking is across head types.
             The Sklar and energy heads always have one copy.
-        noise_dim: Dimension :math:`k` of the Gaussian noise of the energy head, which
-            enters every block of its network.  ``None`` (default) uses :math:`k = d`,
-            the least noise for a predictive that is not confined to a lower-dimensional
-            set (:math:`k < d` confines it to a :math:`k`-dimensional manifold;
-            :math:`k > d` is allowed).
-        energy_draws: Draws :math:`m \ge 2` per row in the energy-score loss (2,
-            the choice of Shen and Meinshausen 2024; the estimate is unbiased for
-            every :math:`m`, larger :math:`m` only lowers its variance).
         device: Training device (default: CUDA when available, else CPU).
         seed: Seed for splits, initialisation and shuffling.
 
@@ -758,13 +747,12 @@ class JointRegressor:
     been measured (``method="flow"`` has no such limit).
 
     **The energy head** (``method="energy"``, engression; Shen and Meinshausen 2024)
-    is a network :math:`g(x, \varepsilon)`, :math:`\varepsilon \sim \mathcal N(0, I_k)`,
-    trained to minimise the energy score (Gneiting and Raftery 2007) of
-    ``energy_draws`` draws per row,
+    is a network :math:`g(x, \varepsilon)`, :math:`\varepsilon \sim \mathcal N(0, I_d)`,
+    trained to minimise the energy score (Gneiting and Raftery 2007) of two draws per row,
 
     .. math::
-        \frac1m \sum_j \lVert y - g_j \rVert
-        - \frac{1}{2m(m-1)} \sum_{j \ne k} \lVert g_j - g_k \rVert .
+        \tfrac12 \lVert y - g_1 \rVert + \tfrac12 \lVert y - g_2 \rVert
+        - \tfrac12 \lVert g_1 - g_2 \rVert .
 
     It assumes no density family and draws in one forward pass, but has no density:
     its predictive is draws only (``has_density`` is ``False``), so there is no log
@@ -777,18 +765,16 @@ class JointRegressor:
 
     **How** ``fit`` **splits the rows.**  A random permutation (from ``seed``) gives
     ``round(val_fraction * N)`` validation rows (early stopping and stacking),
-    ``round(recal_fraction * N)`` recalibration rows and
-    ``round(conformal_fraction * N)`` conformal rows (each at least 8 and at most
-    ``max_holdout``); the rest (75% with the defaults 10%, 5%, 10%, more once the
-    cap binds: 94% at a million rows) trains the heads.  :meth:`calibrate`
-    replaces the conformal rows with data you supply.
+    5% recalibration rows and ``round(conformal_fraction * N)`` conformal rows (each
+    at least 8 and at most 20,000); the rest (75% with the defaults, 94% at a million
+    rows) trains the heads.  :meth:`calibrate` replaces the conformal rows with data
+    you supply.
 
     **Cross-fitting** (``cv=K``).  One seeded permutation cuts the ``N`` rows into
     ``K`` folds (sizes differ by at most one).  Fold model :math:`k` is fitted on the
     other ``K - 1`` folds, with its own standardisation, feature clamp, defensive
-    component and an inner validation split (``val_fraction`` of its rows, at most
-    ``max_holdout``) for early stopping: it never sees fold :math:`k`.  No
-    recalibration or conformal rows are held out.  Then:
+    component and an inner validation split for early stopping: it never sees fold
+    :math:`k`.  No recalibration or conformal rows are held out.  Then:
 
     * **Stacking** maximises the out-of-fold log density of every row (each row scored
       by the fold model that did not see it).
@@ -876,40 +862,27 @@ class JointRegressor:
         lr: float = 2e-3,
         weight_decay: float = 1e-5,
         val_fraction: float = 0.1,
-        recal_fraction: float = 0.05,
         conformal_fraction: float = 0.1,
-        max_holdout: int = 20_000,
         cv: Optional[int] = None,
         recalibrate: bool = True,
         clip_features: bool = True,
-        defensive: Optional[float] = None,
         score: Optional[ConformalScore] = None,
-        n_folds: int = 3,
         n_members: Optional[int] = None,
-        noise_dim: Optional[int] = None,
-        energy_draws: int = 2,
         device: Optional[Union[str, torch.device]] = None,
         seed: int = 0,
     ) -> None:
         if method not in get_args(Method):
             raise ValueError(f"unknown method {method!r}: choose from {get_args(Method)}")
-        fractions = (val_fraction, recal_fraction, conformal_fraction)
-        if min(fractions) <= 0 or sum(fractions) >= 0.9:
-            raise ValueError("held-out fractions must be positive and sum to less than 0.9")
+        if min(val_fraction, conformal_fraction) <= 0 or val_fraction + conformal_fraction > 0.8:
+            raise ValueError("held-out fractions must be positive and sum to at most 0.8")
         for name, value, low in (
             ("batch_size", None if batch_size == "auto" else batch_size, 1),
-            ("max_holdout", max_holdout, 8),
             ("cv", cv, 2),
-            ("n_folds", n_folds, 2),
             ("n_members", n_members, 1),
-            ("noise_dim", noise_dim, 1),
-            ("energy_draws", energy_draws, 2),
         ):
             whole = isinstance(value, (int, float)) and not isinstance(value, bool)
             if value is not None and not (whole and value == int(value) and value >= low):
                 raise ValueError(f"{name} must be an integer of at least {low}, got {value!r}")
-        if defensive is not None and not 0.0 <= defensive < 0.5:
-            raise ValueError(f"defensive must be None or in [0, 0.5), got {defensive!r}")
         if not (score is None or isinstance(score, ConformalScore)):
             raise TypeError(f"score must be a ConformalScore, got {score!r}")
         self.method: Method = method
@@ -918,16 +891,9 @@ class JointRegressor:
         self.n_components, self.rank = n_components, rank
         self.max_epochs, self.patience, self.batch_size = max_epochs, patience, batch_size
         self.lr, self.weight_decay = lr, weight_decay
-        self.val_fraction, self.recal_fraction = val_fraction, recal_fraction
-        self.conformal_fraction, self.max_holdout = conformal_fraction, max_holdout
-        self.cv, self.recalibrate = cv, recalibrate
-        self.clip_features, self.defensive, self.score = clip_features, defensive, score
-        self.n_folds, self.n_members = n_folds, n_members
-        self.noise_dim, self.energy_draws = noise_dim, energy_draws
-        self.device = torch.device(
-            device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
-        )
-        self.seed = int(seed)
+        self.val_fraction, self.conformal_fraction = val_fraction, conformal_fraction
+        self.cv, self.recalibrate, self.clip_features = cv, recalibrate, clip_features
+        self.score, self.n_members, self.device, self.seed = score, n_members, device, int(seed)
 
         self.members_: list[str] = []
         self.weights_: Optional[Tensor] = None
@@ -1000,13 +966,14 @@ class JointRegressor:
 
     def _held_out(self, fraction: float, n: int) -> int:
         """Rows of a held-out split of ``n`` rows."""
-        return min(self.max_holdout, max(8, round(fraction * n)))
+        return min(_MAX_HOLDOUT, max(8, round(fraction * n)))
 
     def _fit_split(self, data: _Table, names: list[str]) -> Tensor:
         """One split of the rows; returns the scores of its validation rows."""
         n, generator = len(data.x), torch.Generator().manual_seed(self.seed)
-        fractions = (self.val_fraction, self.recal_fraction, self.conformal_fraction)
+        fractions = (self.val_fraction, _RECAL_FRACTION, self.conformal_fraction)
         sizes = [self._held_out(fraction, n) for fraction in fractions]
+        sizes[1] *= self.recalibrate
         order = torch.randperm(n, generator=generator)
         val, recal, conformal, rows = order.split([*sizes, n - sum(sizes)])
         stack = _Stack(self, data, names, rows, val, seed=self.seed, generator=generator)
@@ -1052,17 +1019,19 @@ class JointRegressor:
         score of the ``check`` rows, which the recalibrator has not seen.
         """
         self._recalibrator = self.scale_ = None
+        if not self.recalibrate:
+            return
         blocks, targets = [], []
         for stack, index in zip(self._stacks, held):
             rows = data.rows(index[data.complete[index]])
             if len(rows.x):
                 blocks.append(stack.predictive(rows.x, self.weights_))
                 targets.append(rows.y)
-        if not self.recalibrate or sum(map(len, targets)) < 8:
+        if sum(map(len, targets)) < 8:
             return
         base = blocks[0] if len(blocks) == 1 else _Blocks(blocks)
         objective: Literal["nll", "variance"] = "nll" if base.has_density else "variance"
-        recalibrator = ScaleRecalibrator(objective, n_samples=256).fit(base, torch.cat(targets))
+        recalibrator = ScaleRecalibrator(objective).fit(base, torch.cat(targets))
         assert recalibrator.scale_ is not None
         scale = recalibrator.scale_.cpu()
         useful = float(scale.log().abs().max()) > 0.02
@@ -1129,17 +1098,6 @@ class JointRegressor:
         if bad:
             raise ValueError(f"X must be finite: {bad} of {len(x)} rows hold NaN or inf")
         return x
-
-    def __repr__(self) -> str:
-        """The arguments that differ from their defaults."""
-        shown = []
-        for name, param in inspect.signature(type(self)).parameters.items():
-            value = getattr(self, name)
-            if name == "device":
-                value = str(value)  # the device in use, also when it was left to the default
-            if type(value) is not type(param.default) or value != param.default:
-                shown.append(f"{name}={value!r}")
-        return f"{type(self).__name__}({', '.join(shown)})"
 
     # -------------------------------------------------------------- region
     def calibrate(self, X: ArrayLike, Y: ArrayLike) -> JointRegressor:

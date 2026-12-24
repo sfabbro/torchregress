@@ -481,7 +481,7 @@ def test_stratified_moments_beat_as_many_draws_of_the_mixture() -> None:
     for seed in range(40):
         torch.manual_seed(seed)
         joint = as_joint(mixture([_Draws(c) for c in components], logits=logits))
-        with moment_draws(256):
+        with moment_draws(256, seed):
             stratified.append(((joint.mean - exact.mean) / sd).square().mean())
         plain.append(((exact.sample((256,)).mean(0) - exact.mean) / sd).square().mean())
     assert float(torch.stack(stratified).mean() / torch.stack(plain).mean()) < 0.8
@@ -505,8 +505,7 @@ def test_moments_from_draws_are_kept_on_the_object() -> None:
     with moment_draws(64):
         assert not torch.equal(joint.mean, mean)
     assert joint.sizes == [512, 512, 64]
-    torch.manual_seed(0)
-    torch.testing.assert_close(_Draws(_mvn()).mean, mean)  # the caller's generator
+    assert torch.equal(_Draws(_mvn()).mean, mean)  # equal predictions have equal moments
     with pytest.raises(ValueError, match="at least one"), moment_draws(0):
         pass
 

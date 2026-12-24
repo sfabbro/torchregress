@@ -69,6 +69,7 @@ one.
   can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
+- **scikit-learn**: `JointRegressor` and `ConformalRegressor` work in its pipelines, `cross_val_score` and `GridSearchCV`.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
   estimate, so `interval(estimate, alpha)` is its confidence interval.
 - **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
@@ -236,11 +237,12 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `as_joint(loss, output)`, `DistributionJoint(dist)`, `Marginals` | Any distribution over the targets serves as it is; `as_joint(dist)` adds conditioning and latent scores |
 | `joint.mean()`, `joint.covariance()`, `joint.hpd_level(y)` | `joint.mean`, `joint.covariance_matrix`, `metrics.hpd_level(joint, y)` |
 | `JointRegressor(location="mse")` | `JointRegressor()`: its networks find the centres themselves |
+| `JointRegressor(recal_fraction=, max_holdout=, defensive=, n_folds=, noise_dim=, energy_draws=)` | `JointRegressor()`: these are fixed now, and `recalibrate=False` trains on the rows that a recalibration would need |
 | `JointConformal(score, alpha).calibrate(joint, y).region(joint_new).contains(y_new)` | `JointConformal(alpha).fit(joint, y).region(joint_new).contains(y_new)`: the prediction chooses the score |
 | `SLSRegion(conformal, x)` | `conformal(x)` |
 | `SampleBallScore(n_samples)` | `HPDScore()`, which gives a density to the draws of a prediction that has none |
 | `MarginalRecalibrator`, `MarginalRecalibratedJoint` | `calibration.PITCalibrator`, with one map per target |
-| `ScaleRecalibrator(about="center")` | `ScaleRecalibrator()`, always about the `center` of the prediction |
+| `ScaleRecalibrator(about="center", n_samples=, max_iter=)`; `marginal_drift(z, x, n_samples)` | `ScaleRecalibrator()`, always about the `center` of the prediction; `marginal_drift(z, x)` |
 | `LatentRecalibratedJoint` | What `LatentRecalibrator().fit(joint, y)(joint_new)` returns |
 | `prerank_histograms(samples, y)`, `PreRankHistograms` | `metrics.multivariate_ranks(joint, y)` and `metrics.rank_pvalues` |
 | `nees_consistency(mean, cov, y)`, `NEESConsistency` | `metrics.reduced_chi2(MultivariateNormal(mean, cov), y)`, near 1 when the covariance is right |
@@ -415,6 +417,8 @@ The names stay, but the numbers differ from 0.5.0.
   region.
 - `ScaleRecalibrator` scales the prediction of a flow about the image of its latent origin, not about a mean that took
   1,024 draws of each row at every call.
+- The mean and the covariance of a joint prediction without closed forms come from draws of a random stream of their own,
+  so that equal predictions have equal moments. The variances of a copula are the exact ones of its marginals.
 - `HPDScore` ranks the targets that are less likely than all its draws by their density, where they were tied. For draws
   without a density the region is a level set of a kernel density, not balls around the draws: 13% smaller per target
   at the same coverage in our tests.
@@ -490,6 +494,8 @@ Repeat the run if you used one of these in 0.5.0.
   it.
 - `EstimatingEquationPPI` with a covariate of 1e8 or more, such as a mass, gave an intercept of 0 with a standard error
   of 0 and `converged=True`.
+- A `JointRegressor` that was fitted on a GPU could not predict on a machine without one. It now follows the
+  `map_location` of `torch.load`.
 - `JointRegressor` needed targets near 1. For fluxes of 1e-17 its predictions were off by a factor of 1e9, and dates
   lost their digits in single precision. The fit is now the same in any units, and the predictions have the precision
   of `Y`.

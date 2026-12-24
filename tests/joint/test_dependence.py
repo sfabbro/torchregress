@@ -220,7 +220,7 @@ def test_the_ladder(case, name, loss):
     for model in models.values():
         torch.manual_seed(8)
         features = x_val[:200] if model.conditional else None
-        drift = model.marginal_drift(z_val[:200], features, n_samples=128)
+        drift = model.marginal_drift(z_val[:200], features)
         assert set(drift) == {"mean", "std", "score_mean", "score_std"}
         assert float(drift["mean"].abs().max()) < 0.1, (model.name, drift)
         assert float((drift["std"] - 1).abs().max()) < 0.1, (model.name, drift)

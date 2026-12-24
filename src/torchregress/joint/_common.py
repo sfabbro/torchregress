@@ -245,37 +245,17 @@ def train(
     return result
 
 
-#: Seed of Monte Carlo predictive moments inside :func:`fixed_moment_seed`; ``None`` (the
-#: default) draws them from the caller's generators.
-MOMENT_SEED: ContextVar[Optional[int]] = ContextVar("torchregress_joint_moment_seed", default=None)
+#: Number of the draws behind the Monte Carlo ``mean``, ``variance``, ``covariance_matrix`` and
+#: ``center`` of a predictive without closed forms, and their random stream.
+MOMENT_DRAWS: ContextVar[tuple[int, int]] = ContextVar(
+    "torchregress_joint_moment_draws", default=(512, 0x2545F491)
+)
 
 
 @contextmanager
-def fixed_moment_seed(seed: int) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``seed``.
-
-    They are then a function of the predictive alone (kept apart from the moments drawn
-    from the caller's generators), which is what a fitted transform needs to give the
-    same output for the same predictive. Not under ``torch.compile`` (see :func:`seeded`).
-    """
-    if torch.compiler.is_compiling():
-        yield
-        return
-    token = MOMENT_SEED.set(seed)
-    try:
-        yield
-    finally:
-        MOMENT_SEED.reset(token)
-
-
-#: Draws behind the Monte Carlo ``mean``, ``variance``, ``covariance_matrix`` and
-#: ``center`` of a predictive without closed forms.
-MOMENT_DRAWS: ContextVar[int] = ContextVar("torchregress_joint_moment_draws", default=512)
-
-
-@contextmanager
-def moment_draws(n_samples: int) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws.
+def moment_draws(n_samples: int, part: int = 0) -> Generator[None]:
+    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws, which are
+    independent for each ``part`` of a mixture.
 
     Not under ``torch.compile``, which cannot set a context variable: moments there use
     the default number of draws (and the caller's generators, see :func:`seeded`).
@@ -285,7 +265,7 @@ def moment_draws(n_samples: int) -> Generator[None]:
     if torch.compiler.is_compiling():
         yield
         return
-    token = MOMENT_DRAWS.set(int(n_samples))
+    token = MOMENT_DRAWS.set((int(n_samples), 97 * MOMENT_DRAWS.get()[1] + part))
     try:
         yield
     finally:

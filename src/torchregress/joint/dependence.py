@@ -84,7 +84,7 @@ from ..losses.mdn import MixtureDensityLoss
 from ..models._residual import ResidualNetwork
 from ..models.flows import create_flow_model
 from ..utils.numerics import nearest_rows, normal_icdf, safe_cholesky, seeded, units_of
-from ._common import moment_draws, target_index, train
+from ._common import target_index, train
 from .predictive import GaussianJoint, JointPredictive, as_joint
 
 __all__ = [
@@ -208,13 +208,12 @@ class SklarJoint(JointPredictive):
         kept = _map_params(lambda t: t[:, idx], self.marginals)
         return SklarJoint(kept, self.scores.marginal(idx), self.eps)
 
-    def _per_target(self) -> Distribution:
+    def _closed_marginals(self) -> Optional[Distribution]:
         q = self.scores
-        if isinstance(q, GaussianJoint):
-            drift = torch.maximum(q.loc.abs(), (q.variance - 1.0).abs())
-            if bool((drift <= 1e-5).all()):
-                return self.marginals
-        return super()._per_target()
+        if not isinstance(q, GaussianJoint):
+            return None
+        drift = torch.maximum(q.loc.abs(), (q.variance - 1.0).abs())
+        return self.marginals if bool((drift <= 1e-5).all()) else None
 
 
 _register(
@@ -252,8 +251,7 @@ class Dependence(ABC):
 
     def __init__(self) -> None:
         self._event_dim: Optional[int] = None
-        self._dtype: torch.dtype = torch.get_default_dtype()
-        self._device: torch.device = torch.device("cpu")
+        self._like = torch.empty(0)  # of the dtype and on the device of the scores
         #: Whether the model was fitted with covariates (and needs them to predict).
         self.conditional: bool = False
         #: Wall-clock seconds of the last :meth:`fit`.
@@ -289,9 +287,7 @@ class Dependence(ABC):
         with torch.no_grad():
             return self.predictive(int(z.shape[0]), x).log_prob(z)
 
-    def marginal_drift(
-        self, z: Tensor, x: Optional[Tensor] = None, n_samples: int = 256
-    ) -> dict[str, Tensor]:
+    def marginal_drift(self, z: Tensor, x: Optional[Tensor] = None) -> dict[str, Tensor]:
         r"""How far the fitted :math:`q` is from having standard-normal marginals.
 
         For the rows of ``z`` (and ``x``), the implied marginal of each score
@@ -303,11 +299,9 @@ class Dependence(ABC):
         * ``"score_mean"``, ``"score_std"``: the same moments of the held-out
           scores ``z`` themselves (0 and 1 when the marginals are calibrated).
 
-        Exact where the rung has moments, Monte Carlo with ``n_samples`` draws
-        otherwise.  Large drift means :math:`q` is recalibrating the
-        marginals, see :class:`SklarJoint`.
+        Large drift means :math:`q` is recalibrating the marginals, see :class:`SklarJoint`.
         """
-        with torch.no_grad(), moment_draws(n_samples):
+        with torch.no_grad():
             pred = as_joint(self.predictive(int(z.shape[0]), x))
             mean, var = pred.mean, pred.variance
         return {
@@ -324,8 +318,7 @@ class Dependence(ABC):
         if x is not None and (x.dim() != 2 or x.shape[0] != z.shape[0]):
             raise ValueError(f"x must be [N, p] with N = {z.shape[0]}, got {tuple(x.shape)}")
         self._event_dim = int(z.shape[1])
-        self._dtype = z.dtype
-        self._device = z.device
+        self._like = z.new_empty(0)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
@@ -565,11 +558,11 @@ class _NetworkDependence(Dependence):
 
     def _context(self, n: int, x: Optional[Tensor]) -> Tensor:
         if self._units is None:
-            return torch.ones(n, 1, dtype=self._dtype, device=self._device)
+            return self._like.new_ones(n, 1)
         if x is None or x.shape[0] != n:
             raise ValueError(f"x must be [n, p] with n = {n}")
         loc, scale = self._units
-        return (x.to(device=self._device, dtype=self._dtype) - loc) / scale
+        return (x.to(self._like) - loc) / scale
 
     def fit(self, z: Tensor, x: Optional[Tensor] = None) -> _NetworkDependence:
         start = time.perf_counter()
@@ -946,7 +939,7 @@ class SchaakeShuffle(Dependence):
         assert self._x_train is not None and self._units is not None
         assert self.n_neighbors is not None
         loc, scale = self._units
-        xs = (x.to(device=self._device, dtype=self._dtype) - loc) / scale
+        xs = (x.to(self._like) - loc) / scale
         return nearest_rows(xs, self._x_train, min(self.n_neighbors, len(self._x_train)))
 
     def predictive(self, n: int, x: Optional[Tensor] = None) -> Empirical:

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from typing import Any, Optional, Union, cast
 
 import torch
@@ -74,6 +75,7 @@ from ..distributions.operators import (
 from ..distributions.pytree import (
     _PROVENANCE,
     _draw,
+    _draw_blocks,
     _map_params,
     _Normal,
     _reference_tensor,
@@ -84,7 +86,6 @@ from ..utils.numerics import matvec, row_blocks, seeded, solve_root, traced
 from ..utils.validation import to_tensor
 from ._common import (
     MOMENT_DRAWS,
-    MOMENT_SEED,
     flat_draws,
     moment_draws,
     sample_shape_of,
@@ -217,62 +218,69 @@ class JointPredictive(Distribution):
         """
         return _MarginalJoint(self, target_index(dims, self.event_dim))
 
+    def _closed_marginals(self) -> Optional[Distribution]:
+        """The marginals as one univariate distribution of batch shape ``[n, d]``, if they have
+        closed forms."""
+        return None
+
     def _per_target(self) -> Distribution:
         """The marginals as one univariate distribution of batch shape ``[n, d]``."""
-        return Empirical(_kept_draws(self), validate_args=False)
+        closed = self._closed_marginals()
+        return Empirical(_kept_draws(self), validate_args=False) if closed is None else closed
 
-    def _monte_carlo_moments(self, covariance: bool) -> tuple[Tensor, Optional[Tensor]]:
-        """Mean ``[n, d]`` and, if asked, covariance ``[n, d, d]`` from draws.
+    def _drawn_moments(self, covariance: bool = False) -> tuple[Tensor, Tensor, Optional[Tensor]]:
+        """Mean and variance ``[n, d]`` and, if asked, covariance ``[n, d, d]`` of draws.
 
-        The predictive keeps them, so the same object returns the same moments and scores that
-        need them do not draw again. The draws come from the caller's generators, or from a
-        fixed seed inside ``fixed_moment_seed``; ``moment_draws`` changes their number. Moments
-        that carry gradients are never kept, and those first computed under ``no_grad`` are
-        checked once more when gradients are enabled.
+        The draws have a random stream of their own, so that equal predictives have equal
+        moments, and come in blocks. The predictive keeps moments that carry no gradients.
         """
-        n_samples, seed = MOMENT_DRAWS.get(), MOMENT_SEED.get()
-        cache: dict[Any, Any] = self.__dict__.setdefault("_moments", {})
-        kept = cache.get((n_samples, seed))
-        grad = torch.is_grad_enabled()
-        if kept is not None and (kept["grad_checked"] or not grad):
-            if kept["cov"] is not None or not covariance:
-                return kept["mean"], kept["cov"]
+        n_samples, seed = MOMENT_DRAWS.get()
+        kept: dict[Any, Any] = vars(self).setdefault("_moments", {})
+        key = (n_samples, seed, torch.is_grad_enabled())
+        if key in kept and not (covariance and kept[key][2] is None):
+            return cast(tuple[Tensor, Tensor, Optional[Tensor]], kept[key])
         draw = self.rsample if self.has_rsample else self.sample
-        if seed is None:
-            draws = draw((n_samples,))
-        else:
-            with seeded(seed):
-                draws = draw((n_samples,))
-        mean = draws.mean(dim=0)
-        cov: Optional[Tensor] = None
-        if covariance:
-            centred = (draws - mean).movedim(0, 1)  # [n, S, d]
-            cov = centred.mT @ centred / max(n_samples - 1, 1)
-        if draws.requires_grad:
-            return mean, cov
-        if kept is not None:  # what was returned before stays what is returned
-            mean = kept["mean"]
-            cov = kept["cov"] if kept["cov"] is not None else cov
-        checked = grad or (kept is not None and kept["grad_checked"])
-        cache[(n_samples, seed)] = {"mean": mean, "cov": cov, "grad_checked": checked}
-        return mean, cov
+        near, total, squares, products = self._reference().new_zeros(4).unbind()
+        with nullcontext() if traced() else seeded(seed % 2**63):
+            for block in _draw_blocks(self, n_samples):
+                draws = draw(torch.Size((block.stop - block.start,)))
+                if block.start == 0:
+                    near = draws.detach().mean(0)
+                centred = (draws - near).movedim(0, 1)  # [n, S, d]
+                total = total + centred.sum(1)
+                squares = squares + centred.square().sum(1)
+                if covariance:
+                    products = products + centred.mT @ centred
+        off, k = total / n_samples, max(n_samples - 1, 1)
+        variance = ((squares - total * off) / k).clamp_min(0.0)
+        cov = (products - total.unsqueeze(-1) * off.unsqueeze(-2)) / k if covariance else None
+        out = near + off, variance, cov
+        if not (out[0].requires_grad or traced()):
+            kept[key] = out
+        return out
 
     @property
     def mean(self) -> Tensor:
-        """Predictive mean ``[n, d]``: in closed form, or from 512 draws that later calls reuse."""
-        return self._monte_carlo_moments(covariance=False)[0].clone()
-
-    @property
-    def covariance_matrix(self) -> Tensor:
-        """Predictive covariance ``[n, d, d]``: in closed form, or from the draws of ``mean``."""
-        cov = self._monte_carlo_moments(covariance=True)[1]
-        assert cov is not None
-        return cov.clone()
+        """Predictive mean ``[n, d]``: in closed form, or from 512 draws."""
+        closed = self._closed_marginals()
+        return self._drawn_moments()[0].clone() if closed is None else closed.mean
 
     @property
     def variance(self) -> Tensor:
-        """Predictive variance ``[n, d]``, the diagonal of :attr:`covariance_matrix`."""
-        return self.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+        """Predictive variance ``[n, d]``: in closed form, or from 512 draws."""
+        closed = self._closed_marginals()
+        return self._drawn_moments()[1].clone() if closed is None else closed.variance
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        """Predictive covariance ``[n, d, d]``: in closed form, or from 512 draws, whose
+        correlations are kept where the variances have closed forms."""
+        _, drawn, cov = self._drawn_moments(covariance=True)
+        closed, cov = self._closed_marginals(), cast(Tensor, cov)
+        if closed is None:
+            return cov.clone()
+        scale = (closed.variance / torch.where(drawn > 0, drawn, 1.0)).sqrt()
+        return cov * scale.unsqueeze(-1) * scale.unsqueeze(-2)
 
     @property
     def center(self) -> Tensor:
@@ -577,8 +585,12 @@ class DistributionJoint(JointPredictive):
         exact = _closed_marginal(self.distribution, idx, False)
         return super().marginal(idx) if exact is None else as_joint(exact)
 
-    def _per_target(self) -> Distribution:
-        return _per_target(self.distribution)
+    def _closed_marginals(self) -> Optional[Distribution]:
+        try:
+            first = _closed_marginal(self.distribution, [0], True)
+        except NotImplementedError:
+            return None
+        return None if first is None else _per_target(self.distribution)
 
     @property
     def mean(self) -> Tensor:
@@ -637,9 +649,16 @@ class _MarginalJoint(JointPredictive):
     def marginal(self, dims: Union[int, Sequence[int]]) -> JointPredictive:
         return self.base.marginal([self.dims[i] for i in target_index(dims, self.event_dim)])
 
+    def _per_target(self) -> Distribution:
+        return _map_params(lambda t: t[:, self.dims], _per_target(self.base))
+
     @property
     def mean(self) -> Tensor:
         return self.base.mean[:, self.dims]
+
+    @property
+    def variance(self) -> Tensor:
+        return self.base.variance[:, self.dims]
 
     @property
     def center(self) -> Tensor:
@@ -779,6 +798,20 @@ class KernelJoint(JointPredictive):
     def marginal(self, dims: Union[int, Sequence[int]]) -> KernelJoint:
         return KernelJoint(self.centres[..., target_index(dims, self.event_dim)])
 
+    @property
+    def mean(self) -> Tensor:
+        return self.centres.mean(1)
+
+    @property
+    def variance(self) -> Tensor:
+        return self.centres.var(1, correction=0) + 1.0
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        off = self.centres - self.mean.unsqueeze(1)
+        eye = torch.eye(self.event_dim, dtype=off.dtype, device=off.device)
+        return off.mT @ off / off.shape[1] + eye
+
 
 def smoothed(law: JointPredictive, n_draws: int = 256, width: float = 1.0) -> JointPredictive:
     r"""A density for the draws of ``law``: a normal kernel around each of ``n_draws``.
@@ -847,10 +880,15 @@ class MixtureJoint(Mixture, JointPredictive):
     def _moments_of(self, name: str) -> Tensor:
         """The components' ``name``, ``[n, K, ...]``, each from its share of the draws."""
         out = []
-        for component, k in zip(self.components, self._component_draws(MOMENT_DRAWS.get())):
-            with moment_draws(k):
-                out.append(getattr(component, name))
+        for i, k in enumerate(self._component_draws(MOMENT_DRAWS.get()[0])):
+            with moment_draws(k, i):
+                out.append(getattr(self.components[i], name))
         return torch.stack(out, dim=1)
+
+    def _means(self) -> Tensor:
+        """The components' means ``[n, K, d]`` around that of the mixture."""
+        means = self._moments_of("mean")
+        return means - (self.probs.unsqueeze(-1) * means).sum(1, keepdim=True)
 
     @property
     def mean(self) -> Tensor:
@@ -861,16 +899,16 @@ class MixtureJoint(Mixture, JointPredictive):
         return (self.probs.unsqueeze(-1) * self._moments_of("center")).sum(1)
 
     @property
-    def covariance_matrix(self) -> Tensor:
-        # Covariances first: a component without closed forms then draws once for both.
-        covs, means = self._moments_of("covariance_matrix"), self._moments_of("mean")
-        centred = means - (self.probs.unsqueeze(-1) * means).sum(1, keepdim=True)
-        spread = centred.unsqueeze(-1) * centred.unsqueeze(-2)
-        return (self.probs[..., None, None] * (covs + spread)).sum(1)
+    def variance(self) -> Tensor:
+        within_each = self._moments_of("variance")
+        return (self.probs.unsqueeze(-1) * (within_each + self._means().square())).sum(1)
 
     @property
-    def variance(self) -> Tensor:
-        return self.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+    def covariance_matrix(self) -> Tensor:
+        # Covariances first: a component without closed forms then draws once for both.
+        covs, off = self._moments_of("covariance_matrix"), self._means()
+        spread = off.unsqueeze(-1) * off.unsqueeze(-2)
+        return (self.probs[..., None, None] * (covs + spread)).sum(1)
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> MixtureJoint:
         idx = target_index(dims, self.event_dim)
