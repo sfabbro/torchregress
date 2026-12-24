@@ -8,14 +8,13 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.numerics import median, nearest_rows, row_blocks, to_f64
+from ..utils.numerics import median, nearest_rows, row_blocks, to_f64, units_of
 from .point import mae, nmad, rmse
 
 
 def _standardize(features: Tensor) -> Tensor:
-    mu = features.mean(dim=0, keepdim=True)
-    sd = features.std(dim=0, keepdim=True).clamp_min(1e-12)
-    return (features - mu) / sd
+    loc, scale = units_of(features)
+    return (features - loc) / scale
 
 
 def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
@@ -47,7 +46,7 @@ def neighbour_target_gap(features: Any, target: Any, *, k: int = 10) -> Tensor:
     f = _standardize(f)
     idx = nearest_rows(f, f, k, skip_self=True)
     gaps = (y[idx] - y[:, None]).abs().mean(dim=1)
-    return median(gaps) / y.std().clamp_min(1e-12)
+    return median(gaps) / units_of(y)[1]
 
 
 def target_ordering(
@@ -126,10 +125,8 @@ def frozen_readout_metrics(
     ft, yt = f[train], y[train]
     fe, ye = f[test], y[test]
     # Standardize features on train, add intercept.
-    mu = ft.mean(dim=0, keepdim=True)
-    sd = ft.std(dim=0, keepdim=True).clamp_min(1e-12)
-    ft = (ft - mu) / sd
-    fe = (fe - mu) / sd
+    loc, scale = units_of(ft)
+    ft, fe = (ft - loc) / scale, (fe - loc) / scale
     design = torch.cat([torch.ones(ft.shape[0], 1, dtype=ft.dtype, device=ft.device), ft], dim=1)
     coef = torch.linalg.lstsq(design, yt.unsqueeze(-1)).solution
     design_e = torch.cat([torch.ones(fe.shape[0], 1, dtype=fe.dtype, device=fe.device), fe], dim=1)

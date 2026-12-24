@@ -440,8 +440,8 @@ def test_robust_location_and_scale() -> None:
     observed = torch.ones_like(y, dtype=torch.bool)
     loc, scale = _robust_location_scale(y, observed)
     torch.testing.assert_close(loc, torch.tensor([1.0, 2.0]))
-    # Four equal values have no median deviation: the standard deviation (1.6) instead.
-    torch.testing.assert_close(scale, 3.0 * torch.tensor([1.6, 1.4826]))
+    # Four equal values have no median deviation: the standard deviation (3.2^0.5) instead.
+    torch.testing.assert_close(scale, 3.0 * torch.tensor([3.2**0.5, 1.4826]))
     observed[0, 1] = False  # 1, 2, 3 and 4 are left
     loc, scale = _robust_location_scale(torch.where(observed, y, 1e9), observed)
     torch.testing.assert_close(loc[1], torch.tensor(2.5))
@@ -660,7 +660,10 @@ def test_arrays_and_frames_give_the_fit_of_the_tensors(kind: str) -> None:
         warnings.simplefilter("error")  # such as torch's "array is not writable"
         model = JointRegressor("gaussian", **TINY).fit(*given)
         pred = model.predict(given[0][:7])
+    if kind != "lists":  # numbers of 64 bits keep their digits; lists have torch's default
+        y = y.double()
     reference = JointRegressor("gaussian", **TINY).fit(x, y)
+    assert pred.dtype == y.dtype
     assert torch.equal(pred.mean, reference.predict(x[:7]).mean)
     assert torch.equal(pred.log_prob(given[1][:7]), reference.predict(x[:7]).log_prob(y[:7]))
     inside = model.region(given[0][:7], alpha=0.2).contains(given[1][:7])

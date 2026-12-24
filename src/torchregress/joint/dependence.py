@@ -83,7 +83,7 @@ from ..losses.gaussian import regression_factor
 from ..losses.mdn import MixtureDensityLoss
 from ..models._residual import ResidualNetwork
 from ..models.flows import create_flow_model
-from ..utils.numerics import nearest_rows, normal_icdf, safe_cholesky, seeded
+from ..utils.numerics import nearest_rows, normal_icdf, safe_cholesky, seeded, units_of
 from ._common import moment_draws, target_index, train
 from .predictive import GaussianJoint, JointPredictive, as_joint
 
@@ -530,13 +530,6 @@ class GaussianCopula(Dependence):
 # ─────────────────────────────────────────────────────────────── rungs with a network
 
 
-def _standardiser(x: Tensor) -> tuple[Tensor, Tensor]:
-    mean = x.mean(0)
-    std = x.std(0) if x.shape[0] > 1 else torch.ones_like(mean)
-    std = torch.where(std > 0, std, torch.ones_like(std))
-    return mean, std
-
-
 class _NetworkDependence(Dependence):
     """A score density whose parameters a network gives for each ``x``.
 
@@ -582,7 +575,7 @@ class _NetworkDependence(Dependence):
         start = time.perf_counter()
         self._remember(z, x)
         self.conditional = x is not None
-        self._units = None if x is None else _standardiser(x.to(device=z.device, dtype=z.dtype))
+        self._units = None if x is None else units_of(x.to(device=z.device, dtype=z.dtype))
         n_rows, d = z.shape
         with seeded(self.seed):
             net = self._network(d, 0 if x is None else int(x.shape[1]))
@@ -942,7 +935,7 @@ class SchaakeShuffle(Dependence):
             if x is None:
                 raise ValueError("n_neighbors needs covariates x")
             x = x.to(device=z.device, dtype=z.dtype)
-            self._units = loc, scale = _standardiser(x)
+            self._units = loc, scale = units_of(x)
             self._x_train = (x - loc) / scale
             self.conditional = True
         self.fit_time_ = time.perf_counter() - start

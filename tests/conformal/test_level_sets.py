@@ -15,15 +15,19 @@ from torch.distributions import (
     AffineTransform,
     Bernoulli,
     Categorical,
+    Cauchy,
     ComposeTransform,
     Distribution,
     ExpTransform,
+    FisherSnedecor,
     Gamma,
     Independent,
+    LogNormal,
     MixtureSameFamily,
     NegativeBinomial,
     Normal,
     Poisson,
+    StudentT,
 )
 
 import torchregress.metrics as M
@@ -120,6 +124,31 @@ def test_weighted_sets_that_hold_every_value() -> None:
 def _bimodal(n: int) -> MixtureSameFamily:
     loc = torch.tensor([-2.0, 2.0], dtype=F64).expand(n, 2)
     return MixtureSameFamily(Categorical(torch.ones(n, 2, dtype=F64)), Normal(loc, 0.5))
+
+
+HEAVY = {
+    "StudentT": lambda m: StudentT(torch.full_like(m, 1.5), m, 1.0),
+    "Cauchy": lambda m: Cauchy(m, 0.5),
+    "log-normal": lambda m: LogNormal(m, 2.0),
+    "narrow and broad": lambda m: mixture([Normal(m, 1e-3), Normal(m + 0.3, 1.0)]),
+    "without a CDF": lambda m: FisherSnedecor(torch.full_like(m, 4.0), m.exp()),
+}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("name", HEAVY)
+def test_the_interval_of_a_set_holds_it_whatever_the_tails(name: str, dtype: torch.dtype) -> None:
+    """The mode may be a thousandth as wide as the spread, which may be infinite."""
+    torch.manual_seed(0)
+    pred = HEAVY[name](torch.randn(4000, dtype=dtype))
+    y = pred.sample()
+    half = [tree_map(lambda t: t[k::2] if t.dim() else t, pred) for k in (0, 1)]  # noqa: B023
+    for alpha in (0.1, 0.5):
+        out = CTI(alpha).fit(half[0], y[::2])(half[1])
+        held, (lower, upper) = contains(out, y[1::2]), interval(out)
+        assert abs(held.double().mean() - (1 - alpha)) < 0.05
+        within = (lower <= y[1::2]) & (y[1::2] <= upper)
+        assert (held & ~within).double().mean() < 2e-3
 
 
 def test_the_gap_between_two_modes_is_out() -> None:

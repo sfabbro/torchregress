@@ -34,7 +34,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from typing import Any, Optional, TypeVar
 
 import torch
@@ -671,15 +671,26 @@ def _register_torchregress() -> None:
     _register(StudentTMixture, stm_parts, stm_build)
 
 
+def _widest(values: Iterable[Any]) -> Optional[Tensor]:
+    """The first floating tensor of the highest precision among ``values``, if there is one."""
+    found = None
+    for value in values:
+        if isinstance(value, Tensor) and value.is_floating_point():
+            if found is None or value.dtype.itemsize > found.dtype.itemsize:
+                found = value
+    return found
+
+
 def _reference_tensor(d: Distribution) -> Tensor:
-    """A floating tensor of ``d``, for its dtype and device: a leaf, else an empty
-    tensor of the ``dtype`` and ``device`` it declares (a ``JointPredictive``,
-    whose mean may cost draws), else ``d.mean``, else that of the distribution it
-    transforms (``base``, as in a normalizing flow, or ``base_dist``), else a draw
-    (a distribution from another library that has none of these)."""
-    for leaf in _pytree.tree_leaves(d):
-        if isinstance(leaf, Tensor) and leaf.is_floating_point():
-            return leaf
+    """A floating tensor of ``d``, for its dtype and device: the leaf of the highest
+    precision (units in double precision around a network in single make a distribution in
+    double), else an empty tensor of the ``dtype`` and ``device`` it declares (a
+    ``JointPredictive``, whose mean may cost draws), else ``d.mean``, else that of the
+    distribution it transforms (``base``, as in a normalizing flow, or ``base_dist``), else a
+    draw (a distribution from another library that has none of these)."""
+    leaf = _widest(_pytree.tree_leaves(d))
+    if leaf is not None:
+        return leaf
     try:
         dtype, device = getattr(d, "dtype"), getattr(d, "device")
     except (AttributeError, NotImplementedError):

@@ -43,7 +43,7 @@ from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.masking import match_target
 from torchregress.distributions.operators import _covariance, _diag_normal, _per_target
 from torchregress.distributions.pytree import _draw
-from torchregress.utils.numerics import row_blocks, traced, work_dtype
+from torchregress.utils.numerics import row_blocks, traced, units_of, work_dtype
 from torchregress.utils.validation import as_dist
 
 from ._common import as_float, draws_of, reduce_scores
@@ -229,7 +229,8 @@ def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: in
     if len(dist.event_shape) != 1:
         raise ValueError("tarp_level needs a vector event (event_shape [D])")
     y = match_target(dist, y_true)
-    draws = draws_of(dist, n_samples)
+    with torch.no_grad():  # ranks have no gradient
+        draws = draws_of(dist, n_samples)
     ref = torch.as_tensor(reference, dtype=y.dtype, device=y.device)
     distance = torch.linalg.vector_norm(y - ref, dim=-1)
     # The draws nearer to the reference are the ones above ``-distance``.
@@ -463,7 +464,8 @@ def sbc_ranks(pred: Distribution, y_true: Any, *, n_samples: int = 256, seed: in
     """
     dist = as_dist(pred, "sbc_ranks")
     y = match_target(dist, y_true)
-    draws = draws_of(dist, n_samples)
+    with torch.no_grad():  # ranks have no gradient
+        draws = draws_of(dist, n_samples)
     _refuse_nan(y, draws, "targets and draws")
     return _rank(y, draws, _generator(seed))
 
@@ -527,12 +529,14 @@ def multivariate_ranks(
     if len(dist.event_shape) != 1 or dist.event_shape[0] < 2:
         raise ValueError("multivariate_ranks needs a vector of targets; use sbc_ranks for one")
     y = match_target(dist, y_true)
-    draws = draws_of(dist, n_samples)
+    with torch.no_grad():  # ranks have no gradient
+        draws = draws_of(dist, n_samples)
     _refuse_nan(y, draws, "targets and draws")
     batch, d = y.shape[:-1], y.shape[-1]
     pool = torch.cat([y.unsqueeze(0), draws.expand(-1, *y.shape)]).to(work_dtype(y.device))
     pool = pool.reshape(len(pool), -1, d)  # [S + 1, N, D]
-    pool = (pool - pool.mean(0)) / pool.std(0).clamp_min(torch.finfo(pool.dtype).tiny)
+    loc, scale = units_of(pool)
+    pool = (pool - loc) / scale
     # Ranks in the pool, 0 .. S; tied members share their average rank.
     values = pool.movedim(0, -1).contiguous()
     ordered = values.sort(-1).values

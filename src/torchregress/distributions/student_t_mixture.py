@@ -916,9 +916,13 @@ def _mixture_tail_quantile(
     ``tol * (|x| + w·scale)`` or after ``max_iter`` iterations.  When every ``df`` is
     infinite and every scale positive (a Gaussian mixture) the bracket is the range of
     the components' own quantiles and the CDF and density are evaluated in closed
-    Gaussian form.  Shared by :meth:`StudentTMixture.marginal_quantile` and the
-    quantiles of mixtures of Normals or Student-t's.
+    Gaussian form.  Values are taken from the centre of the mixture: a date has too few
+    digits left beside its spread.  Shared by :meth:`StudentTMixture.marginal_quantile` and
+    the quantiles of mixtures of Normals or Student-t's.
     """
+    w = logw.exp()
+    centre = (w * loc).sum(-1)
+    loc = loc - centre.unsqueeze(-1)
     tail_k, upper_k = tail.unsqueeze(-1), upper.unsqueeze(-1)
     zq = normal_icdf(tail_k)
     zq = torch.where(upper_k, -zq, zq)
@@ -935,7 +939,6 @@ def _mixture_tail_quantile(
         below, above = (torch.where(upper_k == far, 1.0 - tail_k, tail_k) for far in (True, False))
         lo = (loc - _t_tail_bound(below, df) * scale).amin(-1)
         hi = (loc + _t_tail_bound(above, df) * scale).amax(-1)
-    w = logw.exp()
     ref = (w * scale).sum(-1)
     # Start: weighted average of approximate component quantiles (normal
     # quantile plus the first Cornish-Fisher term of the t; exact at nu = inf).
@@ -989,4 +992,4 @@ def _mixture_tail_quantile(
         )
         x[active], lo[active], hi[active], dx_old[active] = x_new, lo_a, hi_a, dx
         active = active[~done]
-    return x
+    return centre + x

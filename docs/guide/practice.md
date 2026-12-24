@@ -11,7 +11,9 @@ icon: lucide/wrench
    visits of one patient, go to the same side.
 2. **Standardize** the inputs and the targets with the mean and scale of the training rows. A torch
    `Transform` holds the units: `units.inv(y)` for training, and
-   [`propagate`][torchregress.distributions.propagate]`(units, pred)` for the prediction.
+   [`propagate`][torchregress.distributions.propagate]`(units, pred)` for the prediction. For dates
+   and positions, whose digits single precision does not hold, compute the units and
+   `units.inv(y)` in double precision: the prediction then has it too.
 3. **Fit a baseline** with squared error, and check that it beats a constant and a linear model.
 4. **Predict a distribution**, Gaussian first, and compare [`nll`][torchregress.metrics.nll] and
    [`crps`][torchregress.metrics.crps] with the baseline. The mean should not get worse.
@@ -75,6 +77,7 @@ and other fitted models join through
 | Right coverage on average, wrong in groups | one threshold for all rows | `normalize=True`, `groups=`, `x=` in [Intervals](intervals.md#coverage-where-you-need-it) |
 | Infinite intervals | too few calibration rows for this `alpha`: at least `1 / alpha - 1` per group | a larger `alpha`, fewer groups, `cv=` |
 | Coverage that drops on new data | the data changed | [Data that change](shift.md) |
+| Zero, infinite or NaN scores of very small or large targets | PyTorch squares scales, which leaves the range of single precision beyond about 1e-19 and 1e19 | other units, or double precision |
 
 ## Speed
 

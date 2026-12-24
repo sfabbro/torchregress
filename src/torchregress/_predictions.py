@@ -14,7 +14,6 @@ from torch import Tensor
 from torch.distributions import Distribution, Independent, TransformedDistribution
 
 from .distributions._support import atoms
-from .distributions._univariate import _quantile
 from .distributions.pytree import _reference_tensor
 from .utils.validation import as_dist, match_shape
 
@@ -109,14 +108,3 @@ def continuous(dist: Distribution, who: str) -> None:
     base = scalar_base(as_dist(dist, who))
     if atoms(base) > 1:
         raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
-
-
-def quantile_at(dist: Distribution, level: Tensor) -> Tensor:
-    """Per-element quantiles of a scalar-event (or ``Independent``) distribution at
-    ``level``, which has its value shape."""
-    base = scalar_base(dist)
-    if base.event_shape:
-        raise TypeError(f"quantiles need a scalar event, got {type(dist).__name__}")
-    ref = _reference_tensor(base)
-    q = _quantile(base, level.to(ref.dtype).reshape(base.batch_shape))
-    return q.reshape(dist.batch_shape + dist.event_shape)

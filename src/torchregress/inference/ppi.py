@@ -211,8 +211,11 @@ def ppi_quantile(
     # Differences of shares can decrease: sorting is the monotone rearrangement.
     level = _cdf(StudentT(df, 0.0, 1.0), z).sort().values
     levels = torch.arange(1, _LEVELS, dtype=torch.float64, device=y.device) / _LEVELS
-    first = torch.searchsorted(level, levels).clamp_max(len(points) - 1)
-    return QuantileDistribution(levels.to(like), points[first].to(like))
+    at = points[torch.searchsorted(level, levels).clamp_max(len(points) - 1)]
+    # The CDF jumps at a point: the lowest and the highest level there say all.
+    ends = torch.ones_like(at, dtype=torch.bool)
+    ends[1:-1] = at[2:] != at[:-2]
+    return QuantileDistribution(levels[ends].to(like), at[ends].to(like))
 
 
 def _thinned(v: Tensor) -> Tensor:

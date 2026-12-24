@@ -659,7 +659,9 @@ class LatentLabelLoss(BaseLoss):
         """
         (log_w, loc, root), _ = self._given(y_pred, target, in_parent, context, weights_only=False)
         factor = _lower_factor(root)
-        least = torch.finfo(loc.dtype).eps * (1.0 + loc.abs())  # for an exact label, or a draw
+        # An exact label, or a draw, has the spread of its rounding.
+        info = torch.finfo(loc.dtype)
+        least = (info.eps * loc.abs()).clamp_min(info.tiny**0.5)
         width = factor.diagonal(dim1=-2, dim2=-1)
         factor = factor + (least - width).clamp_min(0.0).diag_embed()
         law = StudentTMixture(log_w, loc, scale_tril=factor, validate_args=False)
@@ -776,12 +778,11 @@ class OrthogonalResidualForward(nn.Module):
             jac_w, resid_w = jac / s.unsqueeze(-1), resid / s
         else:
             s, jac_w, resid_w = None, jac, resid
-        gram = jac_w.transpose(-1, -2) @ jac_w  # [N, D, D]
-        d = gram.shape[-1]
-        scale = gram.diagonal(dim1=-2, dim2=-1).mean(-1).clamp_min(1e-30)
-        eye = torch.eye(d, dtype=gram.dtype, device=gram.device)
-        gram = gram + (self.ridge * scale)[:, None, None] * eye
-        coef = torch.linalg.solve(gram, (jac_w.transpose(-1, -2) @ resid_w.unsqueeze(-1)))
+        # Columns of unit length: the units of a parameter do not matter.
+        length = torch.linalg.vector_norm(jac_w, dim=-2, keepdim=True)
+        jac_w = jac_w / torch.where(length > 0, length, 1.0)
+        gram = jac_w.mT @ jac_w + self.ridge * torch.eye(jac_w.shape[-1]).to(jac_w)  # [N, D, D]
+        coef = torch.linalg.solve(gram, jac_w.mT @ resid_w.unsqueeze(-1))
         par_w = (jac_w @ coef).squeeze(-1)
         return par_w if s is None else par_w * s
 
@@ -817,6 +818,5 @@ class OrthogonalResidualForward(nn.Module):
         jac = self._jacobian(theta, context)
         par = self._project(jac, discrepancy, noise_std)
         s = 1.0 if noise_std is None else noise_std
-        num = (par / s).square().sum(-1)
-        den = (discrepancy / s).square().sum(-1).clamp_min(1e-30)
-        return num / den
+        num, den = (torch.linalg.vector_norm(v / s, dim=-1) for v in (par, discrepancy))
+        return (num / den.clamp_min(torch.finfo(den.dtype).tiny)).square()

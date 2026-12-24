@@ -85,8 +85,9 @@ class DensityWeights(nn.Module):
 
     def fit(self, y: Tensor) -> DensityWeights:
         """Estimate the density of the training targets ``y`` and return ``self``."""
-        y = self._scalar(y.detach())
-        y = y[y.isfinite()].to(self.grid)
+        y, device = self._scalar(y.detach()), self.grid.device
+        double = y.dtype == torch.float64 and device.type != "mps"  # the digits of a date
+        y = y[y.isfinite()].to(device, torch.float64 if double else torch.float32)
         if y.numel() < 2 or y.min() == y.max():
             raise ValueError("fit needs at least two different finite targets")
         width = self.bandwidth
@@ -99,7 +100,8 @@ class DensityWeights(nn.Module):
             width = 0.9 * (spread or y.std().item()) * y.numel() ** -0.2
         # Linear binning on a grid, then one 512 x 512 smoothing: the cost does not grow
         # with N^2 as it does for the exact estimate.
-        self.grid = torch.linspace(y.min().item(), y.max().item(), 512).to(self.grid)
+        ends = y.min().item(), y.max().item()
+        self.grid = torch.linspace(*ends, 512, dtype=y.dtype, device=y.device)
         low, fraction = self._cell(y)
         mass = torch.zeros_like(self.grid)
         mass.index_add_(0, low, 1.0 - fraction).index_add_(0, low + 1, fraction)

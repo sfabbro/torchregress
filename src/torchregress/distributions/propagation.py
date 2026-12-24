@@ -31,7 +31,15 @@ from ._affine import AffineTransformed, _apply, _Map
 from ._special import _lower_factor
 from ._support import Transformed, atoms, counts
 from .operators import Mixture, _per_row, _root
-from .pytree import _SET, BoundsSet, _carry_bounds, _map_params
+from .pytree import (
+    _SET,
+    BoundsSet,
+    _carry_bounds,
+    _map_params,
+    _reference_tensor,
+    _widest,
+    tree_map,
+)
 
 __all__ = ["propagate"]
 
@@ -52,6 +60,27 @@ def _jacobian(fn: Callable[[Tensor], Tensor], x: Tensor) -> tuple[Tensor, Tensor
     return out, torch.vmap(pull)(seeds.expand(m, *out.shape))[0].movedim(0, -2)
 
 
+def _in_units(dist: Distribution, loc: Any, scale: Any) -> Distribution:
+    """The distribution of ``loc + scale * Y``, in the precision of the units if theirs is higher:
+    a network works in single precision, which has not enough digits for a date or a position."""
+    shape = dist.batch_shape + dist.event_shape
+    loc, scale = (_per_row(v, shape) if isinstance(v, Tensor) else v for v in (loc, scale))
+    finest = _widest((loc, scale))
+    if finest is not None and finest.dtype.itemsize > _reference_tensor(dist).dtype.itemsize:
+        dtype = finest.dtype
+        dist = tree_map(
+            lambda t: t.to(dtype) if isinstance(t, Tensor) and t.is_floating_point() else t, dist
+        )
+        # A flow keeps the precision of its weights, and torch that of the values where the
+        # units have no dimension.
+        loc, scale = (
+            v.expand(shape) if isinstance(v, Tensor) and not v.dim() else v for v in (loc, scale)
+        )
+    return _carry_bounds(
+        dist, _apply(dist, _Map(k=scale, delta=loc)), lambda bound: loc + scale * bound
+    )
+
+
 def _through(transform: Transform, dist: Distribution) -> Distribution:
     """The exact distribution of ``transform(Y)``, in a family that has moments if there is one,
     with the image of the calibrated interval if ``dist`` has one."""
@@ -68,14 +97,7 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
                 "propagate needs an AffineTransform with a positive scale; for a decreasing map "
                 "use TransformedDistribution(dist, transform)"
             )
-        shape = dist.batch_shape + dist.event_shape
-        loc, scale = (
-            _per_row(v, shape) if isinstance(v, Tensor) else v
-            for v in (transform.loc, transform.scale)
-        )
-        return _carry_bounds(
-            dist, _apply(dist, _Map(k=scale, delta=loc)), lambda bound: loc + scale * bound
-        )
+        return _in_units(dist, transform.loc, transform.scale)
     return _carry_bounds(dist, _transformed(transform, dist), transform)
 
 
@@ -128,7 +150,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     their units: with ``units = AffineTransform(mean, std)``, train on ``units.inv(y)`` and predict
     with ``propagate(units, dist)``. An affine transform keeps the family of ``dist``, whichever it
     is, and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``; both keep the mean and the
-    variance. Any other transform gives a
+    variance. Units in double precision give a prediction in double precision: the single precision
+    of a network has not the digits of a date. Any other transform gives a
     :class:`~torch.distributions.transformed_distribution.TransformedDistribution`. The values of
     a count and the bounds of :func:`censor` keep their probabilities under each of them.
 

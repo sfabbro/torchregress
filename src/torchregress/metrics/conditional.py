@@ -23,7 +23,7 @@ import torch
 from scipy.special import chdtri
 from torch import Tensor
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import units_of, work_dtype
 from ..utils.validation import to_tensor
 
 __all__ = [
@@ -53,7 +53,8 @@ def _check_confidence(confidence: float) -> None:
 
 
 def _standardise(x: Tensor, like: Tensor) -> Tensor:
-    return (x - like.mean(0)) / like.std(0).clamp_min(1e-12)
+    loc, scale = units_of(like)
+    return (x - loc) / scale
 
 
 def _logistic(basis: Tensor, hits: Tensor, penalty: Tensor) -> tuple[Tensor, Tensor]:

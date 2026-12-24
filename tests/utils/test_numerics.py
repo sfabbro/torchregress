@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -27,6 +28,7 @@ from torchregress.utils.numerics import (
     safe_cholesky,
     seeded,
     solve_root,
+    units_of,
 )
 
 F64 = torch.float64
@@ -156,6 +158,23 @@ def test_median_matches_numpy(n: int) -> None:
         want = np.median(row[seen].numpy()) if seen.any() else math.nan
         np.testing.assert_equal(float(got), want)
     assert math.isnan(float(median(torch.empty(0))))
+
+
+def test_the_units_of_columns() -> None:
+    x = torch.tensor([[1.0, 1e-17, 3.0, 0.0], [2.0, 3e-17, 3.0, 0.0], [6.0, 5e-17, 3.0, 0.0]])
+    loc, scale = units_of(x)
+    close = partial(torch.testing.assert_close, rtol=1e-6, atol=0.0)
+    close(loc, torch.tensor([3.0, 3e-17, 3.0, 0.0]))
+    # The standard deviation, or the size of a constant column (1 for zeros).
+    close(scale, torch.tensor([7**0.5, 2e-17, 3.0, 1.0]))
+    close(units_of(x, still=1e-6)[1], torch.tensor([7**0.5, 2e-17, 3e-6, 1e-6]))
+    close(units_of(x[:1])[1], torch.tensor([1.0, 1e-17, 3.0, 1.0]))  # one row does not vary
+    # A sum of a tenth and rounding is no variation either.
+    close(units_of(torch.tensor([[0.1 + 0.2], [0.3]], dtype=F64))[1], torch.tensor([0.3]).to(F64))
+    seen = torch.tensor([[1, 0, 1, 1], [1, 1, 0, 1], [0, 1, 1, 1]], dtype=torch.bool)
+    loc, scale = units_of(torch.where(seen, x, math.nan), seen)
+    close(loc, torch.tensor([1.5, 4e-17, 3.0, 0.0]))
+    close(scale, torch.tensor([0.5**0.5, 2**0.5 * 1e-17, 3.0, 1.0]))
 
 
 def test_mad_constant() -> None:

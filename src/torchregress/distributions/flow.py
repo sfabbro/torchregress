@@ -15,7 +15,7 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
 from ._univariate import _from_normal_scores, _normal_scores
 from .operators import _no_marginals, _register_marginal
-from .pytree import _register
+from .pytree import _register, _widest
 
 __all__ = ["FlowDistribution"]
 
@@ -85,9 +85,11 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
     support = constraints.real_vector
 
     def __init__(self, flow: nn.Module, context: Tensor) -> None:
-        self.flow, self.context = flow, context
+        weight = _widest(flow.parameters())
+        self._dtype = context.dtype if weight is None else weight.dtype
+        self.flow, self.context = flow, context.to(self._dtype)
         # create_flow_model records the size of the context; an unconditional flow reads none.
-        given = context[..., :0] if getattr(flow, "context", None) == 0 else context
+        given = self.context[..., :0] if getattr(flow, "context", None) == 0 else self.context
         law = cast(Any, flow)(given)
         super().__init__(law.transform, law.base)
 
@@ -116,6 +118,7 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
 
     def _through(self, fn: Callable[[NormalizingFlow, Tensor], Tensor], value: Tensor) -> Tensor:
         """``fn(self, value)``, in blocks if no gradient is recorded."""
+        value = value.to(self._dtype)
         shape = torch.broadcast_shapes(value.shape[:-1], self.batch_shape)
         blocks = row_blocks(shape.numel(), self._held)
         if torch.is_grad_enabled() or len(blocks) < 2:

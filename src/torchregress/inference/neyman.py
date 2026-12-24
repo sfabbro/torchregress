@@ -44,6 +44,7 @@ from ..utils.numerics import (
     row_blocks,
     seeded,
     to_f64,
+    units_of,
 )
 from ..utils.validation import alpha_levels
 
@@ -180,8 +181,7 @@ class CriticalValueRegressor:
             raise ValueError("theta and statistic must be finite")
         if (x is None) != (self.statistic_fn is None) or (x is not None and len(x) != len(theta)):
             raise ValueError("x goes with statistic_fn, and needs one row per parameter")
-        spread = theta.std(0)
-        self._loc, self._scale = theta.mean(0), torch.where(spread > 0, spread, 1.0)
+        self._loc, self._scale = units_of(theta)
         z = (theta - self._loc) / self._scale
         if self.method == "mlp":
             self._predict = self._fit_network(z, statistic)
@@ -210,7 +210,7 @@ class CriticalValueRegressor:
         shift = 0.01 * statistic.mean()
         logs = bool((statistic >= 0).all()) and bool(shift > 0)
         target = (statistic + shift).log() if logs else statistic
-        loc, scale = target.mean(), target.std().clamp_min(1e-12)
+        loc, scale = units_of(target)
         target = (target - loc) / scale
         order = sorted(range(len(self._levels)), key=lambda i: -self._levels[i])
         levels = target.new_tensor([1.0 - self._levels[i] for i in order])

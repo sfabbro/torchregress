@@ -127,6 +127,19 @@ def test_crossed_and_tied_quantiles_become_valid() -> None:
         torch.testing.assert_close(y, torch.full_like(y, 1000.0), rtol=1e-4, atol=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("zero", [0.0, 4096.0])
+def test_tied_quantiles_move_apart_around_their_value(zero: float, dtype: torch.dtype) -> None:
+    levels = torch.arange(1, 200, dtype=dtype) / 200
+    values = zero + torch.arange(199.0, dtype=dtype).div(50, rounding_mode="floor")  # 0, 1, 2, 3
+    dist = QuantileDistribution(levels, values)
+    assert bool((dist.values.diff() > 0).all())
+    apart = 1e-4 if zero == 0.0 or dtype == F64 else 0.03  # neighbouring numbers are 5e-4 apart
+    torch.testing.assert_close(dist.values, values, rtol=0.0, atol=apart)
+    middle = dist.values.reshape(-1)[:50].double().mean() - zero
+    assert abs(float(middle)) < 0.03 * apart
+
+
 def test_outer_quantiles_that_coincide_do_not_end_the_density() -> None:
     values = Normal(0.0, 1.0).icdf(LEVELS)
     exact = QuantileDistribution(LEVELS, values)

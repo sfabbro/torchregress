@@ -16,7 +16,7 @@ from ..joint.predictive import JointPredictive
 from ..losses.nre import NeuralRatioLoss, in_batch_negative_index
 from ..models._residual import ResidualNetwork
 from ..models.ratio import RatioClassifier
-from ..utils.numerics import row_blocks, seeded
+from ..utils.numerics import row_blocks, seeded, units_of
 
 __all__ = ["MarginalRatioEstimator", "RatioPosterior"]
 
@@ -313,12 +313,13 @@ class MarginalRatioEstimator(nn.Module):
             val, tr = perm[:n_val], perm[n_val:]
             if standardize:
                 with torch.no_grad():
-                    self.theta_loc.copy_(theta[tr].mean(0))
-                    self.theta_scale.copy_(theta[tr].std(0).clamp_min(1e-12))
+                    loc, scale = units_of(theta[tr])
+                    self.theta_loc.copy_(loc)
+                    self.theta_scale.copy_(scale)
                     if self.x_loc is not None and self.x_scale is not None:
-                        xt = x[tr].reshape(len(tr), -1)
-                        self.x_loc.copy_(xt.mean(0))
-                        self.x_scale.copy_(xt.std(0).clamp_min(1e-12))
+                        loc, scale = units_of(x[tr].reshape(len(tr), -1))
+                        self.x_loc.copy_(loc)
+                        self.x_scale.copy_(scale)
             n_train = int(tr.numel())
 
             def batch_loss(rows: Tensor) -> Tensor:

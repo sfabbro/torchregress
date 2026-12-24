@@ -132,6 +132,27 @@ def to_f64(x: Any) -> Tensor:
     return (x.cpu() if x.device.type == "mps" else x).to(torch.float64)
 
 
+def units_of(
+    x: Tensor, observed: Optional[Tensor] = None, *, still: float = 1.0
+) -> tuple[Tensor, Tensor]:
+    """Mean and standard deviation of each column of ``x [n, ...]``, of its ``observed`` entries.
+
+    A column that varies by no more than rounding has ``still`` times its size as its unit (of 1
+    if it is zero). There is no other floor: a flux of 1e-17 varies as much as a mass of 1e11.
+    """
+    if observed is None:
+        loc, correction = x.mean(0), min(1, len(x) - 1)
+        spread = x.std(0, correction=correction)
+    else:  # a missing entry at the mean adds nothing
+        count = observed.sum(0)
+        loc = torch.where(observed, x, 0.0).sum(0) / count
+        x = torch.where(observed, x, loc)
+        spread = x.std(0) * ((len(x) - 1) / (count - 1)).sqrt()
+    size = x.abs().amax(0)
+    varies = spread > torch.finfo(x.dtype).eps * size
+    return loc, torch.where(varies, spread, still * torch.where(size > 0, size, 1.0))
+
+
 # ---------------------------------------------------------------------------
 # Random numbers
 # ---------------------------------------------------------------------------

@@ -51,7 +51,7 @@ from ..distributions.empirical import Empirical
 from ..distributions.student_t_mixture import StudentTMixture
 from ..ensemble.stacking import _em_mixture_weights
 from ..metrics.distribution import energy_score
-from ..utils.numerics import median, seeded
+from ..utils.numerics import median, seeded, units_of
 from ..utils.validation import alpha_levels, to_tensor
 from ._common import target_index, train
 from ._heads import VALIDATION_DRAWS, EnergyHead, FlowHead, GaussianHead, Head, MixtureHead
@@ -109,9 +109,11 @@ ArrayLike = Any  # a tensor, a NumPy array, nested lists, or a pandas or polars 
 
 
 def _float_tensor(data: ArrayLike, name: str) -> Tensor:
-    """``data`` as a float32 tensor on the CPU, without gradients."""
+    """``data`` as a tensor on the CPU without gradients: in double precision if its numbers have
+    64 bits, else in single."""
     try:
-        return to_tensor(data).detach().to(torch.float32).cpu()
+        values = to_tensor(data).detach().cpu()
+        return values.to(torch.float64 if values.dtype.itemsize == 8 else torch.float32)
     except (TypeError, ValueError, RuntimeError) as exc:
         raise TypeError(
             f"{name} must hold numbers (a tensor, a NumPy array, nested lists, or a pandas "
@@ -121,7 +123,8 @@ def _float_tensor(data: ArrayLike, name: str) -> Tensor:
 
 class _Table(NamedTuple):
     """Features ``x [n, p]``, targets ``y [n, d]`` (zero where missing) and which targets are
-    ``observed``.  Tables stay on the CPU; the networks see their rows on their own device."""
+    ``observed``.  Tables stay on the CPU, in the precision of the data; the networks see their
+    rows standardised, on their own device and in single precision."""
 
     x: Tensor
     y: Tensor
@@ -158,23 +161,19 @@ class _Table(NamedTuple):
         return _Table(self.x, self.y[:, dims], self.observed[:, dims])
 
 
-def _rms(residual: Tensor, observed: Tensor) -> Tensor:
-    """Root mean square ``[d]`` of the observed residuals, floored at 1e-6."""
-    total = (residual.square() * observed).sum(0) / observed.sum(0)
-    return total.sqrt().clamp_min(1e-6)
+def _target_units(y: Tensor, observed: Tensor) -> tuple[Tensor, Tensor]:
+    """Mean and standard deviation ``[d]`` of the observed values. A constant target is predicted
+    within about 1e-6 of its size."""
+    return units_of(y, observed, still=1e-6)
 
 
 def _robust_location_scale(y: Tensor, observed: Tensor) -> tuple[Tensor, Tensor]:
-    """Per-target median and 3 times the normalised MAD of the observed values ``[d]``.
-
-    The scale falls back to the standard deviation where the MAD is zero (repeated
-    values), and is floored at ``1e-6 (1 + |median|)``.
-    """
+    """Per-target median and 3 times the normalised MAD of the observed values ``[d]``, or 3
+    times their standard deviation where the MAD is zero (repeated values)."""
     centre = median(y, 0, mask=observed)
     mad = 1.4826 * median((y - centre).abs(), 0, mask=observed)
-    mean = torch.where(observed, y, 0.0).sum(0) / observed.sum(0)
-    spread = torch.where(mad > 0, mad, _rms(torch.where(observed, y - mean, 0.0), observed))
-    return centre, 3.0 * torch.maximum(spread, 1e-6 * (1.0 + centre.abs()))
+    varies = mad > torch.finfo(y.dtype).eps * centre.abs()
+    return centre, 3.0 * torch.where(varies, mad, _target_units(y, observed)[1])
 
 
 def _auto_batch_size(n_train: int) -> int:
@@ -359,7 +358,8 @@ class _Stack:
     """The heads fitted on one training split, the units they work in and their weights.
 
     Heads see standardised features, clamped to the range of the training rows, and
-    standardised targets.
+    standardised targets, in single precision.  Their predictions are put back in the units of
+    the data in its own precision: single would lose the digits of a date or a position.
 
     Attributes:
         heads: The copies of each head, by name.
@@ -381,8 +381,7 @@ class _Stack:
         x, y, observed = data.rows(train_rows)
         count = observed.sum(0)
         if bool((count < 2).any()):
-            # One value has no spread and none has no location: the standardisation would
-            # fall back to mean 0 and spread 1e-6, a point mass wherever the data are.
+            # One value has no spread, and none has no location.
             short = {j: int(count[j]) for j in (count < 2).nonzero().flatten().tolist()}
             raise ValueError(
                 f"each target needs at least 2 observed values among the {len(x)} training "
@@ -393,19 +392,16 @@ class _Stack:
         self.batch_size = (
             _auto_batch_size(len(x)) if est.batch_size == "auto" else int(est.batch_size)
         )
-        dev = est.device
-        self.x_units = x.mean(0).to(dev), x.std(0).clamp_min(1e-6).to(dev)
+        self.device = dev = est.device
+        self.x_units, self.y_units = units_of(x), _target_units(y, observed)
         self.x_range: Optional[tuple[Tensor, Tensor]] = None
         if est.clip_features:
             xs = self.features(x)
             self.x_range = xs.amin(0), xs.amax(0)
-        loc = y.sum(0) / count
-        self.y_units = loc.to(dev), _rms(y - loc, observed).to(dev)
         self.defensive = est.defensive
         if self.defensive is None:
             self.defensive = _DEFENSIVE_AUTO if est.method == "auto" else 0.0
-        centre, spread = _robust_location_scale(y, observed)
-        self.robust = centre.to(dev), spread.to(dev)
+        self.robust = _robust_location_scale(y, observed)
 
         held_in = data.rows(torch.cat([train_rows, val_rows]))
         xs = self.features(held_in.x)
@@ -430,7 +426,7 @@ class _Stack:
     def features(self, x: Tensor) -> Tensor:
         """Features ``x [n, p]`` as the networks see them."""
         loc, scale = self.x_units
-        xs = (x.to(loc) - loc) / scale
+        xs = ((x - loc) / scale).to(self.device, torch.float32)
         if self.x_range is not None:
             xs = xs.clamp(*self.x_range)
         return xs
@@ -438,7 +434,8 @@ class _Stack:
     def targets(self, data: _Table) -> Tensor:
         """Targets of the rows as the heads see them, zero where missing."""
         loc, scale = self.y_units
-        return torch.where(data.observed.to(loc.device), (data.y.to(loc) - loc) / scale, 0.0)
+        ys = torch.where(data.observed, (data.y - loc) / scale, 0.0)
+        return ys.to(self.device, torch.float32)
 
     # ------------------------------------------------------------- fit
     def _train(
@@ -518,21 +515,25 @@ class _Stack:
             chunks = torch.arange(len(data.x)).split(_CHUNK)
             return torch.cat([self.row_scores(data.rows(rows)) for rows in chunks])
         xs = self.features(data.x)
-        ys, observed, scale = self.targets(data), data.observed.to(xs.device), self.y_units[1]
-        log_units = (observed * scale.log()).sum(-1)
+        ys, observed = self.targets(data), data.observed.to(xs.device)
+        # The largest unit apart: the square of a flux of 1e-25 is zero in single precision.
+        scale = self.y_units[1]
+        largest = float(scale.max())
+        log_units = (data.observed * scale.log()).sum(-1)
         out = torch.full((len(xs), len(self.heads)), math.nan, dtype=torch.float64)
         for h, copies in enumerate(self.heads.values()):
             if isinstance(copies[0], EnergyHead):
-                scores = copies[0].row_scores(xs, ys, observed, scale, self.seed + h)
-                out[:, h] = scores.cpu().double()
+                relative = (scale / largest).to(xs)
+                scores = copies[0].row_scores(xs, ys, observed, relative, self.seed + h)
+                out[:, h] = scores.cpu().double() * largest
                 continue
             keep = observed.all(1) | copies[0].supports_missing
             if not bool(keep.any()):
                 continue
             mask = None if bool(observed[keep].all()) else observed[keep]
             head = _average([c.predictive(xs[keep]) for c in copies])
-            log_density = head.log_prob(ys[keep], mask) - log_units[keep]
-            out[keep.cpu(), h] = log_density.cpu().double()
+            log_density = head.log_prob(ys[keep], mask).cpu().double()
+            out[keep.cpu(), h] = log_density - log_units[keep.cpu()]
         return out
 
     def predictive(self, x: Tensor, weights: Optional[Tensor] = None) -> JointPredictive:
@@ -542,16 +543,20 @@ class _Stack:
         ``weights`` replaces the ``weights`` of this stack.
         """
         xs = self.features(x)
+        units, robust = (
+            [t.to(xs.device, torch.float32 if xs.device.type == "mps" else t.dtype) for t in pair]
+            for pair in (self.y_units, self.robust)
+        )
         parts, shares = [], []
         for copies, weight in zip(
             self.heads.values(), (self.weights if weights is None else weights).tolist()
         ):
             if weight > 1e-4:
-                parts += [rescale(head.predictive(xs), *self.y_units) for head in copies]
+                parts += [rescale(head.predictive(xs), *units) for head in copies]
                 shares += [weight / len(copies)] * len(copies)
         assert self.defensive is not None
         if self.defensive > 0.0:
-            centre, spread = (t.expand(len(xs), 1, -1) for t in self.robust)
+            centre, spread = (t.expand(len(xs), 1, -1) for t in robust)
             logits = centre.new_zeros(len(xs), 1)
             parts.append(
                 as_joint(StudentTMixture(logits, centre, scale_diag=spread, df=_DEFENSIVE_DF))
@@ -956,6 +961,8 @@ class JointRegressor:
 
         ``X`` and ``Y`` are tensors, NumPy arrays, nested lists, or pandas or polars
         frames with numeric columns; a one-dimensional ``Y`` is a single target.
+        The networks work on standardized values in single precision, and the
+        predictions have the units and the precision of ``Y``.
         Deterministic for a given ``seed``; the caller's torch RNG state is left as
         it was.  ``±inf`` in ``Y`` is an error (only ``NaN`` marks a missing target).
         """
@@ -1111,7 +1118,7 @@ class JointRegressor:
         return _average(parts)
 
     def _features(self, X: ArrayLike) -> Tensor:
-        """Features of new rows as a finite float32 ``[n, p]`` tensor."""
+        """Features of new rows as a finite ``[n, p]`` tensor on the CPU."""
         if self.n_features_in_ is None:
             raise RuntimeError("Call fit() first.")
         x, p = _float_tensor(X, "X"), self.n_features_in_

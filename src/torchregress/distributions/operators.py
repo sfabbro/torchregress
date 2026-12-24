@@ -404,8 +404,9 @@ class Mixture(Distribution):
     @property
     def variance(self) -> Tensor:
         means = self._stack([c.mean for c in self.components])
-        second = self._stack([c.variance + c.mean.square() for c in self.components])
-        return self._weighted(second) - self._weighted(means).square()
+        apart = means - self._weighted(means).unsqueeze(_event_axis(self))
+        within = self._stack([c.variance for c in self.components])
+        return self._weighted(within + apart.square())
 
     def _density(self, value: Tensor) -> Density:
         lp, inside = stacked([density(c, value) for c in self.components])

@@ -109,7 +109,9 @@ def test_cvar_is_its_variational_formula(alpha) -> None:
     y_pred, y, w = torch.randn(16).double(), torch.randn(16).double(), torch.rand(16).double()
     each = (y_pred - y).square()
     assert CVaRLoss(alpha)(y_pred, y).item() == pytest.approx(_cvar(each, torch.ones(16), alpha))
-    assert CVaRLoss(alpha)(y_pred, y, weights=w).item() == pytest.approx(_cvar(each, w, alpha))
+    for unit in (1, 1e-30):  # the units of the weights do not matter
+        got = CVaRLoss(alpha)(y_pred, y, weights=unit * w)
+        assert got.item() == pytest.approx(_cvar(each, w, alpha))
 
 
 def test_cvar_ranks_rows_by_the_mean_over_their_observed_targets() -> None:

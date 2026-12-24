@@ -314,8 +314,8 @@ def _bracket(
     """Values ``a`` and ``b`` where ``cdf``, an increasing function of the values of ``d``, is at
     most ``low`` and at least ``high``, and what it is there.
 
-    They start at ``mean -/+ 10 stddev`` (0 and 1 where those are undefined or infinite, as for
-    heavy tails), and move out by the length of the bracket, up to the end of the support.
+    They start at ``mean -/+ 10 stddev`` (see :func:`_centre_and_spread`), and move out by the
+    length of the bracket, up to the end of the support.
     """
     if d.event_shape:
         raise NotImplementedError(f"{type(d).__name__} has no icdf, and more than one target")
@@ -341,14 +341,41 @@ def _bracket(
 
 
 def _centre_and_spread(d: Distribution, like: Tensor) -> tuple[Tensor, Tensor]:
-    """The mean and the standard deviation of ``d``, or 0 and 1 where there are none."""
+    """The mean and the standard deviation of ``d``, or where a heavy tail leaves none another
+    value and length in its units."""
     try:
         mean, std = d.mean, d.stddev
     except NotImplementedError:
-        mean, std = like.new_zeros(()), like.new_ones(())
-    mean = torch.where(torch.isfinite(mean), mean, 0.0).to(like)
-    std = torch.where(torch.isfinite(std), std, 1.0).to(like)
-    return mean, std.clamp_min(torch.finfo(like.dtype).eps)
+        mean = std = like.new_tensor(math.nan)
+    known = torch.isfinite(mean) & torch.isfinite(std)
+    if traced() or not bool(known.all()):
+        centre, length = _location_and_scale(d, like)
+        mean, std = torch.where(known, mean, centre), torch.where(known, std, length)
+    mean, info = mean.to(like), torch.finfo(like.dtype)
+    return mean, torch.maximum(std.to(like), info.eps * mean.abs()).clamp_min(info.tiny)
+
+
+def _location_and_scale(d: Any, like: Tensor) -> tuple[Tensor, Tensor]:
+    """A value where ``d`` has mass and a length of that size: from its parts, from quantiles that
+    need no bracket of their own, or ``loc`` and ``scale`` (0 and 1 without them)."""
+    part = partial(_centre_and_spread, like=like)
+    if hasattr(d, "noise"):  # a sum
+        (a, s), (b, t) = part(d.base), part(d.noise)
+        return a + b, s + t
+    if hasattr(d, "base"):  # with limits, or recalibrated
+        return part(d.base)
+    if _is_transformed(d) or hasattr(d, "_from_normal"):
+        low, high = (_quantile(d, like.new_tensor(q)) for q in (0.16, 0.84))
+        return 0.5 * (low + high), 0.5 * (high - low)
+    if hasattr(d, "components"):
+        parts = torch.broadcast_tensors(*(t for c in d.components for t in part(c)))
+        a, s = torch.stack(parts[::2], -1), torch.stack(parts[1::2], -1)
+    elif isinstance(d, MixtureSameFamily):
+        a, s = part(d.component_distribution)
+    else:
+        return getattr(d, "loc", like.new_zeros(())), getattr(d, "scale", like.new_ones(()))
+    low, high = (a - s).amin(-1), (a + s).amax(-1)
+    return 0.5 * (low + high), 0.5 * (high - low)
 
 
 def _standardized(d: Any) -> Optional[tuple[Any, Any, Callable[..., Distribution], list[Tensor]]]:

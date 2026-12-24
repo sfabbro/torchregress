@@ -10,7 +10,7 @@ and returns ``None`` for a family that it does not know.
 from __future__ import annotations
 
 import math
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import torch
 import torch.utils._pytree as _pytree
@@ -23,6 +23,7 @@ from torch.distributions import (
     Exponential,
     FisherSnedecor,
     Gamma,
+    GeneralizedPareto,
     Geometric,
     Gumbel,
     HalfCauchy,
@@ -40,6 +41,7 @@ from torch.distributions import (
 from ..utils.numerics import normal_icdf, normal_log_cdf, work_dtype
 from ._special import (
     _both_tails,
+    _box_cox,
     _exp,
     _gumbel_log_tail,
     _log1mexp,
@@ -61,6 +63,7 @@ FAMILIES = (
     Kumaraswamy,
     HalfNormal,
     HalfCauchy,
+    GeneralizedPareto,
 )
 
 # The families in whose log density terms as large as a count or a shape cancel.
@@ -92,6 +95,9 @@ def log_density(d: Any, y: Tensor) -> Optional[Tensor]:
         return a.log() + b.log() + (a - 1.0) * log_y + (b - 1.0) * _log1mexp(a * log_y)
     if type(d) is Geometric:
         return y * torch.log1p(-d.probs) + d.probs.log()
+    if type(d) is GeneralizedPareto:  # torch's own takes no parameters in double precision
+        lp = (1.0 + d.concentration) * cast(Tensor, log_tail(d, y, upper=True))
+        return torch.where(d.concentration == -1.0, 0.0, lp) - d.scale.log()
     return None
 
 
@@ -131,6 +137,8 @@ def log_tail(d: Any, x: Tensor, upper: bool) -> Optional[Tensor]:
     elif type(d) is Kumaraswamy:
         log_sf = d.concentration0 * _log1mexp(d.concentration1 * x.log())
         log_sf = log_sf.clamp(max=-tiny)  # where the power of x underflows
+    elif type(d) is GeneralizedPareto:
+        log_sf = -_box_cox((x - d.loc) / d.scale, d.concentration, inverse=True)
     else:
         return None
     return log_sf if upper else _log1mexp(log_sf)
@@ -159,4 +167,6 @@ def quantile(d: Any, q: Tensor, upper: Tensor) -> Optional[Tensor]:
         return d.scale * (-log_sf).pow(1.0 / d.concentration)
     if type(d) is Kumaraswamy:
         return (-torch.expm1(log_sf / d.concentration0)).pow(1.0 / d.concentration1)
+    if type(d) is GeneralizedPareto:
+        return d.loc + d.scale * _box_cox(-log_sf, d.concentration)
     return None

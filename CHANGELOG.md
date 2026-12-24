@@ -45,6 +45,9 @@ one.
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `crps` needs no draws
   for a distribution with a CDF: it uses a closed form, or else a quadrature with an error near 1e-5 of the score.
   `coverage_by_group` and `conditional_coverage` show where intervals fail.
+- **Units**: predictions, scores, intervals and estimates are the same in any units and far from zero, for a flux of
+  1e-17, a mass of 1e11, a wavelength of 6562.8 ± 0.1 or a date. With units in double precision, `propagate(units, dist)`
+  gives a prediction in double precision, whatever that of the network.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
@@ -403,6 +406,8 @@ The names stay, but the numbers differ from 0.5.0.
 - `cov`, `se` and `cov_gold` of `EstimatingEquationPPI` and `DistributionPPI` are those of the jackknife over the blocks,
   HC3 for least squares. The plain sandwich was too small for few labelled rows: with 100 of them, 90% intervals of the
   coefficients of a regression on the California housing data covered 81%, and now cover 86%.
+- `lam="auto"` and `"auto_diag"` of `EstimatingEquationPPI` minimise the variances relative to those of the gold rows
+  alone, on average over the parameters. Their plain sum depended on the units of the covariates.
 - `EstimatingEquationPPI` raises an error if the rows do not identify every free parameter, and names those that they
   leave open. It returned one of the solutions, which one depended on the start, with `converged=True` and a small
   standard error.
@@ -461,6 +466,11 @@ Repeat the run if you used one of these in 0.5.0.
   uncertainty had an area above or below the mean risk by chance. They now count with their mean risk.
 - `GEVNLLLoss` gave no gradient to a shape of exactly 0, so that a network whose last layer starts at zero never learned
   it.
+- `EstimatingEquationPPI` with a covariate of 1e8 or more, such as a mass, gave an intercept of 0 with a standard error
+  of 0 and `converged=True`.
+- `JointRegressor` needed targets near 1. For fluxes of 1e-17 its predictions were off by a factor of 1e9, and dates
+  lost their digits in single precision. The fit is now the same in any units, and the predictions have the precision
+  of `Y`.
 - The log likelihoods of large counts lost their digits in single precision: by up to 0.15 at 100,000 counts and by 1 at a
   million. `PoissonGaussianLoss` refused expected counts above 25,000. It now takes any, in less time (2 µs per value
   instead of 14 to 200 on one core), and its `distribution` gives intervals and the CRPS.

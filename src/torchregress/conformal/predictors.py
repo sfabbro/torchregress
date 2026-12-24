@@ -473,6 +473,7 @@ class DistributionalConformal(_IntervalPredictor):
         q = q.to(_reference_tensor(base).dtype)
         beyond = q + 128 * torch.finfo(q.dtype).eps * (1 + q)  # outward, as in _outputs.pin
         lower, upper = (_from_normal_scores(base, z) for z in (-beyond, beyond))
+        lower, upper = lower - _out.rounding(lower), upper + _out.rounding(upper)
         # Values outside the interval must score more than q. Where the bound does not, the tail
         # is too thin for a number, all values beyond it score the same, and the set holds them.
         return (
@@ -506,8 +507,9 @@ class CTI(_Predictor):
 
     Args:
         alpha: Miscoverage rate.
-        grid_size: Points of the grid that :func:`~torchregress.distributions.interval`
-            searches for the ends of a set, before it refines them by bisection.
+        grid_size: Values of each row, closest where its mass is, among which
+            :func:`~torchregress.distributions.interval` looks for the ends of a set before it
+            refines them by bisection.
 
     Attributes:
         threshold_: The threshold :math:`\hat q`, ``[]``, or one per group.

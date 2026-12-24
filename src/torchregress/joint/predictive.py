@@ -76,6 +76,7 @@ from ..distributions.pytree import (
     _Normal,
     _reference_tensor,
     _register,
+    _widest,
 )
 from ..utils.numerics import matvec, row_blocks, seeded, solve_root, traced
 from ..utils.validation import to_tensor
@@ -152,15 +153,17 @@ class JointPredictive(Distribution):
         return self._event_shape[0]
 
     def _reference(self) -> Tensor:
-        """A floating tensor that this predictive holds."""
+        """A floating tensor that this predictive holds, of its highest precision."""
+        held: list[Any] = []
         for value in vars(self).values():
             if isinstance(value, nn.Module):
-                value = next((p for p in value.parameters() if p.is_floating_point()), None)
-            elif isinstance(value, Distribution):
-                value = _reference_tensor(value)
-            if isinstance(value, Tensor) and value.is_floating_point():
-                return value
-        raise NotImplementedError(f"define dtype and device of {type(self).__name__}")
+                held += value.parameters()
+            else:
+                held.append(_reference_tensor(value) if isinstance(value, Distribution) else value)
+        found = _widest(held)
+        if found is None:
+            raise NotImplementedError(f"define dtype and device of {type(self).__name__}")
+        return found
 
     @property
     def dtype(self) -> torch.dtype:
@@ -659,8 +662,9 @@ class AffineJoint(JointPredictive):
     def __init__(self, base: JointPredictive, loc: Tensor, scale: Tensor) -> None:
         shape = base.batch_shape + base.event_shape
         self.base = base
-        self.loc = loc.to(base.device, base.dtype).expand(shape)
-        self.scale = scale.to(base.device, base.dtype).expand(shape)
+        dtype = torch.promote_types(base.dtype, torch.promote_types(loc.dtype, scale.dtype))
+        self.loc = loc.to(base.device, dtype).expand(shape)
+        self.scale = scale.to(base.device, dtype).expand(shape)
         if not traced() and not bool((self.scale > 0).all()):
             raise ValueError("scale must be positive")
         super().__init__(base.batch_shape, base.event_shape)
@@ -789,7 +793,8 @@ def smoothed(law: JointPredictive, n_draws: int = 256, width: float = 1.0) -> Jo
     k, d = draws.shape[1:]
     loc, std = draws.mean(1), draws.std(1, correction=int(k > 1))
     # Draws that coincide leave a spread of the size of their rounding.
-    std = torch.maximum(std, torch.finfo(std.dtype).eps * loc.abs().clamp_min(1.0))
+    info = torch.finfo(std.dtype)
+    std = torch.maximum(std, info.eps * loc.abs()).clamp_min(info.tiny**0.5)
     scale = std * (width * (4 / ((d + 2) * k)) ** (1 / (d + 4)))
     centres = (draws - loc.unsqueeze(1)) / scale.unsqueeze(1)
     return rescale(KernelJoint(centres.contiguous()), loc, scale)

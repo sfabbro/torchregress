@@ -87,6 +87,17 @@ def test_density_weights_are_the_inverse_kernel_density() -> None:
     assert weights(torch.tensor([99.0])) == weights(y.max()[None].float())
 
 
+@pytest.mark.parametrize(
+    "zero, unit, dtype", [(4096.0, 1.0, torch.float32), (2.0**40, 1.0, F64), (0.0, 2.0**80, F64)]
+)
+def test_density_weights_of_targets_far_from_zero_and_in_any_units(zero, unit, dtype) -> None:
+    y = (torch.randn(300, generator=torch.Generator().manual_seed(0)) * 1024).round() / 1024
+    near = y.to(dtype)
+    want = DensityWeights(0.7).fit(near)(near)
+    far = zero + unit * near
+    torch.testing.assert_close(DensityWeights(0.7).fit(far)(far), want, rtol=5e-3, atol=0)
+
+
 def test_density_weights_edge_cases() -> None:
     y = torch.randn(200)
     torch.testing.assert_close(DensityWeights(0.0).fit(y)(y), torch.ones(200))

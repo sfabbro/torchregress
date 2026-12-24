@@ -20,6 +20,7 @@ from torchregress.distributions._univariate import (
     _normal_scores,
     _quantile,
 )
+from torchregress.metrics import nll
 
 F64 = torch.float64
 DTYPES = [torch.float32, F64]
@@ -67,6 +68,11 @@ CASES = {
         (1e-4, 1e-2, 0.4, 0.99, 1 - 2.0**-20),
     ),
     "GEV": (GEV(_t(0.3), _t(1.2), _t(0.2)), stats.genextreme(-0.2, 0.3, 1.2), (-4, -2, 1, 90, 1e5)),
+    "GeneralizedPareto": (
+        D.GeneralizedPareto(_t(0.0), _t(1.2), _t(0.2)),
+        stats.genpareto(0.2, 0.0, 1.2),
+        (1e-20, 1e-6, 0.3, 90, 1e5),
+    ),
     "AsymmetricLaplace": (
         AsymmetricLaplace(_t(0.3), _t(1.2), _t(1.7)),
         stats.laplace_asymmetric(1.0 / 1.7, 0.3, 1.2 / math.sqrt(2.0)),
@@ -123,6 +129,24 @@ def test_a_decreasing_map_exchanges_the_tails(name: str) -> None:
         ends = [torch.full((2,), side) for side in (upper, not upper)]
         got = _quantile(mirrored, level, ends[0])
         torch.testing.assert_close(got, -2.0 * _quantile(dist, level, ends[1]))
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_generalized_pareto_with_and_without_an_end(dtype: torch.dtype) -> None:
+    """Shapes of a bounded, a uniform and an exponential one; torch's own take single precision."""
+    for shape, y in ((-0.3, _t(1e-6, 0.4, 6.0)), (-1.0, _t(0.4, 1.9, 2.0)), (0.0, _t(0.4, 9.0))):
+        parameters = [_t(v).to(dtype).expand(len(y)) for v in (0.0, 2.0, shape)]
+        dist, ref = D.GeneralizedPareto(*parameters), stats.genpareto(shape, 0.0, 2.0)
+        y = y.to(dtype)
+        at = y.double().numpy()
+        for got, want in (
+            (log_density(dist, y), ref.logpdf(at)),
+            (_log_tail(dist, y, False), ref.logcdf(at)),
+            (_quantile(dist, _t(0.3).to(dtype)), ref.ppf(0.3)),
+        ):
+            np.testing.assert_allclose(got, want, rtol=1e-9 if dtype == F64 else 2e-6, atol=1e-6)
+        moved = propagate(D.AffineTransform(5.0, 3.0), dist)
+        torch.testing.assert_close(nll(moved, 5.0 + 3.0 * y), nll(dist, y) + math.log(3.0))
 
 
 def test_maps_with_a_sign_for_every_row_and_maps_of_maps() -> None:

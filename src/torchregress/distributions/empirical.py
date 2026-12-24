@@ -317,21 +317,23 @@ class _LinearCDF(Distribution):
 
 
 def _separated(values: Tensor) -> Tensor:
-    r"""``values`` sorted along the last axis, with ties moved apart.
+    r"""``values`` sorted along the last axis, with ties moved apart around their middle.
 
-    With :math:`\delta` equal to ``1e-6`` of the spread of the row (at least a few ulps),
-    :math:`q_k = \max_{j \le k} (v_{(j)} - j \delta) + k \delta`: the sorted values where
-    neighbours are at least :math:`\delta` apart, else the smallest strictly increasing
-    correction.
+    With :math:`\delta` equal to ``1e-6`` of the spread of the row (at least two ulps) and
+    :math:`u_k = v_{(k)} - k \delta`, the result is :math:`\tfrac12 (\max_{j \le k} u_j +
+    \min_{j \ge k} u_j) + k \delta`: the sorted values where neighbours are at least
+    :math:`\delta` apart.
     """
     v = values.sort(dim=-1).values
     with torch.no_grad():
-        size = v.abs().amax(dim=-1, keepdim=True) + 1.0
-        spread = v[..., -1:] - v[..., :1]
+        size, spread = v.abs().amax(dim=-1, keepdim=True), v[..., -1:] - v[..., :1]
+        size = torch.where(size > 0, size, 1.0)
         gap = 1e-6 * torch.where(spread > 0, spread, size)
-        gap = torch.maximum(gap, 8.0 * torch.finfo(v.dtype).eps * size)
+        gap = torch.maximum(gap, 2.0 * torch.finfo(v.dtype).eps * size)
         step = torch.arange(v.shape[-1], device=v.device, dtype=v.dtype) * gap
-    return torch.cummax(v - step, dim=-1).values + step
+    u = v - step
+    low, high = -torch.cummax(-u.flip(-1), dim=-1).values.flip(-1), torch.cummax(u, dim=-1).values
+    return 0.5 * (low + high) + step
 
 
 class QuantileDistribution(_LinearCDF):
@@ -342,7 +344,8 @@ class QuantileDistribution(_LinearCDF):
             (shared by every row) or ``[..., Q]``, with ``Q >= 2``.
         values: Quantiles, shape ``[..., Q]`` (the level axis last). They are
             sorted along that axis, so crossed quantiles become valid (Chernozhukov
-            et al. 2010), and equal ones are moved apart by ``1e-6`` of their spread.
+            et al. 2010), and equal ones are moved apart by ``1e-6`` of their spread, around
+            their value.
 
     With levels :math:`\tau_1 < \dots < \tau_Q` and values :math:`q_1 < \dots < q_Q`, the
     CDF interpolates linearly inside and
