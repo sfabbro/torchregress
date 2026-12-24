@@ -3,7 +3,8 @@
 torch gives a CDF or an inverse CDF to some families only. The helpers here cover the rest:
 Student-t's, Betas and counts by the incomplete beta and gamma functions, mixtures from their
 components, and quantiles by Newton steps (mixtures of Normals and Student-t's) or by bisection
-on the CDF. In the tails, where ``F`` or ``1 - F`` rounds to 1, they work with logarithms.
+on the CDF. A location-scale family is solved once for each distinct shape. In the tails, where
+``F`` or ``1 - F`` rounds to 1, they work with logarithms.
 
 A distribution that knows more about itself says so by methods: ``_log_tail(x, upper)`` and
 ``_tail_quantile(q, upper)`` for its tails, or ``_to_normal(y)`` and ``_from_normal(z)`` when it
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from functools import partial
 from statistics import NormalDist
 from typing import Any, Optional, cast
 
@@ -45,6 +47,7 @@ from ._special import (
     _student_t_log_cdf_vec,
 )
 from ._support import _constraint, into_support
+from .families import SkewNormal, SkewT
 from .student_t_mixture import _mixture_tail_quantile
 
 _SYMMETRIC = (Normal, StudentT, Laplace)
@@ -207,6 +210,17 @@ def _quantile(
     if maps is not None:
         z = normal_icdf(q)
         return maps[1](z if upper is None else torch.where(upper, -z, z))
+    parts = _standardized(d)
+    if parts is not None:
+        loc, scale, family, shapes = parts
+        return loc + scale * _standard_quantile(family, shapes, q, upper, wide)
+    return _solved_quantile(d, q, upper, wide)
+
+
+def _solved_quantile(
+    d: Distribution, q: Tensor, upper: Optional[Tensor], wide: Optional[Tensor]
+) -> Tensor:
+    """:func:`_quantile` row by row."""
     if upper is None:
         level = q
     elif type(d) in (Normal, Laplace):
@@ -228,6 +242,64 @@ def _quantile(
     if torch.is_grad_enabled():
         return _implicit_gradient(d, solved, level, lambda x: _cdf(d, x))
     return solved
+
+
+def _standardized(
+    d: Any,
+) -> Optional[tuple[Any, Tensor, Callable[..., Distribution], tuple[Tensor, ...]]]:
+    """``loc``, ``scale``, the family of ``Z`` and its shape parameters, for a ``d`` without
+    quantiles in closed form that is the law of ``loc + scale * Z``."""
+    if type(d) is StudentT:
+        return d.loc, d.scale, partial(StudentT, validate_args=False), (d.df,)
+    if type(d) is SkewNormal:
+        return d.loc, d.scale, partial(SkewNormal, 0.0, 1.0, validate_args=False), (d.alpha,)
+    if type(d) is SkewT:
+        return d.loc, d.scale, partial(SkewT, 0.0, 1.0, validate_args=False), (d.alpha, d.df)
+    if isinstance(d, Gamma):  # a Chi2 too
+        return (
+            0.0,
+            d.rate.reciprocal(),
+            partial(Gamma, rate=1.0, validate_args=False),
+            (d.concentration,),
+        )
+    return None
+
+
+def _standard_quantile(
+    family: Callable[..., Distribution],
+    shapes: tuple[Tensor, ...],
+    q: Tensor,
+    upper: Optional[Tensor],
+    wide: Optional[Tensor],
+) -> Tensor:
+    """:func:`_quantile` of ``family(*shapes)``, solved once for each distinct combination of
+    shape parameters and level: predictions often share theirs, however many rows there are."""
+    batch = torch.broadcast_shapes(q.shape, shapes[0].shape)
+    with torch.no_grad():
+        if torch.compiler.is_compiling() or torch._C._are_functorch_transforms_active():
+            z = _solved_quantile(family(*shapes), q, upper, wide)  # no shape may depend on values
+        else:
+            rows = [None if t is None else t.expand(batch).reshape(-1) for t in (q, upper, wide)]
+            params = [t.expand(batch).reshape(-1) for t in shapes]
+            one, back = _distinct(*params, *(t for t in rows if t is not None))
+            law = family(*(t[one] for t in params))
+            level, side, fine = (None if t is None else t[one] for t in rows)
+            z = _solved_quantile(law, cast(Tensor, level), side, fine)[back].reshape(batch)
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (q, *shapes)):
+        law, level = family(*shapes), q if upper is None else torch.where(upper, 1.0 - q, q)
+        z = _implicit_gradient(law, z, level, lambda x: _cdf(law, x))
+    return z
+
+
+def _distinct(*keys: Tensor) -> tuple[Tensor, Tensor]:
+    """The index of one element for each distinct combination of the flat ``keys``, and which of
+    these combinations each element has."""
+    code = torch.zeros_like(keys[0], dtype=torch.long)
+    for key in keys:
+        values, inverse = torch.unique(key, return_inverse=True)
+        _, code = torch.unique(code * len(values) + inverse, return_inverse=True)
+    one = code.new_zeros(int(code.max()) + 1 if code.numel() else 0)
+    return one.scatter_(0, code, torch.arange(len(code), device=code.device)), code
 
 
 @torch.no_grad()

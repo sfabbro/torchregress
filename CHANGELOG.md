@@ -42,6 +42,8 @@ one.
   `conditional_coverage` show where intervals fail.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows. Scores that compare
   pairs, and flows with many draws, work in blocks.
+- **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
+  level, not once per row. A million Student-t intervals with one `df` take a second.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `cv=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used.
