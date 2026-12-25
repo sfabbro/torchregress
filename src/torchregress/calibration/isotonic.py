@@ -32,7 +32,9 @@ class IsotonicMeanCalibrator(_Saved):
     a step function of the predictions (tensors, or the means of distributions). Between its
     steps :math:`g` is interpolated linearly, and beyond the calibration rows it is constant,
     as in ``sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")``. Calling the object
-    returns :math:`g(\mu)`, or the distribution shifted to that mean.
+    returns :math:`g(\mu)`, or the distribution shifted to that mean. The shift also moves a
+    value that several quantiles or draws share: for an amount that is often zero, use
+    :class:`~torchregress.calibration.PITCalibrator`, which leaves the zeros in place.
 
     Attributes:
         x_, y_: The knots of :math:`g`: both ends of every step.

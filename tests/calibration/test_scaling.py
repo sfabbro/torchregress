@@ -171,6 +171,22 @@ def test_draws_and_quantiles_are_scaled_by_their_crps(unit):
         assert float(crps(both(pred), y)) <= float(crps(cal(pred), y)) * (1 + 1e-6)
 
 
+def test_a_value_that_most_targets_share_stays_in_place():
+    # As boosted quantiles predict an amount that is often zero. A stretch by any factor but one
+    # moves that value off its targets.
+    torch.manual_seed(0)
+    levels = torch.linspace(0.05, 0.95, 19, dtype=DT)
+    amount = (0.5 + torch.rand(1000, 1, dtype=DT)) * (levels - 0.8).clamp_min(0.0)
+    pred = QuantileDistribution(levels, 0.1 + amount)
+    y = 0.1 + 1.2 * (pred.icdf(torch.rand(1000, dtype=DT)) - 0.1)
+    for law in (pred, Empirical(pred.sample((200,)))):
+        for options in ({}, {"floor": True, "power": True}):
+            cal = VarianceTemperatureScaler(**options).fit(law, y)
+            assert (cal.temperature_, cal.floor_, cal.power_) == (1.0, 0.0, 0.0)
+            assert torch.equal(crps(cal(law), y, reduction="none"), crps(law, y, reduction="none"))
+            assert float(contains(cal(law), y, alpha=0.1).double().mean()) > 0.85
+
+
 def test_the_weights_of_doubtful_labels_in_a_crps():
     torch.manual_seed(0)
     pred = Empirical(torch.randn(50, 500, dtype=DT))

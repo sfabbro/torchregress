@@ -234,12 +234,12 @@ def _crps_empirical(d: Any, y: Tensor) -> Tensor:
 def _crps_linear_cdf(d: Any, y: Tensor) -> Tensor:
     """Exact CRPS of a CDF that is linear between knots, with exponential tails or none:
     the integral of ``(F(t) - 1{y <= t})^2`` over each piece."""
-    x, f = d._x, d._f
+    x, f = d._q, d._f
     y = torch.as_tensor(y, dtype=x.dtype, device=x.device)
     y = y.expand(torch.broadcast_shapes(y.shape, d.batch_shape)).unsqueeze(-1)
     a, b, fa, fb = x[..., :-1], x[..., 1:], f[..., :-1], f[..., 1:]
     c = torch.minimum(torch.maximum(y, a), b)
-    fc = fa + (fb - fa) * (c - a) / (b - a)
+    fc = fa + (fb - fa) * (c - a) / (b - a).masked_fill(a == b, 1.0)  # equal quantiles
     below = (c - a) * (fa * fa + fa * fc + fc * fc) / 3.0
     gc, gb = 1.0 - fc, 1.0 - fb
     above = (b - c) * (gc * gc + gc * gb + gb * gb) / 3.0

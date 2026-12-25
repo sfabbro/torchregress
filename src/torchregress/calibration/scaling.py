@@ -55,7 +55,9 @@ class VarianceTemperatureScaler(_Saved):
 
     Draws have no density, quantiles and histograms one with steps, and a bound of the support
     would decide a likelihood alone. For these, :math:`T` minimizes the CRPS of the new
-    predictions. Their variance is no guide: it depends on a few outer draws or quantiles.
+    predictions. Their variance is no guide: it depends on a few outer draws or quantiles. Where
+    most targets equal a value that several quantiles share, as for an amount that is often zero,
+    that is :math:`T = 1`, and the predictions stay as they are.
 
     One number cannot repair every error model. The options add parameters to the variance,
 
@@ -206,6 +208,9 @@ class VarianceTemperatureScaler(_Saved):
             theta = lbfgs(loss, theta, max_iter=500, tolerance_grad=1e-7, tolerance_change=1e-10)
         elif float(start) > 0:
             theta = start.log().reshape(1)
+        if not (gaussian or smooth or self.student_t):  # a value of several quantiles is a kink
+            still = theta.new_tensor([-math.inf if name == "log_f" else 0.0 for name in names])
+            theta = still if bool(loss(still) <= loss(theta)) else theta
         fitted = unpack(theta)
         self.temperature_ = float(fitted["log_t"].exp())
         self.floor_ = float(fitted["log_f"].exp()) * unit
@@ -224,6 +229,8 @@ class VarianceTemperatureScaler(_Saved):
         new = self.temperature_ * var * (var / self.unit_) ** self.power_ + self.floor_
         base = pred.base_dist if is_a(pred, Independent) else pred
         if type(base) is not Normal and not self.student_t:
+            if (self.temperature_, self.floor_, self.power_) == (1.0, 0.0, 0.0):
+                return mark(_map_params(lambda t: t, pred), pred, self)  # to the last digit
             ratio = (new / var.clamp_min(torch.finfo(var.dtype).tiny)).sqrt()
             return mark(scale_about(pred, mean, ratio), pred, self)
         scale = new.clamp_min(torch.finfo(var.dtype).tiny).sqrt()
