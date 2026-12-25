@@ -246,7 +246,7 @@ def _crps_linear_cdf(d: Any, y: Tensor) -> Tensor:
     out = (below + above).sum(-1)
     left, right = (x[..., :1] - y).clamp(min=0.0), (y - x[..., -1:]).clamp(min=0.0)
     if d._tails is not None:
-        _, m0, b0, _, m1, b1 = d._tail_terms()
+        _, m0, b0, _, m1, b1 = d._tail_terms(x)
         left = left - 2.0 * b0 * m0 * -torch.expm1(-left / b0) + 0.5 * b0 * m0.square()
         right = right - 2.0 * b1 * m1 * -torch.expm1(-right / b1) + 0.5 * b1 * m1.square()
     return out + (left + right).squeeze(-1)

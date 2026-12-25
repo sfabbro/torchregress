@@ -178,6 +178,23 @@ def test_equal_quantiles_are_a_narrow_peak_around_their_value(
     assert bool(torch.isfinite(dist.log_prob(values)).all())
 
 
+@pytest.mark.parametrize("limit", [0.0, 2.5])
+def test_the_cdf_rises_through_equal_and_nearly_equal_quantiles(limit: float) -> None:
+    # As from boosted trees at the limit of a target: some equal, others off by rounding.
+    levels = torch.tensor([0.05, 0.25, 0.5, 0.6, 0.75, 0.9, 0.95, 0.975, 0.99], dtype=F64)
+    off = torch.tensor([-3.0, -1.0, -6e-7, -4e-7, -2e-7, -2e-12, 0.0, 0.0, 0.06], dtype=F64)
+    dist = QuantileDistribution(levels, limit + off)
+    u = torch.linspace(0.001, 0.999, 999, dtype=F64)
+    x = dist.icdf(u)
+    assert bool((x.diff() >= 0.0).all())
+    below, upto = _cdf_ends(dist, x)
+    assert bool(((below <= u + 1e-3) & (u <= upto + 1e-3)).all())
+    torch.testing.assert_close(dist.cdf(dist.values[:6]), levels[:6], atol=1e-3, rtol=0.0)
+    torch.testing.assert_close(dist.cdf(dist.values[6]), 0.5 * (levels[6] + levels[7]))
+    y = torch.cat([x, limit + torch.tensor([-1e-14, 1e-14], dtype=F64)]).sort().values
+    assert bool((dist.cdf(y).diff() >= 0.0).all())
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, F64])
 def test_the_value_of_several_quantiles_is_a_point_mass(dtype: torch.dtype) -> None:
     # An amount: zero with probability 0.6, else exponential.

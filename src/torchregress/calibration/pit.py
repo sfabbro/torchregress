@@ -17,7 +17,7 @@ from ..distributions._draws import MARGINALS, kept_draws
 from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, range_map
 from ..distributions._support import density, is_a
 from ..distributions._univariate import _score_ends
-from ..distributions.empirical import Empirical, QuantileDistribution
+from ..distributions.empirical import Empirical, QuantileDistribution, _least_gap
 from ..distributions.masking import fill_masked
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _reference_tensor
@@ -72,6 +72,15 @@ class _Smoothed(QuantileDistribution):
         return (x[..., k:][..., :1] - x[..., :k]).mean(-1), (
             x[..., -k:] - x[..., -k - 1 : -k]
         ).mean(-1)
+
+    def settled(self, x: Tensor) -> Tensor:
+        """``x [S, ...]`` on the value of several draws where rounding keeps it off."""
+        x, v = x.movedim(0, -1).contiguous(), self.values.contiguous()
+        gap = _least_gap(v)
+        near = v.gather(-1, torch.searchsorted(v, x - gap).clamp(max=v.shape[-1] - 1))
+        first, after = (torch.searchsorted(v, near, right=side) for side in (False, True))
+        among = (after - first > 1) & ((near - x).abs() <= gap)
+        return torch.where(among, near, x).movedim(-1, 0)
 
 
 def _whole(draws: Tensor) -> Tensor:
@@ -143,7 +152,7 @@ def _apply_maps(
     for b in row_blocks(len(cell), old[:, :1].numel()):
         law = _Smoothed(old[:, b])
         levels = law.levels.reshape((-1,) + (1,) * (old.dim() - 1)).expand(old[:, b].shape)
-        moved = law._settled(Recalibrated(law, maps, cell[b]).icdf(levels))
+        moved = law.settled(Recalibrated(law, maps, cell[b]).icdf(levels))
         moved = torch.where(_whole(old[:, b]), moved.round(), moved)
         out[:, b] = out[:, b].scatter(0, old[:, b].argsort(dim=0), moved.to(old))
     return Empirical(out.reshape(draws.shape), 0, len(event), validate_args=False)

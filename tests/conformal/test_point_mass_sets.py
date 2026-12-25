@@ -14,7 +14,15 @@ from torch import Tensor
 from torch.distributions import Distribution, LogNormal, NegativeBinomial, Normal, Poisson
 
 from torchregress.conformal import CQR, CTI, DistributionalConformal, SplitConformal
-from torchregress.distributions import censor, contains, interval, mixture, tree_map
+from torchregress.distributions import (
+    QuantileDistribution,
+    censor,
+    contains,
+    interval,
+    mixture,
+    quantile,
+    tree_map,
+)
 
 F64 = torch.float64
 N = 3000  # rows to fit, and as many to cover: a standard error of 0.008 on the coverage
@@ -95,6 +103,35 @@ def test_distributional_sets_are_those_of_their_score(kind: str) -> None:
     gap = 1e-9 if kind == "counts" else 5e-4  # the spacing of the steps
     assert (np.abs(low - first) <= gap * np.maximum(first, 1e-3)).all()
     assert (np.abs(high - last) <= gap * np.maximum(last, 1e-3)).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("kind", ["often zero", "between limits"])
+def test_equal_quantiles_have_the_sets_of_the_distribution(kind: str, dtype: torch.dtype) -> None:
+    if kind == "often zero":
+        old, y_old, new, y = _problem(kind, 0.5)
+        old, y_old, new, y = (tree_map(lambda t: t[:1000], part) for part in (old, y_old, new, y))
+    else:
+        torch.manual_seed(0)
+        m = 0.8 * torch.randn(2, 1000, dtype=F64)
+        y_old, y = censor(Normal(m, 1.0), low=-0.5, high=0.5).sample()
+        old, new = (censor(Normal(part, 0.5), low=-0.5, high=0.5) for part in m)
+    levels = torch.arange(1, 200, dtype=F64) / 200
+
+    def seen(law: Distribution) -> Distribution:  # as a quantile regression gives it
+        values = quantile(law, levels).movedim(0, -1)
+        return QuantileDistribution(levels.to(dtype), values.to(dtype))
+
+    old_seen, new_seen = seen(old), seen(new)
+    for alpha in (0.2, 0.6):
+        want = interval(DistributionalConformal(alpha).fit(old, y_old)(new))
+        out = DistributionalConformal(alpha).fit(old_seen, y_old.to(dtype))(new_seen)
+        for end, exact in zip(interval(out), want, strict=True):
+            near = (end.double() - exact).abs() <= 0.02 * (1.0 + exact.abs())
+            assert float(near.double().mean()) > 0.9  # but where a step ends between two levels
+        cover = ((want[0] <= y) & (y <= want[1])).double().mean()
+        inside = contains(out, y.to(dtype)).double().mean()
+        assert float(inside) == pytest.approx(float(cover), abs=0.01)
 
 
 def test_a_symmetric_interval_needs_a_mean() -> None:

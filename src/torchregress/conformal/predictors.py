@@ -634,8 +634,9 @@ class DistributionalConformal(_IntervalPredictor):
 
     with :math:`F_j` the CDF of target :math:`j` and :math:`\Phi` that of a standard normal,
     which only sets the scale of the scores. A model with the right shape has intervals with
-    the right coverage at each input, not only on average. Where :math:`F_j` jumps, as for counts
-    and limits, the score is the smallest :math:`q` whose interval holds the target.
+    the right coverage at each input, not only on average. Where :math:`F_j` jumps, as for counts,
+    limits and equal quantiles, the score is the smallest :math:`q` whose interval holds the
+    target.
 
     With several targets the intervals of a row together cover its whole vector, each in its own
     units: :math:`\hat q_j = \lambda c_j`, where :math:`c_j` is the conformal quantile of
@@ -685,7 +686,7 @@ class DistributionalConformal(_IntervalPredictor):
 
     def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)
-        below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype))
+        below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype), equal=True)
         score = torch.maximum(below, -upto).clamp_min(0.0)  # infinite outside the support
         return score, score
 
@@ -698,8 +699,8 @@ class DistributionalConformal(_IntervalPredictor):
         # Values outside the interval must score more than q. Where the bound does not, the tail
         # is too thin for a number, all values beyond it score the same, and the set holds them.
         return (
-            torch.where(_score_ends(base, lower)[0] < -q, lower, -math.inf),
-            torch.where(_score_ends(base, upper)[1] > q, upper, math.inf),
+            torch.where(_score_ends(base, lower, equal=True)[0] < -q, lower, -math.inf),
+            torch.where(_score_ends(base, upper, equal=True)[1] > q, upper, math.inf),
         )
 
 

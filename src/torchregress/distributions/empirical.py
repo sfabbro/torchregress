@@ -201,7 +201,7 @@ class _LinearCDF(Distribution):
     support = constraints.real
     has_rsample = True
 
-    _x: Tensor  # knots, [K] (shared by every row) or [*batch, K]
+    _x: Tensor  # knots of the density, [K] (shared by every row) or [*batch, K]
     _f: Tensor  # CDF at the knots, same shapes
     _mass: Tensor  # probability between neighbouring knots, [K - 1] or [*batch, K - 1]
     _tails: Optional[tuple[Tensor, Tensor]] = None  # scales [*batch] of the two tails
@@ -236,25 +236,31 @@ class _LinearCDF(Distribution):
         out = torch.where(k == 0, left, torch.where(k == self._x.shape[-1], right, inside))
         return out.movedim(-1, 0).reshape(shape)
 
-    def _tail_terms(self) -> tuple[Tensor, ...]:
+    @property
+    def _q(self) -> Tensor:
+        """Knots of the CDF, which may be equal: the values where it reaches ``_f``."""
+        return self._x
+
+    def _tail_terms(self, knots: Tensor) -> tuple[Tensor, ...]:
         """Outer knots, mass beyond each and tail scales, ``[*batch, 1]``."""
         assert self._tails is not None
         left, right = (t.unsqueeze(-1) for t in self._tails)
         return (
-            *(self._x[..., :1], self._f[..., :1], left),
-            *(self._x[..., -1:], 1.0 - self._f[..., -1:], right),
+            *(knots[..., :1], self._f[..., :1], left),
+            *(knots[..., -1:], 1.0 - self._f[..., -1:], right),
         )
 
     def cdf(self, value: Tensor) -> Tensor:
         d, y, shape = self._points(value)
-        k = d._search(d._x, y, right=True)
+        k = d._search(d._q, y, right=True)
         seg = (k - 1).clamp(0, d._mass.shape[-1] - 1)
-        a, b = d._take(d._x, seg), d._take(d._x, seg + 1)
+        a, b = d._take(d._q, seg), d._take(d._q, seg + 1)
         fa, fb = d._take(d._f, seg), d._take(d._f, seg + 1)
-        inside = fa + (fb - fa) * ((y - a) / (b - a)).clamp(0.0, 1.0)
+        width = (b - a).masked_fill(a == b, 1.0)  # equal only where a tail follows
+        inside = fa + (fb - fa) * ((y - a) / width).clamp(0.0, 1.0)
         if d._tails is None:
             return inside.movedim(-1, 0).reshape(shape)
-        x0, m0, b0, x1, m1, b1 = d._tail_terms()
+        x0, m0, b0, x1, m1, b1 = d._tail_terms(d._q)
         left = m0 * torch.exp(((y - x0) / b0).clamp(max=0.0))
         right = 1.0 - m1 * torch.exp(((x1 - y) / b1).clamp(max=0.0))
         return self._join(k, inside, left, right, shape)
@@ -263,13 +269,13 @@ class _LinearCDF(Distribution):
         d, u, shape = self._points(value)
         k = d._search(d._f, u, right=False)  # a flat stretch gives its left end
         seg = (k - 1).clamp(0, d._mass.shape[-1] - 1)
-        a, b = d._take(d._x, seg), d._take(d._x, seg + 1)
+        a, b = d._take(d._q, seg), d._take(d._q, seg + 1)
         fa, fb = d._take(d._f, seg), d._take(d._f, seg + 1)
         gap = (fb - fa).clamp_min(torch.finfo(u.dtype).tiny)
-        inside = a + (b - a) * ((u - fa) / gap).clamp(0.0, 1.0)
+        inside = torch.lerp(a, b, ((u - fa) / gap).clamp(0.0, 1.0))
         if d._tails is None:
             return inside.movedim(-1, 0).reshape(shape)
-        x0, m0, b0, x1, m1, b1 = d._tail_terms()
+        x0, m0, b0, x1, m1, b1 = d._tail_terms(d._q)
         left = x0 + b0 * torch.log((u / m0).clamp(max=1.0))
         right = x1 - b1 * torch.log(((1.0 - u) / m1).clamp(max=1.0))
         return self._join(k, inside, left, right, shape)
@@ -283,7 +289,7 @@ class _LinearCDF(Distribution):
         if self._tails is None:
             beyond = x >= self._x[..., -1] if upper else x <= self._x[..., 0]
             return torch.where(beyond, -math.inf, out)
-        x0, m0, b0, x1, m1, b1 = (t.squeeze(-1) for t in self._tail_terms())
+        x0, m0, b0, x1, m1, b1 = (t.squeeze(-1) for t in self._tail_terms(self._q))
         if upper:
             return torch.where(x > x1, m1.log() + (x1 - x) / b1, out)
         return torch.where(x < x0, m0.log() + (x - x0) / b0, out)
@@ -295,7 +301,7 @@ class _LinearCDF(Distribution):
         x = self.icdf(torch.where(upper, 1.0 - q, q).clamp(max=below_one))
         if self._tails is None:
             return x
-        _, _, _, x1, m1, b1 = (t.squeeze(-1) for t in self._tail_terms())
+        _, _, _, x1, m1, b1 = (t.squeeze(-1) for t in self._tail_terms(self._q))
         return torch.where(upper & (q < m1), x1 - b1 * (q / m1).log(), x)
 
     def log_prob(self, value: Tensor) -> Tensor:
@@ -311,7 +317,7 @@ class _LinearCDF(Distribution):
         if d._tails is None:
             outside = torch.full_like(inside, -math.inf)
             return self._join(k, inside, outside, outside, shape)
-        x0, m0, b0, x1, m1, b1 = d._tail_terms()
+        x0, m0, b0, x1, m1, b1 = d._tail_terms(d._x)
         left = (m0 / b0).log() + ((y - x0) / b0).clamp(max=0.0)
         right = (m1 / b1).log() + ((x1 - y) / b1).clamp(max=0.0)
         return self._join(k, inside, left, right, shape)
@@ -332,7 +338,7 @@ class _LinearCDF(Distribution):
         first = (self._mass * (a + b) / 2.0).sum(-1)
         second = (self._mass * (a * a + a * b + b * b) / 3.0).sum(-1)
         if self._tails is not None:
-            _, m0, b0, _, m1, b1 = (t.squeeze(-1) for t in self._tail_terms())
+            _, m0, b0, _, m1, b1 = (t.squeeze(-1) for t in self._tail_terms(self._x))
             x0, x1 = x[..., 0], x[..., -1]
             first = first + m0 * (x0 - b0) + m1 * (x1 + b1)
             second = second + m0 * ((x0 - b0).square() + b0.square())
@@ -382,8 +388,9 @@ class QuantileDistribution(_LinearCDF):
             (shared by every row) or ``[..., Q]``, with ``Q >= 2``.
         values: Quantiles, shape ``[..., Q]`` (the level axis last). They are
             sorted along that axis, so crossed quantiles become valid (Chernozhukov
-            et al. 2010). Equal ones, as of an amount that is often zero, are a very narrow
-            peak: the CDF rises over ``1e-6`` of the spread around their value.
+            et al. 2010). Equal ones, as of an amount that is often zero, are a point mass,
+            where ``cdf`` is the middle of the step, and the density that of a peak whose width
+            is ``1e-6`` of the spread.
 
     With levels :math:`\tau_1 < \dots < \tau_Q` and values :math:`q_1 < \dots < q_Q`, the
     CDF interpolates linearly inside and
@@ -467,50 +474,43 @@ class QuantileDistribution(_LinearCDF):
             right, half_sigma * ratio[1]
         )
 
-    def _equal(self, v: Tensor) -> tuple[Tensor, Tensor]:
-        """The first and the last quantile equal to ``v [*batch, M]``. Without any, the first is the
-        next one, and the last the one before."""
-        first, after = (self._search(self.values, v, right=side) for side in (False, True))
-        return first, after - 1
+    @property
+    def _q(self) -> Tensor:
+        return self.values
 
-    def _group(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        """Whether ``x [*batch, M]`` falls among several equal quantiles, their first and last."""
-        gap = _least_gap(self.values)
-        near = self._search(self._x, x - 0.75 * gap, right=False)
-        near = near.clamp(max=self.values.shape[-1] - 1)
-        first, last = self._equal(self._take(self.values, near))
-        return (last > first) & ((self._take(self._x, near) - x).abs() <= gap), first, last
-
-    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
-        """``P(Y < y)`` and ``P(Y <= y)``: the value of several quantiles is a point mass. If so
-        many are equal at one end that the tail has no width, nothing is known beyond them."""
-        c = self.cdf(value)
-        if self._x is self.values:
-            return c, c
+    def _around(self, value: Tensor) -> tuple[Tensor, ...]:
+        """``P(Y <= y)``, the levels of the first and the last quantile equal to ``y``, whether
+        there are several, and whether ``y`` lies beyond quantiles that are all equal up to an
+        end, so that the tail has no width and nothing is known there."""
+        c = super().cdf(value)
         d, y, shape = self._points(value)
-        (first, last), size = d._equal(y), d.values.shape[-1]
-        under, over = last < 0, first == size
-        below = torch.where(under, 0.0, d._take(d.levels, first.clamp(max=size - 1)))
-        upto = torch.where(over, 1.0, d._take(d.levels, last.clamp(min=0)))
+        first, after = (d._search(d.values, y, right=side) for side in (False, True))
+        size = d.values.shape[-1]
+        low, high = torch.minimum(first, after - 1), torch.maximum(first, after - 1)
         assert d._tails is not None
         left, right = (t.unsqueeze(-1) <= size * _least_gap(d.values) for t in d._tails)
-        known = torch.where(under, ~left, torch.where(over, ~right, last <= first))
-        known, below, upto = (t.movedim(-1, 0).reshape(shape) for t in (known, below, upto))
-        return torch.where(known, c, below), torch.where(known, c, upto)
+        out = (
+            torch.where(low < 0, 0.0, d._take(d.levels, low.clamp(min=0))),
+            torch.where(high == size, 1.0, d._take(d.levels, high.clamp(max=size - 1))),
+            after - first > 1,
+            ((low < 0) & left) | ((high == size) & right),
+        )
+        return (c, *(t.movedim(-1, 0).reshape(shape) for t in out))
 
-    def _settled(self, x: Tensor) -> Tensor:
-        """``x [*S, *batch]`` on the value of several quantiles where it falls among them."""
+    def cdf(self, value: Tensor) -> Tensor:
         if self._x is self.values:
-            return x
-        d, x, shape = self._points(x)
-        among, first, _ = d._group(x)
-        return torch.where(among, d._take(d.values, first), x).movedim(-1, 0).reshape(shape)
+            return super().cdf(value)
+        c, low, high, several, _ = self._around(value)
+        return torch.where(several, 0.5 * (low + high), c)
 
-    def icdf(self, value: Tensor) -> Tensor:
-        return self._settled(super().icdf(value))
-
-    def _tail_quantile(self, q: Tensor, upper: Tensor) -> Tensor:
-        return self._settled(super()._tail_quantile(q, upper))
+    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
+        """``P(Y < y)`` and ``P(Y <= y)``: the value of several quantiles is a point mass."""
+        if self._x is self.values:
+            c = super().cdf(value)
+            return c, c
+        c, low, high, several, unknown = self._around(value)
+        apart = several | unknown
+        return torch.where(apart, low, c), torch.where(apart, high, c)
 
     def expand(
         self, batch_shape: _size, _instance: Optional[Distribution] = None
