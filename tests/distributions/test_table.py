@@ -38,7 +38,17 @@ WRAPPERS = {
 
 
 class _Plain(D.Normal):
-    """A subclass that is not registered as a pytree node."""
+    """A class of a user with the law of its family."""
+
+
+class _Own(D.Normal):
+    """A class of a user with a law of its own."""
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        return super().log_prob(value)
+
+    def cdf(self, value: torch.Tensor) -> torch.Tensor:
+        return super().cdf(value)
 
 
 def _gmm(n: int = 5, k: int = 3) -> D.MixtureSameFamily:
@@ -234,13 +244,17 @@ def test_columns_are_detached() -> None:
     assert not any(c.requires_grad for c in columns.values())
 
 
-def test_unregistered_distributions() -> None:
-    d = _Plain(torch.randn(2, 3), torch.ones(2, 3))
-    with pytest.raises(TypeError, match="not a registered pytree node"):
+def test_a_class_that_a_reader_may_not_have() -> None:
+    loc, scale = torch.randn(2, 3), torch.ones(2, 3)
+    assert type(from_table(*to_table(_Plain(loc, scale)))) is D.Normal
+    d = _Own(loc, scale)
+    with pytest.raises(TypeError, match="another session may not have the class _Own"):
         to_table(d)
     columns, meta = to_table(d, "quantiles", levels=[0.25, 0.5])
     assert columns["q0.5"].shape == (6,)
     assert from_table(columns, meta).batch_shape == (2, 3)
+    with pytest.raises(TypeError, match="RelaxedBernoulli is not a registered pytree node"):
+        to_table(D.RelaxedBernoulli(torch.tensor(1.0), logits=loc))
 
 
 @pytest.mark.parametrize(

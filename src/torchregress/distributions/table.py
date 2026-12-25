@@ -38,6 +38,7 @@ from torch import Tensor
 from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 
 from ..utils.numerics import to_f64
+from ..utils.validation import as_dist
 from ._support import is_a, plain
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
@@ -88,6 +89,7 @@ def to_table(
     """
     if kind not in _KINDS:
         raise ValueError(f"kind must be one of {_KINDS}, got {kind!r}")
+    dist = as_dist(dist, "to_table")
     batch = dist.batch_shape
     info: dict[str, Any] = {"batch_shape": list(batch)}
     lead = len(batch)  # batch axes in front of each computed column
