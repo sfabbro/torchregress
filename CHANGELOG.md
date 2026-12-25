@@ -281,7 +281,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `SWAG(net, max_num_models=20)`; `collect_model`; `sample` | `SWAG(net, rank=20)`; `update_parameters(net)`; `posterior_predictive(net, x, head, posterior=swag.posterior())` |
 | `MultiSWAG` | `mixture` of several of these |
 | `FullNetworkLaplace`, `algorithms.HeteroscedasticLaplaceRegressor`, `algorithms.NaturalHeteroscedasticHead`, `algorithms.NaturalReparamHead` | `laplace(last_layer, features, head)`, then `posterior_predictive` |
-| `algorithms.IVON(params, lr, ess, beta2=...)` with `sampled_params()` and a scheduler | `ensemble.IVON(params, lr, n_data=n, n_steps=epochs * len(loader))` with `step(closure)`, then `posterior()`: it sets both rates itself |
+| `algorithms.IVON(params, lr, ess, beta2=...)` with `sampled_params()` and a scheduler | `ensemble.IVON(params, lr, n_data=n, n_steps=epochs * len(loader))` with `step(closure)`, then `posterior()`: it sets both rates itself. The prior and the start are standard deviations, `prior_std=1.0` and `init_std=0.05`, in the place of `weight_decay=` and `hess_init=`, which meant other widths for every number of rows |
 | `parse_heteroscedastic_output(out)` | `GaussianNLLLoss().distribution(out)` |
 
 #### Algorithms
