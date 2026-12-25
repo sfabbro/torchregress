@@ -3,19 +3,43 @@
 from __future__ import annotations
 
 import math
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal, StudentT
+from torch.utils._pytree import tree_leaves
 
 from .._predictions import continuous, mean_and_variance, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
-from ..distributions._affine import scale_about
+from ..distributions._affine import scale_about, shift
+from ..distributions._support import _bounds, _constraint, log_density
+from ..distributions.empirical import Empirical, _LinearCDF
+from ..distributions.operators import _per_target
+from ..distributions.pytree import _map_params
+from ..metrics.distribution import crps
 from ..utils.numerics import lbfgs, median, to_f64
 
 __all__ = ["VarianceTemperatureScaler"]
+
+_STEPS = (Empirical, _LinearCDF)
+
+
+def _is_smooth(dist: Distribution) -> bool:
+    """Whether ``dist`` has a density without steps, on the whole line."""
+    parts = tree_leaves(dist, is_leaf=lambda part: isinstance(part, _STEPS))
+    whole = _bounds(_constraint(dist)) == (None, None)
+    return whole and not any(isinstance(part, _STEPS) for part in parts)
+
+
+def _plain(t: Any) -> Any:
+    """``t`` in double precision, without its graph, and not one of ``torch.inference_mode``, which
+    autograd cannot save."""
+    if not isinstance(t, Tensor):
+        return t
+    t = to_f64(t) if t.is_floating_point() else t
+    return t.clone() if t.is_inference() else t.detach()
 
 
 class VarianceTemperatureScaler(_Saved):
@@ -23,11 +47,15 @@ class VarianceTemperatureScaler(_Saved):
 
     A prediction with mean :math:`\mu` and variance :math:`v` gets the variance :math:`T v`, and
     keeps its mean and its shape: a ``Normal`` stays a ``Normal``, and any other distribution is
-    stretched about its mean. The temperature maximizes the Gaussian likelihood of the
-    calibration targets, which gives
+    stretched about its mean. The temperature maximizes the likelihood of the calibration targets
+    under the new predictions. For a ``Normal`` that is
 
     .. math::
         T = \frac{1}{n} \sum_{i=1}^n \frac{(y_i - \mu_i)^2}{v_i} .
+
+    Draws have no density, quantiles and histograms one with steps, and a bound of the support
+    would decide a likelihood alone. For these, :math:`T` minimizes the CRPS of the new
+    predictions. Their variance is no guide: it depends on a few outer draws or quantiles.
 
     One number cannot repair every error model. The options add parameters to the variance,
 
@@ -35,7 +63,7 @@ class VarianceTemperatureScaler(_Saved):
         v' = T\, v_0 \Bigl(\frac{v}{v_0}\Bigr)^{1 + c} + f ,
 
     with :math:`v_0` the median variance of the calibration rows, and are fitted together with
-    :math:`T` by maximum likelihood.
+    :math:`T` in the same way.
 
     Args:
         floor: Fit :math:`f \ge 0`, an error that the prediction leaves out for every row, such
@@ -65,8 +93,9 @@ class VarianceTemperatureScaler(_Saved):
         Guo, Pleiss, Sun & Weinberger (2017). On Calibration of Modern Neural Networks. *ICML*.
         https://arxiv.org/abs/1706.04599
 
-        Kuleshov, Fenner & Ermon (2018). Accurate Uncertainties for Deep Learning Using
-        Calibrated Regression. *ICML*. https://arxiv.org/abs/1807.00263
+        Gneiting, Raftery, Westveld & Goldman (2005). Calibrated Probabilistic Forecasting Using
+        Ensemble Model Output Statistics and Minimum CRPS Estimation. *Monthly Weather Review*
+        133(5). https://doi.org/10.1175/MWR2904.1
     """
 
     def __init__(
@@ -83,6 +112,7 @@ class VarianceTemperatureScaler(_Saved):
         self._rows: tuple[Optional[Tensor], Optional[Tensor]] = (None, None)
 
     @records_fit
+    @torch.inference_mode(False)
     def fit(
         self,
         pred: Distribution,
@@ -99,12 +129,13 @@ class VarianceTemperatureScaler(_Saved):
             pred: Any distribution with a mean and a variance.
             y: Targets in the shape of ``pred.mean``.
             mask: ``True`` for observed targets.
-            target_var: Noise variance of each label. It is added to :math:`v'` in the
-                likelihood, so the noise is not attributed to the prediction, which describes
-                the noise-free target.
-            inlier_prob: Probability that a label is right, a number or one per target. The
-                others are uniform over the range of the residuals, so that wrong labels and
-                catastrophic failures do not widen every prediction.
+            target_var: Noise variance of each label. It is added to :math:`v'` in the fit, so
+                the noise is not attributed to the prediction, which describes the noise-free
+                target.
+            inlier_prob: Probability that a label is right, a number or one per target, so that
+                wrong labels and catastrophic failures do not widen every prediction. In a
+                likelihood the others are uniform over the range of the residuals; in a CRPS,
+                which grows only linearly with an error, it is the weight of the row.
             rows: Integer ids of the rows, for the check that conformal predictors make.
         """
         who = "VarianceTemperatureScaler.fit"
@@ -132,6 +163,9 @@ class VarianceTemperatureScaler(_Saved):
 
         unit = float(median(v))  # numbers of order one for the optimizer, whatever the units
         r, log_v = residual / math.sqrt(unit), (v / unit).log()
+        each, center = _map_params(_plain, _per_target(pred)), _plain(mean)
+        gaussian, smooth = type(each) is Normal, _is_smooth(each)
+        each, spot = scale_about(shift(each, -center), 0.0, unit**-0.5), seen.to(center.device)
         noise = (
             v.new_zeros(()) if target_var is None else per_target(target_var, "target_var") / unit
         )
@@ -147,10 +181,17 @@ class VarianceTemperatureScaler(_Saved):
             p = unpack(theta)
             total = (p["log_t"] + (1.0 + p["c"]) * log_v).exp() + p["log_f"].exp() + noise
             zero, scale = torch.zeros_like(r), total.sqrt()
-            law = (
-                StudentT(p["log_df"].exp(), zero, scale) if self.student_t else Normal(zero, scale)
-            )
-            log_p = law.log_prob(r)
+            if self.student_t:
+                log_p = StudentT(p["log_df"].exp(), zero, scale).log_prob(r)
+            elif gaussian:
+                log_p = Normal(zero, scale).log_prob(r)
+            else:  # the score of a stretched prediction is that of the old one, further inside
+                k = scale / (0.5 * log_v).exp()
+                at = torch.zeros_like(center).index_put((spot,), r / k)
+                if not smooth:
+                    score = k * crps(each, at, reduction="none")[spot]
+                    return (weight * score).sum() / weight.sum()
+                log_p = log_density(each, at)[spot] - k.log()
             if prior is not None:
                 log_q = -(r.max() - r.min()).log()
                 log_p = torch.logaddexp(prior.log() + log_p, torch.log1p(-prior) + log_q)
@@ -160,8 +201,9 @@ class VarianceTemperatureScaler(_Saved):
         start = (weight * ((r.square() - noise).clamp_min(0.0) / log_v.exp())).sum() / weight.sum()
         first = {"log_t": float(start.clamp_min(1e-6).log()), "log_f": -1.0, "c": 0.0}
         theta = r.new_tensor([first.get(name, math.log(10.0)) for name in names])
-        if names != ["log_t"] or target_var is not None or prior is not None:
-            theta = lbfgs(loss, theta, max_iter=500, tolerance_grad=1e-9, tolerance_change=1e-14)
+        smooth = smooth and bool(loss(theta).isfinite())  # no target beyond a bound
+        if not gaussian or names != ["log_t"] or target_var is not None or prior is not None:
+            theta = lbfgs(loss, theta, max_iter=500, tolerance_grad=1e-7, tolerance_change=1e-10)
         elif float(start) > 0:
             theta = start.log().reshape(1)
         fitted = unpack(theta)

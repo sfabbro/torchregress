@@ -76,9 +76,11 @@ one.
   refuses another level, and loses them in an operator that changes its law, such as `truncate` or `mixture`.
   `censor(out, low=0.0)` cuts them at zero. Its intervals for several targets cover whole rows, and `coverage` counts
   them so. `interval`, `coverage`, `report` and every other function of a prediction also take a joint region.
-- **Calibration**: `VarianceTemperatureScaler` can fit a floor, a power law of the predicted variance and Student-t
-  tails, and takes noisy targets (`target_var=`) and targets that may be wrong (`inlier_prob=`). `BinnedPITCalibrator`
-  can nest its bins. `state_dict()` and `load_state_dict()` save and load a fitted calibrator.
+- **Calibration**: `VarianceTemperatureScaler` stretches a prediction of any shape by the factor with the highest
+  likelihood, or with the lowest CRPS for draws, quantiles and histograms. It can fit a floor, a power law of the
+  predicted variance and Student-t tails, and takes noisy targets (`target_var=`) and targets that may be wrong
+  (`inlier_prob=`). `BinnedPITCalibrator` can nest its bins. `state_dict()` and `load_state_dict()` save and load a
+  fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.
 - **scikit-learn**: `JointRegressor` and `ConformalRegressor` work in its pipelines, `cross_val_score` and `GridSearchCV`.

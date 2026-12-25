@@ -7,8 +7,8 @@ import torch
 from torch.distributions import Exponential, Independent, Laplace, Normal, StudentT
 
 from torchregress.calibration import VarianceTemperatureScaler
-from torchregress.distributions import contains
-from torchregress.metrics import nll
+from torchregress.distributions import GEV, Empirical, QuantileDistribution, contains, mixture
+from torchregress.metrics import crps, nll
 
 DT = torch.float64
 
@@ -122,12 +122,99 @@ def test_other_families_are_stretched_about_their_mean():
     assert t.batch_shape == (5,) and t.event_shape == (2,)
 
 
+def _is_best(score, pred, y, cal):
+    best = float(score(cal(pred), y))
+    for factor in (0.96, 1.04):
+        other = VarianceTemperatureScaler()
+        other.temperature_ = cal.temperature_ * factor
+        assert float(score(other(pred), y)) > best
+
+
+def test_a_shape_with_a_smooth_density_is_scaled_by_its_own_likelihood():
+    torch.manual_seed(0)
+    mean, scale = torch.randn(10_000, dtype=DT), torch.rand(10_000, dtype=DT) + 0.2
+    heavy = StudentT(torch.tensor(3.0, dtype=DT), mean, scale)
+    y = mean + 2 * (heavy.sample() - mean)
+    cal = VarianceTemperatureScaler().fit(heavy, y)
+    assert cal.temperature_ == pytest.approx(4.0, rel=0.1)
+    _is_best(nll, heavy, y, cal)
+    # An ensemble of equal members is one Normal.
+    normal = Normal(mean, scale)
+    members = mixture(Normal(mean.expand(3, -1), scale.expand(3, -1)), dim=0)
+    one, many = (VarianceTemperatureScaler().fit(p, y).temperature_ for p in (normal, members))
+    assert many == pytest.approx(one, rel=1e-4)
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-9, 1e9])
+def test_draws_and_quantiles_are_scaled_by_their_crps(unit):
+    # The outermost quantiles of a prediction, and a few of its draws, are far too wide. They
+    # make its variance, and say nothing about the intervals inside them.
+    torch.manual_seed(0)
+    mean = torch.randn(2000, dtype=DT)
+    middle = torch.linspace(0.05, 0.95, 19).tolist()
+    levels = torch.tensor([0.001, 0.01, *middle, 0.99, 0.999], dtype=DT)
+    z = Normal(0.0, 1.0).icdf(levels)
+    z[0], z[-1] = -60.0, 60.0
+    y = unit * (mean + 1.5 * torch.randn(2000, dtype=DT))
+    quantiles = QuantileDistribution(levels, unit * (mean[:, None] + z))
+    draws = unit * (mean + torch.randn(400, 2000, dtype=DT))
+    draws[0], draws[1] = unit * (mean - 60.0), unit * (mean + 60.0)
+    for pred in (quantiles, Empirical(draws)):
+        assert float(((y - pred.mean) ** 2 / pred.variance).mean()) < 0.5
+        cal = VarianceTemperatureScaler().fit(pred, y)
+        assert cal.temperature_**0.5 == pytest.approx(1.5, rel=0.06)
+        assert float(contains(cal(pred), y, alpha=0.2).double().mean()) == pytest.approx(
+            0.8, abs=0.03
+        )
+        _is_best(crps, pred, y, cal)
+        both = VarianceTemperatureScaler(floor=True, power=True).fit(pred, y)
+        assert float(crps(both(pred), y)) <= float(crps(cal(pred), y)) * (1 + 1e-6)
+
+
+def test_the_weights_of_doubtful_labels_in_a_crps():
+    torch.manual_seed(0)
+    pred = Empirical(torch.randn(50, 500, dtype=DT))
+    y, wrong = 2 * torch.randn(500, dtype=DT), torch.rand(500) < 0.1
+    left_out = VarianceTemperatureScaler().fit(pred, y, ~wrong).temperature_
+    y = torch.where(wrong, 1e3, y)
+    weighted = VarianceTemperatureScaler().fit(pred, y, inlier_prob=(~wrong).double())
+    assert weighted.temperature_ == pytest.approx(left_out, rel=1e-4)
+
+
+def test_a_bound_does_not_decide_the_factor():
+    torch.manual_seed(0)
+    for law in (Exponential(torch.ones(2000, dtype=DT)), GEV(0.0, torch.ones(2000, dtype=DT), 0.3)):
+        y = law.mean + 0.5 * (law.sample() - law.mean)
+        y[0] = -5.0  # outside: a likelihood would be zero
+        assert VarianceTemperatureScaler().fit(law, y).temperature_ == pytest.approx(0.25, rel=0.1)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_predictions_made_in_inference_mode(inside):
+    torch.manual_seed(0)
+    mean, y = torch.randn(200), 2 * torch.randn(200)
+    expected = VarianceTemperatureScaler().fit(StudentT(5.0, mean, 1.0), y).temperature_
+    with torch.inference_mode():
+        pred = StudentT(5.0, mean * 1, torch.ones(200))
+    with torch.inference_mode(inside):
+        cal = VarianceTemperatureScaler().fit(pred, y)
+        assert cal.temperature_ == expected and cal(pred).mean.shape == (200,)
+
+
 def test_mask_leaves_out_missing_targets():
     pred, y = _rows(400)
     keep = torch.rand(400) < 0.7
     masked = VarianceTemperatureScaler().fit(pred, y.masked_fill(~keep, math.nan), keep)
     kept = VarianceTemperatureScaler().fit(Normal(pred.loc[keep], pred.scale[keep]), y[keep])
     assert masked.temperature_ == pytest.approx(kept.temperature_, rel=1e-12)
+    # The parameters of a missing row may be anything.
+    df = torch.where(keep, 5.0, math.nan).to(DT)
+    heavy = StudentT(df, pred.loc, pred.scale, validate_args=False)
+    masked = VarianceTemperatureScaler().fit(heavy, y.masked_fill(~keep, math.nan), keep)
+    kept = VarianceTemperatureScaler().fit(
+        StudentT(df[keep], pred.loc[keep], pred.scale[keep]), y[keep]
+    )
+    assert masked.temperature_ == pytest.approx(kept.temperature_, rel=1e-6)
 
 
 def test_refusals():

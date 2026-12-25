@@ -266,8 +266,10 @@ def test_predictions_far_from_zero(name: str, law: str) -> None:
         ends = interval(pred if name == "interval" else _after(name, pred, target), alpha=0.2)
         return (torch.stack(ends) - zero) / unit
 
-    # A miss of the interval counts tenfold. What is within ten steps of a zero counts as zero.
-    tol = 1e-2 if name == "interval_score" or law == "often zero" else 5e-3
+    # A miss of the interval counts tenfold, and a factor and a floor trade against each other.
+    # What is within ten steps of a zero counts as zero.
+    loose = name in ("interval_score", "VarianceTemperatureScaler") or law == "often zero"
+    tol = 1e-2 if loose else 5e-3
     for dtype, units in FAR.items():
         near, far = (run(*torch.tensor(at, dtype=dtype)) for at in ((0.0, 1.0), units))
         assert far.dtype == dtype
