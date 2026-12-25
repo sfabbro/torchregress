@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Categorical
 
-from ..utils.validation import _values_checked
+from ..utils.numerics import traced
 from .base import BaseLoss
 
 __all__ = ["CumulativeLinkLoss"]
@@ -53,7 +53,7 @@ class CumulativeLinkLoss(BaseLoss):
 
     def elementwise(self, y_pred: Tensor, target: Tensor) -> Tensor:
         levels = y_pred.shape[-1]
-        if _values_checked() and bool(((target < 0) | (target > levels)).any()):
+        if not traced() and bool(((target < 0) | (target > levels)).any()):
             raise ValueError(f"targets must be class indices 0 to {levels} for {levels} logits")
         above = target.unsqueeze(-1) > torch.arange(levels, device=target.device)
         return F.binary_cross_entropy_with_logits(y_pred, above.to(y_pred), reduction="none").mean(

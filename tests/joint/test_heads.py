@@ -24,11 +24,11 @@ from torchregress.metrics import energy_score
 
 P, D = 3, 4  # features, targets
 HEADS: dict[str, Callable[[], Head]] = {
-    "gaussian": lambda: GaussianHead(P, D, (16,), None),
-    "low-rank gaussian": lambda: GaussianHead(P, D, (16,), 2),
-    "mixture": lambda: MixtureHead(P, D, (16,), 3, max_std=5.0),
-    "flow": lambda: FlowHead(P, D, (16,), 5.0, n_transforms=2),
-    "energy": lambda: EnergyHead(P, D, (16,), D, 2),
+    "gaussian": lambda: GaussianHead(P, D, 16, 1, None),
+    "low-rank gaussian": lambda: GaussianHead(P, D, 16, 1, 2),
+    "mixture": lambda: MixtureHead(P, D, 16, 1, 3, max_std=5.0),
+    "flow": lambda: FlowHead(P, D, 16, 1, n_transforms=2),
+    "energy": lambda: EnergyHead(P, D, 16, 1, D, 2),
 }
 MASKED = [name for name, make in HEADS.items() if make().supports_missing]
 
@@ -41,7 +41,7 @@ def _rows(n: int, seed: int = 0) -> tuple[Tensor, Tensor, Tensor]:
     return x, y, mask
 
 
-# The low-rank covariance is factorised with retries, which read the outcome: its steps are
+# The low-rank covariance needs torch.linalg.cholesky, which reads its outcome: its steps are
 # not captured.
 @pytest.mark.parametrize("name", ["gaussian", "mixture", "flow", "energy"])
 def test_a_training_step_can_be_captured(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,12 +100,6 @@ def test_the_gaussian_head_starts_at_the_standard_normal() -> None:
     assert 0 < off.abs().max().item() < 0.01
 
 
-def test_a_flow_head_without_hidden_layers_conditions_on_the_features() -> None:
-    head = FlowHead(P, D, (), 5.0, n_transforms=1)
-    x, y, _ = _rows(6)
-    assert head.distribution(x).log_prob(y).shape == (6,)
-
-
 # ------------------------------------------------------------------ the generator
 
 
@@ -133,7 +127,7 @@ def test_with_missing_targets_it_is_the_energy_score_of_the_observed_ones() -> N
 
 
 def test_a_draw_on_the_observation_has_a_finite_gradient() -> None:
-    head = EnergyHead(P, D, (8,), noise_dim=2, n_draws=2)
+    head = EnergyHead(P, D, 8, 1, noise_dim=2, n_draws=2)
     x, _, mask = _rows(6)
     eps = torch.randn(6, 2, 2)
     with torch.no_grad():
@@ -144,7 +138,7 @@ def test_a_draw_on_the_observation_has_a_finite_gradient() -> None:
 
 def test_draws_come_in_blocks_and_follow_the_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     torch.manual_seed(0)
-    head = EnergyHead(P, D, (16,), D, 2)
+    head = EnergyHead(P, D, 16, 1, D, 2)
     x = _rows(9)[0]
     pred = head.predictive(x)
     assert not pred.has_density
@@ -165,7 +159,7 @@ def test_draws_come_in_blocks_and_follow_the_rows(monkeypatch: pytest.MonkeyPatc
 
 def test_the_scores_of_the_generator_are_in_the_units_of_the_data() -> None:
     torch.manual_seed(0)
-    head = EnergyHead(P, D, (16,), D, 2)
+    head = EnergyHead(P, D, 16, 1, D, 2)
     x, y, mask = _rows(20)
     unit = head.row_scores(x, y, mask, torch.ones(D), seed=3)
     assert math.isnan(float(unit[0]))  # nothing observed

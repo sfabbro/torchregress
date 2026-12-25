@@ -2,100 +2,90 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from typing import Any, Optional
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
+import torch
+from torch import Tensor
 
-__all__ = ["block_bootstrap_ci", "block_bootstrap_indices"]
-
-
-def block_bootstrap_indices(
-    blocks: Any, n_boot: int, *, seed: Optional[int] = None
-) -> Iterator[np.ndarray]:
-    """Row indices of ``n_boot`` block-bootstrap draws.
-
-    Each draw picks ``B`` of the ``B`` distinct block labels with replacement and
-    returns the rows of every picked block (a block drawn twice appears twice).
-    Rows in one block (a sky patch, a field, a subject) stay together, so the
-    draws keep within-block dependence. Feed the same draws to several
-    estimators for paired comparisons.
-
-    Examples:
-        >>> import numpy as np
-        >>> from torchregress.metrics import block_bootstrap_indices
-        >>> blocks = np.array([0, 0, 1, 1, 2, 2])
-        >>> draws = list(block_bootstrap_indices(blocks, 3, seed=0))
-        >>> len(draws), all(len(d) == 6 for d in draws)  # every block has two rows
-        (3, True)
-    """
-    labels = np.asarray(blocks).reshape(-1)
-    if labels.size == 0:
-        raise ValueError("blocks must be nonempty")
-    if not isinstance(n_boot, int) or n_boot < 1:
-        raise ValueError("n_boot must be a positive integer")
-    _, ids = np.unique(labels, return_inverse=True)
-    order = np.argsort(ids, kind="stable")
-    starts = np.r_[0, np.cumsum(np.bincount(ids))]
-    members = [order[starts[b] : starts[b + 1]] for b in range(len(starts) - 1)]
-    rng = np.random.default_rng(seed)
-    for _ in range(n_boot):
-        pick = rng.integers(0, len(members), len(members))
-        yield np.concatenate([members[b] for b in pick])
+__all__ = ["block_bootstrap_ci"]
 
 
 def block_bootstrap_ci(
-    statistic: Callable[[np.ndarray], Any],
+    statistic: Callable[[Tensor], Any],
     blocks: Any,
+    /,
     *,
     n_boot: int = 2000,
-    alpha: float = 0.32,
-    seed: Optional[int] = None,
-) -> dict[str, np.ndarray]:
-    """Block (cluster) bootstrap of any statistic of the rows.
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> dict[str, Tensor]:
+    r"""Confidence interval of any statistic of the rows, from the block bootstrap.
 
-    ``statistic(idx)`` returns a scalar or a 1-D vector computed on rows ``idx``;
-    it is evaluated on all rows and on each :func:`block_bootstrap_indices`
-    draw. Returns ``value``, the percentile interval ``lower``/``upper`` at
-    level ``1 - alpha`` (default 68%), the bootstrap ``se``, and ``n_blocks``.
-    Draws where a component is not finite (e.g. an empty subset) are left out
-    of that component's interval; ``n_finite`` counts the draws kept.
+    Each draw takes :math:`B` of the :math:`B` blocks with replacement, and all rows of each. Rows
+    of one block (a subject, a field, a day) stay together, so the interval accounts for their
+    dependence. With one row per block it is the plain bootstrap.
 
-    Examples:
-        >>> import numpy as np
+    Args:
+        statistic: ``statistic(rows)`` returns the statistic on these rows, a number or a vector.
+            ``rows`` are integer positions, which index tensors and NumPy arrays.
+        blocks: ``[N]`` labels, numbers or strings.
+        n_boot: Number of draws.
+        alpha: The interval holds the central ``1 - alpha`` of the draws.
+        seed: The same seed gives the same draws, for a paired comparison.
+
+    Returns:
+        ``value`` on all rows, ``lower``, ``upper`` and the standard error ``se``, each in the
+        shape of the statistic, ``n_finite``, the number of draws behind them (those where the
+        statistic is a number: a subset may be empty), and ``n_blocks``.
+
+    Example:
+        >>> import torch
         >>> from torchregress.metrics import block_bootstrap_ci
-        >>> rng = np.random.default_rng(0)
-        >>> blocks = np.repeat(np.arange(20), 10)       # 20 groups of 10 rows
-        >>> x = rng.normal(size=20)[blocks]
-        >>> out = block_bootstrap_ci(lambda i: x[i].mean(), blocks, n_boot=200, seed=0)
-        >>> sorted(out)
-        ['lower', 'n_blocks', 'n_finite', 'se', 'upper', 'value']
+        >>> _ = torch.manual_seed(0)
+        >>> subject = torch.arange(20).repeat_interleave(10)  # 10 rows for each
+        >>> x = torch.randn(20)[subject]
+        >>> out = block_bootstrap_ci(lambda rows: x[rows].mean(), subject)
+        >>> alone = block_bootstrap_ci(lambda rows: x[rows].mean(), range(200))
+        >>> bool(out["se"] > 2 * alone["se"])  # they are 20 values, not 200
+        True
     """
-    if not 0 < alpha < 1:
-        raise ValueError("alpha must lie in (0, 1)")
-    labels = np.asarray(blocks).reshape(-1)
-    value = np.atleast_1d(np.asarray(statistic(np.arange(labels.size)), np.float64))
-    draws = np.stack(
-        [
-            np.atleast_1d(np.asarray(statistic(idx), np.float64))
-            for idx in block_bootstrap_indices(labels, n_boot, seed=seed)
-        ]
-    )
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
+    if n_boot < 2:
+        raise ValueError(f"n_boot must be at least 2, got {n_boot}")
+    labels = blocks.cpu().numpy() if isinstance(blocks, Tensor) else np.asarray(blocks)
+    if not labels.size:
+        raise ValueError("blocks must not be empty")
+    _, ids, sizes = np.unique(labels.reshape(-1), return_inverse=True, return_counts=True)
+    order, size = torch.as_tensor(np.argsort(ids, kind="stable")), torch.as_tensor(sizes)
+    start = size.cumsum(0) - size
+
+    def of(rows: Tensor) -> Tensor:
+        return torch.as_tensor(statistic(rows)).detach().to("cpu", torch.float64)
+
+    def draw(picked: Tensor) -> Tensor:
+        """The rows of these blocks, one block after the other."""
+        n = size[picked]
+        offset = (start[picked] - (n.cumsum(0) - n)).repeat_interleave(n)
+        return order[offset + torch.arange(len(offset))]
+
+    value = of(torch.arange(len(order)))
+    generator = torch.Generator().manual_seed(seed)
+    picks = torch.randint(len(size), (n_boot, len(size)), generator=generator)
+    draws = torch.stack([of(draw(picked)) for picked in picks])
     if draws.shape[1:] != value.shape:
         raise ValueError("statistic must return the same shape on every draw")
-    lower, upper, se, kept = (np.full(value.shape, np.nan) for _ in range(4))
-    for j in range(value.size):
-        s = draws[:, j][np.isfinite(draws[:, j])]
-        kept[j] = s.size
-        if s.size:
-            lower[j], upper[j] = np.quantile(s, [alpha / 2.0, 1.0 - alpha / 2.0])
-        if s.size > 1:
-            se[j] = s.std(ddof=1)
+    draws = torch.where(draws.isfinite(), draws, torch.nan)
+    kept = draws.isfinite().sum(0)
+    levels = draws.new_tensor([0.5 * alpha, 1.0 - 0.5 * alpha])
+    lower, upper = draws.nanquantile(levels, dim=0)
     return {
         "value": value,
         "lower": lower,
         "upper": upper,
-        "se": se,
+        "se": ((draws - draws.nanmean(0)).square().nansum(0) / (kept - 1)).sqrt(),
         "n_finite": kept,
-        "n_blocks": np.asarray(len(np.unique(labels))),
+        "n_blocks": torch.tensor(len(size)),
     }

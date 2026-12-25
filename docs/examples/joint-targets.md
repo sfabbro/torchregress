@@ -15,6 +15,7 @@ from sklearn.datasets import load_diabetes
 
 from torchregress.joint import JointConformal
 from torchregress.losses import MultivariateGaussianLoss
+from torchregress.metrics import coverage
 
 X, y = (torch.tensor(a, dtype=torch.float32) for a in load_diabetes(return_X_y=True))
 X, y = X * len(X) ** 0.5, y[:, None]  # inputs of unit spread, one column for the target
@@ -36,7 +37,7 @@ with torch.no_grad():
     pred_cal, pred = (loss_fn.distribution(net(X[rows])) for rows in (cal, test))
 
 region = JointConformal(alpha=0.1).fit(pred_cal, Y[cal]).region(pred)
-covered = region.contains(Y[test]).float().mean()
+covered = coverage(region, Y[test])
 
 angle = torch.linspace(0, 2 * torch.pi, 200)
 circle = torch.stack([angle.cos(), angle.sin()])

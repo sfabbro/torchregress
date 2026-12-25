@@ -17,7 +17,9 @@ from torch.utils._pytree import tree_leaves
 from tests.cases import METRICS, OPERATORS, STEPS, UNITS, rows
 from torchregress.distributions import QuantileDistribution, StudentTMixture, mixture, propagate
 from torchregress.joint import HPDScore, JointConformal, SklarJoint, as_joint
+from torchregress.losses import FlowMatchingLoss
 from torchregress.metrics import energy_score, hpd_level
+from torchregress.models import FlowMatchingMLP
 
 BLOCK = 1 << 16  # numbers
 
@@ -113,3 +115,13 @@ def test_draws_of_many_targets(name: str) -> None:
         lambda: region.sample((32,)),
     ]
     assert max(_peak(call) for call in calls) < 3 * BLOCK * 4  # bytes
+
+
+def test_flow_matching() -> None:
+    """Its network holds hundreds of numbers for each draw: at once, these rows would fill ten
+    blocks."""
+    dist = FlowMatchingLoss(FlowMatchingMLP(2, 4), 2, n_steps=2).distribution(torch.zeros(1000, 4))
+    y = dist.sample()
+    with torch.no_grad():
+        assert _peak(dist.sample) < 3 * BLOCK * 4  # bytes
+        assert _peak(dist.log_prob, y) < 3 * BLOCK * 4

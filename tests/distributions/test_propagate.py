@@ -14,11 +14,12 @@ from torch.distributions.transforms import (
     AffineTransform,
     ComposeTransform,
     ExpTransform,
+    PowerTransform,
     SigmoidTransform,
 )
 
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import interval, propagate
+from torchregress.distributions import contains, interval, propagate, tree_map
 from torchregress.losses import GaussianNLLLoss, MixtureDensityLoss
 from torchregress.metrics import crps, nll, report, rmse
 
@@ -62,7 +63,7 @@ def test_standardized_training_in_the_units_of_the_target():
         # Every score and post-hoc step reads the moments of the result.
         scaled = y.std() * rmse(loss_fn.distribution(out).mean, units.inv(y))
         torch.testing.assert_close(rmse(pred.mean, y), scaled)
-        calibrated = SplitConformal(alpha=0.1, normalize=True).fit(pred, y)(pred)
+        calibrated = SplitConformal(alpha=0.1).fit(pred, y)(pred)
         assert report(calibrated, y)["coverage"] == pytest.approx(0.9, abs=0.01)
 
 
@@ -79,19 +80,49 @@ def test_exp_of_a_normal_is_a_lognormal_with_moments():
     torch.testing.assert_close(vector.mean, torch.full((4, 2), 0.045).exp())
 
 
+@pytest.mark.parametrize("shape", [None, (), (1,), (6, 1)])
+def test_the_inverse_of_the_units_goes_back_to_the_family(shape):
+    base = D.Normal(torch.linspace(-1.0, 1.0, 6)[:, None], 0.3)
+    loc, scale = (v if shape is None else torch.full(shape, v) for v in (500.0, 80.0))
+    linear = AffineTransform(loc, scale)
+    for units in (linear, ComposeTransform([AffineTransform(0.5, 2.0), ExpTransform()])):
+        back = propagate(units.inv, propagate(units, base))
+        assert type(back) is D.Normal
+        torch.testing.assert_close(back.mean, base.mean, rtol=0.0, atol=1e-6)
+        torch.testing.assert_close(back.stddev, base.stddev)
+    heavy = D.StudentT(4.0, base.loc, 0.3)
+    assert type(propagate(linear.inv, propagate(linear, heavy))) is D.StudentT
+
+
+def test_rows_of_the_inverse_of_a_power():
+    base = D.LogNormal(torch.linspace(-1.0, 1.0, 6), 0.3)
+    root = propagate(PowerTransform(torch.tensor(2.0)).inv, base)  # one exponent for all rows
+    part = tree_map(lambda t: t[2:4], root)
+    torch.testing.assert_close(part.cdf(torch.ones(2)), root.cdf(torch.ones(6))[2:4])
+
+
 def test_other_transforms_give_the_exact_transformed_distribution():
     base = D.Normal(torch.linspace(-1.0, 1.0, 5), 0.3)
     out = propagate(SigmoidTransform(), base)
-    low, high = interval(out, 0.1)
-    expected = interval(base, 0.1)
+    low, high = interval(out, alpha=0.1)
+    expected = interval(base, alpha=0.1)
     torch.testing.assert_close(low, expected[0].sigmoid())
     torch.testing.assert_close(high, expected[1].sigmoid())
     assert crps(out, torch.full((5,), 0.5)).isfinite()
 
 
-def test_decreasing_affine_transform_is_refused():
-    with pytest.raises(ValueError, match="positive scale"):
-        propagate(AffineTransform(0.0, torch.tensor([1.0, -1.0])), D.Normal(torch.zeros(2), 1.0))
+def test_calibrated_intervals_become_magnitudes():
+    """``25 - 2.5 log10(flux)``: the lower bound of a flux is the upper one of its magnitude."""
+    x = torch.randn(600, dtype=F64)
+    flux = D.LogNormal(x, 0.3)
+    y = flux.sample()
+    out = SplitConformal(alpha=0.2).fit(flux, y)(flux)
+    units = ComposeTransform([ExpTransform().inv, AffineTransform(25.0, -2.5 / math.log(10))])
+    magnitude = propagate(units, out)
+    low, high = interval(out)
+    torch.testing.assert_close(interval(magnitude), (units(high), units(low)))
+    assert contains(magnitude, units(y)).equal(contains(out, y))
+    torch.testing.assert_close(propagate(units, flux).mean, 25.0 - 2.5 * x / math.log(10))
 
 
 # ------------------------------------------------------------------- functions

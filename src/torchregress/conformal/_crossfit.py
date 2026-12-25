@@ -1,6 +1,6 @@
 """Cross-fitted conformal prediction (CV+) over post-hoc steps (private).
 
-A conformal fit with ``cv=K`` splits its rows into ``K`` folds. Every post-hoc step
+A conformal fit with ``folds=K`` splits its rows into ``K`` folds. Every post-hoc step
 upstream of its prediction that was fitted on these rows (a calibrator, another
 conformal step) is refitted ``K`` times, each time without one fold, and the fold's
 scores come from the copies that never saw it. A new prediction goes through each of
@@ -42,30 +42,27 @@ def n_rows(pred: Any) -> int:
     return int(t.shape[0]) if t.dim() else 1
 
 
-def fold_ids(cv: Union[int, Tensor, Sequence[int], np.ndarray], n: int, who: str) -> Tensor:
+def fold_ids(folds: Union[int, Tensor, Sequence[int], np.ndarray], n: int, who: str) -> Tensor:
     """Fold of each of ``n`` rows, ``0 .. K-1``.
 
-    ``cv`` is a number of folds ``K`` (rows are dealt to the folds in a fixed random
-    order, the same in every session) or one fold label per row (spatial blocks, say).
+    ``folds`` is a number of folds ``K`` (rows are dealt to the folds in a fixed random
+    order, the same in every session) or the fold of each row (spatial blocks, say).
     """
-    if isinstance(cv, bool):
-        raise TypeError(f"{who}: cv= takes a number of folds or one fold label per row")
-    if isinstance(cv, int):
-        if not 2 <= cv <= n:
-            raise ValueError(f"{who}: cv={cv} needs 2 <= cv <= {n} (the number of rows)")
-        order = torch.randperm(n, generator=torch.Generator().manual_seed(0))
-        return order % cv
-    labels = torch.as_tensor(cv)
+    if isinstance(folds, bool):
+        raise TypeError(f"{who}: folds= takes a number of folds or the fold of each row")
+    if isinstance(folds, int):
+        if not 2 <= folds <= n:
+            raise ValueError(f"{who}: folds={folds} must be from 2 to the number of rows, {n}")
+        return torch.randperm(n, generator=torch.Generator().manual_seed(0)) % folds
+    labels = torch.as_tensor(folds)
     if labels.dim() != 1 or labels.shape[0] != n:
-        raise ValueError(
-            f"{who}: cv= labels need one entry per row ({n}), got {tuple(labels.shape)}"
-        )
+        raise ValueError(f"{who}: folds= must be [{n}], got {tuple(labels.shape)}")
     if labels.is_floating_point() or labels.dtype == torch.bool:
-        raise TypeError(f"{who}: cv= labels must be integers, got {labels.dtype}")
-    _, folds = torch.unique(labels.cpu(), return_inverse=True)
-    if int(folds.max()) < 1:
-        raise ValueError(f"{who}: cv= labels name a single fold; cross-fitting needs two or more")
-    return folds
+        raise TypeError(f"{who}: folds= must be integers, got {labels.dtype}")
+    _, index = torch.unique(labels.cpu(), return_inverse=True)
+    if int(index.max()) < 1:
+        raise ValueError(f"{who}: folds= names a single fold; cross-fitting needs two or more")
+    return index
 
 
 def take_rows(pred: Any, idx: Tensor) -> Any:
@@ -200,12 +197,12 @@ class CrossFit:
             if count and rec is None:
                 raise ValueError(
                     f"{self.who}: {name} was fitted on {count} of these rows and keeps no "
-                    "record of its fit, so cv= cannot refit it"
+                    "record of its fit, so folds= cannot refit it"
                 )
             if pos is None and count:
                 raise ValueError(
                     f"{self.who}: {name} was fitted on {count} of these {mine.numel()} "
-                    "rows. cv= refits an upstream step without each fold, so the step "
+                    "rows. folds= refits an upstream step without each fold, so the step "
                     "must have been fitted on all of these rows or on none of them"
                 )
         self._positions[key] = pos
@@ -289,7 +286,7 @@ class CrossFit:
             ours = " -> ".join(type(s.obj).__name__ for s in self.steps) or "none"
             theirs = " -> ".join(type(s.obj).__name__ for s in prov.steps) or "none"
             raise ValueError(
-                f"{self.who} was cross-fitted (cv=) over the steps {ours}, so it takes "
+                f"{self.who} was cross-fitted (folds=) over the steps {ours}, so it takes "
                 f"predictions made by those fitted steps; this one went through {theirs}. "
                 "Call it on the output of the same objects (fit it again after refitting "
                 "any of them)."

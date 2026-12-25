@@ -74,3 +74,25 @@ def test_inline_math_uses_parentheses() -> None:
             if dollars or piped:
                 wrong.append(f"{page.relative_to(ROOT)}:{number}: {line.strip()[:100]}")
     assert not wrong
+
+
+def test_references_are_those_that_the_text_cites() -> None:
+    """On the pages of the math: every citation is in the list, and every entry is cited."""
+    link = r"\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)"
+    wrong = []
+    for page in sorted((ROOT / "docs/math").glob("*.md")):
+        body, _, after = page.read_text().partition("\n## References\n")
+        if not after:
+            continue
+        text, refs = " ".join(body.split()), after.split("\n## ")[0]
+        for label, url in re.findall(r"\[([^\]]*\b\d{4}\)?)" + link, text):
+            if url not in refs:
+                wrong.append(f"{page.name}: {label} is not in the list")
+        for entry in re.split(r"\n(?=- )", refs.strip()):
+            entry = " ".join(entry.split())
+            name, year = re.match(r"- ([^,(]+)", entry), re.search(r"\((\d{4})\)", entry)
+            assert name and year, f"{page.name}: {entry}"
+            by_name = re.search(re.escape(name[1].strip()) + rf"[^;]{{0,60}}\b{year[1]}\b", text)
+            if not by_name and not any(url in body for url in re.findall(link, entry)):
+                wrong.append(f"{page.name}: nothing cites {entry[:60]}")
+    assert not wrong

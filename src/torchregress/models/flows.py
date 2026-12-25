@@ -5,14 +5,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Optional
 
-import torch
 from torch import nn
 
-from ..utils.numerics import to_f64
-from ._flow_layers import BernsteinFlow, SplineFlow, StableMAF, StableRealNVP, use_grouped_inverse
+from ._flow_layers import (
+    BernsteinFlow,
+    SplineFlow,
+    StableMAF,
+    StableRealNVP,
+    centre,
+    use_grouped_inverse,
+)
 from ._tarflow import TransformerFlow
 
-__all__ = ["create_flow_model", "recommended_tail_bound"]
+__all__ = ["create_flow_model"]
 
 _FLOWS: dict[str, Any] = {
     "nsf": SplineFlow,
@@ -21,35 +26,6 @@ _FLOWS: dict[str, Any] = {
     "bpf": BernsteinFlow,
     "tarflow": TransformerFlow,
 }
-
-
-def recommended_tail_bound(
-    y: Any, *, margin: float = 1.25, minimum: float = 5.0, maximum: float = 25.0
-) -> float:
-    """Half-width of the spline domain that covers standardized training targets ``y``.
-
-    A spline flow is the identity outside ``[-bound, bound]``, so it cannot move probability
-    beyond it. The default of 5 is enough for light tails; heavy or skewed targets pass 10
-    standard deviations in a few thousand rows. The result is ``margin`` times the largest
-    ``|y|``, between ``minimum`` and ``maximum``; the upper limit keeps one outlier from
-    stretching the splines over a range that leaves the bulk of the data in two bins.
-
-    Example:
-        >>> import torch
-        >>> from torchregress.models import create_flow_model, recommended_tail_bound
-        >>> bound = recommended_tail_bound(torch.tensor([-1.0, 0.5, 8.0]))
-        >>> bound
-        10.0
-        >>> flow = create_flow_model(n_targets=1, context_dim=4, bound=bound, bins=16)
-    """
-    if margin < 1.0:
-        raise ValueError("margin must be at least 1")
-    if not 0.0 < minimum <= maximum:
-        raise ValueError("require 0 < minimum <= maximum")
-    values = to_f64(y).detach()
-    values = values[torch.isfinite(values)]
-    largest = float(values.abs().max()) if values.numel() else 0.0
-    return min(max(margin * largest, minimum), maximum)
 
 
 def create_flow_model(
@@ -79,10 +55,14 @@ def create_flow_model(
         hidden_dims: Widths of the hidden layers of each conditioner. Two layers of 32
             gave over-confident densities in our benchmarks. For ``"tarflow"``, the width of
             the Transformer (the largest entry) and its layers per block (their number).
-        bound: Half-width of the spline domain for ``"nsf"`` and ``"tarflow"`` (default 5),
-            in units of the standardized targets: see :func:`recommended_tail_bound`, and
-            raise ``bins`` with it. For ``"maf"`` and ``"realnvp"``, the size beyond which the
-            conditioners see clipped values (default 10).
+        bound: The splines of ``"nsf"`` and ``"tarflow"`` and the polynomials of ``"bpf"`` act
+            on a bounded range. By default a learned location and scale of each target, given
+            the context and the targets before it, and ``2 asinh(y / 2)`` come first: the
+            range then follows the data and reaches 12 local spreads to each side, and the
+            density has heavy tails beyond. A number leaves these two out. The flow is then
+            the identity outside ``[-bound, bound]`` and cannot fit what lies there.
+            For ``"maf"`` and ``"realnvp"``, the size beyond which the conditioners see clipped
+            values (default 10).
         **kwargs: Options of the flow. ``"nsf"``: ``bins`` (8), ``slope``. ``"maf"``:
             ``slope``, ``randperm``. ``"realnvp"``: ``slope``, ``randmask``. ``"bpf"``:
             ``degree`` (16). ``"tarflow"``: ``univariate`` (``"spline"`` or ``"affine"``),
@@ -109,21 +89,21 @@ def create_flow_model(
         Problems with Neural Network Based Transformation Models", ICPR, arXiv:2004.00464.
         Zhai et al. (2025), "Normalizing Flows are Capable Generative Models", ICML,
         arXiv:2412.06329.
+        Hickling & Prangle (2025), "Flexible Tails for Normalizing Flows", ICML,
+        arXiv:2406.16971.
     """
     if flow_type not in _FLOWS:
         raise ValueError(f"flow_type must be one of {list(_FLOWS)}, got {flow_type!r}")
     widths = [int(w) for w in hidden_dims]
     if not widths:
         raise ValueError("hidden_dims needs at least one width")
+    bounded = flow_type in ("nsf", "bpf") or (
+        flow_type == "tarflow" and kwargs.get("univariate", "spline") == "spline"
+    )
     if bound is not None:
-        if flow_type == "bpf":
-            raise ValueError("bound does not apply to flow_type='bpf'")
         if not 0.0 < float(bound) < float("inf"):
             raise ValueError("bound must be positive and finite")
-        spline = flow_type == "nsf" or (
-            flow_type == "tarflow" and kwargs.get("univariate", "spline") == "spline"
-        )
-        kwargs["bound" if spline else "conditioner_bound"] = float(bound)
+        kwargs["bound" if bounded else "conditioner_bound"] = float(bound)
     if flow_type == "tarflow":
         kwargs.setdefault("n_layers", len(widths))
         kwargs["hidden"] = max(widths)
@@ -132,6 +112,9 @@ def create_flow_model(
     flow = _FLOWS[flow_type](
         features=n_targets, context=context_dim, transforms=n_transforms, **kwargs
     )
+    if bounded and bound is None:
+        centre(flow, n_targets, context_dim, widths)
     use_grouped_inverse(flow)
-    flow.context = context_dim  # read by FlowDistribution and NormalizingFlowLoss
+    # Read by FlowDistribution and NormalizingFlowLoss.
+    flow.context, flow.tail_bound = context_dim, float(bound) if bounded and bound else None
     return flow

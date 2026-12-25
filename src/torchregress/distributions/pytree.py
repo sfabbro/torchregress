@@ -24,6 +24,11 @@ cannot run under ``vmap`` or ``torch.export``. Code compiled with
 them, and families such as ``StudentT`` build an inner distribution with the
 default setting whatever ``validate_args`` they are given.
 
+A distribution or a transform that a user wrote becomes a node when the library
+first meets one (``_adopt``), if it is written as torch writes its own: the
+constructor takes its arguments by name, the object keeps them as attributes of
+these names, and ``arg_constraints`` lists the tensors among them.
+
 ``torch.utils._pytree`` is private, but ``torch.export`` and Hugging Face rely
 on it. A class that torch (or another library) has registered already is left
 alone.
@@ -33,9 +38,11 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import inspect
 import math
-from collections.abc import Callable, Generator, Sequence
-from typing import Any, Optional, TypeVar
+from collections.abc import Callable, Generator, Iterable, Sequence
+from numbers import Number
+from typing import Any, Optional, TypeVar, cast
 
 import torch
 import torch.distributions as D
@@ -46,7 +53,18 @@ from torch.distributions import Distribution
 from torch.types import _size
 from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
-from ..utils.numerics import matvec, row_blocks
+from ..utils.numerics import matvec, row_blocks, traced
+from ._support import (
+    PARAMETRIC,
+    Transformed,
+    _bounds,
+    gives,
+    is_discrete,
+    law_of,
+    node_of,
+    off_the_ends,
+    ours,
+)
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -62,6 +80,8 @@ from .student_t_mixture import StudentTMixture
 __all__ = ["tree_map"]
 
 _T = TypeVar("_T")
+_LAWS = (Distribution, T.Transform)
+_Inverse = type(T.ExpTransform().inv)  # its name is private
 
 # parts(obj) -> (names, children, context); build(children, context) -> obj
 _Parts = Callable[[Any], tuple[Sequence[str], list[Any], Any]]
@@ -75,11 +95,13 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     import. Leaves carry the batch shape first, so ``tree_map(lambda t: t[idx], d)``
     selects rows, ``tree_map(lambda t: t.to(device), d)`` moves ``d``, and
     ``tree_map(lambda *t: torch.stack(t), d1, d2)`` stacks two distributions of the
-    same structure.
+    same structure. A distribution or a ``Transform`` of your own works too, if its constructor
+    keeps each argument as an attribute of the same name, and ``arg_constraints`` lists those that
+    are tensors.
 
-    What a prediction carries follows the map: the calibrated level and the set of a
-    conformal output, and the record of the post-hoc steps that made it (so that a
-    conformal fit on selected rows still refuses rows used upstream). ``fn`` maps the
+    What a prediction carries follows the map: the calibrated set of a conformal output, and
+    the record of the post-hoc steps that made it (so that a conformal fit on selected rows
+    still refuses rows used upstream). ``fn`` maps the
     rows of that record the same way, and integer and boolean tensors keep their
     dtype. torch's own pytree functions drop what a prediction carries.
 
@@ -91,7 +113,8 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
         >>> tree_map(lambda t: t[1:3], d).loc
         tensor([1., 2.])
     """
-    out = _pytree.tree_map(fn, tree, *rests)
+    _adopt(*_pytree.tree_leaves([tree, *rests], is_leaf=lambda t: isinstance(t, _LAWS)))
+    out = _map_params(fn, tree, *rests)
     if isinstance(tree, (Distribution, Tensor)):
         if _carries(tree) or any(_carries(r) for r in rests):
             _carry(fn, tree, out, list(rests))
@@ -108,33 +131,87 @@ def tree_map(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
 def _map_params(fn: Callable[..., Any], tree: _T, *rests: Any) -> _T:
     """``tree_map`` that drops what the trees carry: for building new distributions out
     of parts (operators, tables). What an operator keeps, ``_carry_bounds`` adds."""
-    return _pytree.tree_map(fn, tree, *rests)
+    if torch.compiler.is_compiling():
+        return _pytree.tree_map(fn, tree, *rests)
+    try:
+        return _pytree.tree_map(fn, tree, *rests)
+    except (AttributeError, TypeError) as err:
+        leaves, known = _pytree.tree_leaves(tree), len(_pytree.SUPPORTED_NODES)
+        _adopt(*leaves)
+        if len(_pytree.SUPPORTED_NODES) > known:  # it is the first to meet a class of a user
+            return _map_params(fn, tree, *rests)
+        for leaf in leaves:
+            if isinstance(leaf, (_Whole, *_LAWS)):
+                obj, why = getattr(leaf, "obj", leaf), getattr(leaf, "why", "it is no pytree")
+                name = type(obj).__name__
+                raise TypeError(f"this needs each parameter of a {name}, but {why}") from err
+        raise
 
 
-# What a prediction carries (see ``tree_map``): the calibrated level and set of a
-# conformal output (``intervals``), and the provenance of its post-hoc steps (``_rows``).
-_LEVEL, _SET, _PROVENANCE = "_torchregress_alpha", "_torchregress_set", "_torchregress_provenance"
+def _apart(tree: Any) -> bool:
+    """Whether a function of every tensor reaches all of ``tree``."""
+    return all(isinstance(leaf, Tensor) for leaf in _pytree.tree_leaves(tree))
+
+
+def _expanded(d: Distribution, shape: _size) -> Distribution:
+    """``d.expand(shape)``, also for a class of a user without an ``expand`` of its own."""
+    try:
+        return d.expand(torch.Size(shape))
+    except NotImplementedError:
+        n = len(d.batch_shape)
+        return _map_params(lambda t: t.expand(torch.Size(shape) + t.shape[n:]), d)
+
+
+# What a prediction carries (see ``tree_map``): the calibrated set of a conformal output
+# (``intervals``), and the provenance of its post-hoc steps (``_rows``).
+_SET, _PROVENANCE = "_torchregress_set", "_torchregress_provenance"
+
+#: Attributes that torch and this library add to an object: no argument of its class gives them.
+_ADDED = {"_validate_args", "_cached_x_y", "_draws", "_drawn", _SET, _PROVENANCE}
+
+
+def _candidates(y: Any, shape: torch.Size, like: Tensor) -> Tensor:
+    """``y`` as values of a prediction whose sets have ``shape``, with optional leading
+    sample axes (``[n]`` and ``[n, 1]`` agree for one target per row)."""
+    y = torch.as_tensor(y, device=like.device)
+    if not y.is_floating_point():
+        y = y.to(like.dtype)
+    if tuple(y.shape[y.dim() - len(shape) :]) == tuple(shape) and y.dim() >= len(shape):
+        return y
+    if y.numel() == shape.numel():
+        return y.reshape(shape)
+    raise ValueError(
+        f"y has shape {tuple(y.shape)}, but the prediction sets have shape {tuple(shape)} "
+        "(y may lead with sample axes)"
+    )
 
 
 class BoundsSet:
     """The interval ``[lower, upper]`` of each value of a prediction, which the output of an
     interval predictor carries. The quantiles of its distribution are these bounds up to
     rounding, which matters where many targets sit on a bound (claims of zero), and an
-    unbounded interval has no quantiles at all."""
+    unbounded interval has no quantiles at all. The intervals over the last ``joint`` axes are
+    one box, whose coverage counts only where it holds all of them."""
 
-    def __init__(self, lower: Tensor, upper: Tensor, alpha: float) -> None:
+    def __init__(self, lower: Tensor, upper: Tensor, alpha: float, joint: int = 0) -> None:
         self.lower = lower
         self.upper = upper
         self.alphas = (float(alpha),)
+        self.joint = joint
 
     def interval(self, alpha: float) -> tuple[Tensor, Tensor]:
         return self.lower, self.upper
+
+    def contains(self, y: Tensor, alpha: float) -> Tensor:
+        y = _candidates(y, self.lower.shape, self.lower)
+        inside = (self.lower <= y) & (y <= self.upper)
+        return inside.flatten(-self.joint).all(-1) if self.joint else inside
 
     def map(self, fn: Callable[..., Any], *others: BoundsSet) -> BoundsSet:
         sets = (self, *others)
         _same_levels(sets)
         lower = fn(*(s.lower for s in sets))
-        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0])
+        return BoundsSet(lower, fn(*(s.upper for s in sets)), self.alphas[0], self.joint)
 
 
 def _same_levels(sets: tuple[Any, ...]) -> None:
@@ -146,18 +223,25 @@ def _carry_bounds(
     src: Distribution, dst: Distribution, image: Callable[[Tensor], Tensor]
 ) -> Distribution:
     """``dst``, whose values an operator made one by one from those of ``src``, with the
-    calibrated interval of ``src`` if it has one, its bounds mapped by the increasing ``image``.
-    A bound outside the domain of a transform (the logarithm of a negative one) is infinite."""
+    calibrated interval of ``src`` if it has one, its bounds mapped by ``image``, a function that
+    is affine or never decreases. A bound outside the domain of a transform (the logarithm of a
+    negative one) is infinite."""
     carried = getattr(src, _SET, None)
     if not isinstance(carried, BoundsSet):
         return dst
-    lower, upper = image(carried.lower), image(carried.upper)
-    if isinstance(image, T.Transform):
-        lower = torch.where(image.domain.check(carried.lower), lower, -torch.inf)
-        upper = torch.where(image.domain.check(carried.upper), upper, torch.inf)
-    dst, alpha = copy.copy(dst), carried.alphas[0]
-    _attach(dst, _SET, BoundsSet(lower, upper, alpha))
-    _attach(dst, _LEVEL, alpha)
+
+    def moved(bound: Tensor, missing: float) -> Tensor:
+        if not isinstance(image, T.Transform):
+            return image(bound)
+        ends = [bound == end for end in _bounds(image.domain) if end is not None]  # 0 for a root
+        inside = torch.stack([image.domain.check(bound), *ends]).any(0)
+        return torch.where(inside, image(bound), missing)
+
+    a, b = moved(carried.lower, -torch.inf), moved(carried.upper, torch.inf)
+    ends = torch.minimum(a, b), torch.maximum(a, b)  # an affine function may exchange them
+    # one axis less for the marginal of one target, and more where the function has more rows
+    dst, joint = copy.copy(dst), carried.joint - max(carried.lower.dim() - ends[0].dim(), 0)
+    _attach(dst, _SET, BoundsSet(*ends, carried.alphas[0], joint))
     return dst
 
 
@@ -167,7 +251,7 @@ def _is_prediction(x: Any) -> bool:
 
 def _carries(obj: Any) -> bool:
     attrs = getattr(obj, "__dict__", None)
-    return bool(attrs) and any(name in attrs for name in (_LEVEL, _SET, _PROVENANCE))
+    return bool(attrs) and any(name in attrs for name in (_SET, _PROVENANCE))
 
 
 def _attach(obj: Any, name: str, value: Any) -> None:
@@ -181,11 +265,7 @@ def _carry(fn: Callable[..., Any], src: Any, dst: Any, others: list[Any]) -> Non
     """Carry onto ``dst = fn(src, *others)`` what ``src`` carries."""
     if not _is_prediction(dst) or dst is src:
         return
-    trees = [src, *others]
-    level = getattr(src, _LEVEL, None)
-    if level is not None and all(getattr(t, _LEVEL, None) == level for t in others):
-        _attach(dst, _LEVEL, level)
-    first, *rest = [getattr(t, _SET, None) for t in trees]
+    first, *rest = [getattr(t, _SET, None) for t in (src, *others)]
     if first is not None or any(s is not None for s in rest):
         if first is None or any(s is None for s in rest):
             raise TypeError(
@@ -225,9 +305,9 @@ _SKELETON = "_pytree_skeleton"
 
 
 def _is_built(child: Any) -> bool:
-    if isinstance(child, Tensor):
+    if isinstance(child, (Tensor, _Whole)):
         return True
-    return isinstance(child, (Distribution, T.Transform)) and _SKELETON not in child.__dict__
+    return isinstance(child, _LAWS) and _SKELETON not in child.__dict__
 
 
 @contextlib.contextmanager
@@ -244,12 +324,8 @@ def _no_default_validation() -> contextlib.AbstractContextManager[None]:
     """Under ``vmap``, rebuild without the argument checks that torch's
     constructors run on the distributions they create inside (``StudentT``
     builds a ``Chi2``): those checks branch on tensor values, which ``vmap``
-    forbids. ``torch.compile`` traces the checks, and cannot trace the switch."""
-    if (
-        torch.compiler.is_compiling()
-        or not Distribution._validate_args
-        or not torch._C._are_functorch_transforms_active()
-    ):
+    forbids. ``torch.compile`` skips the checks, and cannot trace the switch."""
+    if torch.compiler.is_compiling() or not (Distribution._validate_args and traced()):
         return contextlib.nullcontext()
     return _validation_off()
 
@@ -339,6 +415,154 @@ def _by_params(cls: type, names: tuple[str, ...]) -> None:
         return cls(**dict(zip(names, children, strict=True)), validate_args=False)
 
     _register(cls, parts, build)
+    PARAMETRIC.add(cls)
+
+
+# ---------------------------------------------------------------------------
+# classes that a user wrote
+# ---------------------------------------------------------------------------
+
+
+class _Whole:
+    """The one leaf of a distribution or a transform that cannot be taken apart, and why. It works
+    wherever its parameters are not needed."""
+
+    def __init__(self, obj: Any, why: str) -> None:
+        self.obj, self.why = obj, why
+
+
+#: For a transform that a user wrote: its constants in the shape of the values that it maps.
+_TO_SHAPE: dict[type, Callable[[Any, torch.Size], Any]] = {}
+
+#: What the arguments of a user's class may be besides tensors, distributions and transforms:
+#: what all rows share.
+_SHARED = (type(None), Number, str, bytes, torch.dtype, torch.device, torch.nn.Module)
+
+
+def _adopt(*objs: Any) -> None:
+    """Make nodes of the classes that a user wrote in the distributions and transforms ``objs``
+    (see the module docstring)."""
+    if torch.compiler.is_compiling():  # a registration is a side effect
+        return
+    for obj in objs:
+        cls = type(obj)
+        if cls in PARAMETRIC or not isinstance(obj, _LAWS):
+            continue
+        if cls not in _pytree.SUPPORTED_NODES:
+            if ours(cls):  # a leaf on purpose
+                continue
+            _by_arguments(cls)
+        if law_of(cls) not in PARAMETRIC:  # it can hold others
+            _adopt(*_pytree.SUPPORTED_NODES[cls].flatten_fn(obj)[0])
+
+
+def _by_arguments(cls: Any) -> None:
+    """Register ``cls``. The parts of an object are the arguments of its constructor, read back as
+    attributes. The first with some options is built again, as only this shows a constructor that
+    changes what it is given, and so is each object of a class with ``**kwargs``, which may hold
+    what no name tells."""
+    given = inspect.signature(cls).parameters
+    names = [n for n, p in given.items() if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    loose = len(names) < len(given)
+    names = [n for n in names if n != "validate_args"]
+    checks = {"validate_args": False} if "validate_args" in given else {}
+    family, node = law_of(cls), node_of(cls)
+    seen: list[Any] = []  # the contexts of objects that came out the same
+
+    def read(obj: Any, shape: Optional[torch.Size]) -> tuple[Sequence[str], list[Any], Any]:
+        children: dict[str, Any] = {}
+        rest: dict[str, Any] = {}
+        for name in names:
+            value = getattr(obj, "_cache_size" if name == "cache_size" else name, seen)
+            if value is seen:
+                raise TypeError(f"it does not keep its argument {name!r} by this name")
+            if isinstance(value, Tensor):
+                children[name] = _leading(obj, name, value, shape)
+            elif isinstance(value, _LAWS):
+                children[name] = value
+                tensors = [t for t in _pytree.tree_leaves(value) if isinstance(t, Tensor)]
+                if shape and any(t.shape[: len(shape)] != shape for t in tensors):
+                    raise TypeError(f"its {name!r} has parameters without its batch shape")
+            elif all(isinstance(v, _SHARED) for v in _pytree.tree_leaves(value)):
+                rest[name] = value
+            else:
+                raise TypeError(f"its argument {name!r} is a {type(value).__name__}")
+        return tuple(children), list(children.values()), (tuple(children), tuple(rest.items()))
+
+    def check(obj: Any, out: Any, shape: Optional[torch.Size]) -> None:
+        again = build(*out[1:])
+        shapes = [(d.batch_shape, d.event_shape) for d in (obj, again) if shape is not None]
+        if traced():  # which cannot compare values
+            why = "its constructor has *args or **kwargs, which vmap cannot look into"
+            raise TypeError(why if loose else "one must have been used outside of vmap before")
+        if len(set(shapes)) > 1 or not _same(out[1:], read(again, shape)[1:]):
+            raise TypeError("its constructor changes its arguments")
+        for name in set(vars(obj)) - _ADDED if loose else ():
+            with contextlib.suppress(Exception):  # it is not there, or an array has no truth value
+                if _same(getattr(obj, name), getattr(again, name)):
+                    continue
+            raise TypeError(f"no argument with a name in its constructor gives {name!r}")
+
+    def parts(obj: Any) -> tuple[Sequence[str], list[Any], Any]:
+        shape = obj.batch_shape if isinstance(obj, Distribution) else None
+        try:
+            out = read(obj, shape)
+            if loose or out[2] not in seen:
+                check(obj, out, shape)
+                seen[:] = [*seen[-9:], out[2]]
+        except Exception as err:  # whatever the constructor of another raises
+            if node is not None and node.flatten_with_keys_fn is not None:
+                keyed, context = node.flatten_with_keys_fn(obj)  # what makes one of torch's
+                keys = [cast(_pytree.GetAttrKey, key).name for key, _ in keyed]
+                return keys, [t for _, t in keyed], (family, context)
+            return ("whole",), [_Whole(obj, str(err))], None
+        return out
+
+    def build(children: Sequence[Any], context: Any) -> Any:
+        if context is None:
+            return children[0].obj
+        tensors, rest = context
+        if node is not None and tensors is family:
+            return node.unflatten_fn(children, rest)
+        return cls(**dict(zip(tensors, children, strict=True)), **dict(rest), **checks)
+
+    def dump(context: Any) -> Any:
+        raise TypeError(f"another session may not have the class {cls.__name__}")
+
+    def to_shape(t: Any, shape: torch.Size) -> Any:
+        return t if parts(t)[2] is None else build(*read(t, shape)[1:])
+
+    _register(cls, parts, build, dump)
+    if issubclass(cls, T.Transform):
+        _TO_SHAPE[cls] = to_shape
+
+
+def _leading(obj: Any, name: str, value: Tensor, shape: Optional[torch.Size]) -> Tensor:
+    """A parameter with ``shape`` in front of the axes that belong to one value."""
+    try:
+        own = value.dim() - obj.arg_constraints[name].event_dim
+    except (AttributeError, NotImplementedError, KeyError):  # one vector, or a number per row?
+        raise TypeError(f"its arg_constraints do not list the tensor {name!r}") from None
+    if shape is None:
+        return value
+    try:
+        return value.expand(shape + value.shape[own:])
+    except RuntimeError:
+        raise TypeError(
+            f"its {name!r} of shape {tuple(value.shape)} does not go with the batch shape "
+            f"{tuple(shape)} and its constraint"
+        ) from None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two trees are equal."""
+    (a, kind), (b, other) = _pytree.tree_flatten(a), _pytree.tree_flatten(b)
+    return kind == other and all(
+        (x.shape, x.dtype) == (y.shape, y.dtype) and torch.allclose(x, y, 0.0, 0.0, equal_nan=True)
+        if isinstance(x, Tensor) and isinstance(y, Tensor)
+        else x is y or x == y
+        for x, y in zip(a, b, strict=True)
+    )
 
 
 def _kind(d: Any) -> str:
@@ -363,6 +587,7 @@ def _by_probs(cls: type, extra: tuple[str, ...] = (), inner: str | None = None) 
         return cls(**dict(zip(names, children, strict=True)), validate_args=False)
 
     _register(cls, parts, build)
+    PARAMETRIC.add(cls)
 
 
 def _register_torch_families() -> None:
@@ -467,10 +692,12 @@ def _register_torch_families() -> None:
         names = ("base_dist", *(f"transforms[{i}]" for i in range(len(transforms))))
         return names, [base, *transforms], None
 
-    def transformed_build(children: list[Any], context: Any) -> Any:
-        return D.TransformedDistribution(children[0], children[1:], validate_args=False)
+    for cls in (D.TransformedDistribution, Transformed):
 
-    _register(D.TransformedDistribution, transformed_parts, transformed_build)
+        def transformed_build(children: list[Any], context: Any, cls: Any = cls) -> Any:
+            return cls(children[0], children[1:], validate_args=False)
+
+        _register(cls, transformed_parts, transformed_build)
 
 
 def _expand_param(value: Tensor | float, shape: torch.Size) -> Tensor | float:
@@ -498,6 +725,10 @@ def _expand_transform(t: T.Transform, shape: torch.Size) -> tuple[T.Transform, t
         return T.AffineTransform(loc, scale, t.event_dim, cache_size=t._cache_size), out
     if type(t) is T.PowerTransform:
         return T.PowerTransform(t.exponent.expand(shape), cache_size=t._cache_size), out
+    if type(t) is _Inverse:
+        return _expand_transform(t.inv, shape)[0].inv, out
+    if type(t) in _TO_SHAPE:
+        return _TO_SHAPE[type(t)](t, shape[: len(shape) - t.domain.event_dim]), out
     return t, out
 
 
@@ -589,8 +820,8 @@ def _register_transforms() -> None:
         lambda c, cache_size: T.CumulativeDistributionTransform(c[0], cache_size=cache_size),
     )
     _register(
-        type(T.ExpTransform().inv),
-        lambda t: (("inv",), [t._inv], None),
+        _Inverse,
+        lambda t: (("inv",), [t.inv], None),
         lambda c, context: c[0].inv,
     )
 
@@ -667,15 +898,27 @@ def _register_torchregress() -> None:
     _register(StudentTMixture, stm_parts, stm_build)
 
 
+def _widest(values: Iterable[Any]) -> Optional[Tensor]:
+    """The first floating tensor of the highest precision among ``values``, if there is one."""
+    found = None
+    for value in values:
+        if isinstance(value, Tensor) and value.is_floating_point():
+            if found is None or value.dtype.itemsize > found.dtype.itemsize:
+                found = value
+    return found
+
+
 def _reference_tensor(d: Distribution) -> Tensor:
-    """A floating tensor of ``d``, for its dtype and device: a leaf, else an empty
-    tensor of the ``dtype`` and ``device`` it declares (a ``JointPredictive``,
-    whose mean may cost draws), else ``d.mean``, else that of the distribution it
-    transforms (``base``, as in a normalizing flow, or ``base_dist``), else a draw
-    (a distribution from another library that has none of these)."""
-    for leaf in _pytree.tree_leaves(d):
-        if isinstance(leaf, Tensor) and leaf.is_floating_point():
-            return leaf
+    """A floating tensor of ``d``, for its dtype and device: the leaf of the highest
+    precision (units in double precision around a network in single make a distribution in
+    double), else an empty tensor of the ``dtype`` and ``device`` it declares (a
+    ``JointPredictive``, whose mean may cost draws), else that of the distribution it transforms
+    (``base``, as in a normalizing flow, or ``base_dist``), else ``d.mean``, else a draw (a
+    distribution from another library that has none of these), else an attribute (a class of a
+    user with a CDF alone)."""
+    leaf = _widest(_pytree.tree_leaves(d))
+    if leaf is not None:
+        return leaf
     try:
         dtype, device = getattr(d, "dtype"), getattr(d, "device")
     except (AttributeError, NotImplementedError):
@@ -683,16 +926,19 @@ def _reference_tensor(d: Distribution) -> Tensor:
     else:
         if isinstance(dtype, torch.dtype) and isinstance(device, torch.device):
             return torch.empty((), dtype=dtype, device=device)
-    try:
-        return d.mean
-    except NotImplementedError:
-        inner = getattr(d, "base", None)
-        if not isinstance(inner, Distribution):
-            inner = getattr(d, "base_dist", None)
-        if isinstance(inner, Distribution):
+    for name in ("base", "base_dist"):
+        if isinstance(inner := getattr(d, name, None), Distribution):
             return _reference_tensor(inner)
+    with contextlib.suppress(NotImplementedError):
+        return d.mean
+    try:
         with torch.no_grad():
             return d.sample()
+    except NotImplementedError:
+        held = _widest(vars(d).values())
+        if held is None:
+            raise
+        return held
 
 
 class _Normal(D.MultivariateNormal):
@@ -704,10 +950,52 @@ class _Normal(D.MultivariateNormal):
         return self.loc + matvec(self.scale_tril, eps)
 
 
+class _Drawn(Distribution):
+    """The draws of a class that a user wrote: by its ``rsample`` or its ``sample``, whichever it
+    has, else for one target quantiles at random levels. Those that it inherits from a family whose
+    law it does not have are not used."""
+
+    def __init__(self, law: Distribution) -> None:
+        self.law, self.by = law, next((n for n in ("rsample", "sample") if gives(law, n)), None)
+        super().__init__(law.batch_shape, law.event_shape, validate_args=False)
+
+    @property
+    def has_rsample(self) -> bool:  # type: ignore[override]
+        if self.by is None:
+            return not is_discrete(self.law)
+        return self.by == "rsample" and self.law.has_rsample
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        by = self.law.sample if self.by == "sample" else super().sample
+        return by(sample_shape)
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        if self.by == "rsample":
+            return self.law.rsample(sample_shape)
+        from ._univariate import _quantile
+
+        name = type(self.law).__name__
+        if self.event_shape:
+            raise NotImplementedError(f"{name} has no draws: give it an rsample method")
+        ref, shape = _reference_tensor(self.law), self._extended_shape(torch.Size(sample_shape))
+        levels = torch.rand(shape, dtype=ref.dtype, device=ref.device)
+        try:
+            draws = _quantile(self.law, levels.clamp_min(torch.finfo(ref.dtype).tiny))
+        except NotImplementedError as err:
+            raise NotImplementedError(f"{name} has no draws, and no cdf to make them from") from err
+        return off_the_ends(self.law, draws)
+
+
 def _lean(d: Distribution) -> Distribution:
-    """``d``, with a ``_Normal`` for a ``MultivariateNormal`` of torch in it."""
+    """``d`` as it draws best: with a ``_Normal`` for a ``MultivariateNormal`` of torch in it, and
+    a :class:`_Drawn` for a class that lacks draws of its own."""
     if type(d) is D.MultivariateNormal:
         return _Normal(d.loc, scale_tril=d.scale_tril, validate_args=False)
+    ready = gives(d, "rsample")
+    if type(d).sample is not Distribution.sample:  # which would call it
+        ready = gives(d, "sample") and (ready or not d.has_rsample)
+    if not ready:
+        return _Drawn(d)
     for name in ("base_dist", "_component_distribution"):
         inner = vars(d).get(name)
         if isinstance(inner, Distribution) and (lean := _lean(inner)) is not inner:

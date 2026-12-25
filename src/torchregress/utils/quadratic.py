@@ -33,7 +33,9 @@ def box_program(
     x, n = x0.clone(), len(x0)
     equality = x0.new_zeros(0, n) if total is None else total.unsqueeze(0)
     m = len(equality)
-    scale = max(1.0, float(hessian.abs().max()), float(linear.abs().max()))
+    # The minimum does not depend on the units of the objective; the tolerance is relative to it.
+    size = max(float(hessian.abs().max()), float(linear.abs().max())) or 1.0
+    hessian, linear = hessian / size, linear / size
     # -1 at the lower bound, 1 at the upper one, 0 free
     state = torch.where(x <= lower, -1, torch.where(x >= upper, 1, 0))
     for _ in range(50 * (n + m) + 50):
@@ -49,7 +51,7 @@ def box_program(
         if float(step.abs().max()) <= tol * max(1.0, float(x.abs().max())):
             pull = (gradient + equality.T @ solution[k:]) * -state  # < 0: better off the bound
             worst = int(pull.argmin())
-            if float(pull[worst]) >= -tol * scale:
+            if float(pull[worst]) >= -tol:
                 return x
             state[worst] = 0
             continue

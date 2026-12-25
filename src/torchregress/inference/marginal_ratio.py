@@ -11,11 +11,12 @@ import torch
 from torch import Tensor, nn
 from torch.types import _size
 
-from ..joint._common import TrainResult, flat_draws, mlp, train
+from ..joint._common import TrainResult, flat_draws, train
 from ..joint.predictive import JointPredictive
-from ..losses.nre import NeuralRatioLoss, in_batch_negative_index
+from ..losses.nre import NeuralRatioLoss
+from ..models._residual import ResidualNetwork
 from ..models.ratio import RatioClassifier
-from ..utils.numerics import row_blocks, seeded
+from ..utils.numerics import row_blocks, seeded, units_of
 
 __all__ = ["MarginalRatioEstimator", "RatioPosterior"]
 
@@ -66,11 +67,10 @@ class MarginalRatioEstimator(nn.Module):
         observation_dim: Width of ``x`` (``[N, D]``) for the default embedding;
             ignored when ``embedding`` is given.
         embedding: Network mapping ``x [N, ...]`` to ``[N, embedding_dim]``
-            (for structured observations: a CNN, a set encoder).  Default: an
-            MLP ``observation_dim -> embedding_hidden -> embedding_dim``.
+            (for structured observations: a CNN, a set encoder).  Default: a
+            residual network of the size of the heads.
         embedding_dim: Output width of the embedding.
-        embedding_hidden: Hidden widths of the default embedding.
-        head_hidden: Hidden widths of every ratio head.
+        hidden_dim, n_blocks: Width of every ratio head, and its number of residual blocks.
         criterion: ``"cnre"`` (default), ``"bce"`` or ``"multiclass"``, as in
             :class:`~torchregress.losses.NeuralRatioLoss`.  ``"multiclass"``
             (NRE-B) leaves the normalisation of the ratio free, so the density
@@ -110,8 +110,8 @@ class MarginalRatioEstimator(nn.Module):
         *,
         embedding: Optional[nn.Module] = None,
         embedding_dim: int = 32,
-        embedding_hidden: Sequence[int] = (64, 64),
-        head_hidden: Sequence[int] = (64, 64),
+        hidden_dim: int = 64,
+        n_blocks: int = 2,
         criterion: str = "cnre",
         gamma: float = 1.0,
         n_negatives: Optional[int] = None,
@@ -132,7 +132,9 @@ class MarginalRatioEstimator(nn.Module):
             if observation_dim is None:
                 raise ValueError("pass observation_dim for the default embedding, or an embedding")
             observation_dim = int(observation_dim)
-            embedding = mlp(observation_dim, embedding_hidden, embedding_dim)
+            embedding = ResidualNetwork(
+                observation_dim, embedding_dim, hidden_dim, n_blocks, normalize=False
+            )
             self.register_buffer("x_loc", torch.zeros(observation_dim))
             self.register_buffer("x_scale", torch.ones(observation_dim))
         else:
@@ -147,7 +149,7 @@ class MarginalRatioEstimator(nn.Module):
         self.n_negatives = None if n_negatives is None else int(n_negatives)
         self.ratio_losses = nn.ModuleList(
             NeuralRatioLoss(
-                RatioClassifier(len(key), embedding_dim, hidden_dims=head_hidden),
+                RatioClassifier(len(key), embedding_dim, hidden_dim=hidden_dim, n_blocks=n_blocks),
                 criterion=criterion,
                 gamma=gamma,
             )
@@ -226,38 +228,28 @@ class MarginalRatioEstimator(nn.Module):
         return out if theta.dim() == 3 else out.squeeze(1)
 
     # -------------------------------------------------------------- training
-    def _n_negatives(self, n: int) -> int:
-        k = max(1, n // 2) if self.n_negatives is None else self.n_negatives
-        return min(k, n - 1)
-
-    def loss(
-        self, theta: Tensor, x: Tensor, *, generator: Optional[torch.Generator] = None
-    ) -> Tensor:
+    def loss(self, theta: Tensor, x: Tensor) -> Tensor:
         """Sum over marginals of the ratio losses on a batch (scalar).
 
-        Every marginal is scored on the same pairs: the batch rows are the
-        positives, and the negatives of row ``i`` are the parameters of ``K``
-        other rows (:func:`~torchregress.losses.in_batch_negative_index`).
+        The negatives of a row are the parameters of ``K`` other rows, chosen at random for
+        each marginal.
 
         Args:
             theta: Parameters ``[N, P]`` (N >= 2).
             x: Observations ``[N, ...]``.
-            generator: Optional CPU generator for the choice of negatives.
         """
         if theta.dim() != 2 or theta.shape[1] != self.n_params:
             raise ValueError(f"theta must be [N, {self.n_params}], got {tuple(theta.shape)}")
         n = int(theta.shape[0])
         if x.shape[0] != n:
             raise ValueError(f"theta and x must have the same rows, got {n} and {x.shape[0]}")
-        index = in_batch_negative_index(
-            n, self._n_negatives(n), generator=generator, device=theta.device
-        )
+        negatives = max(1, n // 2) if self.n_negatives is None else self.n_negatives
         emb = self.embed(x)
         theta = theta.to(emb)
         total = emb.new_zeros(())
         for key, loss_fn in zip(self.marginals, self.ratio_losses):
             th = self._standard_theta(theta[:, list(key)], key)
-            total = total + loss_fn(th, emb, negatives=th[index])
+            total = total + loss_fn(th, emb, negatives=negatives)
         return total
 
     def fit(
@@ -311,12 +303,13 @@ class MarginalRatioEstimator(nn.Module):
             val, tr = perm[:n_val], perm[n_val:]
             if standardize:
                 with torch.no_grad():
-                    self.theta_loc.copy_(theta[tr].mean(0))
-                    self.theta_scale.copy_(theta[tr].std(0).clamp_min(1e-12))
+                    loc, scale = units_of(theta[tr])
+                    self.theta_loc.copy_(loc)
+                    self.theta_scale.copy_(scale)
                     if self.x_loc is not None and self.x_scale is not None:
-                        xt = x[tr].reshape(len(tr), -1)
-                        self.x_loc.copy_(xt.mean(0))
-                        self.x_scale.copy_(xt.std(0).clamp_min(1e-12))
+                        loc, scale = units_of(x[tr].reshape(len(tr), -1))
+                        self.x_loc.copy_(loc)
+                        self.x_scale.copy_(scale)
             n_train = int(tr.numel())
 
             def batch_loss(rows: Tensor) -> Tensor:
@@ -324,16 +317,16 @@ class MarginalRatioEstimator(nn.Module):
                 if rows.numel() < 2:  # a last batch of one row: add its neighbour
                     pos = int((tr == rows[0]).nonzero()[0, 0])
                     rows = torch.cat([rows, tr[(pos + 1) % n_train].reshape(1)])
-                return self.loss(theta[rows], x[rows], generator=gen)
+                return self.loss(theta[rows], x[rows])
 
+            @seeded(seed + 1)
             def val_loss() -> Tensor:
-                val_gen = torch.Generator().manual_seed(seed + 1)
                 total, count = 0.0, 0
                 for start in range(0, n_val, batch_size):
                     rows = val[start : start + batch_size]
                     if rows.numel() < 2:
                         rows = val[-2:]
-                    total += float(self.loss(theta[rows], x[rows], generator=val_gen)) * len(rows)
+                    total += float(self.loss(theta[rows], x[rows])) * len(rows)
                     count += len(rows)
                 return torch.tensor(total / count)
 

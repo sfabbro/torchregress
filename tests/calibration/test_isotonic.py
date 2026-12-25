@@ -3,7 +3,7 @@
 import pytest
 import torch
 from sklearn.isotonic import IsotonicRegression
-from torch.distributions import Categorical, Independent, Laplace
+from torch.distributions import Categorical, Independent, Laplace, Poisson
 
 from torchregress.calibration import IsotonicMeanCalibrator
 
@@ -41,5 +41,7 @@ def test_one_row_and_refusals():
         IsotonicMeanCalibrator()(torch.zeros(3))
     with pytest.raises(ValueError, match="shape"):
         IsotonicMeanCalibrator().fit(torch.zeros(3), torch.zeros(4))
-    with pytest.raises(TypeError, match="discrete"):
+    with pytest.raises(TypeError, match="with a probability .* must stay"):
         cal(Categorical(torch.ones(3, 4)))
+    with pytest.raises(TypeError, match="with a probability .* must stay"):
+        IsotonicMeanCalibrator().fit(Poisson(torch.ones(5)), torch.ones(5))

@@ -256,7 +256,9 @@ class CVaRLoss(BaseLoss):
         budget = self.alpha * w.sum()
         taken = torch.minimum(w, (budget - (w.cumsum(0) - w)).clamp_min(0.0))
         total = (taken * rows).sum()
-        return total if self.reduction == "sum" else total / budget.clamp_min(1e-12)
+        if self.reduction == "sum":
+            return total
+        return total / budget.clamp_min(torch.finfo(budget.dtype).tiny)  # 0 if no row has weight
 
     def extra_repr(self) -> str:
         return f"alpha={self.alpha}, {super().extra_repr()}"

@@ -22,7 +22,10 @@ which rows count:
   errors are large. Each neighbourhood has a random centre, which keeps the guarantee (Hore &
   Barber 2025), and a few informative features work better than many.
 
-:class:`CVPlus` needs no held-out rows, and ``cv=`` in ``fit`` cross-fits earlier steps on the
+In a time series or another stream the rows are not exchangeable. ``cp.update(pred, y)`` after each
+new target moves the threshold, and the share of rows outside their sets returns to ``alpha``.
+
+:class:`CVPlus` needs no held-out rows, and ``folds=`` in ``fit`` cross-fits earlier steps on the
 same rows. For sets of several targets with a shape of their own see :mod:`torchregress.joint`.
 
 References:

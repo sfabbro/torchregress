@@ -40,7 +40,7 @@ y_train, y_cal, y_test = y.split([2000, 500, 500])
             torch.nn.Linear(64, n_outputs),
         )
         opt = torch.optim.Adam(net.parameters(), lr=3e-3)
-        for _ in range(500):
+        for _ in range(200):
             opt.zero_grad()
             loss_fn(net(X_train), y).backward()
             opt.step()
@@ -70,6 +70,13 @@ missing targets and `weights=`.
     loss_fn = tr.GaussianNLLLoss()
     gauss = fit(loss_fn, 2)
     pred = loss_fn.distribution(gauss(X_test))  # a Normal per row
+    ```
+
+=== "Arrays in, distributions out"
+
+    ```python
+    auto = tr.JointRegressor("gaussian").fit(X_train, y_train)  # trains, stops early, recalibrates
+    auto_pred = auto.predict(X_test)
     ```
 
 === "scikit-learn"
@@ -141,8 +148,8 @@ per level.
     rf_low, rf_high = model.predict_interval(X_test)
     ```
 
-The calibration rows set one width for all inputs ([C1](math/conformal.md#eq-conformal-quantile)). With
-`normalize=True` and a prediction that has a spread, the width follows it.
+The calibration rows set one width for all inputs ([C1](math/conformal.md#eq-conformal-quantile)). When
+the prediction has a spread, as `Normal(mu, sigma)` does, the width follows it.
 
 ## Conformalized quantiles
 
@@ -222,7 +229,8 @@ The epistemic part is the disagreement of the members
     ```python
     from torchregress.metrics import report
 
-    for name, p in {"Gaussian": pred, "quantiles": q_pred, "ensemble": ensemble}.items():
+    laws = {"Gaussian": pred, "quantiles": q_pred, "ensemble": ensemble, "one call": auto_pred}
+    for name, p in laws.items():
         print(f"{name:10s} CRPS {tr.crps(p, y_test):.3f}  coverage {tr.coverage(p, y_test, alpha=0.1):.3f}")
     print(tr.interval_score(out, y_test), tr.rmse(point(X_test), y_test))
     print(report(pred, y_test))                 # all of them
@@ -253,10 +261,8 @@ the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metr
 === "Arrays in, regions out"
 
     ```python
-    from torchregress.joint import JointRegressor
-
     Y_train = torch.cat([y_train, 0.8 * y_train + 0.3 * torch.randn_like(y_train)], 1)
-    model = JointRegressor("gaussian").fit(X_train, Y_train)
+    model = tr.JointRegressor("gaussian").fit(X_train, Y_train)
     joint = model.predict(X_test)               # one distribution over both targets, per row
     region = model.region(X_test, alpha=0.1)    # 90% regions for the pair
     ```
@@ -273,3 +279,39 @@ the units of \(y\) ([S6](math/scores.md#eq-crps-gaussian)); [Metrics](guide/metr
 
 The prediction keeps the link between the targets ([L6](math/likelihood.md#eq-lowrank)). See
 [Several targets](guide/several-targets.md) for other shapes, missing targets and checks.
+
+## A table with gaps and text, in scikit-learn
+
+```python
+import numpy as np
+import pandas as pd
+from sklearn.compose import make_column_transformer
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+table = pd.DataFrame(X_train.numpy(), columns=list("abcde"))
+table["city"] = np.where(table["c"] > 0, "Paris", "Rome")
+table.loc[::7, "b"] = np.nan
+
+prepare = make_column_transformer(
+    (OneHotEncoder(handle_unknown="ignore"), ["city"]),
+    remainder=SimpleImputer(add_indicator=True),  # fills a gap, and says where it was
+)
+pipe = make_pipeline(prepare, tr.JointRegressor("gaussian"))
+
+
+def crps(model, X, y):
+    return -float(tr.crps(model.predict(X), y))   # scikit-learn wants the largest score
+
+
+print(cross_val_score(pipe, table, y_train, cv=3, scoring=crps))
+model = tr.ConformalRegressor(pipe).fit(table, y_train)
+table_low, table_high = model.predict_interval(table)
+```
+
+`JointRegressor` and `ConformalRegressor` are scikit-learn estimators, for its pipelines,
+`cross_val_score` and `GridSearchCV`. Without `scoring=`, these compare the R² of the means, which does
+not see the spreads. `ConformalRegressor` takes any estimator, a whole pipeline included. A gap in the
+targets (NaN) needs no step of its own: `JointRegressor` learns from the others.

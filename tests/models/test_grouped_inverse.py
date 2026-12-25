@@ -22,6 +22,7 @@ CASES = [
     ("nsf", {"passes": 2}),
     ("nsf", {"randperm": True}),
     ("nsf", {"activation": torch.nn.ELU}),
+    ("nsf", {"bound": None}),
     ("maf", {}),
     ("bpf", {"degree": 6}),
 ]
@@ -29,6 +30,8 @@ CASES = [
 
 def _flow(flow_type: str, kwargs: dict, features: int, context: int, seed: int = 0):
     torch.manual_seed(seed)
+    if flow_type != "maf":  # zuko's layers, without a location and a scale before them
+        kwargs = {"bound": 5.0, **kwargs}
     flow = create_flow_model(
         features, context, flow_type, n_transforms=3, hidden_dims=[24, 24], **kwargs
     )
@@ -44,19 +47,15 @@ def _inputs(features: int, context: int, n: int = 64, seed: int = 1):
     return c, 1.5 * torch.randn(n, features, generator=gen)
 
 
-def _layers(flow, c):
-    transform = flow.transform(c) if c is not None else flow.transform()
-    return transform, list(transform.transforms)
-
-
 @pytest.mark.parametrize(("flow_type", "kwargs"), CASES)
 @pytest.mark.parametrize(("features", "context"), [(2, 3), (5, 4), (12, 6), (3, 0)])
 def test_grouped_inverse_is_the_sweep_inverse(flow_type, kwargs, features, context) -> None:
     flow = _flow(flow_type, kwargs, features, context)
     c, y = _inputs(features, context)
     with torch.no_grad():
-        transform, layers = _layers(flow, c)
-        assert len(layers) == 3
+        transform = flow.transform(c) if context else flow.transform()
+        layers = [t for t in transform.transforms if isinstance(t, AutoregressiveTransform)]
+        assert len(layers) == (4 if kwargs == {"bound": None} else 3)
         for layer in layers:
             assert type(layer) is _GroupedAutoregressiveTransform
             assert _conditioner_plan(layer._layer, y.device) is not None  # the fast path runs

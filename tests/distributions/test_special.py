@@ -94,6 +94,24 @@ def test_log_cdf_and_its_gradients_match_scipy(df) -> None:
     )
 
 
+@pytest.mark.parametrize("df", [0.5, 3.0, 9.0])
+def test_far_tails_and_their_slope_in_df(df) -> None:
+    grid = np.array([1e4, 1e7, 1e9, 1e12, 1e18])
+    nu = torch.full((5,), df, dtype=F64, device=DEVICE, requires_grad=True)
+    left, right = (
+        _special._student_t_log_cdf_vec(torch.from_numpy(sign * grid).to(DEVICE), nu)
+        for sign in (-1.0, 1.0)
+    )
+    torch.testing.assert_close(left.detach().cpu(), torch.from_numpy(stats.t.logcdf(-grid, df)))
+    h = 1e-5 * df
+    slope = (stats.t.logcdf(-grid, df + h) - stats.t.logcdf(-grid, df - h)) / (2 * h)
+    (got,) = torch.autograd.grad(left.sum(), nu, retain_graph=True)
+    torch.testing.assert_close(got.cpu(), torch.from_numpy(slope), rtol=1e-6, atol=0)
+    (got,) = torch.autograd.grad(right.sum(), nu)
+    want = torch.from_numpy(-slope) * left.detach().cpu().exp() / right.detach().cpu().exp()
+    torch.testing.assert_close(got.cpu(), want, rtol=1e-6, atol=1e-15)
+
+
 def test_log_cdf_at_infinity() -> None:
     x = torch.tensor([-math.inf, math.inf], dtype=F64, device=DEVICE, requires_grad=True)
     for df in (0.05, 1.0, 4.0, 1e6):

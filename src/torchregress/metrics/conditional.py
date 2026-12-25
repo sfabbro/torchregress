@@ -23,7 +23,7 @@ import torch
 from scipy.special import chdtri
 from torch import Tensor
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import units_of, work_dtype
 from ..utils.validation import to_tensor
 
 __all__ = [
@@ -34,9 +34,15 @@ __all__ = [
 ]
 
 
+def _indicators(covered: Any) -> Tensor:
+    """One per row, ``[N]``; ``[N, 1]`` is the same."""
+    hits = to_tensor(covered)
+    return hits.squeeze(1) if hits.dim() == 2 and hits.shape[1] == 1 else hits
+
+
 def _inputs(covered: Any, x: Any) -> tuple[Tensor, Tensor]:
     """Indicators ``[N]`` and features ``[N, P]`` in double precision."""
-    features, hits = to_tensor(x), to_tensor(covered)
+    features, hits = to_tensor(x), _indicators(covered)
     features = features.unsqueeze(1) if features.dim() == 1 else features
     if features.dim() != 2 or hits.shape != features.shape[:1] or len(features) < 2:
         raise ValueError(
@@ -53,7 +59,8 @@ def _check_confidence(confidence: float) -> None:
 
 
 def _standardise(x: Tensor, like: Tensor) -> Tensor:
-    return (x - like.mean(0)) / like.std(0).clamp_min(1e-12)
+    loc, scale = units_of(like)
+    return (x - loc) / scale
 
 
 def _logistic(basis: Tensor, hits: Tensor, penalty: Tensor) -> tuple[Tensor, Tensor]:
@@ -77,7 +84,9 @@ def _logistic(basis: Tensor, hits: Tensor, penalty: Tensor) -> tuple[Tensor, Ten
     return beta, torch.linalg.inv((basis.mT * (p * (1.0 - p))) @ basis + ridge)
 
 
-def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> dict[str, Tensor]:
+def coverage_by_group(
+    covered: Any, group: Any, /, *, confidence: float = 0.95
+) -> dict[str, Tensor]:
     r"""Coverage in each group of rows, with intervals that hold for all groups at once.
 
     Wilson score intervals at level :math:`1 - (1 - \texttt{confidence}) / G` for :math:`G`
@@ -108,7 +117,7 @@ def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> 
         tensor([True, True, True, True])
     """
     _check_confidence(confidence)
-    labels, hits = to_tensor(group), to_tensor(covered)
+    labels, hits = to_tensor(group), _indicators(covered)
     if labels.dim() not in (1, 2) or hits.shape != labels.shape[:1] or not len(labels):
         raise ValueError(
             "covered must be [N] and group [N] or [N, K], got "
@@ -133,6 +142,7 @@ def coverage_by_group(covered: Any, group: Any, *, confidence: float = 0.95) -> 
 def conditional_coverage(
     covered: Any,
     x: Any,
+    /,
     at: Any = None,
     *,
     degree: int = 3,
@@ -204,8 +214,9 @@ def conditional_coverage(
 def conditional_coverage_gap(
     covered: Any,
     x: Any,
-    alpha: float,
+    /,
     *,
+    alpha: float,
     n_splits: int = 5,
     n_fourier: int = 64,
     ridge: float = 1e-3,
@@ -246,9 +257,9 @@ def conditional_coverage_gap(
         >>> x = torch.randn(2000, 2)
         >>> even = torch.rand(2000) < 0.9
         >>> uneven = torch.rand(2000) < torch.where(x[:, 0] > 0, 0.98, 0.82)  # 0.9 on average
-        >>> bool(conditional_coverage_gap(even, x, 0.1)["p_value"] > 0.05)
+        >>> bool(conditional_coverage_gap(even, x, alpha=0.1)["p_value"] > 0.05)
         True
-        >>> bool(conditional_coverage_gap(uneven, x, 0.1)["p_value"] < 0.001)
+        >>> bool(conditional_coverage_gap(uneven, x, alpha=0.1)["p_value"] < 0.001)
         True
     """
     hits, features = _inputs(covered, x)
@@ -286,6 +297,7 @@ def conditional_coverage_gap(
 def worst_slab_coverage(
     covered: Any,
     x: Any,
+    /,
     *,
     delta: float = 0.2,
     n_directions: int = 1000,

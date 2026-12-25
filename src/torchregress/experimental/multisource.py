@@ -14,7 +14,6 @@ __all__ = [
     "CommonScaleSplineHead",
     "ConditionBiasHead",
     "RelativeSurveySplineHead",
-    "bspline_basis_with_derivative",
 ]
 
 
@@ -35,7 +34,7 @@ def _basis_inside(x: Tensor, knots: Tensor, degree: int, right_end: Tensor) -> T
 
 
 @full_precision
-def bspline_basis_with_derivative(
+def _bspline_basis(
     x: Tensor,
     knots: Tensor,
     degree: int = 3,
@@ -51,11 +50,11 @@ def bspline_basis_with_derivative(
 
     Examples:
         >>> import torch
-        >>> from torchregress.experimental.multisource import bspline_basis_with_derivative
+        >>> from torchregress.experimental.multisource import _bspline_basis
         >>> knots = torch.tensor(
         ...     [-2.0, -2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0, 2.0]
         ... )  # clamped, cubic
-        >>> basis, derivative, outside = bspline_basis_with_derivative(
+        >>> basis, derivative, outside = _bspline_basis(
         ...     torch.tensor([-1.0, 0.5, 3.0]), knots
         ... )
         >>> basis.shape, outside
@@ -137,7 +136,7 @@ class _SplineBase(nn.Module):
             k = torch.as_tensor(knot).clone().detach()
             if not k.is_floating_point():
                 k = k.float()
-            bspline_basis_with_derivative(k[degree : degree + 1], k, degree)
+            _bspline_basis(k[degree : degree + 1], k, degree)
             self.register_buffer(f"knots_{j}", k)
         center = torch.zeros(self.dims) if input_center is None else torch.as_tensor(input_center)
         scale = torch.ones(self.dims) if input_scale is None else torch.as_tensor(input_scale)
@@ -158,7 +157,7 @@ class _SplineBase(nn.Module):
         standardized = (theta - self.input_center) / self.input_scale
         values, derivatives, ood = [], [], []
         for j in range(self.dims):
-            basis, deriv, flag = bspline_basis_with_derivative(
+            basis, deriv, flag = _bspline_basis(
                 standardized[:, j], getattr(self, f"knots_{j}"), self.degree, boundary=self.boundary
             )
             values.append(basis)

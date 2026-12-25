@@ -11,9 +11,9 @@ from typing import Any, Union
 
 import torch
 from torch import Tensor
-from torch.distributions import Distribution, Independent, TransformedDistribution
+from torch.distributions import Distribution, Independent
 
-from .distributions._univariate import _quantile, is_discrete
+from .distributions._support import atoms, is_a, with_moments
 from .distributions.pytree import _reference_tensor
 from .utils.validation import as_dist, match_shape
 
@@ -61,61 +61,45 @@ def rows2d(t: Tensor) -> Tensor:
     return t.reshape(t.shape[0], -1)
 
 
-def _lacks(dist: Distribution, what: str, who: str) -> TypeError:
-    hint = (
-        ": for a change of units, propagate(AffineTransform(loc, scale), dist) keeps it"
-        if isinstance(dist, TransformedDistribution)
-        else ""
-    )
-    return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{hint}")
+def _lacks(dist: Distribution, what: str, who: str, err: Exception) -> TypeError:
+    why = f": {err}" if str(err) else ""
+    return TypeError(f"{who} needs the {what} of {type(dist).__name__}, which has none{why}")
 
 
 def center(pred: Prediction, who: str) -> Tensor:
     """Point predictions: a tensor as it is, or the mean of a distribution."""
     if isinstance(pred, Distribution):
         try:
-            return pred.mean
+            return with_moments(pred).mean
         except NotImplementedError as err:
-            raise _lacks(pred, "mean", who) from err
+            raise _lacks(pred, "mean", who, err) from err
     return torch.as_tensor(pred)
 
 
-def spread(dist: Distribution, who: str) -> Tensor:
-    """Standard deviations."""
-    try:
-        return dist.stddev
-    except NotImplementedError as err:
-        raise _lacks(dist, "standard deviation", who) from err
-
-
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
-    as_dist(dist, who)
+    """Both from one integral, for the distributions that have no formula."""
+    known = with_moments(dist)
+    base: Any = scalar_base(known)
     try:
-        return dist.mean, dist.variance
+        if getattr(base, "_by_quadrature", False):
+            return base._moments()
+        return known.mean, known.variance
     except NotImplementedError as err:
-        raise _lacks(dist, "mean and variance", who) from err
+        raise _lacks(dist, "mean and variance", who, err) from err
 
 
 def scalar_base(dist: Distribution) -> Distribution:
     """The distribution of one component of an ``Independent`` one."""
-    while isinstance(dist, Independent):
+    while is_a(dist, Independent):
         dist = dist.base_dist
     return dist
 
 
 def continuous(dist: Distribution, who: str) -> None:
-    """Refuse a discrete distribution, which calibration would take off its support."""
+    """Refuse counts and limits, which a map of the values would move."""
     base = scalar_base(as_dist(dist, who))
-    if is_discrete(base):
-        raise TypeError(f"{who} needs a continuous distribution; {type(base).__name__} is discrete")
-
-
-def quantile_at(dist: Distribution, level: Tensor) -> Tensor:
-    """Per-element quantiles of a scalar-event (or ``Independent``) distribution at
-    ``level``, which has its value shape."""
-    base = scalar_base(dist)
-    if base.event_shape:
-        raise TypeError(f"quantiles need a scalar event, got {type(dist).__name__}")
-    ref = _reference_tensor(base)
-    q = _quantile(base, level.to(ref.dtype).reshape(base.batch_shape))
-    return q.reshape(dist.batch_shape + dist.event_shape)
+    if atoms(base):
+        raise TypeError(
+            f"{who} moves the values of a prediction, and those of {type(base).__name__} with a "
+            "probability (counts, or a limit) must stay; use PITCalibrator, which leaves them"
+        )

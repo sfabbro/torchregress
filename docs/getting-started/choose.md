@@ -11,6 +11,7 @@ beside it has the alternatives.
 
 | You need | Start with | Guide |
 |:--|:--|:--|
+| A model for a table, with no network of your own | [`JointRegressor`][torchregress.joint.JointRegressor], for one target or several | [Quick start](quickstart.md#or-in-one-call) |
 | A good point prediction | [`WeightedMSELoss`][torchregress.losses.WeightedMSELoss] | [In practice](../guide/practice.md) |
 | A spread that varies with the input | [`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss] | [Distributions](../guide/distributions.md) |
 | A skewed, heavy-tailed or two-peaked prediction | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with a family, [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] | [Distributions](../guide/distributions.md) |
@@ -32,8 +33,10 @@ beside it has the alternatives.
 | Limits: "below 0.1", "still alive" | [`censor`][torchregress.distributions.censor] the prediction | [Special targets](../guide/special-targets.md) |
 | Counts, amounts that are often zero, ratings | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss], [`TweedieLoss`][torchregress.losses.TweedieLoss], [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] | [Special targets](../guide/special-targets.md) |
 | Rare targets that matter | [`DensityWeights`][torchregress.losses.DensityWeights] on any loss | [Rare targets](../guide/imbalanced.md) |
+| Several of these at once | the operators, one inside the other: `censor(convolve(p, noise), low=limit)` | [Compose](../guide/compose.md) |
 | Missing targets | `mask=` on any loss | [In practice](../guide/practice.md) |
 | New inputs that differ from the old | [`DensityRatio`][torchregress.test_time.DensityRatio] | [Data that change](../guide/shift.md) |
+| A time series, or labels that keep coming | [`update`][torchregress.conformal.SplitConformal.update] of a conformal predictor, [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] | [Data that change](../guide/shift.md) |
 
 ## Three rules that save time
 

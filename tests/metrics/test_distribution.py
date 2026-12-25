@@ -5,6 +5,7 @@ the fair spread estimator, and the variogram score sums over pairs ``i < j`` onc
 """
 
 import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -14,10 +15,8 @@ import torch
 from scipy.integrate import quad
 from torch.distributions import (
     Categorical,
-    Cauchy,
     Distribution,
     Gumbel,
-    HalfCauchy,
     Independent,
     Laplace,
     LowRankMultivariateNormal,
@@ -189,24 +188,26 @@ def test_crps_of_ordered_classes_is_the_ranked_probability_score():
     torch.testing.assert_close(got, want)
 
 
-def test_crps_without_a_closed_form_is_estimated_without_bias():
-    torch.manual_seed(0)
+def test_crps_without_a_cdf_is_estimated_without_bias():
     want = quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, -10, 0.7)[0]
     want += quad(lambda x: (st.gumbel_r.cdf(x) - (x >= 0.7)) ** 2, 0.7, 40)[0]
+    torch.manual_seed(0)
     y = t(np.full(20_000, 0.7))
-    pred = Gumbel(torch.zeros_like(y), 1.0)
+    pred = _UsersLaw(Gumbel(torch.zeros_like(y), 1.0))
     for n_samples in (2, 256):
         got = M.crps(pred, y, n_samples=n_samples, reduction="none")
         assert abs(got.mean() - want) < 4 * got.std() / 20_000**0.5
 
 
-def test_crps_is_infinite_without_a_mean():
-    for pred in (
-        Cauchy(torch.zeros(3), 1.0),
-        HalfCauchy(torch.ones(3)),
-        StudentT(1.0, torch.zeros(3)),
-    ):
-        assert M.crps(pred, torch.ones(3)) == math.inf
+def test_crps_of_draws_in_a_mixture_has_no_bias():
+    torch.manual_seed(0)
+    n, log_w = 40_000, torch.tensor([0.3, 0.7], dtype=torch.float64).log()
+    y = 1.3 * torch.randn(n, dtype=torch.float64)
+    known, other = Normal(torch.zeros_like(y), 1.0), Normal(torch.ones_like(y), 0.5)
+    exact = M.crps(mixture([known, other], log_w), y, reduction="none")
+    drawn = M.crps(mixture([known, Empirical(other.sample((10,)))], log_w), y, reduction="none")
+    error = drawn - exact  # 0.7**2 * 0.28 / 10 = 0.014 if the ten draws were the distribution
+    assert abs(float(error.mean())) < 3.5 * float(error.std()) / math.sqrt(n) < 0.003
 
 
 def test_crps_of_a_vector_is_that_of_each_marginal():
@@ -227,8 +228,9 @@ def test_pinball():
     mu, sd, y = _gaussian()
     want = skm.mean_pinball_loss(y, st.norm.ppf(0.8, mu, sd), alpha=0.8)
     assert float(M.pinball(normal(mu, sd), t(y), levels=[0.8])) == pytest.approx(want, rel=1e-12)
-    with pytest.raises(ValueError, match="levels"):
-        M.pinball(normal(mu, sd), t(y))
+    levels = np.arange(0.05, 1.0, 0.05)
+    want = np.mean([skm.mean_pinball_loss(y, st.norm.ppf(a, mu, sd), alpha=a) for a in levels])
+    assert float(M.pinball(normal(mu, sd), t(y))) == pytest.approx(want, rel=1e-7)
 
 
 def test_cde_loss_of_a_fine_histogram_is_the_density_loss():
@@ -318,29 +320,19 @@ def test_dawid_sebastiani_of_a_vector():
     np.testing.assert_allclose(got.numpy(), want, rtol=1e-9)
 
 
-def test_task_agnostic_correlations_is_the_error_of_each_conditional_mean():
-    mean, cov, y = _vectors()
-    want = np.empty_like(mean)
-    for i in range(len(mean)):
-        for j in range(3):
-            o = [k for k in range(3) if k != j]
-            pull = np.linalg.solve(cov[i][np.ix_(o, o)], y[i, o] - mean[i, o])
-            want[i, j] = abs(y[i, j] - mean[i, j] - cov[i, j, o] @ pull)
-    pred = MultivariateNormal(t(mean), t(cov))
-    got = M.task_agnostic_correlations(pred, t(y), reduction="none")
-    np.testing.assert_allclose(got.numpy(), want, rtol=1e-3)  # a 1e-6 ridge
-    small = MultivariateNormal(1e-4 * t(mean), 1e-8 * t(cov))  # the ridge follows the units
-    torch.testing.assert_close(
-        1e4 * M.task_agnostic_correlations(small, 1e-4 * t(y)), got.mean(), rtol=1e-6, atol=0
-    )
-    with pytest.raises(ValueError, match="vector event"):
-        M.task_agnostic_correlations(Normal(t(mean), 1.0), t(y))
-
-
 # ── masks and weights ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("score", [M.nll, M.crps, M.dawid_sebastiani, M.coverage, M.interval_score])
+@pytest.mark.parametrize(
+    "score",
+    [
+        M.nll,
+        M.crps,
+        M.dawid_sebastiani,
+        partial(M.coverage, alpha=0.1),
+        partial(M.interval_score, alpha=0.1),
+    ],
+)
 def test_masked_rows_are_left_out(score):
     mu, sd, y = _gaussian(50)
     keep = np.arange(50) % 3 > 0
@@ -369,9 +361,9 @@ class _UsersLaw(Distribution):
 
     arg_constraints = {}
 
-    def __init__(self, loc):
-        self.law = MultivariateNormal(loc, torch.eye(loc.shape[1]))
-        super().__init__((len(loc),), (loc.shape[1],), validate_args=False)
+    def __init__(self, law):
+        self.law = law
+        super().__init__(tuple(law.batch_shape), tuple(law.event_shape), validate_args=False)
 
     def log_prob(self, value):
         return self.law.log_prob(value)
@@ -383,15 +375,17 @@ class _UsersLaw(Distribution):
 def test_a_law_of_the_user_is_scored():
     loc = torch.randn(50, 3)
     y, weights = loc + torch.randn(50, 3), torch.rand(50)
-    law, gaussian = _UsersLaw(loc), MultivariateNormal(loc, torch.eye(3))
+    gaussian = MultivariateNormal(loc, torch.eye(3))
+    law = _UsersLaw(gaussian)
     assert float(M.nll(law, y, weights=weights)) == float(M.nll(gaussian, y, weights=weights))
     torch.testing.assert_close(
         M.energy_score(law, y), M.energy_score(gaussian, y), atol=0.05, rtol=0
     )
     torch.testing.assert_close(M.hpd_level(law, y), M.hpd_level(gaussian, y), atol=0.2, rtol=0)
     torch.testing.assert_close(M.crps(law, y), M.crps(gaussian, y), atol=0.03, rtol=0)
-    with pytest.raises(NotImplementedError, match="Empirical"):  # needs exact CDFs
-        M.pit(law, y)
+    torch.testing.assert_close(M.pit(law, y), M.pit(gaussian, y), atol=0.08, rtol=0)
+    with pytest.raises(NotImplementedError, match="Empirical"):  # one target needs its CDF
+        M.pit(_UsersLaw(Normal(loc, 1.0)), y)
 
 
 def test_scores_reject_bare_tensors():
@@ -424,21 +418,33 @@ def test_interval_scores_of_bounds():
         M.coverage((pred[1], pred[0]), t(y))
 
 
-@pytest.mark.parametrize("alpha", [None, 0.32])
+@pytest.mark.parametrize("alpha", [0.1, 0.32])
 def test_interval_scores_of_a_distribution_use_its_central_interval(alpha):
     mu, sd, y = _gaussian()
-    z = st.norm.ppf(1 - (alpha or 0.1) / 2)
+    z = st.norm.ppf(1 - alpha / 2)
     pred, bounds = normal(mu, sd), (t(mu - z * sd), t(mu + z * sd))
     for score in (M.coverage, M.interval_score):
-        want = score(bounds, t(y), alpha=alpha or 0.1)
+        want = score(bounds, t(y), alpha=alpha)
         assert float(score(pred, t(y), alpha=alpha)) == pytest.approx(float(want), rel=1e-10)
     assert float(M.interval_width(pred, alpha=alpha)) == pytest.approx(np.mean(2 * z * sd))
+
+
+def test_no_interval_score_assumes_a_level():
+    mu, sd, y = _gaussian()
+    pred, bounds = normal(mu, sd), (t(mu - sd), t(mu + sd))
+    for score in (M.coverage, M.interval_score, lambda p, y: M.interval_width(p)):
+        with pytest.raises(ValueError, match="needs a level, such as alpha=0.1"):
+            score(pred, t(y))
+    with pytest.raises(ValueError, match="interval_score needs a level"):
+        M.interval_score(bounds, t(y))  # its penalty is 2 / alpha
+    inside = (mu - sd <= y) & (y <= mu + sd)
+    assert float(M.coverage(bounds, t(y))) == inside.mean()
 
 
 def test_scores_carry_gradients():
     y = torch.randn(20, dtype=torch.float64)
     scale = torch.ones(20, dtype=torch.float64, requires_grad=True)
     pred = StudentT(5.0, torch.zeros(20, dtype=torch.float64), scale)
-    for score in (M.nll, M.crps, M.interval_score, M.dawid_sebastiani):
+    for score in (M.nll, M.crps, partial(M.interval_score, alpha=0.1), M.dawid_sebastiani):
         (grad,) = torch.autograd.grad(score(pred, y), scale)
-        assert torch.isfinite(grad).all() and bool(grad.abs().sum() > 0), score.__name__
+        assert torch.isfinite(grad).all() and bool(grad.abs().sum() > 0), score

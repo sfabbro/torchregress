@@ -15,10 +15,7 @@ Copyright &copy; 2024–2026 Sébastien Fabbro · Licensed under the
 <a href="https://opensource.org/licenses/MIT" rel="noopener" target="_blank">MIT License</a>.
 """
 
-# ─── Branding ──────────────────────────────────────────────────────────────
-# Paths are relative to the docs/ directory (Zensical's content root)
-favicon = "assets/images/favicon.svg"
-logo = "assets/images/logo.svg"
+# ─── Repository ────────────────────────────────────────────────────────────
 repo_url = "https://github.com/astroai/torchregress"
 repo_name = "astroai/torchregress"
 edit_uri = "edit/main/docs/"
@@ -106,8 +103,10 @@ nav = [
     { "Losses that resist bad labels" = "examples/robust-losses.md" },
     { "Targets with several modes" = "examples/mixture-density.md" },
     { "Targets cut off at a limit" = "examples/censored-targets.md" },
+    { "See through noise and limits" = "examples/measurement-model.md" },
     { "Predict several targets together" = "examples/joint-targets.md" },
     { "Intervals for patients of another kind" = "examples/covariate-shift.md" },
+    { "Intervals that follow a time series" = "examples/time-series.md" },
     { "Leave the hardest cases to a person" = "examples/selective-prediction.md" },
     { "Estimate a mean from few labels" = "examples/prediction-powered-mean.md" },
     { "Estimate the effect of a treatment" = "examples/causal-effect.md" },
@@ -182,6 +181,7 @@ link = "https://pypi.org/project/torchregress/"
 [project.theme]
 variant = "modern"
 language = "en"
+favicon = "assets/images/favicon.svg" # relative to docs/
 # overrides/main.html shows the edge banner on /edge/ (see scripts/build_docs_pages.sh)
 custom_dir = "overrides"
 features = [
@@ -211,7 +211,6 @@ features = [
   "toc.follow",
 ]
 
-# ─── Logo icon (fallback when logo image is not set) ───────────────────────
 [project.theme.icon]
 repo = "fontawesome/brands/github"
 logo = "lucide/trending-up"

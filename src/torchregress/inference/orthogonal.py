@@ -19,12 +19,13 @@ Neither function can adjust for a confounder that is not in ``z``.
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Optional, Union
 
 import numpy as np
 import torch
 from torch import Tensor
-from torch.distributions import Normal
+from torch.distributions import Normal, StudentT
 
 from ..conformal._crossfit import fold_ids
 from ..metrics._common import as_float
@@ -32,20 +33,24 @@ from ..utils.numerics import to_f64
 from ..utils.validation import to_tensor
 
 
-class _Cubic:
-    """Least squares on the powers 1 to 3 of every column."""
-
-    def _design(self, z: np.ndarray) -> np.ndarray:
-        s = (z - self._mean) / self._scale
-        return np.concatenate([np.ones((len(s), 1)), s, s**2, s**3], axis=1)
-
-    def fit(self, z: np.ndarray, y: np.ndarray) -> None:
-        spread = z.std(0)
-        self._mean, self._scale = z.mean(0), np.where(spread > 0, spread, 1.0)
-        self._coef = np.linalg.lstsq(self._design(z), y, rcond=1e-10)[0]
-
-    def predict(self, z: np.ndarray) -> np.ndarray:
-        return self._design(z) @ self._coef
+def _splines(z: Tensor) -> Tensor:
+    """A constant and natural cubic splines of each column of ``z [n, K]``, ``[n, P]``: about a
+    quarter as many as there are rows, at most 39 for a column. The knots of a column go from its
+    smallest value to its largest and are denser, in ranks, towards both, where a few rows with a
+    value of their own weigh as much as many in the middle."""
+    n, k = z.shape
+    m = min(max(1 + n // (4 * k), 2), 40)
+    level = 0.5 - 0.5 * torch.cos(math.pi * torch.arange(m, dtype=torch.float64) / (m - 1))
+    z = z - z.mean(0)
+    z = z / z.abs().amax(0).clamp_min(torch.finfo(z.dtype).tiny)
+    columns = [torch.ones_like(z[:, :1]), z]
+    for x, some in zip(z.T, z.sort(0).values[(level * (n - 1)).round().long()].T, strict=True):
+        knots = some.unique()
+        if len(knots) > 2:
+            cubes = (x.unsqueeze(-1) - knots).clamp_min(0.0) ** 3
+            ramps = (cubes[:, :-1] - cubes[:, -1:]) / (knots[-1] - knots[:-1])
+            columns.append(ramps[:, :-1] - ramps[:, -1:])
+    return torch.cat(columns, 1)
 
 
 def _rows(y: Tensor, t: Tensor, z: Tensor) -> tuple[Tensor, Tensor, np.ndarray]:
@@ -95,32 +100,43 @@ def partially_linear_effect(
     z: Tensor,
     *,
     model: Any = None,
-    folds: Union[int, Tensor] = 5,
-) -> Normal:
+    folds: Union[int, Tensor, None] = None,
+) -> Union[Normal, StudentT]:
     r"""Effect :math:`\theta` of ``t`` in :math:`y = \theta\, t + g(z) + \varepsilon`.
 
-    With the out-of-fold residuals :math:`u = y - \hat{\mathbb E}[y \mid z]` and :math:`v = t -
-    \hat{\mathbb E}[t \mid z]`,
+    With the residuals :math:`u = y - \hat{\mathbb E}[y \mid z]` and :math:`v = t -
+    \hat{\mathbb E}[t \mid z]` of two regressions on the confounders,
 
     .. math::
 
         \hat\theta = \frac{\sum_i v_i u_i}{\sum_i v_i^2}, \qquad
         \widehat{\operatorname{Var}}(\hat\theta) =
-        \frac{\sum_i v_i^2 (u_i - \hat\theta v_i)^2}{\bigl(\sum_i v_i^2\bigr)^2}.
+        \frac{\sum_i v_i^2 (u_i - \hat\theta v_i)^2 / (1 - h_i)}{\bigl(\sum_i v_i^2\bigr)^2}.
+
+    By default :math:`g` is a sum of natural cubic splines, one of each confounder. The estimate is
+    then the coefficient of ``t`` in ordinary least squares of ``y`` on ``t`` and the splines
+    (Donald & Newey 1994), :math:`h_i` is the leverage of a row, and the degrees of freedom of the
+    Student-t are those of the variance above, after Bell and McCaffrey (Imbens & Kolesár 2016).
+    Both hold with many terms, so there are as many as a quarter of the rows, up to 39 for each
+    confounder. In simulations with smooth effects of one to five confounders, at least 30 rows
+    for each and noise of three kinds, 90% intervals covered 90% of the time, and 83 to 95% in
+    every one of 210 settings.
+
+    Confounders that act together, as in :math:`g(z) = z_1 z_2`, need a ``model``, and so do many
+    of them with few rows. Its residuals are out of fold, and :math:`h_i = 0`.
 
     Args:
         y: Outcomes ``[n]``.
         t: Input of interest ``[n]``.
         z: Confounders ``[n]`` or ``[n, K]``.
         model: Regressor for :math:`\mathbb E[y \mid z]` and :math:`\mathbb E[t \mid z]`, for
-            example ``RandomForestRegressor()``; copied for every fit. The default is least
-            squares on the powers 1 to 3 of each confounder, without interactions.
-        folds: Number of folds, or one fold label per row to keep dependent rows together.
+            example ``RandomForestRegressor()``; copied for every fit.
+        folds: Number of folds of ``model`` (5 by default), or one fold label per row to keep
+            dependent rows together.
 
     Returns:
-        ``Normal(estimate, standard error)``. The error of the two regressions is not in it, so
-        it is too small for few rows: with two confounders and the default model, 90% intervals
-        covered 87 to 89% of the time with 300 rows, and 79 to 86% with 100.
+        The distribution of the estimate: a Student-t, or with a ``model`` a Normal. The error of
+        a ``model`` is not in the latter, which is too narrow for few rows.
 
     Example:
         >>> import torch
@@ -134,11 +150,17 @@ def partially_linear_effect(
         tensor(3.2953)
         >>> effect = partially_linear_effect(y, t, z)
         >>> effect.mean, interval(effect, alpha=0.05)
-        (tensor(1.5080), (tensor(1.4912), tensor(1.5249)))
+        (tensor(1.5040), (tensor(1.4856), tensor(1.5225)))
 
     References:
         Robinson (1988), "Root-N-Consistent Semiparametric Regression", Econometrica 56, 931-954,
         doi:10.2307/1912705.
+
+        Donald & Newey (1994), "Series Estimation of Semilinear Models", Journal of Multivariate
+        Analysis 50, 30-40, doi:10.1006/jmva.1994.1032.
+
+        Imbens & Kolesár (2016), "Robust Standard Errors in Small Samples: Some Practical Advice",
+        The Review of Economics and Statistics 98, 701-712, doi:10.1162/REST_a_00552.
 
         Chernozhukov et al. (2018), "Double/debiased machine learning for treatment and
         structural parameters", The Econometrics Journal 21, C1-C68, doi:10.1111/ectj.12097.
@@ -146,16 +168,38 @@ def partially_linear_effect(
     like = as_float(y)
     y, t, confounders = _rows(y, t, z)
     t = to_f64(t)
-    # One split for both regressions: with two, the product of their errors does not vanish.
-    fold = fold_ids(folds, len(y), "partially_linear_effect").numpy()
-    model = _Cubic() if model is None else model
-    u, v = (w - _out_of_fold(model, confounders, w, fold).squeeze(-1) for w in (y, t))
-    total = v.square().sum()
-    if not total > 1e-8 * (t - t.mean()).square().sum():
+    spread = (t - t.mean()).square().sum()
+    tiny = torch.finfo(like.dtype).tiny
+    if model is None:
+        if folds is not None:
+            raise ValueError("folds are those of a model=, and the default has none")
+        terms = _splines(torch.from_numpy(confounders).to(y))
+        if len(y) < terms.shape[1] + 2:
+            raise ValueError(f"{len(y)} rows are too few for {confounders.shape[1]} confounders")
+        # The last two columns of Q are the residuals of t, and those of y on t and the splines.
+        q, r = torch.linalg.qr(torch.cat([terms, _column(t), _column(y)], 1))
+        total, theta = r[-2, -2].square(), r[-2, -1] / r[-2, -2]
+        q, e = q[:, :-1], q[:, -1]
+        room = 1.0 - q.square().sum(1)  # 0 for a row that a column of its own fits
+        w = torch.where(room > 1e-9, q[:, -1].square() / room, 0.0)
+        scale = (w * e.square()).sum().sqrt() * (r[-1, -1] / r[-2, -2]).abs()
+        # 2 mean^2 / variance of that variance under Normal noise of one scale: tr(A)^2 / tr(A^2).
+        cross = (q.T @ (w.unsqueeze(1) * q)).square().sum()
+        free = (w * room).sum().square() / ((w.square() * (2.0 * room - 1.0)).sum() + cross)
+    else:  # one split for both: with two, the product of their errors does not vanish
+        fold = fold_ids(5 if folds is None else folds, len(y), "partially_linear_effect").numpy()
+        u, v = (w - _out_of_fold(model, confounders, w, fold).squeeze(-1) for w in (y, t))
+        total = v.square().sum()
+        theta = (v * u).sum() / total
+        scale = (v * (u - theta * v)).square().sum().sqrt() / total
+    if not total > 1e-8 * spread:
         raise ValueError("t is a function of z, so its effect cannot be told apart")
-    theta = (v * u).sum() / total
-    scale = (v * (u - theta * v)).square().sum().sqrt() / total
-    return Normal(theta.to(like), scale.to(like).clamp_min(torch.finfo(like.dtype).tiny))
+    theta, scale = theta.to(like), scale.to(like).clamp_min(tiny)
+    return StudentT(free.to(like), theta, scale) if model is None else Normal(theta, scale)
+
+
+def _column(w: Tensor) -> Tensor:
+    return (w - w.mean()).unsqueeze(-1)
 
 
 def doubly_robust_scores(

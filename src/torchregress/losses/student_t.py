@@ -11,28 +11,15 @@ References:
     Statist. 35(1): 73-101.
 """
 
-import functools
 import math
-from typing import Literal, Optional
+from typing import Optional
 
-import numpy as np
 import torch
 from torch import Tensor
 
-from ..utils.numerics import full_precision
+from ..utils.numerics import full_precision, traced
 
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
-
-#: Gauss--Hermite nodes of :func:`student_t_efficiency` for ``nu >= 3``. The
-#: integrands have poles at ``±i√nu``, so the rule converges slowly for small
-#: ``nu`` (``1e-6`` relative error at 0.5, 3% at 0.1); from ``nu = 3`` it is at
-#: float64 round-off (``≈ 1e-15`` against mpmath).
-_HERMITE_NODES = 200
-
-#: Below this ``nu`` :func:`student_t_efficiency` uses the closed form, which is at
-#: round-off there (``≲ 3e-15``) but loses digits to cancellation as ``nu`` grows
-#: (``3e-14`` at 10, ``2e-11`` at 100).
-_EFFICIENCY_CLOSED_FORM_NU = 3.0
 
 
 def _validated_nu(nu: float) -> float:
@@ -194,7 +181,7 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
                 f"eta shape {tuple(eta.shape)} must broadcast to precision shape "
                 f"{tuple(precision.shape)}"
             )
-        if not bool((torch.isfinite(eta) & (eta >= 0.0)).all()):
+        if not traced() and not bool((torch.isfinite(eta) & (eta >= 0.0)).all()):
             raise ValueError("eta must be finite and >= 0")
         eta2 = eta.square()
     else:
@@ -206,55 +193,3 @@ def effective_precision(precision: Tensor, model: Tensor, eta: float | Tensor) -
         eta2 = value * value
     m2 = model.to(precision.dtype).square()
     return precision / (1.0 + eta2 * m2 * precision)
-
-
-@functools.lru_cache(maxsize=64)
-def student_t_efficiency(nu: float, noise: Literal["gaussian", "student_t"] = "gaussian") -> float:
-    r"""Efficiency of the location estimated with the Student-t likelihood.
-
-    .. math::
-        e(\nu) = \frac{\mathbb E[\psi_\nu'(z)]^2}{\mathbb E[\psi_\nu(z)^2]}, \qquad
-        \psi_\nu(z) = \frac{(\nu + 1)\, z}{\nu + z^2}
-
-    The variance of the estimate is :math:`\sigma^2 / e(\nu)` per row, so multiply a Gaussian
-    (inverse-variance) Fisher information by this factor. The residuals :math:`z` are
-
-    * ``noise="gaussian"``: standard normal. The efficiency is 0.942 at :math:`\nu = 5` and goes
-      to 0 like :math:`\sqrt\nu`. It is accurate to a few ``1e-15``: a closed form below
-      :math:`\nu = 3` and Gauss-Hermite quadrature above;
-    * ``noise="student_t"``: Student-t with the same :math:`\nu`. The estimate is then the
-      maximum-likelihood one and the factor is :math:`(\nu + 1) / (\nu + 3)`.
-
-    Both are 1 for :math:`\nu = \infty`.
-
-    Examples:
-        >>> import torch
-        >>> _ = torch.manual_seed(0)
-        >>> from torchregress.losses import student_t_efficiency
-        >>> round(student_t_efficiency(5.0), 3)  # efficiency of a t(5) fit under Gaussian noise
-        0.942
-    """
-    nu = _validated_nu(nu)
-    if noise not in ("gaussian", "student_t"):
-        raise ValueError(f"noise must be 'gaussian' or 'student_t', got {noise!r}")
-    if math.isinf(nu):
-        return 1.0
-    if noise == "student_t":
-        return (nu + 1.0) / (nu + 3.0)
-    if nu < _EFFICIENCY_CLOSED_FORM_NU:
-        # With J₁ = E[1/(ν+Z²)] = √(π/(2ν)) e^{ν/2} erfc(√(ν/2)) and, by parts,
-        # J₂ = E[1/(ν+Z²)²] = (1 − (ν−1)J₁)/(2ν):
-        # E[ψ²] = (ν+1)²(J₁ − νJ₂) = (ν+1)²((ν+1)J₁ − 1)/2 and
-        # E[ψ'] = (ν+1)(2νJ₂ − J₁) = (ν+1)(1 − νJ₁).
-        s = math.sqrt(0.5 * nu)
-        tail = math.exp(s * s) * math.erfc(s)
-        j1 = math.sqrt(0.5 * math.pi) / math.sqrt(nu) * tail
-        nu_j1 = math.sqrt(0.5 * math.pi * nu) * tail
-        return 2.0 * (1.0 - nu_j1) ** 2 / ((nu + 1.0) * j1 - 1.0)
-    x, w = np.polynomial.hermite.hermgauss(_HERMITE_NODES)
-    r = math.sqrt(2.0) * x
-    psi = (nu + 1.0) * r / (nu + r * r)
-    dpsi = (nu + 1.0) * (nu - r * r) / (nu + r * r) ** 2
-    e_psi2 = float((w * psi * psi).sum()) / math.sqrt(math.pi)
-    e_dpsi = float((w * dpsi).sum()) / math.sqrt(math.pi)
-    return e_dpsi * e_dpsi / e_psi2

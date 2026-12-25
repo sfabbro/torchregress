@@ -9,8 +9,10 @@ from torch import Tensor
 from torch.distributions import Distribution, MultivariateNormal, Normal
 from typing_extensions import Self
 
+from .._parameters import Shown
 from .._rows import not_fitted
 from ..distributions._special import _lower_factor
+from ..distributions._support import with_moments
 from ._noisy_inputs import noisy_rows
 
 __all__ = ["RegressionCalibration"]
@@ -19,7 +21,7 @@ _FLOOR = 1e-6  # smallest standard deviation kept, relative to that of the input
 _N_ITERATIONS = 20  # of the row weights, which settle in a few
 
 
-class RegressionCalibration:
+class RegressionCalibration(Shown):
     r"""Distribution of the clean inputs :math:`x` given the noisy ones :math:`w = x + u`.
 
     With :math:`x_i \sim \mathcal N(\mu, \Sigma_x)` and known noise
@@ -112,7 +114,7 @@ class RegressionCalibration:
         floor = _FLOOR * signal.diagonal().sqrt().diag().expand(noise.shape)
         parts = [(eye - gain) @ torch.linalg.cholesky(signal), gain @ _root(noise), floor]
         factor = _lower_factor(torch.cat(parts, dim=-1))
-        like = x.mean
+        like = with_moments(x).mean
         if like.dim() == 1:
             sd = factor[:, 0, 0].expand(len(w))
             return Normal(centre[:, 0].to(like), sd.to(like), validate_args=False)

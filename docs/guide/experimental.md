@@ -14,6 +14,8 @@ live in `torchregress.experimental`, one module each, and their names can change
 | [`semi_supervised`][torchregress.experimental.semi_supervised] | Few labels and many inputs: a teacher, a student, and doubly robust pseudo-labels |
 | [`ppi_selection`][torchregress.experimental.ppi_selection] | Prediction-powered inference when the chance to be labelled depends on the label |
 | [`imbalanced`][torchregress.experimental.imbalanced] | ConR, a contrastive loss for rare targets |
+| [`quantile`][torchregress.experimental.quantile] | A mean from many quantiles, less prone to overfit noisy regions |
+| [`sls`][torchregress.experimental.sls] | The region of smallest volume for several targets, learned without a density |
 | [`multisource`][torchregress.experimental.multisource] | Smooth offsets between surveys or instruments |
 | [`wifi`][torchregress.experimental.wifi] | Error bars of a learned density ratio, from an ensemble |
 | [`multiple_testing`][torchregress.experimental.multiple_testing] | Many hypotheses at once: false discovery rates |
@@ -43,11 +45,12 @@ for name, declared in {"plain": DriftBudget.none(), "drift": budget}.items():
     cp = DriftRobustConformal(alpha=0.1, budget=declared).fit(scores)
     lower, upper = cp.interval(torch.zeros(1000))
     covered = new_scores <= upper
-    print(name, upper[0], covered.float().mean(), check_budget(covered[:100], alpha=0.1).rejected)
+    print(name, upper[0], covered.float().mean(), check_budget(covered[:300], alpha=0.1).rejected)
 ```
 
-`check_budget` tests the claim with a few labels from the new site. `DriftRobustConformal` also takes
-weights, when the inputs move as well.
+The plain threshold covers 83% of the new site, the other one 91%. `check_budget` tests the claim with
+labels from the new site, 300 here, and rejects the plain one. `DriftRobustConformal` also takes weights,
+when the inputs move as well.
 
 ## Several sources for one label
 

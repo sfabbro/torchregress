@@ -9,27 +9,22 @@ methods take, and ``loss.n_outputs``, the width of the last layer it needs.
   :class:`RobustLoss`, :class:`TukeyBiweightLoss`, :class:`TweedieLoss`;
   :class:`BalancedMSELoss` and :class:`DensityWeights` for imbalanced targets,
   :class:`CVaRLoss` and :class:`GroupDROLoss` for the worst rows and groups.
-- **Quantiles**: :class:`MultiQuantileLoss`, :class:`AdaptiveQuantileLoss`,
-  :class:`MultiExpectileLoss`.
+- **Quantiles**: :class:`MultiQuantileLoss`, :class:`MultiExpectileLoss`.
 - **A distribution**: :class:`DistributionNLLLoss` for any family, the Gaussian losses
   (:class:`GaussianNLLLoss`, :class:`GaussianCRPSLoss`, :class:`BetaNLLLoss`,
   :class:`FaithfulGaussianLoss`, :class:`MultivariateGaussianLoss`,
   :class:`LowRankGaussianLoss`), :class:`MixtureDensityLoss`,
   :class:`EvidentialRegressionLoss`, :class:`PoissonGaussianLoss`; over bins or classes,
-  :class:`BinnedDensityLoss`, :class:`JointBinnedDensityLoss`, :class:`CumulativeLinkLoss`
-  and :class:`DiscreteWasserstein1Loss`; without a fixed shape,
+  :class:`BinnedDensityLoss`, :class:`CumulativeLinkLoss` and
+  :class:`DiscreteWasserstein1Loss`; without a fixed shape,
   :class:`GaussianCopulaSplineLoss`, :class:`NormalizingFlowLoss` and
   :class:`FlowMatchingLoss`.
-- **A region**: :class:`SLSLoss`.
 - **A likelihood ratio**: :class:`NeuralRatioLoss`.
-- **Known errors**: :class:`OrthogonalDistanceRegressionLoss` for noisy inputs,
-  :class:`MarginalizedNuisanceGaussianNLLLoss` for a linear nuisance,
-  :class:`GaussianWassersteinBoundLoss` for targets that are distributions. Label noise,
-  limits, input noise to first order and several sources need no loss of their own: apply
+- **Noisy inputs**: :class:`OrthogonalDistanceRegressionLoss`. Label noise, limits, input
+  noise to first order and several sources need no loss of their own: apply
   :mod:`torchregress.distributions` operators to the prediction and score it with
   :func:`torchregress.metrics.nll`.
-- **Representations and sequences**: :class:`RankNContrastLoss`, :class:`RankSimLoss`,
-  :class:`StructuralSimilarity1dLoss`.
+- **Representations**: :class:`RankNContrastLoss`, :class:`RankSimLoss`.
 """
 
 from .base import (
@@ -40,7 +35,7 @@ from .base import (
     WeightedL1Loss,
     WeightedMSELoss,
 )
-from .binned_density import BinnedDensityLoss, JointBinnedDensityLoss
+from .binned_density import BinnedDensityLoss
 from .contrastive import RankNContrastLoss, RankSimLoss
 from .copula_spline import GaussianCopulaSplineLoss
 from .eiv import OrthogonalDistanceRegressionLoss
@@ -55,27 +50,19 @@ from .gaussian import (
     LowRankGaussianLoss,
     MultivariateGaussianLoss,
 )
-from .gaussian_wasserstein import GaussianWassersteinBoundLoss
 from .imbalanced import BalancedMSELoss, DensityWeights
-from .linear_nuisance import (
-    LinearNuisanceMarginal,
-    MarginalizedNuisanceGaussianNLLLoss,
-    marginalize_linear_nuisance,
-)
 from .mdn import MixtureDensityLoss
-from .nre import NeuralRatioLoss, in_batch_negative_index
+from .nre import NeuralRatioLoss
 from .ordinal import CumulativeLinkLoss
 from .poisson_gaussian import PoissonGaussianLoss
-from .quantile import AdaptiveQuantileLoss, MultiExpectileLoss, MultiQuantileLoss
+from .quantile import MultiExpectileLoss, MultiQuantileLoss
 from .robust import CVaRLoss, GroupDROLoss, RobustLoss, TukeyBiweightLoss
-from .sls import SLSLoss
-from .ssim import StructuralSimilarity1dLoss, structural_similarity_1d
-from .student_t import effective_precision, student_t_efficiency, student_t_nll
+from .ssim import structural_similarity_1d
+from .student_t import effective_precision, student_t_nll
 from .tweedie import TweedieLoss
 from .wasserstein1d import DiscreteWasserstein1Loss
 
 __all__ = [
-    "AdaptiveQuantileLoss",
     "BalancedMSELoss",
     "BaseLoss",
     "BetaNLLLoss",
@@ -92,12 +79,8 @@ __all__ = [
     "GaussianCRPSLoss",
     "GaussianCopulaSplineLoss",
     "GaussianNLLLoss",
-    "GaussianWassersteinBoundLoss",
     "GroupDROLoss",
-    "JointBinnedDensityLoss",
-    "LinearNuisanceMarginal",
     "LowRankGaussianLoss",
-    "MarginalizedNuisanceGaussianNLLLoss",
     "MixtureDensityLoss",
     "MultiExpectileLoss",
     "MultiQuantileLoss",
@@ -109,17 +92,12 @@ __all__ = [
     "RankNContrastLoss",
     "RankSimLoss",
     "RobustLoss",
-    "SLSLoss",
-    "StructuralSimilarity1dLoss",
     "TukeyBiweightLoss",
     "TweedieLoss",
     "WeightedHuberLoss",
     "WeightedL1Loss",
     "WeightedMSELoss",
     "effective_precision",
-    "in_batch_negative_index",
-    "marginalize_linear_nuisance",
     "structural_similarity_1d",
-    "student_t_efficiency",
     "student_t_nll",
 ]

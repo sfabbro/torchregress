@@ -42,7 +42,7 @@ def fit(x, y, loss_fn, n_outputs, seed=0, steps=100):
 
 
 squared_error = losses.DistributionNLLLoss(partial(Normal, scale=1.0))
-quantiles = losses.MultiQuantileLoss(torch.linspace(0.05, 0.95, 19).tolist())
+quantiles = losses.MultiQuantileLoss()  # 19 levels, 0.05 to 0.95
 
 
 def predictions(steps):
@@ -76,6 +76,6 @@ axes[3].axvline(0.9, c="k", ls=":", lw=1)
 ![RMSE, CRPS, interval score and coverage of four models, trained for 100 and for 300 steps](../assets/gallery/compare-models.png)
 
 - After 100 steps the four models score alike, within the noise of 102 patients.
-- After 300, the constant spread has the worst RMSE and the best interval score: it was measured on held-out patients. The other models learned their spread on patients that they had seen, and their 90% intervals hold 58 to 70% of the new ones.
+- After 300, the constant spread has the worst RMSE and the best interval score: it was measured on held-out patients. The other models learned their spread on patients that they had seen, and their 90% intervals hold 68 to 76% of the new ones.
 
 **Used here:** [`report`][torchregress.metrics.report], [`mixture`][torchregress.distributions.mixture], [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss], [proper scores](../math/scores.md).

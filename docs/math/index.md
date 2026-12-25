@@ -71,7 +71,7 @@ targets scores a partly observed row by the marginal of its observed entries
 |:--|:--|
 | inputs | `[n, p]` |
 | targets | `[n]` or `[n, d]` |
-| Gaussian head | `[n, 2d]`: means, then log-variances |
+| Gaussian head | `[n, 2d]`: means, then spreads \(s\) ([L2](likelihood.md#eq-gaussian-nll)) |
 | quantile head | `[n, Q]`, or `[n, d, Q]`: the \(Q\) levels on the last axis |
 | draws, `dist.sample((S,))` | `[S, n]` or `[S, n, d]`: the draws first |
 | interval bounds | two tensors shaped like the target |
@@ -79,8 +79,7 @@ targets scores a partly observed row by the marginal of its observed entries
 ## Conventions
 
 - Logarithms are natural.
-- Variances are predicted on the log scale and floored at `min_variance`
-  before use.
+- Predicted variances are floored at `min_variance` before use.
 - A score is negatively oriented: the smaller, the better.
 - "Proper" means: if the truth is \(G\), forecasting \(G\) minimises the
   expected score. "Strictly proper" means only \(G\) does

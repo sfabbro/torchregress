@@ -30,16 +30,16 @@ def test_posterior_of_a_linear_model(n_samples, steps):
     """At the optimum of the variational objective the mean is the exact posterior mean and each
     precision is the diagonal of the exact posterior precision."""
     torch.manual_seed(0)
-    n, d, noise, decay = 256, 4, 0.5, 1e-2
+    n, d, noise, prior_std = 256, 4, 0.5, 0.6
     x = torch.randn(n, d, dtype=F64) @ (torch.eye(d) + 0.4 * torch.randn(d, d)).to(F64)
     y = x.sum(1) + noise * torch.randn(n, dtype=F64)
-    precision = x.T @ x / noise**2 + n * decay * torch.eye(d, dtype=F64)
+    precision = x.T @ x / noise**2 + torch.eye(d, dtype=F64) / prior_std**2
     mean = torch.linalg.solve(precision, x.T @ y / noise**2)
     std = precision.diagonal().rsqrt()
 
     net = nn.Linear(d, 1, bias=False, dtype=F64)
     optimizer = IVON(
-        net.parameters(), n_data=n, n_steps=steps, weight_decay=decay, n_samples=n_samples
+        net.parameters(), n_data=n, n_steps=steps, prior_std=prior_std, n_samples=n_samples
     )
     fit(optimizer, lambda: 0.5 * ((net(x).squeeze(1) - y) / noise).square().mean(), steps)
     q = optimizer.posterior().base_dist
@@ -50,11 +50,14 @@ def test_posterior_of_a_linear_model(n_samples, steps):
 
 @pytest.mark.parametrize(("n_steps", "window"), [(3, 1000), (6000, 2000)])
 def test_updates_by_hand(n_steps, window):
-    """Four steps with two draws each, recomputed from the formulas of the paper."""
-    lr, n, beta, delta, h0, rho = 0.2, 50, 0.8, 0.03, 1.7, 1 / window
+    """Four steps with two draws each, recomputed from the formulas of the paper: they follow the
+    curvature ``h`` per row, with a weight decay ``delta``."""
+    lr, n, beta, prior_std, init_std, rho = 0.2, 50, 0.8, 0.8, 0.1, 1 / window
+    delta = 1 / (n * prior_std**2)
+    h0 = 1 / (n * init_std**2) - delta
     target = torch.tensor([1.0, -2.0, 0.5], dtype=F64)
     p = nn.Parameter(torch.tensor([0.1, 0.2, -0.3], dtype=F64))
-    options = {"momentum": beta, "weight_decay": delta, "hess_init": h0, "n_samples": 2}
+    options = {"momentum": beta, "prior_std": prior_std, "init_std": init_std, "n_samples": 2}
     optimizer = IVON([p], lr, n_data=n, n_steps=n_steps, **options)
     m, h, g = p.detach().clone(), torch.full((3,), h0, dtype=F64), torch.zeros(3, dtype=F64)
     for t in range(4):
@@ -84,7 +87,7 @@ def test_updates_by_hand(n_steps, window):
 
 def test_draws_follow_the_posterior():
     p = nn.Parameter(torch.full((20_000,), 3.0, dtype=F64))
-    optimizer = IVON([p], n_data=25, n_steps=1, weight_decay=0.5, hess_init=1.5)
+    optimizer = IVON([p], n_data=25, n_steps=1, init_std=0.14)
     draws = []
 
     def closure():
@@ -93,7 +96,7 @@ def test_draws_follow_the_posterior():
 
     optimizer.step(closure)
     assert float(draws[0].mean()) == pytest.approx(3.0, abs=0.01)
-    assert float(draws[0].std()) == pytest.approx(50**-0.5, rel=0.02)
+    assert float(draws[0].std()) == pytest.approx(0.14, rel=0.02)
 
 
 def test_variances_stay_positive_on_a_concave_loss():
@@ -101,18 +104,17 @@ def test_variances_stay_positive_on_a_concave_loss():
     p = nn.Parameter(torch.randn(500))
     optimizer = IVON([p], lr=1e-9, n_data=10, n_steps=50, momentum=0.0)
     fit(optimizer, lambda: -1e5 * p.square().sum(), 50)
-    hess = optimizer.state[p]["hess"]
-    assert bool((hess + 1e-4 > 0).all()) and bool(optimizer.posterior().variance.isfinite().all())
+    variance = optimizer.posterior().variance
+    assert bool((variance > 0).all()) and bool(variance.isfinite().all())
 
 
 def test_an_unused_weight_returns_to_its_prior():
     used, unused = nn.Parameter(torch.ones(2)), nn.Parameter(torch.ones(3))
-    options = {"weight_decay": 0.05, "hess_init": 1e-6}
-    optimizer = IVON([used, unused], lr=0.5, n_data=20, n_steps=1200, **options)
+    optimizer = IVON([used, unused], lr=0.5, n_data=20, n_steps=1200, prior_std=1.0, init_std=1.0)
     fit(optimizer, lambda: used.square().sum(), 1200)
     q = optimizer.posterior().base_dist
     torch.testing.assert_close(q.mean[2:], torch.zeros(3), atol=1e-4, rtol=0)
-    torch.testing.assert_close(q.stddev[2:], torch.ones(3))  # 1 / sqrt(20 * 0.05)
+    torch.testing.assert_close(q.stddev[2:], torch.ones(3))
 
 
 def test_frozen_weights_and_parameter_groups():
@@ -163,8 +165,8 @@ def test_training_resumes_from_a_checkpoint():
         ({"n_data": 0}, "n_data"),
         ({"n_steps": 0}, "n_steps"),
         ({"momentum": 1.0}, "momentum"),
-        ({"weight_decay": 0.0}, "weight_decay"),
-        ({"hess_init": -1.0}, "hess_init"),
+        ({"prior_std": 0.0}, "prior_std"),
+        ({"init_std": -1.0}, "init_std"),
         ({"n_samples": 0}, "n_samples"),
     ],
 )

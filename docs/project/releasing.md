@@ -13,7 +13,7 @@ Actions builds the package, installs the wheel on Linux and macOS with Python 3.
 1. **GPU.** Run `pixi run -e cuda test-cuda` on a machine with a GPU and commit the report that it writes in
    `reports/cuda/`.
 2. **Changelog.** Move the notes under `## [X.Y.Z] - YYYY-MM-DD`, leave `## [Unreleased]` empty, and set the links at the
-   end of the file.
+   end of the file. Date the release in `ROADMAP.md` too.
 3. **Candidate**, for a large release:
 
     ```bash
@@ -47,7 +47,8 @@ workflow stops when the tag does not match the version of its commit.
 
 | Where | What |
 |:--|:--|
-| [PyPI](https://pypi.org/manage/project/torchregress/settings/publishing/), and the same on [TestPyPI](https://test.pypi.org/manage/project/torchregress/settings/publishing/) | A GitHub publisher with owner `astroai`, repository `torchregress`, workflow `release.yml`, environment `pypi` (`testpypi` on TestPyPI) |
+| [PyPI](https://pypi.org/manage/project/torchregress/settings/publishing/) | A GitHub publisher with owner `astroai`, repository `torchregress`, workflow `release.yml`, environment `pypi` |
+| [TestPyPI](https://test.pypi.org/manage/account/publishing/) | The same with environment `testpypi`. Before the first candidate, add it as a pending publisher for the project name `torchregress`: that candidate then creates the project |
 | GitHub, Settings → Environments | `pypi` and `testpypi`, open to the tags `v*`, with a reviewer for `pypi` |
 | GitHub, Settings → Pages | Source: GitHub Actions |
 

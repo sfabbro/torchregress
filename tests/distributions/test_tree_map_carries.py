@@ -24,9 +24,10 @@ from torch.distributions import (
     PowerTransform,
 )
 
-from torchregress.conformal import CTI, SplitConformal
+from torchregress.conformal import CQR, CTI, SplitConformal
 from torchregress.distributions import (
     Histogram,
+    censor,
     contains,
     interval,
     marginal,
@@ -39,7 +40,7 @@ from torchregress.joint import JointConformal
 ALPHA = 0.2
 F64 = torch.float64
 IDX = torch.tensor([0, 3, 4, 9])
-CARRIED = ("_torchregress_alpha", "_torchregress_set", "_torchregress_provenance")
+CARRIED = ("_torchregress_set", "_torchregress_provenance")
 
 
 def _rows(n: int, seed: int) -> tuple[Tensor, Tensor]:
@@ -158,14 +159,38 @@ def test_calibrated_intervals_follow_a_change_of_units():
 
 
 def test_a_bound_outside_the_domain_becomes_infinite():
-    positive = LogNormal(_model(X_CAL).loc, 1.0), Y_CAL.exp()
-    out = SplitConformal(alpha=ALPHA).fit(*positive)(LogNormal(_model(X_TEST).loc, 1.0))
+    narrow = LogNormal(_model(X_CAL).loc, 0.01), Y_CAL.exp()  # so all of them become wider by one q
+    out = CQR(alpha=ALPHA).fit(*narrow)(LogNormal(_model(X_TEST).loc, 0.01))
     lower, upper = interval(out)
     assert bool((lower < 0).any()) and bool((upper > 0).all())
     logs = propagate(ExpTransform().inv, out)
     want = torch.where(lower > 0, lower.log(), -torch.inf)
     _close(interval(logs), (want, upper.log()))
     assert contains(logs, Y_TEST).equal(contains(out, Y_TEST.exp()))
+
+
+def test_limits_cut_a_calibrated_interval():
+    """The interval of a target that cannot be negative ends at zero, and covers as many rows."""
+    pred, y = _model(X_CAL), Y_CAL.clamp_min(0.0)
+    out = SplitConformal(alpha=ALPHA).fit(pred, y)(_model(X_TEST))
+    lower, upper = interval(out)
+    cut = censor(out, low=0.0, high=X_TEST + 1)
+    _close(interval(cut), (lower.clamp_min(0.0), torch.minimum(upper, X_TEST + 1)))
+    assert bool((lower < 0).any())
+    assert contains(censor(out, low=0.0), y_test := Y_TEST.clamp_min(0.0)).equal(
+        contains(out, y_test)
+    )
+
+    def pair(x: Tensor) -> Independent:
+        return Independent(Normal(torch.stack([x, -x], -1), 0.3), 1)
+
+    cp = SplitConformal(alpha=ALPHA).fit(pair(X_CAL), torch.stack([Y_CAL, -Y_CAL], -1))
+    both = censor(cp(pair(X_TEST)), low=torch.tensor([0.0, -torch.inf], dtype=F64))
+    lower, upper = interval(cp(pair(X_TEST)))
+    _close(interval(both), (torch.stack([lower[:, 0].clamp_min(0.0), lower[:, 1]], -1), upper))
+    assert contains(both, torch.stack([Y_TEST, -Y_TEST], -1)).shape == (40,)  # whole rows still
+    more = censor(cp(pair(X_TEST)), low=torch.zeros(3, 1, 1, dtype=F64))  # three limits per row
+    assert contains(more, torch.stack([Y_TEST, -Y_TEST], -1).expand(3, 40, 2)).shape == (3, 40)
 
 
 def test_the_marginal_of_calibrated_targets_keeps_its_interval():

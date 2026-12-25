@@ -12,11 +12,15 @@ Submodules (imported lazily):
 - :mod:`~torchregress.experimental.ppi_selection`: PPI bounds when gold labels
   were selected on the label.
 - :mod:`~torchregress.experimental.drift`: conformal thresholds under a declared
-  drift of ``p(y | x)``, budget audits, environment thresholds.
+  drift of ``p(y | x)``, budget audits.
 - :mod:`~torchregress.experimental.multiple_testing`: Benjamini--Hochberg and e-BH
   false-discovery-rate control, higher criticism, rank p-values against null draws.
 - :mod:`~torchregress.experimental.imbalanced`: ConR, a contrastive regularizer for rare
   target values.
+- :mod:`~torchregress.experimental.quantile`: AdaQR, a quantile loss that smooths each target by
+  a learned scale.
+- :mod:`~torchregress.experimental.sls`: super-level-set regression, the smallest region of
+  several targets without a density, and its conformal calibration.
 - :mod:`~torchregress.experimental.multisource`: spline heads that put the scales of several
   surveys of the same objects on a common one.
 - :mod:`~torchregress.experimental.wifi`: a density ratio as a linear combination of trained
@@ -35,7 +39,9 @@ _LAZY_SUBMODULES = {
     "multiple_testing",
     "multisource",
     "ppi_selection",
+    "quantile",
     "semi_supervised",
+    "sls",
     "wifi",
 }
 

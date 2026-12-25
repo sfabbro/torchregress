@@ -33,9 +33,11 @@ import torch.nn.functional as F
 from scipy.special import bdtr
 from torch import Tensor, nn
 
+from .._parameters import Shown
 from .._rows import not_fitted
 from ..conformal._thresholds import rank
-from ..joint._common import mlp, train
+from ..joint._common import train
+from ..models._residual import ResidualNetwork
 from ..utils.numerics import (
     inverse_softplus,
     nearest_rows,
@@ -43,6 +45,7 @@ from ..utils.numerics import (
     row_blocks,
     seeded,
     to_f64,
+    units_of,
 )
 from ..utils.validation import alpha_levels
 
@@ -50,9 +53,11 @@ from ..utils.validation import alpha_levels
 class _QuantileNetwork(nn.Module):
     """Quantiles of a standardised statistic: the lowest one plus positive steps."""
 
-    def __init__(self, n_params: int, hidden_dims: Sequence[int], start: Tensor) -> None:
+    def __init__(self, n_params: int, hidden_dim: int, n_blocks: int, start: Tensor) -> None:
         super().__init__()
-        self.net = mlp(n_params, hidden_dims, len(start), zero_last=True)
+        self.net = ResidualNetwork(n_params, len(start), hidden_dim, n_blocks, normalize=False)
+        nn.init.zeros_(self.net.last.weight)
+        nn.init.zeros_(self.net.last.bias)
         # Starts at the same quantiles for every theta and learns how they change.
         steps = inverse_softplus(start.diff().clamp_min(1e-3))
         self.offset = nn.Parameter(torch.cat([start[:1], steps]))
@@ -62,16 +67,16 @@ class _QuantileNetwork(nn.Module):
         return torch.cat([raw[:, :1], F.softplus(raw[:, 1:])], dim=1).cumsum(1)
 
 
-class CriticalValueRegressor:
+class CriticalValueRegressor(Shown):
     r"""Critical value :math:`C(\theta)` of a test statistic, learned from simulated pairs.
 
     Args:
         alpha: Miscoverage, or a sequence of them; the critical values of several levels never
             cross.
-        method: ``"mlp"`` for quantile regression with a network, or ``"knn"`` for the order
-            statistic of the nearest calibration parameters, which needs no training and is
-            noisier.
-        hidden_dims: Hidden layers of the network.
+        method: ``"mlp"`` for quantile regression with a residual network, or ``"knn"`` for the
+            order statistic of the nearest calibration parameters, which needs no training and
+            is noisier.
+        hidden_dim, n_blocks: Width of the network, and its number of blocks.
         max_epochs, patience, batch_size, lr, val_fraction: Training of the network by AdamW,
             stopped when the pinball loss of the held-out share ``val_fraction`` has not
             improved for ``patience`` epochs.
@@ -123,7 +128,8 @@ class CriticalValueRegressor:
         alpha: Union[float, Sequence[float]] = 0.1,
         *,
         method: str = "mlp",
-        hidden_dims: Sequence[int] = (64, 64),
+        hidden_dim: int = 64,
+        n_blocks: int = 2,
         max_epochs: int = 300,
         patience: int = 25,
         batch_size: int = 512,
@@ -147,7 +153,7 @@ class CriticalValueRegressor:
             raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
         self.alpha = alpha
         self.method = method
-        self.hidden_dims = tuple(hidden_dims)
+        self.hidden_dim, self.n_blocks = hidden_dim, n_blocks
         self.max_epochs, self.patience = max_epochs, patience
         self.batch_size, self.lr, self.val_fraction = batch_size, lr, val_fraction
         self.n_neighbors = n_neighbors
@@ -176,8 +182,7 @@ class CriticalValueRegressor:
             raise ValueError("theta and statistic must be finite")
         if (x is None) != (self.statistic_fn is None) or (x is not None and len(x) != len(theta)):
             raise ValueError("x goes with statistic_fn, and needs one row per parameter")
-        spread = theta.std(0)
-        self._loc, self._scale = theta.mean(0), torch.where(spread > 0, spread, 1.0)
+        self._loc, self._scale = units_of(theta)
         z = (theta - self._loc) / self._scale
         if self.method == "mlp":
             self._predict = self._fit_network(z, statistic)
@@ -206,7 +211,7 @@ class CriticalValueRegressor:
         shift = 0.01 * statistic.mean()
         logs = bool((statistic >= 0).all()) and bool(shift > 0)
         target = (statistic + shift).log() if logs else statistic
-        loc, scale = target.mean(), target.std().clamp_min(1e-12)
+        loc, scale = units_of(target)
         target = (target - loc) / scale
         order = sorted(range(len(self._levels)), key=lambda i: -self._levels[i])
         levels = target.new_tensor([1.0 - self._levels[i] for i in order])
@@ -217,7 +222,7 @@ class CriticalValueRegressor:
             n_val = max(2, round(self.val_fraction * n))
             val, rows = shuffled[:n_val], shuffled[n_val:]
             start = torch.quantile(to_f64(target[rows]), to_f64(levels)).to(target)
-            net = _QuantileNetwork(z.shape[1], self.hidden_dims, start).to(z)
+            net = _QuantileNetwork(z.shape[1], self.hidden_dim, self.n_blocks, start).to(z)
 
             def loss(idx: Tensor) -> Tensor:
                 return pinball(net(z[idx]), target[idx].unsqueeze(-1), levels).mean()

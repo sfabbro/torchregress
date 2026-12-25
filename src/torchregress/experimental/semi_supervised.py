@@ -21,10 +21,12 @@ from itertools import islice
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.distributions import Distribution, Independent, MixtureSameFamily, Normal
 
 from ..distributions import Histogram, QuantileDistribution, mixture
+from ..distributions._support import is_a, is_discrete, log_density, with_moments
 from ..distributions.operators import Mixture
 from ..utils.numerics import interp
 
@@ -123,35 +125,10 @@ def uncertainty_to_weight(
     The standard deviation of each row (averaged over any trailing axes) goes
     through :func:`disagreement_to_weight`.
     """
-    std = prediction.stddev
+    std = with_moments(prediction).variance.sqrt()
     if std.ndim > 1:
         std = std.mean(dim=list(range(1, std.ndim)))
     return disagreement_to_weight(std, tau, power=power, eps=eps)
-
-
-def conformal_width_to_weight(
-    lower: Tensor,
-    upper: Tensor,
-    tau: float | None = None,
-    *,
-    threshold: float | None = None,
-) -> Tensor:
-    """Pseudo-label weights ``[N]`` from the width of a prediction interval.
-
-    Args:
-        lower: Lower ends ``[N]``.
-        upper: Upper ends ``[N]``.
-        tau: Return the soft weights ``exp(-width / tau)``.
-        threshold: Return 1 where ``width <= threshold`` and 0 elsewhere.
-    """
-    width = (upper - lower).clamp_min(0.0)
-    if tau is not None:
-        if tau <= 0.0:
-            raise ValueError("tau must be positive")
-        return torch.exp(-width / tau)
-    if threshold is not None:
-        return (width <= threshold).to(dtype=torch.float32)
-    raise ValueError("Either 'tau' or 'threshold' must be specified")
 
 
 def _value_shape(dist: Distribution) -> torch.Size:
@@ -191,9 +168,9 @@ def _bounds(
     quantile distributions their central 99.8% interval, mixtures the union of their
     components' ranges, and any other family ``mean -/+ span * stddev``.
     """
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         return _bounds(dist.base_dist, span=span, margin=margin, min_scale=min_scale)
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         comp = dist.component_distribution
         lo, hi = _bounds(comp, span=span, margin=margin, min_scale=min_scale)
         axis = len(comp.batch_shape) - 1
@@ -216,7 +193,8 @@ def _bounds(
         tail = torch.full_like(dist.values[..., 0], 1e-3)
         return dist.icdf(tail), dist.icdf(1.0 - tail)
     try:
-        mean, std = dist.mean, dist.stddev
+        known = with_moments(dist)
+        mean, std = known.mean, known.variance.sqrt()
     except NotImplementedError as exc:
         raise TypeError(
             f"SAGE-Reg needs a mean and a standard deviation to place its grid, and "
@@ -258,10 +236,12 @@ def _common_grid(
 
 
 def _log_density(dist: Distribution, grid: Tensor) -> Tensor:
-    """``dist.log_prob`` at each row's grid points: ``[n, G] -> [n, G]``."""
+    """The log density at each row's grid points, some of them maybe outside the support:
+    ``[n, G] -> [n, G]``. A count is a bar of width 1."""
     n, g = grid.shape
+    at = grid.T.reshape((g,) + _value_shape(dist))
     try:
-        log_p = dist.log_prob(grid.T.reshape((g,) + _value_shape(dist)))
+        log_p = log_density(dist, at.round() if is_discrete(dist) else at)
     except NotImplementedError as exc:
         raise TypeError(
             f"SAGE-Reg needs views with a density, and {type(dist).__name__} has no "
@@ -361,8 +341,8 @@ def _reduce_pseudo_loss_rows(
 
 
 def _is_gaussian(dist: Distribution) -> bool:
-    base = dist.base_dist if isinstance(dist, Independent) else dist
-    return isinstance(base, Normal)
+    base = dist.base_dist if is_a(dist, Independent) else dist
+    return is_a(base, Normal)
 
 
 def _row_moments(dist: Distribution, n: int, min_scale: float) -> tuple[Tensor, Tensor]:
@@ -374,7 +354,8 @@ def _row_moments(dist: Distribution, n: int, min_scale: float) -> tuple[Tensor, 
 def _bin_masses(
     consensus: Distribution, edges: Tensor, grid: Callable[[], Tensor], eps: float
 ) -> Tensor:
-    """Consensus probability of each bin ``[n, K]`` between per-row ``edges [n, K + 1]``.
+    """Consensus probability of each bin ``[n, K]`` between per-row ``edges [n, K + 1]``; the end
+    bins hold everything beyond the edges.
 
     Exact from ``consensus.cdf``; when the family has none, from the cumulative
     trapezoid of its density on ``grid()``.
@@ -388,8 +369,8 @@ def _bin_masses(
         cum = torch.cumulative_trapezoid(density, support, dim=-1)
         cum = torch.cat([torch.zeros_like(cum[:, :1]), cum], dim=-1)
         cdf = interp(edges.to(support.dtype), support, cum)
-    mass = cdf.diff(dim=-1).clamp_min(0.0)
-    return mass / mass.sum(dim=-1, keepdim=True).clamp_min(eps)
+    upto = F.pad(F.pad(cdf[:, 1:-1], (1, 0)), (0, 1), value=1.0)
+    return upto.diff(dim=-1).clamp_min(0.0)
 
 
 def distributional_pseudo_loss(
@@ -999,7 +980,6 @@ __all__ = [
     "TeacherStudentTrainer",
     "disagreement_to_weight",
     "uncertainty_to_weight",
-    "conformal_width_to_weight",
     "distributional_pseudo_loss",
     "doubly_robust_pseudo_loss",
     "predictive_agreement_score",

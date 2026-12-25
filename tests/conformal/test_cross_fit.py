@@ -1,6 +1,6 @@
-"""Cross-fitted conformal prediction: ``fit(..., cv=K)``.
+"""Cross-fitted conformal prediction: ``fit(..., folds=K)``.
 
-``cv=K`` refits the post-hoc steps upstream of a prediction that were fitted on the
+``folds=K`` refits the post-hoc steps upstream of a prediction that were fitted on the
 calibration rows, once per fold, and combines the ``K`` chains by the CV+ rule. These
 tests check the bounds against a brute-force CV+, the reduction to split conformal,
 coverage on held-out rows, chains of steps, and the errors.
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import math
 import pickle
-from functools import partial
 
 import pytest
 import torch
@@ -29,12 +28,7 @@ from torchregress.distributions import interval, tree_map
 from torchregress.joint import JointConformal, ScaleRecalibrator
 
 ALPHA = 0.1
-CROSS_FITTED = [
-    SplitConformal,
-    partial(SplitConformal, normalize=True),
-    CQR,
-    DistributionalConformal,
-]
+CROSS_FITTED = [SplitConformal, CQR, DistributionalConformal]
 
 
 def _rows(n: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -55,19 +49,18 @@ def _coverage(dist, y: torch.Tensor) -> float:
 
 
 @pytest.mark.parametrize("cls", CROSS_FITTED)
-def test_without_upstream_steps_cv_is_split_conformal(cls):
+def test_folds_without_a_step_to_refit_raise(cls):
+    """They would look like a cure for a model that was trained on these rows."""
     x, y = _rows(500, 0)
-    split = cls(alpha=ALPHA).fit(_model(x[:300]), y[:300])
-    cross = cls(alpha=ALPHA).fit(_model(x[:300]), y[:300], cv=5)
-    for a, b in zip(interval(split(_model(x[300:]))), interval(cross(_model(x[300:])))):
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="folds= has nothing to refit.*use CVPlus"):
+        cls(alpha=ALPHA).fit(_model(x[:300]), y[:300], folds=5)
 
 
 def test_matches_a_brute_force_cv_plus():
     n, m = 120, 40
     x, y = _rows(n + m, 1)
     vts = VarianceTemperatureScaler().fit(_model(x[:n]), y[:n])
-    cp = SplitConformal(alpha=ALPHA, normalize=True).fit(vts(_model(x[:n])), y[:n], cv=4)
+    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:n])), y[:n], folds=4)
     lower, upper = interval(cp(vts(_model(x[n:]))))
 
     folds = fold_ids(4, n, "test")
@@ -97,9 +90,9 @@ def test_coverage_with_a_calibrator_fitted_on_the_same_rows(cls):
     for seed in range(30):
         x, y = _rows(700, 100 + seed)
         pit = PITCalibrator().fit(_model(x[:200]), y[:200])
-        with pytest.raises(ValueError, match="cv="):
+        with pytest.raises(ValueError, match="folds="):
             cls(alpha=ALPHA).fit(pit(_model(x[:200])), y[:200])
-        cp = cls(alpha=ALPHA).fit(pit(_model(x[:200])), y[:200], cv=5)
+        cp = cls(alpha=ALPHA).fit(pit(_model(x[:200])), y[:200], folds=5)
         hits.append(_coverage(cp(pit(_model(x[200:]))), y[200:]))
     mean = sum(hits) / len(hits)
     # CV+ guarantees about 1 - 2 alpha; in practice it is close to 1 - alpha
@@ -110,7 +103,7 @@ def test_chains_of_steps_are_refitted_in_order():
     x, y = _rows(500, 2)
     vts = VarianceTemperatureScaler().fit(_model(x[:300]), y[:300])
     pit = PITCalibrator().fit(vts(_model(x[:300])), y[:300])
-    cp = CQR(alpha=ALPHA).fit(pit(vts(_model(x[:300]))), y[:300], cv=5)
+    cp = CQR(alpha=ALPHA).fit(pit(vts(_model(x[:300]))), y[:300], folds=5)
     copies = cp._cv[0]._chains[0]  # type: ignore[index]
     assert copies[0] is not vts and copies[1] is not pit
     assert abs(float(copies[0].temperature_) - float(vts.temperature_)) > 0
@@ -123,16 +116,17 @@ def test_extra_rows_and_steps_fitted_elsewhere():
     # fitted on these rows and more: the extra rows stay in every refit
     both = torch.cat([x[extra], x[cal]]), torch.cat([y[extra], y[cal]])
     wide = VarianceTemperatureScaler().fit(_model(both[0]), both[1])
-    cp = SplitConformal(alpha=ALPHA).fit(wide(_model(x[cal])), y[cal], cv=5)
+    cp = SplitConformal(alpha=ALPHA).fit(wide(_model(x[cal])), y[cal], folds=5)
     assert cp._cv is not None
-    # fitted on other rows only: nothing to refit, so split conformal
+    # fitted on other rows only: nothing to refit
     other = VarianceTemperatureScaler().fit(_model(x[extra]), y[extra])
-    cp = SplitConformal(alpha=ALPHA).fit(other(_model(x[cal])), y[cal], cv=5)
-    assert cp._cv is None
+    with pytest.raises(ValueError, match="nothing to refit"):
+        SplitConformal(alpha=ALPHA).fit(other(_model(x[cal])), y[cal], folds=5)
+    assert SplitConformal(alpha=ALPHA).fit(other(_model(x[cal])), y[cal])._cv is None
     # fitted on other rows, but on the output of a step fitted on these rows
     vts = VarianceTemperatureScaler().fit(_model(x[cal]), y[cal])
     pit = PITCalibrator().fit(vts(_model(x[extra])), y[extra])
-    cp = CQR(alpha=ALPHA).fit(pit(vts(_model(x[cal]))), y[cal], cv=5)
+    cp = CQR(alpha=ALPHA).fit(pit(vts(_model(x[cal]))), y[cal], folds=5)
     assert cp._cv[0]._chains[0][1] is not pit  # type: ignore[index]
     assert 0.8 < _coverage(cp(pit(vts(_model(x[test])))), y[test]) < 0.97
 
@@ -141,9 +135,9 @@ def test_partial_overlap_and_other_chains_raise():
     x, y = _rows(500, 4)
     half = VarianceTemperatureScaler().fit(_model(x[:150]), y[:150])
     with pytest.raises(ValueError, match="150 of these 300 rows"):
-        SplitConformal(alpha=ALPHA).fit(half(_model(x[:300])), y[:300], cv=5)
+        SplitConformal(alpha=ALPHA).fit(half(_model(x[:300])), y[:300], folds=5)
     vts = VarianceTemperatureScaler().fit(_model(x[:300]), y[:300])
-    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
+    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], folds=5)
     with pytest.raises(ValueError, match="cross-fitted"):
         cp(_model(x[300:]))  # not through the fitted steps
     vts.fit(_model(x[:200]), y[:200])  # refitted since
@@ -154,7 +148,7 @@ def test_partial_overlap_and_other_chains_raise():
 def test_a_call_refits_nothing_and_a_pickled_pair_still_works(monkeypatch):
     x, y = _rows(500, 10)
     vts = VarianceTemperatureScaler().fit(_model(x[:300]), y[:300])
-    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
+    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], folds=5)
     fits = []
     fit = VarianceTemperatureScaler.fit
     monkeypatch.setattr(
@@ -168,7 +162,7 @@ def test_a_call_refits_nothing_and_a_pickled_pair_still_works(monkeypatch):
     assert getattr(loaded_vts, _FIT) is None  # the calibration data is not saved
     torch.testing.assert_close(interval(loaded_cp(loaded_vts(_model(x[300:])))), interval(out))
     with pytest.raises(ValueError, match="keeps no record"):
-        SplitConformal(alpha=ALPHA).fit(loaded_vts(_model(x[:300])), y[:300], cv=5)
+        SplitConformal(alpha=ALPHA).fit(loaded_vts(_model(x[:300])), y[:300], folds=5)
 
 
 def test_per_row_call_arguments_follow_the_rows():
@@ -176,7 +170,7 @@ def test_per_row_call_arguments_follow_the_rows():
     binned = BinnedPITCalibrator(n_bins=2, min_count=60).fit(
         _model(x[:400]), y[:400], x[:400, None]
     )
-    cp = CQR(alpha=ALPHA).fit(binned(_model(x[:400]), x[:400, None]), y[:400], cv=4)
+    cp = CQR(alpha=ALPHA).fit(binned(_model(x[:400]), x[:400, None]), y[:400], folds=4)
     out = cp(binned(_model(x[400:]), x[400:, None]))
     assert 0.85 < _coverage(out, y[400:]) < 0.95
     # a refit that fails says which fold
@@ -184,7 +178,7 @@ def test_per_row_call_arguments_follow_the_rows():
         _model(x[:400]), y[:400], x[:400, None]
     )
     with pytest.raises(ValueError, match="without fold"):
-        CQR(alpha=ALPHA).fit(strict(_model(x[:400]), x[:400, None]), y[:400], cv=4)
+        CQR(alpha=ALPHA).fit(strict(_model(x[:400]), x[:400, None]), y[:400], folds=4)
 
 
 def test_rows_selected_with_tree_map_keep_their_chain():
@@ -192,7 +186,7 @@ def test_rows_selected_with_tree_map_keep_their_chain():
     binned = BinnedPITCalibrator(n_bins=2, min_count=60).fit(
         _model(x[:400]), y[:400], x[:400, None]
     )
-    cp = CQR(alpha=ALPHA).fit(binned(_model(x[:400]), x[:400, None]), y[:400], cv=4)
+    cp = CQR(alpha=ALPHA).fit(binned(_model(x[:400]), x[:400, None]), y[:400], folds=4)
     full = binned(_model(x[400:]), x[400:, None])
     idx = torch.arange(0, 400, 7)
     for a, b in zip(interval(cp(tree_map(lambda t: t[idx], full))), interval(cp(full))):
@@ -203,32 +197,32 @@ def test_point_predictions_and_fold_labels():
     x, y = _rows(600, 6)
     iso = IsotonicMeanCalibrator().fit(x[:300], y[:300])
     blocks = (2 * x[:300]).long()  # six blocks, as spatial blocks would be
-    cp = SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], cv=blocks)
+    cp = SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], folds=blocks)
     assert cp._cv[0].k == 6  # type: ignore[index]
     assert 0.85 < _coverage(cp(iso(x[300:])), y[300:]) < 0.96
-    with pytest.raises(ValueError, match="2 <= cv"):
-        SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], cv=1)
+    with pytest.raises(ValueError, match="folds=1 must be from 2 to the number of rows, 300"):
+        SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], folds=1)
     with pytest.raises(ValueError, match="single fold"):
         SplitConformal(alpha=ALPHA).fit(
-            iso(x[:300]), y[:300], cv=torch.zeros(300, dtype=torch.long)
+            iso(x[:300]), y[:300], folds=torch.zeros(300, dtype=torch.long)
         )
     with pytest.raises(TypeError, match="integers"):
-        SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], cv=torch.rand(300))
+        SplitConformal(alpha=ALPHA).fit(iso(x[:300]), y[:300], folds=torch.rand(300))
 
 
 def test_classes_and_options_without_cross_fitting_raise():
     x, y = _rows(400, 7)
     vts = VarianceTemperatureScaler().fit(_model(x[:300]), y[:300])
-    with pytest.raises(TypeError, match="takes no cv="):
-        CTI(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
+    with pytest.raises(TypeError, match="takes no folds="):
+        CTI(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], folds=5)
     groups = (x[:300] > 1.5).long()
     with pytest.raises(ValueError, match="does not combine with groups="):
-        SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5, groups=groups)
-    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], cv=5)
+        SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], folds=5, groups=groups)
+    cp = SplitConformal(alpha=ALPHA).fit(vts(_model(x[:300])), y[:300], folds=5)
     with pytest.raises(ValueError, match="test_weights"):
         cp(vts(_model(x[300:])), test_weights=torch.ones(100))
     with pytest.raises(ValueError, match="too few"):
-        SplitConformal(alpha=0.01).fit(vts(_model(x[:50])), y[:50], cv=5)
+        SplitConformal(alpha=0.01).fit(vts(_model(x[:50])), y[:50], folds=5)
 
 
 def test_a_joint_region_refuses_the_rows_of_a_recalibrator():

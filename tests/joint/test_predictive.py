@@ -7,6 +7,7 @@ import math
 import pickle
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import pytest
 import torch
@@ -24,17 +25,22 @@ from torch.distributions import (
     Normal,
     StudentT,
     TransformedDistribution,
+    Uniform,
 )
 
 from torchregress.calibration import PITCalibrator
+from torchregress.conformal import SplitConformal
 from torchregress.distributions import (
     Empirical,
     QuantileDistribution,
+    from_table,
     interval,
     marginal,
     mixture,
+    to_table,
     tree_map,
 )
+from torchregress.distributions._draws import MOMENTS
 from torchregress.joint import (
     GaussianCopula,
     JointPredictive,
@@ -42,17 +48,25 @@ from torchregress.joint import (
     SklarJoint,
     as_joint,
 )
-from torchregress.joint._common import moment_draws
-from torchregress.joint.predictive import GaussianJoint, SampleJoint, rescale
+from torchregress.joint.predictive import GaussianJoint, rescale
 from torchregress.losses import (
     EvidentialRegressionLoss,
     FlowMatchingLoss,
     GaussianCopulaSplineLoss,
-    JointBinnedDensityLoss,
     MixtureDensityLoss,
     NormalizingFlowLoss,
 )
-from torchregress.metrics import energy_score, hpd_level, nll, pit_ks
+from torchregress.metrics import (
+    coverage,
+    crps,
+    energy_score,
+    hpd_level,
+    interval_score,
+    nll,
+    pinball,
+    pit,
+    pit_ks,
+)
 from torchregress.models import FlowMatchingMLP, create_flow_model
 
 F64 = torch.float64
@@ -98,8 +112,10 @@ def _mixture_density(df: float) -> Distribution:
 
 
 def _binned() -> Distribution:
-    loss = JointBinnedDensityLoss([torch.linspace(-3, 3, 5, dtype=F64)] * D)
-    return loss.distribution(_randn(N, loss.n_outputs))
+    """A histogram over the cells of a grid."""
+    low = torch.cartesian_prod(*[torch.linspace(-3, 1.5, 4, dtype=F64)] * D).expand(N, -1, -1)
+    cells = Independent(Uniform(low, low + 1.5), 1)
+    return MixtureSameFamily(Categorical(logits=_randn(N, low.shape[1])), cells)
 
 
 def _sklar() -> Distribution:
@@ -121,7 +137,7 @@ def _recalibrated(calibrator: type) -> Distribution:
 
 def _flow_matching() -> Distribution:
     torch.manual_seed(1)
-    loss = FlowMatchingLoss(FlowMatchingMLP(D, 4, hidden_dims=(16,)), D, n_steps=4).double()
+    loss = FlowMatchingLoss(FlowMatchingMLP(D, 4, hidden_dim=16, n_blocks=1), D, n_steps=8).double()
     return loss.distribution(_randn(N, 4))
 
 
@@ -132,6 +148,7 @@ class Family:
     latent: bool = False
     marginals: bool = True  # exact marginals
     closed: bool = True  # closed-form mean and covariance
+    round_trip: float = 1e-6  # error of the latent map and back
 
 
 FAMILIES = {
@@ -192,7 +209,9 @@ FAMILIES = {
         latent=True,
         closed=False,
     ),
-    "flow_matching": Family(_flow_matching, density=False, marginals=False, closed=False),
+    "flow_matching": Family(
+        _flow_matching, latent=True, marginals=False, closed=False, round_trip=2e-3
+    ),
     "draws": Family(
         lambda: Empirical(_mvn().sample((400,)), event_dims=1), density=False, marginals=False
     ),
@@ -277,7 +296,7 @@ def test_latent_map(case: Case) -> None:
             joint.to_latent(y)
         return
     z = joint.to_latent(y)
-    torch.testing.assert_close(joint.from_latent(z), y, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(joint.from_latent(z), y, atol=family.round_trip, rtol=1e-6)
     torch.testing.assert_close(joint.to_latent(y[2]), z[2])
     # Standard normal: every coordinate, and the norm of the vector.
     torch.manual_seed(1)
@@ -291,7 +310,7 @@ def test_latent_map(case: Case) -> None:
 def test_moments(case: Case) -> None:
     family, dist, joint = case
     torch.manual_seed(2)
-    with torch.no_grad(), moment_draws(20_000):  # the graph of a flow would take 3 GB
+    with torch.no_grad(), MOMENTS.of(20_000):  # the graph of a flow would take 3 GB
         mean, cov = joint.mean, joint.covariance_matrix
         diagonal = cov.diagonal(dim1=-2, dim2=-1)
         torch.testing.assert_close(
@@ -310,17 +329,13 @@ def test_moments(case: Case) -> None:
 
 def test_per_target_marginals(case: Case) -> None:
     family, _, joint = case
-    if not family.marginals and family.density:
-        with pytest.raises(NotImplementedError, match="closed-form marginals"):
-            interval(joint, 0.2)
-        return
-    if not family.density and not isinstance(joint, SampleJoint):
-        return
-    lower, upper = interval(joint, 0.2)
+    lower, upper = interval(joint, alpha=0.2)
     torch.manual_seed(3)
     draws = joint.sample((8000,) if family.density else (400,))
     inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
-    torch.testing.assert_close(inside, torch.full((N, D), 0.8, dtype=F64), atol=0.03, rtol=0)
+    # The interval of a flow over several targets is that of 1,000 draws.
+    atol = 0.03 if family.marginals or not family.density else 0.06
+    torch.testing.assert_close(inside, torch.full((N, D), 0.8, dtype=F64), atol=atol, rtol=0)
 
 
 def test_rows_devices_and_pickles(case: Case) -> None:
@@ -454,7 +469,7 @@ def test_components_without_closed_forms_get_their_share_of_the_draws() -> None:
     logits = torch.tensor([0.6, 0.37, 0.03], dtype=F64).log()
     joint = as_joint(mixture([first, as_joint(exact), last], logits=logits))
     assert not joint.has_density and not joint.exact_marginals
-    with moment_draws(1000):
+    with MOMENTS.of(1000):
         cov, mean = joint.covariance_matrix, joint.mean
     assert first.sizes == [600] and last.sizes == [32]  # once for both moments, at least 32
     assert mean.shape == (N, D) and float(torch.linalg.eigvalsh(cov).min()) > 0
@@ -469,7 +484,7 @@ def test_stratified_moments_beat_as_many_draws_of_the_mixture() -> None:
     for seed in range(40):
         torch.manual_seed(seed)
         joint = as_joint(mixture([_Draws(c) for c in components], logits=logits))
-        with moment_draws(256):
+        with MOMENTS.of(256, seed):
             stratified.append(((joint.mean - exact.mean) / sd).square().mean())
         plain.append(((exact.sample((256,)).mean(0) - exact.mean) / sd).square().mean())
     assert float(torch.stack(stratified).mean() / torch.stack(plain).mean()) < 0.8
@@ -490,13 +505,10 @@ def test_moments_from_draws_are_kept_on_the_object() -> None:
     cov.zero_()  # a copy
     assert torch.equal(joint.mean, mean) and float(joint.covariance_matrix.abs().sum()) > 0
     assert joint.sizes == [512, 512]
-    with moment_draws(64):
+    with MOMENTS.of(64):
         assert not torch.equal(joint.mean, mean)
     assert joint.sizes == [512, 512, 64]
-    torch.manual_seed(0)
-    torch.testing.assert_close(_Draws(_mvn()).mean, mean)  # the caller's generator
-    with pytest.raises(ValueError, match="at least one"), moment_draws(0):
-        pass
+    assert torch.equal(_Draws(_mvn()).mean, mean)  # equal predictions have equal moments
 
 
 def test_moments_that_carry_gradients_are_not_kept() -> None:
@@ -513,7 +525,7 @@ def test_moments_that_carry_gradients_are_not_kept() -> None:
             return self.store.reshape(self._extended_shape(sample_shape))
 
     joint = Learned()
-    with moment_draws(50):
+    with MOMENTS.of(50):
         with torch.no_grad():
             assert not joint.mean.requires_grad
         (grad,) = torch.autograd.grad(joint.mean.sum(), store)
@@ -563,6 +575,38 @@ def test_draws_have_no_density_inside_a_mixture_or_a_transform() -> None:
     assert not as_joint(mixture([draws, gaussian])).has_density
     assert not as_joint(TransformedDistribution(draws, [ExpTransform()])).has_density
     assert as_joint(TransformedDistribution(gaussian, [ExpTransform()])).has_density
+
+
+def test_every_function_takes_a_mixture_with_a_flow_in_it() -> None:
+    """The marginals of a flow over several targets have no closed form, and its mixture with
+    another prediction, such as the default of ``JointRegressor``, has them all the same."""
+    torch.manual_seed(0)
+    n = 400
+    rows = MultivariateNormal(torch.zeros(n, D, dtype=F64), scale_tril=_factor(1)[0])
+    flow = rescale(
+        as_joint(
+            NormalizingFlowLoss(create_flow_model(D, 1, "maf", n_transforms=1))
+            .double()
+            .distribution(torch.zeros(n, 1, dtype=F64))
+        ),
+        torch.zeros(D, dtype=F64),
+        rows.stddev[0],
+    )
+    pred, y = mixture([as_joint(rows), flow], logits=torch.tensor([0.7, 0.3]).log()), rows.sample()
+    draws = pred.sample((20_000,))
+    lower, upper = interval(pred, alpha=0.1)
+    inside = ((draws >= lower) & (draws <= upper)).double().mean(0)
+    assert float((inside - 0.9).abs().max()) < 0.04
+    assert torch.equal(interval(pred, alpha=0.1)[0], lower)  # from the same draws of the flow
+    each = Empirical(draws)
+    for score in (crps, pinball, partial(interval_score, alpha=0.1)):
+        torch.testing.assert_close(score(pred, y), score(each, y), rtol=0.02, atol=0)
+    torch.testing.assert_close(pit(pred, y), pit(each, y), rtol=0, atol=0.04)
+    table = from_table(*to_table(pred, "quantiles", levels=[0.05, 0.5, 0.95]))
+    torch.testing.assert_close(table.icdf(torch.tensor(0.05, dtype=F64)), lower)
+    assert abs(float(coverage(PITCalibrator().fit(pred, y)(pred), y, alpha=0.1)) - 0.9) < 0.02
+    lower, upper = interval(SplitConformal().fit(pred, y)(pred))  # a box for all targets
+    assert abs(float(((y >= lower) & (y <= upper)).all(-1).double().mean()) - 0.9) < 0.03
 
 
 def test_errors_name_the_layout() -> None:

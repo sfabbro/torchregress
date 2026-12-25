@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 from scipy.stats import kstest
-from torch import Tensor
+from torch import Tensor, nn
 from torch.distributions import Categorical, LogNormal, MixtureSameFamily, Normal
 
 from torchregress.distributions import QuantileDistribution
@@ -15,7 +15,7 @@ from torchregress.joint import JointRegressor, MixtureNetworkEngine, QuantileNet
 from torchregress.utils.numerics import seeded
 
 ENGINES = {"quantile": QuantileNetworkEngine, "mixture": MixtureNetworkEngine}
-SMALL = {"hidden": (16,), "max_epochs": 5, "patience": 3}
+SMALL = {"hidden_dim": 16, "n_blocks": 1, "max_epochs": 5, "patience": 3}
 
 
 def _truth(x: Tensor) -> tuple[MixtureSameFamily, LogNormal]:
@@ -82,12 +82,12 @@ def test_quantiles_never_cross() -> None:
 def test_mixture_components_stay_within_the_range_of_their_target() -> None:
     x, y = _data(300, 4)
     y = y * torch.tensor([1.0, 50.0])  # two targets on different scales
-    engine = MixtureNetworkEngine(hidden=(16,), max_epochs=20, patience=5).fit(x, y)
+    engine = MixtureNetworkEngine(hidden_dim=16, max_epochs=2, patience=5).fit(x, y)
     bound = 1.25 * (y - y.mean(0)).abs().amax(0)
-    # 10,000 standard deviations out, where the network extrapolates to absurd outputs
-    far = engine.predict(torch.full((8, 3), 1e4))
-    assert isinstance(far, MixtureSameFamily)
-    parts = far.component_distribution
+    nn.init.normal_(engine._net.last.weight, 0.0, 1e4)  # a network with absurd outputs
+    pred = engine.predict(x[:8])
+    assert isinstance(pred, MixtureSameFamily)
+    parts = pred.component_distribution
     assert bool((parts.stddev.amax((0, 2)) <= bound * (1 + 1e-5)).all())
     reach = (parts.mean - y.mean(0).view(1, 2, 1)).abs().amax((0, 2))
     assert bool((reach <= bound * (1 + 1e-5)).all())
@@ -99,7 +99,7 @@ def test_the_mixture_engine_learns_bimodal_and_skewed_targets() -> None:
     x, y = _data(3000, 5)
     x_new, y_new = _data(2000, 6)
     mean, std = y.mean(0), y.std(0)
-    engine = MixtureNetworkEngine(hidden=(64, 64), max_epochs=60, patience=10)
+    engine = MixtureNetworkEngine(hidden_dim=64, max_epochs=60, patience=10)
     dist = engine.fit(x, (y - mean) / std).predict(x_new)
     log_density = dist.log_prob((y_new - mean) / std) - std.log()
     truth = torch.stack([d.log_prob(t) for d, t in zip(_truth(x_new), y_new.T)], -1)
@@ -112,7 +112,7 @@ def test_the_mixture_engine_learns_bimodal_and_skewed_targets() -> None:
 
 def test_the_engine_with_the_best_validation_score_is_used() -> None:
     x, y = _data(800, 7)
-    budget = {"hidden": (32,), "max_epochs": 40, "patience": 10, "device": "cpu"}
+    budget = {"hidden_dim": 32, "max_epochs": 40, "patience": 10, "device": "cpu"}
     model = JointRegressor("sklar", **budget).fit(x, y)
     assert set(model.marginal_scores_) == {"quantile", "mixture", "gaussian"}
     assert model.marginal_engine_ == max(model.marginal_scores_, key=model.marginal_scores_.get)

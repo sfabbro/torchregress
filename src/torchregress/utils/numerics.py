@@ -21,6 +21,16 @@ MAD_TO_SIGMA = 1.482602218505602
 _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 
 
+def traced() -> bool:
+    """Whether ``torch.func.vmap``, ``torch.compile`` or ``torch.export`` runs the code: none can
+    branch on the value of a tensor. Checks on values are skipped then; those on shapes and
+    options always run."""
+    if torch.compiler.is_compiling():
+        return True
+    transforms = torch._C._functorch.get_interpreter_stack() or ()
+    return any(t.key() == torch._C._functorch.TransformType.Vmap for t in transforms)
+
+
 # ---------------------------------------------------------------------------
 # Memory
 # ---------------------------------------------------------------------------
@@ -36,13 +46,13 @@ def row_blocks(n: int, size: int) -> list[slice]:
 
 
 def _by_row(fn: Callable[[Tensor, Tensor], Tensor], a: Tensor, x: Tensor) -> Tensor:
-    """``fn(a, x)`` for ``a [*B, D, D]`` and ``x [*S, *B, D]``, the draws ``S`` of a row as the
+    """``fn(a, x)`` for ``a [*B, D, K]`` and ``x [*S, *B, D]``, the draws ``S`` of a row as the
     columns of one matrix. Draw by draw, ``a @ x.unsqueeze(-1)`` copies ``a`` for each of them."""
     shape = torch.broadcast_shapes(a.shape[:-1], x.shape)
     split = len(shape) - a.dim() + 1
     rows = shape[split:]  # [*B, D]
     columns = x.expand(shape).reshape(math.prod(shape[:split]), *rows).movedim(0, -1)
-    return fn(a.expand(*rows, rows[-1]), columns).movedim(-1, 0).reshape(shape)
+    return fn(a.expand(*rows, a.shape[-1]), columns).movedim(-1, 0).reshape(shape)
 
 
 def matvec(a: Tensor, x: Tensor) -> Tensor:
@@ -53,6 +63,11 @@ def matvec(a: Tensor, x: Tensor) -> Tensor:
 def solve_root(root: Tensor, x: Tensor, *, upper: bool = False) -> Tensor:
     """``root^-1 x`` for triangles ``root [*B, D, D]`` and draws ``x [*S, *B, D]``."""
     return _by_row(partial(torch.linalg.solve_triangular, upper=upper), root, x)
+
+
+def project_out(q: Tensor, x: Tensor) -> Tensor:
+    """``x - q q^T x`` for orthonormal columns ``q [*B, D, K]`` and draws ``x [*S, *B, D]``."""
+    return _by_row(lambda q, x: x - q @ (q.mT @ x), q, x)
 
 
 def nearest_rows(x: Tensor, among: Tensor, k: int, *, skip_self: bool = False) -> Tensor:
@@ -117,6 +132,27 @@ def to_f64(x: Any) -> Tensor:
     return (x.cpu() if x.device.type == "mps" else x).to(torch.float64)
 
 
+def units_of(
+    x: Tensor, observed: Optional[Tensor] = None, *, still: float = 1.0
+) -> tuple[Tensor, Tensor]:
+    """Mean and standard deviation of each column of ``x [n, ...]``, of its ``observed`` entries.
+
+    A column that varies by no more than rounding has ``still`` times its size as its unit (of 1
+    if it is zero). There is no other floor: a flux of 1e-17 varies as much as a mass of 1e11.
+    """
+    if observed is None:
+        loc, correction = x.mean(0), min(1, len(x) - 1)
+        spread = x.std(0, correction=correction)
+    else:  # a missing entry at the mean adds nothing
+        count = observed.sum(0)
+        loc = torch.where(observed, x, 0.0).sum(0) / count
+        x = torch.where(observed, x, loc)
+        spread = x.std(0) * ((len(x) - 1) / (count - 1)).sqrt()
+    size = x.abs().amax(0)
+    varies = spread > torch.finfo(x.dtype).eps * size
+    return loc, torch.where(varies, spread, still * torch.where(size > 0, size, 1.0))
+
+
 # ---------------------------------------------------------------------------
 # Random numbers
 # ---------------------------------------------------------------------------
@@ -163,8 +199,16 @@ def normal_icdf(u: Tensor) -> Tensor:
 
 
 def normal_log_cdf(z: Tensor) -> Tensor:
-    """``log Phi(z)``, on every device."""
-    return _on_cpu_for_mps(torch.special.log_ndtr, z)
+    r""":math:`\log \Phi(z)`, on every device, with a slope that is exact in the lower tail.
+
+    That of ``torch.special.log_ndtr`` cancels there: in single precision it is wrong by 4 % at
+    ``z = -1000``, by a factor of 6 at ``-10_000``, and 0 beyond. Here both formulas see their
+    own values only.
+    """
+    below = z < 0
+    low, high = torch.where(below, z, -1.0), torch.where(below, 1.0, z)
+    left = torch.log(0.5 * torch.special.erfcx(-low * _INV_SQRT2)) - 0.5 * low.square()
+    return torch.where(below, left, torch.log1p(-0.5 * torch.erfc(high * _INV_SQRT2)))
 
 
 def mills_ratio(z: Tensor) -> Tensor:
@@ -279,7 +323,7 @@ def safe_cholesky(cov: Tensor, max_rel_jitter: float = 1e-2) -> Tensor:
     diagonal), is added until they factorise; past ``max_rel_jitter`` a
     ``ValueError`` is raised.  Differentiable (the jitter is a constant).
     """
-    if torch.compiler.is_compiling():  # cannot retry by value: a failure raises there
+    if traced():  # cannot retry by value: a failure raises there
         return torch.linalg.cholesky(cov)
     chol, info = torch.linalg.cholesky_ex(cov)
     failed = info != 0

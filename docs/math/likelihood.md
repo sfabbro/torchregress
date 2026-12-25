@@ -26,16 +26,22 @@ squared error, a fixed-scale Laplace the mean absolute error.
 
 ### Diagonal (heteroscedastic)
 
-The head predicts \(\mu(x)\) and \(\log \sigma^2(x)\) for each target
+The head predicts \(\mu(x)\) and \(s(x)\) for each target
 ([`GaussianNLLLoss`][torchregress.losses.GaussianNLLLoss];
 [Nix and Weigend 1994](https://doi.org/10.1109/icnn.1994.374138)):
 
 <a id="eq-gaussian-nll"></a>
 
 $$
-\ell(y; \mu, \sigma^2) = \tfrac{1}{2} \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{2\sigma^2}.
+\ell(y; \mu, \sigma^2) = \tfrac{1}{2} \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{2\sigma^2},
+\qquad
+\sigma = \begin{cases} e^{s/2} & s \le 0 \\ 1 + s/2 & s > 0. \end{cases}
 \tag{L2}
 $$
+
+For standardized targets \(s\) is the log variance almost everywhere. Above \(\sigma = 1\) the
+growth is linear, because the exponential of what a network extrapolates to on an unusual row
+can be astronomical.
 
 The constant \(\tfrac12\log 2\pi\) is kept, so values compare across losses
 and with `torch.distributions.Normal.log_prob`. With a constant variance, (L2) is the
@@ -68,7 +74,9 @@ $$
 $$
 
 in which the mean learns only from the squared error and the variance only
-from the likelihood.
+from the likelihood. If both heads read the same layers, the variance still moves the mean through
+them: Stirn et al. give the variance head the features without their gradient,
+`torch.cat([mean_head(h), spread_head(h.detach())], -1)`.
 
 ### Full and low-rank covariance
 
@@ -82,22 +90,38 @@ $$
 \tag{L5}
 $$
 
-The head predicts the entries of a Cholesky factor \(L\) with positive diagonal,
-\(\Sigma = L L^\top\); the loss then needs
-\(\log\det\Sigma = 2\sum_j \log L_{jj}\) and one triangular solve for the
-quadratic form. With many targets, a low-rank plus
+The head predicts \(\Sigma\) as a regression of each target on those before it
+([Pourahmadi 1999](https://doi.org/10.1093/biomet/86.3.677)). Any slopes
+\(\phi_{jk}\) and any spreads \(\sigma_j > 0\) give a covariance:
+
+$$
+y_j = \mu_j + \sum_{k < j} \phi_{jk} (y_k - \mu_k) + \sigma_j \varepsilon_j,
+\qquad
+\Sigma = L L^\top, \quad L = (I - \Phi)^{-1} \operatorname{diag}(\sigma_1, \dots, \sigma_d).
+$$
+
+The loss is then the sum of the \(d\) univariate losses (L2) of these
+regressions, without a matrix to factorise or to invert. The order of the
+targets changes the parameters of a given \(\Sigma\), not which \(\Sigma\) can
+be reached. With many targets, a low-rank plus
 diagonal covariance \(\Sigma = W W^\top + D\), \(W \in \R^{d \times k}\)
 ([`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]), costs
-\(O(d k^2)\) through the Woodbury identity and the matrix determinant lemma:
+\(O(d k^2)\):
 
 <a id="eq-lowrank"></a>
 
 $$
-\Sigma^{-1} = D^{-1} - D^{-1} W (I_k + W^\top D^{-1} W)^{-1} W^\top D^{-1},
+r^\top \Sigma^{-1} r = \min_z\; \lVert z \rVert^2 + \lVert D^{-1/2} (r - W z) \rVert^2,
 \qquad
 \det\Sigma = \det(I_k + W^\top D^{-1} W)\,\det D .
 \tag{L6}
 $$
+
+Both come from one QR decomposition of \((I_k;\, D^{-1/2} W)\). The Woodbury identity gives the
+same numbers as a difference of two large ones, which has few correct digits when \(D\) is small.
+
+The outputs of the network are \(d\,\phi_{jk}\) and \(\sqrt d\,W\). The slopes and the loadings of many
+targets act together: read as they are, they start as noise and learn too fast.
 
 ## Student-t
 
@@ -131,8 +155,9 @@ $$
 \tag{L8}
 $$
 
-computed with a log-sum-exp for stability. Mixtures fit multimodal targets
-that no single Gaussian can.
+computed with a log-sum-exp for stability. A full \(\Sigma_k\) is again a
+regression of each target on others, here on those after it. Mixtures fit
+multimodal targets that no single Gaussian can.
 
 ## Normalizing flows
 
@@ -147,6 +172,19 @@ $$
 \ell = -\log p_U\big(g_\theta(y; x)\big) - \log \left| \det \frac{\partial g_\theta(y; x)}{\partial y} \right| .
 \tag{L9}
 $$
+
+[`create_flow_model`][torchregress.models.create_flow_model] stacks autoregressive layers, which
+send target \(j\) through an increasing function that depends on \(x\) and on the targets before
+it. The default ones are rational-quadratic splines on \([-5, 5]\)
+([Durkan et al. 2019](https://arxiv.org/abs/1906.04032)). Before them, a learned centre and spread
+and a fixed function that makes heavy tails light bring each target into that range:
+
+$$
+u_j = 2 \operatorname{arsinh} \Big( \frac{y_j - m_j(y_{<j}, x)}{2\, s_j(y_{<j}, x)} \Big) .
+$$
+
+The splines reach 12 spreads to each side of the centre. Beyond, the density falls like that
+of a log-normal.
 
 ## Counts and positive targets
 
@@ -193,6 +231,11 @@ f(y) = \sum_{k=0}^\infty \frac{\lambda^k e^{-\lambda}}{k!}\; \N(y;\, g k + b,\, 
 \tag{L12}
 $$
 
+Its largest term is near \(k = w / a - \tfrac12\), where \(w + \log w = \log(\lambda a) + a (z + \tfrac12)\)
+with \(a = g^2 / \sigma^2\) and \(z = (y - b) / g\). Around it, 32 nodes of the
+[rule for counts](noise.md#counts) give the sum to a relative error below \(10^{-5}\) for any
+\(\lambda\).
+
 ## Histograms
 
 Any density on a finite range, as \(K\) bins with edges \(e_k\) and probabilities
@@ -215,8 +258,8 @@ strong point prediction and whose density is smoothed by \(\sigma\).
 
 ## Flow matching
 
-A density that is only sampled. A velocity field \(v_\theta\) learns to carry noise to the
-targets along straight lines
+A density trained by least squares, with a network of any form. A velocity field
+\(v_\theta\) learns to carry noise to the targets along straight lines
 ([`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss];
 [Lipman et al. 2023](https://arxiv.org/abs/2210.02747)):
 
@@ -230,13 +273,23 @@ $$
 $$
 
 A draw starts at \(y_0 \sim \N(0, I)\) and follows \(\dot y_t = v_\theta(y_t, t, x)\) from
-\(t = 0\) to 1.
+\(t = 0\) to 1. In the other direction the same path takes a target \(y\) to its noise
+\(y_0\), which gives its density
+([Chen et al. 2018](https://arxiv.org/abs/1806.07366)):
+
+<a id="eq-flow-matching-density"></a>
+
+$$
+\log p(y \mid x) = \log \N(y_0; 0, I) - \int_0^1 \nabla_y \cdot v_\theta(y_t, t, x)\, dt .
+\tag{L15}
+$$
+
+Both use the midpoint rule on \(n\) steps between the times \(t_k = 1 - (1 - k/n)^2\), which
+crowd towards \(t = 1\), where a narrow density takes shape. Each row takes the same steps
+whatever the other rows are, and the error falls as \(n^{-2}\).
 
 ## References
 
-- Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
-  prediction, and estimation. *JASA* 102, 359-378.
-  [doi:10.1198/016214506000001437](https://doi.org/10.1198/016214506000001437)
 - Nix, D. A. and Weigend, A. S. (1994). Estimating the mean and variance of the
   target probability distribution. *ICNN*.
   [doi:10.1109/icnn.1994.374138](https://doi.org/10.1109/icnn.1994.374138)
@@ -245,11 +298,16 @@ A draw starts at \(y_0 \sim \N(0, I)\) and follows \(\dot y_t = v_\theta(y_t, t,
   [arXiv:2203.09168](https://arxiv.org/abs/2203.09168)
 - Stirn, A. et al. (2023). Faithful heteroscedastic regression with neural
   networks. *AISTATS*. [arXiv:2212.09184](https://arxiv.org/abs/2212.09184)
+- Pourahmadi, M. (1999). Joint mean-covariance models with applications to longitudinal data:
+  unconstrained parameterisation. *Biometrika* 86, 677-690.
+  [doi:10.1093/biomet/86.3.677](https://doi.org/10.1093/biomet/86.3.677)
 - Bishop, C. M. (1994). Mixture density networks. Technical report NCRG/94/004,
   Aston University.
   [publications.aston.ac.uk/id/eprint/373](https://publications.aston.ac.uk/id/eprint/373/)
 - Papamakarios, G. et al. (2021). Normalizing flows for probabilistic modeling
   and inference. *JMLR* 22. [arXiv:1912.02762](https://arxiv.org/abs/1912.02762)
+- Durkan, C. et al. (2019). Neural spline flows. *NeurIPS*.
+  [arXiv:1906.04032](https://arxiv.org/abs/1906.04032)
 - McCullagh, P. and Nelder, J. A. (1989). *Generalized Linear Models*, 2nd ed. Chapman
   and Hall. [doi:10.1007/978-1-4899-3242-6](https://doi.org/10.1007/978-1-4899-3242-6)
 - Jørgensen, B. (1987). Exponential dispersion models. *JRSS B* 49, 127-145.
@@ -258,3 +316,5 @@ A draw starts at \(y_0 \sim \N(0, I)\) and follows \(\dot y_t = v_\theta(y_t, t,
   losses. *ICML*. [PMLR 80](https://proceedings.mlr.press/v80/imani18a.html)
 - Lipman, Y. et al. (2023). Flow matching for generative modeling. *ICLR*.
   [arXiv:2210.02747](https://arxiv.org/abs/2210.02747)
+- Chen, R. T. Q. et al. (2018). Neural ordinary differential equations. *NeurIPS*.
+  [arXiv:1806.07366](https://arxiv.org/abs/1806.07366)

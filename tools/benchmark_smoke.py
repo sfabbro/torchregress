@@ -124,16 +124,13 @@ def cases() -> dict[str, Callable[[], Any]]:
         "energy_score": lambda: metrics.energy_score(joint_draws, yd),
         "hpd_level": lambda: metrics.hpd_level(MultivariateNormal(yd.flip(0), cov), yd),
         "report": lambda: metrics.report(normal, y),
-        "mixture_interval": lambda: interval(mixture(members, dim=0), 0.1),
+        "mixture_interval": lambda: interval(mixture(members, dim=0), alpha=0.1),
         "split_conformal": lambda: interval(
             conformal.SplitConformal(0.1).fit(mean[:half], y[:half])(mean[half:])
         ),
         "level_set_conformal": lambda: interval(conformal.CTI(0.1).fit(first, y[:half])(last)),
         "ppi_mean": lambda: ppi_mean(y[:200], mean[:200], mean[200:]),
         "ppi_quantile": lambda: ppi_quantile(y[:200], mean[:200], mean[200:], 0.9),
-        "marginalize_linear_nuisance": lambda: losses.marginalize_linear_nuisance(
-            torch.zeros_like(spectra), spectra, precision, basis
-        ),
         "batched_irls": lambda: batched_iteratively_reweighted_fit(
             robust, torch.zeros(64, 6), spectra, precision
         ),

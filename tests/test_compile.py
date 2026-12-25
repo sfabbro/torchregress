@@ -17,16 +17,12 @@ import pytest
 import torch
 import torch.utils._pytree as pytree
 from torch import Tensor
-from torch.distributions import Distribution
 
 from tests.cases import CALIBRATION, LOC, LOSSES, NEW, OPERATORS, STEPS, Y, loss_call
 
 
 @pytest.fixture(autouse=True)
-def _compiled_code_without_argument_checks(monkeypatch: pytest.MonkeyPatch):
-    # Dynamo does not trace torch's argument checks, and StudentT builds its Chi2 with the
-    # default setting: compiled code that builds distributions runs with the checks off.
-    monkeypatch.setattr(Distribution, "_validate_args", False)
+def _nothing_compiled_before():
     torch._dynamo.reset()
     yield
     torch._dynamo.reset()
@@ -54,7 +50,6 @@ def _assert_compiles(fn: Callable[..., Any], *args: Tensor, **kwargs: Any) -> No
 
 # Strict xfails, so that a loss that starts to compile leaves the table.
 NO_FULLGRAPH = {
-    "PoissonGaussianLoss": "sums a number of count terms that depends on the rates",
     "RankSimLoss": "averages the rows of equal targets, whose number depends on the batch",
     "NormalizingFlowLoss": "torch.compile does not trace the transforms of zuko",
 }

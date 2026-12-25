@@ -9,19 +9,29 @@ from typing import Any
 
 import pytest
 import torch
+import zuko
 from scipy import stats
-from torch import Tensor
-from torch.distributions import MultivariateNormal
+from torch import Tensor, nn
+from torch.distributions import Independent, MultivariateNormal, Normal
+from torch.nn.functional import softplus
 
 from torchregress.distributions import interval, marginal
 from torchregress.distributions.flow import _collect_transform_cycles
-from torchregress.losses import FlowMatchingLoss, GaussianCopulaSplineLoss, NormalizingFlowLoss
+from torchregress.losses import (
+    FlowMatchingLoss,
+    GaussianCopulaSplineLoss,
+    MultivariateGaussianLoss,
+    NormalizingFlowLoss,
+)
 from torchregress.models import FlowMatchingMLP, create_flow_model
 
 
-def _flow_loss(n_targets: int, context: int = 4, flow_type: str = "nsf") -> NormalizingFlowLoss:
+def _flow_loss(
+    n_targets: int, context: int = 4, flow_type: str = "nsf", **options: Any
+) -> NormalizingFlowLoss:
     torch.manual_seed(0)
-    flow = create_flow_model(n_targets, context, flow_type, n_transforms=2, hidden_dims=[16, 16])
+    size: Any = {"n_transforms": 2, "hidden_dims": [16, 16]}
+    flow = create_flow_model(n_targets, context, flow_type, **size, **options)
     with torch.no_grad():
         for param in flow.parameters():
             param.add_(0.1 * torch.randn_like(param))
@@ -54,17 +64,20 @@ def test_flow_loss_refuses_a_row_with_only_some_targets_missing() -> None:
 
 
 def test_flow_loss_warns_once_about_targets_beyond_the_splines() -> None:
-    c, inside, outside = torch.zeros(2, 4), torch.tensor([[4.9], [0]]), torch.tensor([[6.0], [0]])
-    loss = _flow_loss(1)
+    c, inside, outside = torch.zeros(2, 4), torch.tensor([[6.9], [0]]), torch.tensor([[8.0], [0]])
+    loss = _flow_loss(1, bound=7.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         loss(c, inside)
-        _flow_loss(1, flow_type="maf")(c, 10 * outside)  # affine: no bound
-    with pytest.warns(UserWarning, match=r"beyond 5, .*bound=recommended_tail_bound"):
+        for flow_type in ("nsf", "bpf", "maf"):  # without a bound of the caller
+            _flow_loss(1, flow_type=flow_type)(c, 10 * outside)
+    with pytest.warns(UserWarning, match="beyond 7, .*without a bound"):
         loss(c, outside)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         loss(c, outside)
+    with pytest.warns(UserWarning, match="beyond 5"):  # zuko's own
+        NormalizingFlowLoss(zuko.flows.NSF(1, 4))(c, outside)
 
 
 def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
@@ -72,7 +85,7 @@ def test_one_target_has_an_exact_cdf_and_exact_intervals() -> None:
     law = marginal(dist, 0)
     q = torch.tensor([0.01, 0.3, 0.9])[:, None]
     torch.testing.assert_close(law.cdf(law.icdf(q)), q.expand(3, 5), rtol=0, atol=1e-5)
-    low, high = interval(dist, 0.2)
+    low, high = interval(dist, alpha=0.2)
     torch.testing.assert_close(low[:, 0], law.icdf(torch.tensor(0.1)))
     grid = torch.linspace(-20, high[0].item(), 40001)
     mass = torch.trapezoid(law.expand((5,)).log_prob(grid[:, None].expand(-1, 5)).exp()[:, 0], grid)
@@ -89,6 +102,7 @@ def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws
     assert stats.kstest(z.detach().flatten().numpy(), "norm").pvalue > 1e-3
 
 
+@pytest.mark.parametrize("flow_type", ["nsf", "maf"])
 @pytest.mark.parametrize(
     "batch, value",
     [
@@ -100,8 +114,8 @@ def test_sampling_in_blocks_keeps_the_shape_and_the_law(monkeypatch, rows, draws
         ((9,), (4, 1)),
     ],
 )
-def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value) -> None:
-    dist = _flow_loss(2).distribution(torch.randn(*batch, 4))
+def test_a_flow_in_blocks_gives_what_it_gives_at_once(monkeypatch, batch, value, flow_type) -> None:
+    dist = _flow_loss(2, flow_type=flow_type).distribution(torch.randn(*batch, 4))
     y = torch.randn(*value, 2)
 
     def results() -> list[Tensor]:
@@ -157,31 +171,111 @@ def test_collecting_the_cycles_restores_the_collector(enabled) -> None:
 # --- flow matching ----------------------------------------------------------------------------
 
 
+class _Straight(nn.Module):
+    """The velocity of straight lines from N(0, I) to N(m, diag(s^2)), for a context ``(m, s)``."""
+
+    def forward(self, y: Tensor, t: Tensor, context: Tensor) -> Tensor:
+        mean, std = context.chunk(2, dim=-1)
+        t = t.unsqueeze(-1)
+        variance = (1 - t).square() + (t * std).square()
+        return mean + (t * std.square() - (1 - t)) / variance * (y - t * mean)
+
+
+def test_flow_matching_solves_the_flow_to_a_normal_law() -> None:
+    mean = torch.tensor([[1.5, -2.0], [0.3, 0.0]], dtype=torch.float64)
+    std = torch.tensor([[1.0, 0.3], [2.0, 0.05]], dtype=torch.float64)
+    want = Independent(Normal(mean, std), 1)
+    torch.manual_seed(0)
+    y = want.sample((500,))
+    errors = []
+    for n_steps in (16, 32):
+        loss = FlowMatchingLoss(_Straight(), 2, n_steps=n_steps)
+        dist = loss.distribution(torch.cat([mean, std], dim=-1))
+        z = dist._to_base(y)
+        errors.append(
+            [
+                (dist.log_prob(y) - want.log_prob(y)).abs().max(),
+                (z - (y - mean) / std).abs().max(),
+                ((dist._from_base(z) - y) / std).abs().max(),
+            ]
+        )
+    first, second = torch.tensor(errors)
+    assert (first < torch.tensor([0.03, 0.01, 0.02])).all()
+    assert (second < 0.35 * first).all()  # twice the steps, a quarter of the error
+    spread = dist.sample((20_000,)).std(0) / std
+    torch.testing.assert_close(spread, torch.ones_like(std), rtol=0, atol=0.02)
+
+
+def test_flow_matching_has_the_cdf_and_the_quantiles_of_one_target() -> None:
+    mean, std = torch.tensor([[0.5], [-1.0]]), torch.tensor([[0.2], [1.5]])
+    dist = FlowMatchingLoss(_Straight(), 1).distribution(torch.cat([mean, std], dim=-1))
+    law, want = marginal(dist, 0), Normal(mean[:, 0], std[:, 0])
+    q = torch.tensor([0.01, 0.3, 0.9])[:, None].expand(3, 2)
+    torch.testing.assert_close(law.icdf(q), want.icdf(q), rtol=0, atol=2e-3)
+    torch.testing.assert_close(law.cdf(want.icdf(q)), q, rtol=0, atol=1e-3)
+    low, high = interval(dist, alpha=0.2)
+    torch.testing.assert_close((high - low)[:, 0], 2 * 1.2816 * std[:, 0], rtol=2e-3, atol=0)
+
+
+def test_flow_matching_density_gradients_and_modes() -> None:
+    torch.manual_seed(0)
+    field = FlowMatchingMLP(2, 3, hidden_dim=8, n_blocks=1).double()
+    for p in field.parameters():  # its blocks start as the identity
+        torch.nn.init.normal_(p, std=0.3)
+    loss = FlowMatchingLoss(field, 2, n_steps=3)
+    c = torch.randn(2, 3, dtype=torch.float64, requires_grad=True)
+    y = torch.randn(2, 2, dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(lambda c, y: loss.distribution(c).log_prob(y), (c, y))
+    want = loss.distribution(c).log_prob(y)
+    want.sum().backward()
+    assert all(p.grad.abs().sum() > 0 for p in field.parameters())
+    for mode in (torch.no_grad, torch.inference_mode):
+        with mode():
+            got = loss.distribution(c.detach().clone()).log_prob(y.detach().clone())
+        torch.testing.assert_close(got.clone(), want.detach())
+    field.requires_grad_(False)  # nothing to differentiate: no graph
+    assert not loss.distribution(c.detach()).log_prob(y.detach()).requires_grad
+
+
 def test_flow_matching_learns_a_conditional_law() -> None:
     torch.manual_seed(0)
-    loss = FlowMatchingLoss(FlowMatchingMLP(1, 1, hidden_dims=(64, 64)), n_targets=1)
+    loss = FlowMatchingLoss(FlowMatchingMLP(1, 1), n_targets=1)
     optimizer = torch.optim.Adam(loss.parameters(), lr=5e-3)
-    for _ in range(600):
+    cooling = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, 300)
+    for _ in range(300):
         c = 2 * torch.rand(256, 1) - 1
         optimizer.zero_grad()
         loss(c, 2 * c[:, 0] + 0.5 * torch.randn(256)).backward()
         optimizer.step()
-    draws = loss.distribution(torch.tensor([[-0.5], [0.5]])).sample((4000,))[..., 0]
-    torch.testing.assert_close(draws.mean(0), torch.tensor([-1.0, 1.0]), rtol=0, atol=0.12)
-    torch.testing.assert_close(draws.std(0), torch.tensor([0.5, 0.5]), rtol=0, atol=0.1)
+        cooling.step()
+    c = torch.tensor([[-0.5], [0.5]])
+    dist, want = loss.distribution(c), Normal(2 * c[:, 0], 0.5)
+    y = want.sample((4000,))
+    gap = (want.log_prob(y) - dist.log_prob(y.unsqueeze(-1))).mean()  # Kullback-Leibler
+    assert abs(gap) < 0.02
+    draws = dist.sample((4000,))[..., 0]
+    torch.testing.assert_close(draws.mean(0), want.mean, rtol=0, atol=0.05)
+    torch.testing.assert_close(draws.std(0), want.stddev, rtol=0, atol=0.05)
 
 
-def test_flow_matching_masks_shapes_and_missing_density() -> None:
+def test_flow_matching_masks_shapes_and_validation() -> None:
     loss = FlowMatchingLoss(FlowMatchingMLP(2, 8, time_embedding=3), n_targets=2, n_steps=4)
     c, y = torch.randn(5, 8), torch.randn(5, 2)
     y[1] = float("nan")
-    value = loss(c, y, mask=torch.arange(5) != 1)
+    keep = torch.arange(5) != 1
+    value = loss(c, y, mask=keep)
     value.backward()
     assert value.isfinite() and all(p.grad.isfinite().all() for p in loss.parameters())
-    dist = loss.distribution(c)
-    assert dist.sample((3,)).shape == (3, 5, 2)
-    with pytest.raises(NotImplementedError, match="draws, not a density"):
-        dist.log_prob(torch.zeros(5, 2))
+    assert loss(c, y, mask=keep) != loss(c, y, mask=keep)  # new noise at every call
+    loss.eval()
+    torch.manual_seed(3)
+    want = torch.rand(())
+    torch.manual_seed(3)
+    assert loss(c, y, mask=keep) == loss(c, y, mask=keep)  # validation: the same noise
+    assert torch.rand(()) == want  # and the caller's generator is left alone
+    assert loss.distribution(c).sample((3,)).shape == (3, 5, 2)
+    with pytest.raises(ValueError, match="positive"):
+        FlowMatchingLoss(FlowMatchingMLP(2, 8), 2, n_samples=0)
 
 
 # --- Gaussian copula with splines -------------------------------------------------------------
@@ -215,6 +309,17 @@ def test_copula_with_identity_splines_is_a_gaussian_with_exact_missing_targets()
     assert raw.grad.isfinite().all() and raw.grad[1].count_nonzero() == 0
 
 
+def test_copula_reads_a_covariance_like_the_gaussian_loss() -> None:
+    loss, raw = _copula(4, 6, spline=1.0)
+    raw, spreads = raw.detach(), [4, 6, 9, 13]
+    raw[:, spreads] -= 2.0  # spreads below 1, which the other loss reads as log variances
+    out = raw[:, :14].clone()
+    out[:, spreads] = 2 * softplus(raw[:, spreads]).log()
+    want = MultivariateGaussianLoss(4, min_std=loss.min_scale).distribution(out)
+    got = loss.distribution(raw).base_dist
+    torch.testing.assert_close((got.loc, got.scale_tril), (want.loc, want.scale_tril))
+
+
 def test_copula_integrates_a_missing_target_out() -> None:
     loss, raw = _copula(2, 1, spline=2.0)
     dist = loss.distribution(raw[0].detach())
@@ -232,6 +337,6 @@ def test_copula_marginals_are_those_of_its_draws() -> None:
     for j in range(3):
         pit = marginal(dist, j).cdf(draws[..., j])
         assert min(stats.kstest(u.numpy(), "uniform").pvalue for u in pit.T) > 1e-3
-    low, high = interval(dist, 0.1)
+    low, high = interval(dist, alpha=0.1)
     inside = ((draws >= low) & (draws <= high)).double().mean(0)
     torch.testing.assert_close(inside, torch.full((2, 3), 0.9).double(), rtol=0, atol=0.012)

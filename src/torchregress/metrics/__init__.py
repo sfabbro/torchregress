@@ -6,16 +6,14 @@ returns a tensor. ``mask`` and ``weights`` work as in the losses, and
 applies to a prediction.
 """
 
-from .bootstrap import block_bootstrap_ci, block_bootstrap_indices
+from .bootstrap import block_bootstrap_ci
 from .calibration import (
     calibration_error,
     dependence_error,
     hpd_coverage,
     hpd_level,
-    marginal_calibration_error,
     multivariate_ranks,
     pit,
-    pit_cvm,
     pit_ks,
     rank_pvalues,
     sbc_ranks,
@@ -35,42 +33,31 @@ from .distribution import (
     nll,
     pinball,
     reduced_chi2,
-    task_agnostic_correlations,
     variogram_score,
 )
 from .interval import coverage, interval_score, interval_width
 from .point import (
-    attenuation_factor,
     bias,
     concordance_index,
     mae,
     mse,
     nmad,
     outlier_fraction,
-    quadratic_weighted_kappa,
     r2,
     rmse,
     tail_mask,
 )
 from .report import report
-from .representation import (
-    frozen_readout_metrics,
-    neighbour_target_gap,
-    representation_geometry_report,
-    target_ordering,
-)
-from .uncertainty import mahalanobis_distance, risk_coverage_curve, uncertainty_decomposition
+from .uncertainty import risk_coverage_curve, uncertainty_decomposition
 
 __all__ = [
     # Point predictions
-    "attenuation_factor",
     "bias",
     "concordance_index",
     "mae",
     "mse",
     "nmad",
     "outlier_fraction",
-    "quadratic_weighted_kappa",
     "r2",
     "rmse",
     "tail_mask",
@@ -82,7 +69,6 @@ __all__ = [
     "nll",
     "pinball",
     "reduced_chi2",
-    "task_agnostic_correlations",
     "variogram_score",
     # Intervals
     "coverage",
@@ -93,10 +79,8 @@ __all__ = [
     "dependence_error",
     "hpd_coverage",
     "hpd_level",
-    "marginal_calibration_error",
     "multivariate_ranks",
     "pit",
-    "pit_cvm",
     "pit_ks",
     "rank_pvalues",
     "sbc_ranks",
@@ -107,17 +91,10 @@ __all__ = [
     "coverage_by_group",
     "worst_slab_coverage",
     # Uncertainty
-    "mahalanobis_distance",
     "risk_coverage_curve",
     "uncertainty_decomposition",
-    # Representations
-    "frozen_readout_metrics",
-    "neighbour_target_gap",
-    "representation_geometry_report",
-    "target_ordering",
     # Bootstrap
     "block_bootstrap_ci",
-    "block_bootstrap_indices",
     # Everything at once
     "report",
 ]

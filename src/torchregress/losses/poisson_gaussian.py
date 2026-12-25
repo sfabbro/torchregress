@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import math
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import torch
 import torch.nn as nn
 from torch import Tensor
+from torch.distributions import AffineTransform, Distribution, Normal, Poisson
 
+from ..distributions.operators import convolve
+from ..distributions.propagation import propagate
 from ..utils.reduction import effective_weights
 from ..utils.validation import validate_positive
-from ._poisson_gaussian_kernel import poisson_gaussian_nll
-from .base import BaseLoss
+from .base import DistributionLoss
 
 __all__ = ["PoissonGaussianLoss"]
 
 
-class PoissonGaussianLoss(BaseLoss):
+class PoissonGaussianLoss(DistributionLoss):
     r"""Negative log likelihood of a Poisson count read out with Gaussian noise.
 
     The expected count :math:`\lambda` is the prediction; the detector returns
@@ -36,11 +38,10 @@ class PoissonGaussianLoss(BaseLoss):
 
     Use it for shot noise plus read noise: CCD and CMOS images, photon counting,
     microscopy. ``y`` is in output units, so it may be fractional or negative. At high counts
-    the law tends to :math:`\mathcal N(g\lambda + b,\, g^2\lambda + \sigma^2)`.
+    the reading tends to :math:`\mathcal N(g\lambda + b,\, g^2\lambda + \sigma^2)`.
 
-    The sum runs over the counts within ``tail_sigma`` standard deviations of both the
-    Poisson law and the posterior of the count given ``y``, in blocks of bounded memory.
-    First derivatives are exact posterior moments.
+    :func:`~torchregress.distributions.convolve` takes the sum, with 32 terms around the most
+    likely count whatever the rate, to a relative error below :math:`10^{-5}`.
 
     Args:
         gain: Output units per count :math:`g > 0`.
@@ -50,9 +51,6 @@ class PoissonGaussianLoss(BaseLoss):
         learn_offset: Train the offset, starting from ``offset``.
         learn_read_noise: Train the read-noise variance.
         log_input: ``y_pred`` is :math:`\log \lambda` instead of :math:`\lambda`.
-        tail_sigma: Radius of the summed counts, in standard deviations.
-        max_terms: Largest number of counts summed for one entry. Wider windows raise an
-            error: use the Gaussian limit there.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Shapes:
@@ -67,6 +65,8 @@ class PoissonGaussianLoss(BaseLoss):
         >>> expected_count = torch.tensor([3.0, 40.0])
         >>> loss_fn(expected_count, torch.tensor([104.5, 181.0]))
         tensor(2.9738)
+        >>> loss_fn.distribution(expected_count).mean
+        tensor([106., 180.])
 
     Reference:
         Snyder, Hammoud & White (1993), "Image recovery from data acquired with a
@@ -85,8 +85,6 @@ class PoissonGaussianLoss(BaseLoss):
         learn_offset: bool = False,
         learn_read_noise: bool = False,
         log_input: bool = False,
-        tail_sigma: float = 12.0,
-        max_terms: int = 4096,
         reduction: str = "mean",
     ) -> None:
         super().__init__(reduction)
@@ -103,16 +101,36 @@ class PoissonGaussianLoss(BaseLoss):
         if learn_read_noise:
             self.log_read_noise_variance = nn.Parameter(torch.tensor(log_var))
         self.log_input = log_input
-        self.tail_sigma = float(tail_sigma)
-        self.max_terms = int(max_terms)
 
-    @staticmethod
-    def _exp(value: Union[Tensor, float], like: Tensor) -> Tensor:
-        return torch.as_tensor(value, dtype=like.dtype, device=like.device).exp()
+    def distribution(
+        self,
+        y_pred: Tensor,
+        *,
+        gain: Optional[Tensor] = None,
+        offset: Optional[Tensor] = None,
+        read_noise_variance: Optional[Tensor] = None,
+    ) -> Distribution:
+        """The distribution of the reading, in output units."""
+        rate = self._outputs(y_pred)
+        rate = rate.exp() if self.log_input else validate_positive(rate, "y_pred", allow_zero=True)
+
+        def each(value: Union[Tensor, float]) -> Tensor:
+            return torch.as_tensor(value, dtype=rate.dtype, device=rate.device).expand(rate.shape)
+
+        g = each(self.log_gain).exp() if gain is None else validate_positive(each(gain), "gain")
+        if read_noise_variance is None:
+            variance = each(self.log_read_noise_variance).exp()
+        else:
+            variance = validate_positive(each(read_noise_variance), "read_noise_variance")
+        noise = Normal(torch.zeros_like(rate), variance.sqrt() / g, validate_args=False)
+        counts = convolve(Poisson(rate, validate_args=False), noise)
+        return propagate(
+            AffineTransform(each(self.offset if offset is None else offset), g), counts
+        )
 
     def forward(
         self,
-        y_pred: Tensor,
+        y_pred: Any,
         target: Tensor,
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
@@ -121,19 +139,10 @@ class PoissonGaussianLoss(BaseLoss):
         offset: Optional[Tensor] = None,
         read_noise_variance: Optional[Tensor] = None,
     ) -> Tensor:
-        y_pred = self._outputs(y_pred)
-        target = self._observed_target(y_pred, target, mask)
-        if mask is not None:
-            y_pred = torch.where(effective_weights(y_pred, mask) > 0, y_pred, 1.0)
-        nll = poisson_gaussian_nll(
-            target,
-            y_pred.exp() if self.log_input else y_pred,
-            self._exp(self.log_read_noise_variance, target)
-            if read_noise_variance is None
-            else read_noise_variance,
-            self._exp(self.log_gain, target) if gain is None else gain,
-            self.offset if offset is None else offset,
-            tail_sigma=self.tail_sigma,
-            max_terms=self.max_terms,
-        )
-        return self._reduce(nll, mask, weights)
+        if not isinstance(y_pred, Distribution):
+            if mask is not None:  # any prediction will do for a dead pixel
+                y_pred = torch.where(effective_weights(y_pred, mask) > 0, y_pred, 1.0)
+            y_pred = self.distribution(
+                y_pred, gain=gain, offset=offset, read_noise_variance=read_noise_variance
+            )
+        return super().forward(y_pred, target, mask, weights)

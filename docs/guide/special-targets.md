@@ -14,9 +14,9 @@ biases the fit. The likelihood of each kind is one call away.
 | rows beyond a limit are missing altogether | [`truncate(pred, low=, high=)`][torchregress.distributions.truncate] |
 | a count | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with `Poisson`, `NegativeBinomial` or [`ZeroInflatedPoisson`][torchregress.distributions.ZeroInflatedPoisson] |
 | photons read out by a detector | [`PoissonGaussianLoss`][torchregress.losses.PoissonGaussianLoss] |
-| an amount that is often zero: rain, claims | [`TweedieLoss`][torchregress.losses.TweedieLoss] |
+| an amount that is often zero: rain, claims | [`mixture`][torchregress.distributions.mixture] with a value that is always zero; [`TweedieLoss`][torchregress.losses.TweedieLoss] for the mean alone |
 | an ordered class: a rating, a stage | [`CumulativeLinkLoss`][torchregress.losses.CumulativeLinkLoss] |
-| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone [`StructuralSimilarity1dLoss`][torchregress.losses.StructuralSimilarity1dLoss], on the score [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
+| one shape per row: a spectrum, a light curve | [`LowRankGaussianLoss`][torchregress.losses.LowRankGaussianLoss]; for its shape alone, one minus the [`structural_similarity_1d`][torchregress.losses.structural_similarity_1d] |
 
 ## Limits
 
@@ -62,6 +62,8 @@ print(rmse(head(naive(x)).mean, truth), rmse(head(aware(x)).mean, truth))
 ```
 
 The error of the mean falls from 0.21 to 0.03. Bounds can differ from row to row; `inf` means that a row has none.
+They are in the units of the targets, so a change of units comes first:
+`censor(propagate(units, pred), high=limit)`.
 Keep the rows at the limit: dropping them biases the fit as much as believing them. If they never
 reached the table, use `truncate`.
 
@@ -112,23 +114,55 @@ for family in (Poisson, NegativeBinomial):
 
 A detector does not return counts but `gain * count + bias`, with its own read noise.
 `PoissonGaussianLoss` sums over the counts that a reading can come from, and the network predicts
-the expected count:
+the expected count. Any other count with known noise is
+[`convolve(count, noise)`](noise.md):
 
 ```python
 from torchregress.losses import PoissonGaussianLoss
+from torchregress.metrics import coverage
 
 rate = 5 * truth.exp()                                # a faint source
 reading = 2.0 * Poisson(rate).sample() + 100 + 3.0 * torch.randn_like(x)
 ccd = PoissonGaussianLoss(gain=2.0, offset=100.0, read_noise_variance=9.0, log_input=True)
-net = train(make_net(1), lambda out: ccd(out[:500], reading[:500]), steps=200)
+net = train(make_net(1), lambda out: ccd(out, reading))
 print(rmse(net(x).exp(), rate) / rate.mean())
+print(coverage(ccd.distribution(net(x)), reading, alpha=0.1))   # of the 90% interval of a reading
 ```
+
+## Amounts that are often zero
+
+Rain, claims and catches are zero in many rows, and positive and skewed in the others. Mix a value
+that is always zero with a positive distribution:
+
+```python
+from torchregress.distributions import cdf, mixture
+
+dry = torch.rand_like(x) < torch.sigmoid(2 * x)
+rain = torch.where(dry, 0.0, LogNormal(truth, 0.4).sample())
+
+
+def amount(out):
+    zero = Poisson(torch.zeros_like(x))                  # a count at rate 0 is always 0
+    some = LogNormal(out[:, :1], torch.nn.functional.softplus(out[:, 1:2]))
+    return mixture([zero, some], torch.stack([out[:, 2:], torch.zeros_like(x)], -1))
+
+
+net = train(make_net(3), lambda out: nll(amount(out), rain))
+pred = amount(net(x))
+print(rmse(cdf(pred, 0.0), torch.sigmoid(2 * x)))    # error of the chance of a dry day
+print(coverage(pred, rain, alpha=0.1))
+```
+
+At zero the loss is the log probability of a zero, elsewhere the log density of the amount. Every
+score, interval and [recalibration](calibration.md) takes such a prediction. Boosted trees with a
+quantile loss need no mixture: several of their quantiles are then zero, and `cdf(pred, 0.0)` is the
+chance of a dry day here, too.
 
 ## Ordered classes
 
 ```python
 from torchregress.losses import CumulativeLinkLoss
-from torchregress.metrics import quadratic_weighted_kappa
+from torchregress.metrics import crps
 from torchregress.models import CORALHead
 
 rating = torch.bucketize(y[:, 0], torch.tensor([-0.8, -0.2, 0.2, 0.8]))  # 5 classes
@@ -136,7 +170,7 @@ loss_fn = CumulativeLinkLoss()
 net = torch.nn.Sequential(torch.nn.Linear(1, 64), torch.nn.SiLU(), CORALHead(64, n_classes=5))
 net = train(net, lambda out: loss_fn(out, rating))
 pred = loss_fn.distribution(net(x))                   # a Categorical over the classes
-print(quadratic_weighted_kappa(pred.probs.argmax(-1), rating))
+print(crps(pred, rating), (pred.probs.argmax(-1) == rating).float().mean())
 ```
 
 The loss compares the probability of exceeding each class, so an error by three classes costs more
@@ -148,14 +182,14 @@ property.
 
 - **Rows missing beyond a limit** (a survey that only lists bright objects):
   `nll(truncate(pred, low=limit), y)`.
-- **Positive amounts with many zeros**: `TweedieLoss(p=1.5)` predicts the mean. For a full
-  distribution of counts with too many zeros, use `DistributionNLLLoss(ZeroInflatedPoisson)`.
+- **Counts with too many zeros**: `DistributionNLLLoss(ZeroInflatedPoisson)`.
+- **The mean of an amount that is often zero**, as in insurance tariffs: `TweedieLoss(p=1.5)`.
 - **Positive or bounded targets**: `DistributionNLLLoss` with `LogNormal`, `Gamma` or `Beta`, or any
   distribution moved by a transform of
   [`torch.distributions`](https://pytorch.org/docs/stable/distributions.html#module-torch.distributions.transforms).
 - **Two curves that agree up to a smooth factor** (a spectrum with an unknown continuum):
-  [`MarginalizedNuisanceGaussianNLLLoss`][torchregress.losses.MarginalizedNuisanceGaussianNLLLoss]
-  ([Noisy labels and inputs](noise.md#an-unknown-smooth-term)).
+  a covariance that spans that factor, see
+  [Noisy labels and inputs](noise.md#an-unknown-smooth-term).
 
 Definitions: [special targets](../math/special.md),
 [counts](../math/likelihood.md#counts-and-positive-targets). API:

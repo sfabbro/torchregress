@@ -40,7 +40,7 @@ def project_simplex(x: Tensor, metric: Optional[Tensor] = None) -> Tensor:
 
     Example:
         >>> import torch
-        >>> from torchregress.inference import project_simplex
+        >>> from torchregress.inference._projections import project_simplex
         >>> project_simplex(torch.tensor([[0.6, 0.6, -0.2], [2.0, 0.0, 0.0]]))
         tensor([[0.5000, 0.5000, 0.0000],
                 [1.0000, 0.0000, 0.0000]])
@@ -75,7 +75,7 @@ def project_monotone_cdf(x: Tensor, metric: Optional[Tensor] = None) -> Tensor:
 
     Example:
         >>> import torch
-        >>> from torchregress.inference import project_monotone_cdf
+        >>> from torchregress.inference._projections import project_monotone_cdf
         >>> project_monotone_cdf(torch.tensor([0.2, 0.1, 1.3]))
         tensor([0.1500, 0.1500, 1.0000])
     """
@@ -104,6 +104,3 @@ def _checked_metric(metric: Tensor, point: Tensor) -> Tensor:
     if m.shape != (len(point), len(point)) or not bool(m.isfinite().all()):
         raise ValueError(f"metric must be a finite [{len(point)}, {len(point)}] matrix")
     return 0.5 * (m + m.T)
-
-
-__all__ = ["project_monotone_cdf", "project_simplex"]

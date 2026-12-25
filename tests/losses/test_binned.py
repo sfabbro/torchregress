@@ -15,7 +15,6 @@ from torchregress.losses import (
     BinnedDensityLoss,
     CumulativeLinkLoss,
     DiscreteWasserstein1Loss,
-    JointBinnedDensityLoss,
 )
 from torchregress.metrics import crps
 from torchregress.models import CORALHead
@@ -43,16 +42,18 @@ def test_binned_density_is_a_cross_entropy_and_a_histogram() -> None:
 
 
 def test_binned_density_with_noisy_labels() -> None:
-    """The target of row i is the mass that N(y_i, sigma_i^2) puts in each bin."""
+    """The target of row i is the mass that N(y_i, sigma_i^2) puts in each bin, and beyond the
+    edges in the end bins, however far out the target is."""
     torch.manual_seed(0)
-    logits, y = torch.randn(3, 4, dtype=F64), torch.tensor([0.9, 2.6, 4.0], dtype=F64)
-    sigma = torch.tensor([0.3, 0.8, 0.0], dtype=F64)
+    y = torch.tensor([0.9, 2.6, -40.0, 1e6, 4.0], dtype=F64)
+    logits, sigma = torch.randn(5, 4, dtype=F64), torch.tensor([0.3, 0.8, 0.5, 0.5, 0.0], dtype=F64)
     log_p = logits.log_softmax(-1)
+    outer = np.concatenate([[-np.inf], EDGES.numpy()[1:-1], [np.inf]])
     want = []
-    for i in range(2):
-        q = np.diff(norm.cdf(EDGES.numpy(), y[i].item(), sigma[i].item()))
-        want.append(-(torch.tensor(q / q.sum()) * log_p[i]).sum())
-    want.append(-log_p[2, 3])  # no noise: one bin
+    for i in range(4):
+        q = np.diff(norm.cdf(outer, y[i].item(), sigma[i].item()))
+        want.append(-(torch.tensor(q) * log_p[i]).sum())
+    want.append(-log_p[4, 3])  # no noise: one bin
     each = BinnedDensityLoss(EDGES, reduction="none")
     torch.testing.assert_close(each(logits, y, sigma=sigma), torch.stack(want))
     one = BinnedDensityLoss(EDGES, sigma=0.3, reduction="none")
@@ -89,55 +90,9 @@ def test_binned_density_learns_the_histogram() -> None:
     want = torch.linspace(0, 1, 11).sqrt().diff()
     torch.testing.assert_close(logits.softmax(-1).detach(), want, atol=0.01, rtol=0)
     # Uniform inside a bin: 10% of the mass lies in the first 0.1 / 0.316 of the first bin.
-    low, high = interval(loss.distribution(logits.detach()), 0.2)
+    low, high = interval(loss.distribution(logits.detach()), alpha=0.2)
     assert low.item() == pytest.approx(0.1 * 0.1 / 0.316, abs=1e-3)
     assert high.item() == pytest.approx(0.81, abs=0.01)
-
-
-# --- several targets --------------------------------------------------------------------------
-
-
-def test_joint_binned_density_is_a_histogram_on_the_product_grid() -> None:
-    torch.manual_seed(0)
-    edges = [EDGES, torch.tensor([-1.0, 0.0, 2.0], dtype=F64)]
-    loss = JointBinnedDensityLoss(edges)
-    assert (loss.n_targets, loss.n_outputs) == (2, 8)
-    logits = torch.randn(4, 8, dtype=F64)
-    y = torch.tensor([[0.5, -0.5], [1.2, 1.0], [2.9, -1.0], [5.0, 2.0]], dtype=F64)
-    cell = torch.tensor([0 * 2 + 0, 1 * 2 + 1, 2 * 2 + 0, 3 * 2 + 1])
-    torch.testing.assert_close(loss(logits, y), F.cross_entropy(logits, cell))
-    area = torch.tensor([1.0, 1.5 * 2, 0.5, 2.0 * 2], dtype=F64)
-    want = F.cross_entropy(logits, cell, reduction="none") + area.log()
-    torch.testing.assert_close(-loss.distribution(logits).log_prob(y), want)
-
-
-def test_joint_binned_density_matches_two_independent_losses() -> None:
-    """Independent targets, with and without label noise: the joint loss is the sum."""
-    torch.manual_seed(0)
-    a, b = torch.randn(5, 4, dtype=F64), torch.randn(5, 4, dtype=F64)
-    y, sigma = 5 * torch.rand(5, 2, dtype=F64), torch.rand(5, 2, dtype=F64)
-    joint = (a[:, :, None] + b[:, None, :]).flatten(1)
-    one, two = BinnedDensityLoss(EDGES), JointBinnedDensityLoss(EDGES, n_targets=2)
-    torch.testing.assert_close(two(joint, y), one(a, y[:, 0]) + one(b, y[:, 1]))
-    want = one(a, y[:, 0], sigma=sigma[:, 0]) + one(b, y[:, 1], sigma=sigma[:, 1])
-    torch.testing.assert_close(two(joint, y, sigma=sigma), want)
-
-
-def test_joint_binned_density_drops_rows_with_a_missing_target() -> None:
-    logits, y = torch.randn(3, 16, dtype=F64), 5 * torch.rand(3, 2, dtype=F64)
-    loss = JointBinnedDensityLoss(EDGES, n_targets=2)
-    want = loss(logits[[0, 2]], y[[0, 2]])
-    y[1, 0] = math.nan
-    torch.testing.assert_close(loss(logits, y, mask=y.isfinite()), want)
-
-
-def test_joint_binned_density_limits_its_size() -> None:
-    with pytest.raises(ValueError, match="exceed max_cells=100"):
-        JointBinnedDensityLoss(EDGES, n_targets=4, max_cells=100)
-    with pytest.raises(ValueError, match="use BinnedDensityLoss"):
-        JointBinnedDensityLoss([EDGES])
-    with pytest.raises(ValueError, match="give n_targets"):
-        JointBinnedDensityLoss(EDGES)
 
 
 # --- ordered classes --------------------------------------------------------------------------

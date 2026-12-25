@@ -10,21 +10,19 @@ Every prediction is a :class:`torch.distributions.Distribution`. This package ad
   :class:`JohnsonSU`, :class:`SinhArcsinh`, :class:`GEV`,
   :class:`AsymmetricLaplace`, :class:`ZeroInflatedPoisson`),
   :class:`StudentTMixture` and :class:`FlowDistribution`;
-- :func:`register_crps`, which adds a closed-form CRPS;
 - pytree registration of every torch and torchregress distribution, so ``vmap``,
   ``torch.export`` and :func:`tree_map` treat a distribution as a tree of tensors;
 - six operators that take and return distributions: :func:`mixture`, :func:`convolve`,
   :func:`propagate`, :func:`censor`, :func:`truncate` and :func:`marginal`;
 - :func:`to_table` and :func:`from_table`, which store predictions as tensor
   columns plus string metadata (a FITS or Parquet table as it is);
-- :func:`interval`, the central prediction interval of any of them, and
-  :func:`contains`, membership in it (or in a calibrated conformal set).
+- :func:`cdf`, :func:`quantile` and :func:`interval`, the central prediction interval, of any
+  of them, and :func:`contains`, membership in it (or in a calibrated conformal set).
 """
 
 # _affine and _recalibrated register the classes calibrators return as pytree nodes, so
 # that tables of calibrated predictions read back.
 from . import _affine, _recalibrated  # noqa: F401
-from .crps import register_crps
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import (
     GEV,
@@ -36,7 +34,7 @@ from .families import (
     ZeroInflatedPoisson,
 )
 from .flow import FlowDistribution
-from .intervals import contains, interval
+from .intervals import cdf, contains, interval, quantile
 from .operators import censor, convolve, marginal, mixture, truncate
 from .propagation import propagate
 from .pytree import tree_map
@@ -56,6 +54,7 @@ __all__ = [
     "SkewT",
     "StudentTMixture",
     "ZeroInflatedPoisson",
+    "cdf",
     "censor",
     "contains",
     "convolve",
@@ -64,7 +63,7 @@ __all__ = [
     "marginal",
     "mixture",
     "propagate",
-    "register_crps",
+    "quantile",
     "to_table",
     "tree_map",
     "truncate",

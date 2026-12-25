@@ -5,6 +5,7 @@ from __future__ import annotations
 from torch import Tensor
 from torch.distributions import Distribution
 
+from ..distributions._support import with_moments
 from ..distributions.operators import _covariance
 from ..utils.numerics import to_f64
 
@@ -22,6 +23,7 @@ def noisy_rows(x: Distribution) -> tuple[Tensor, Tensor]:
         raise TypeError(
             f"x must be a distribution such as Normal(w, sigma), got {type(x).__name__}"
         )
+    x = with_moments(x)
     w = x.mean
     if w.dim() not in (1, 2):
         raise ValueError(f"x must hold rows [N] or [N, D], got shape {tuple(w.shape)}")

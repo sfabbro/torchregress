@@ -14,11 +14,20 @@ import numpy as np
 import pytest
 import torch
 from torch import Tensor
-from torch.distributions import Bernoulli, Independent, LogNormal, Normal
+from torch.distributions import Bernoulli, Independent, LogNormal, Normal, StudentT
 
 import torchregress.metrics as M
 from torchregress.calibration import VarianceTemperatureScaler
-from torchregress.conformal import CQR, CTI, CVPlus, DistributionalConformal, SplitConformal
+from torchregress.conformal import (
+    CQR,
+    CTI,
+    CVPlus,
+    DistributionalConformal,
+    SplitConformal,
+    finite_sample_quantile,
+)
+from torchregress.conformal._thresholds import rank
+from torchregress.conformal.predictors import _box_scores
 from torchregress.distributions import (
     Empirical,
     QuantileDistribution,
@@ -26,6 +35,7 @@ from torchregress.distributions import (
     contains,
     interval,
     mixture,
+    quantile,
     tree_map,
 )
 
@@ -56,11 +66,6 @@ Z = Normal(torch.zeros((), dtype=F64), 1.0)
 PREDICTORS: dict[str, tuple[Callable[..., Any], Callable, Callable]] = {
     "split": (
         SplitConformal,
-        lambda y, m, s, z: (y - m).abs(),
-        lambda q, m, s, z: (m - q, m + q),
-    ),
-    "split_normalized": (
-        lambda **kw: SplitConformal(normalize=True, **kw),
         lambda y, m, s, z: (y - m).abs() / s,
         lambda q, m, s, z: (m - q * s, m + q * s),
     ),
@@ -133,7 +138,7 @@ def test_coverage_of_new_rows(name: str, option: str) -> None:
 
 def test_groups_cover_each_group() -> None:
     x, y, pred = _problem(12_000, 6)
-    g = (x > 1.5).long()
+    g, pred = (x > 1.5).long(), pred.mean  # points, so one width for all rows of a group
     cal, new = slice(0, 6000), slice(6000, None)
     grouped = SplitConformal(alpha=ALPHA).fit(_rows(pred, cal), y[cal], groups=g[cal])
     assert grouped.threshold_.shape == (2,) and grouped.groups_.tolist() == [0, 1]
@@ -156,6 +161,22 @@ def test_local_weights_widen_where_the_errors_are_large() -> None:
         assert _covered(_rows(out, rows), y[new][rows]) == pytest.approx(0.9, abs=0.04)
 
 
+@pytest.mark.parametrize("name", [*PREDICTORS, "CTI"])
+def test_one_target_keeps_its_layout(name: str) -> None:
+    """``[n]`` or ``[n, 1]``, as for a prediction that is not calibrated."""
+    make = CTI if name == "CTI" else PREDICTORS[name][0]
+    x, y, _ = _problem(400, 9)
+    inside = {}
+    for shape in ((-1,), (-1, 1)):
+        pred, target = Normal(x.reshape(shape), 0.5), y.reshape(shape)
+        out = make(alpha=ALPHA).fit(_rows(pred, slice(0, 200)), target[:200])
+        inside[shape] = contains(out(_rows(pred, slice(200, None))), target[200:])
+        assert inside[shape].shape == target[200:].shape
+        groups = M.coverage_by_group(inside[shape], torch.arange(200) % 2)
+        assert groups["count"].tolist() == [100, 100]
+    assert inside[-1, 1].squeeze(1).equal(inside[-1,])
+
+
 def _vectors(n: int) -> tuple[Tensor, Independent]:
     g = torch.Generator().manual_seed(5)
     mean = torch.randn(n, 2, generator=g, dtype=F64)
@@ -169,11 +190,16 @@ def test_vector_targets_are_covered_together_or_one_by_one(name: str) -> None:
     y, pred = _vectors(6000)
     cal, new = slice(0, 2000), slice(2000, None)
     together = make(alpha=ALPHA).fit(_rows(pred, cal), y[cal])
-    assert together.threshold_.shape == ()
+    assert together.threshold_.shape == (2,)
     lower, upper = interval(together(_rows(pred, new)))
     inside = (lower <= y[new]) & (y[new] <= upper)
     assert lower.shape == (4000, 2)
     assert float(inside.all(-1).double().mean()) == pytest.approx(0.9, abs=0.02)
+    out = together(_rows(pred, new))  # one answer per row: the guarantee is for the whole vector
+    assert contains(out, y[new]).equal(inside.all(-1))
+    assert float(M.coverage(out, y[new])) == float(inside.all(-1).double().mean())
+    # each target as often as the other, though the model is right for the first one only
+    assert inside.double().mean(0).tolist() == pytest.approx([0.95, 0.95], abs=0.015)
 
     each = make(alpha=ALPHA, per_target=True).fit(_rows(pred, cal), y[cal])
     assert each.threshold_.shape == (2,)
@@ -185,6 +211,77 @@ def test_vector_targets_are_covered_together_or_one_by_one(name: str) -> None:
     torch.testing.assert_close(single.threshold_, together.threshold_)
 
 
+@pytest.mark.parametrize("name", [*PREDICTORS, "points", "cv+", "folds="])
+def test_each_target_keeps_its_units(name: str) -> None:
+    """A length in metres and a mass in kilograms: neither sets the width of the other."""
+    y, pred = _vectors(600)
+    units = torch.tensor([1.0, 1e6], dtype=F64)
+    cal, new = slice(0, 400), slice(400, None)
+
+    def limits(c: Tensor) -> Tensor:
+        law = Independent(Normal(pred.mean * c, pred.stddev * c), 1)
+        now, then, target = _rows(law, cal), _rows(law, new), y[cal] * c
+        if name == "cv+":
+            cv = CVPlus(CQR(ALPHA)).fit(now, target, folds=torch.arange(400) % 4)
+            return torch.stack(interval(cv([then] * 4)))
+        if name == "folds=":
+            scaler = VarianceTemperatureScaler().fit(now, target)
+            step = CQR(ALPHA).fit(scaler(now), target, folds=4)
+            return torch.stack(interval(step(scaler(then))))
+        if name == "points":
+            return torch.stack(interval(SplitConformal(ALPHA).fit(now.mean, target)(then.mean)))
+        return torch.stack(interval(PREDICTORS[name][0](alpha=ALPHA).fit(now, target)(then)))
+
+    torch.testing.assert_close(limits(units) / units, limits(torch.ones_like(units)))
+
+
+def _tables(kind: str, n: int, d: int, g: torch.Generator) -> tuple[Tensor, Tensor]:
+    """Scores and distances to the centre of ``n`` rows, in units of a different size each."""
+    away = torch.randn(n, d, generator=g, dtype=F64).abs() * 10.0 ** torch.arange(d)
+    if kind == "often zero":
+        away = away * (torch.rand(n, d, generator=g) < 0.15)
+    if kind == "heavy tails":
+        away = away / torch.rand(n, d, generator=g, dtype=F64)
+    if kind == "outside of a support":
+        away = torch.where(torch.rand(n, d, generator=g) < 0.02, math.inf, away)
+    if kind == "inside of an interval":  # as in CQR, negative there
+        half = torch.rand(n, d, generator=g, dtype=F64) * 3 * 10.0 ** torch.arange(d)
+        return away - half, away
+    return away, away
+
+
+def _quantile(values: Tensor) -> Tensor:
+    """Conformal quantile of rows that include the new one."""
+    place = min(max(rank(len(values) - 1, ALPHA), 2), len(values) - 1)
+    return values.sort().values[place - 1] if place > 0 else torch.zeros((), dtype=F64)
+
+
+KINDS = ["plain", "often zero", "heavy tails", "outside of a support", "inside of an interval"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_boxes_hold_the_exact_conformal_set(kind: str) -> None:
+    """With the new row among the others in the unit of each target, coverage is exact: a row in
+    that set must be in the box, which does not know the new row."""
+    g = torch.Generator().manual_seed(KINDS.index(kind))
+    members = inside = 0
+    for _ in range(400):
+        n, d = int(torch.randint(9, 60, (), generator=g)), int(torch.randint(2, 5, (), generator=g))
+        scores, away = _tables(kind, n + 1, d, g)
+        box = finite_sample_quantile(_box_scores(scores[:n], away[:n], ALPHA), ALPHA)
+        out = torch.empty_like(scores)
+        for j in range(d):
+            base, unit = _quantile(scores[:, j]), _quantile(away[away[:, j] > 0, j])
+            gap = scores[:, j] - base
+            out[:, j] = torch.where(gap == 0, 0.0, gap / unit)
+        out = torch.where(scores.isinf(), scores, out).amax(-1)
+        member = bool(out[n] <= finite_sample_quantile(out[:n], ALPHA))
+        within = bool((scores[n] <= box).all())
+        assert within or not member
+        members, inside = members + member, inside + within
+    assert 0.85 < members / 400 <= inside / 400 < members / 400 + 0.08
+
+
 # ── unbounded sets ────────────────────────────────────────────────────────────
 
 
@@ -193,7 +290,9 @@ def test_a_new_row_with_most_of_the_weight_has_an_unbounded_set() -> None:
     cal, new = slice(0, 1200), slice(1200, None)
     w = torch.ones(1200, dtype=F64)
     cp = SplitConformal(alpha=ALPHA).fit(_rows(pred, cal), y[cal], weights=w)
-    same = cp(_rows(pred, new))
+    with pytest.raises(ValueError, match="needs test_weights=, the weights of the new rows"):
+        cp(_rows(pred, new))
+    same = cp(_rows(pred, new), test_weights=1.0)  # one number for all rows
     plain = SplitConformal(alpha=ALPHA).fit(_rows(pred, cal), y[cal])(_rows(pred, new))
     torch.testing.assert_close(interval(same), interval(plain))
     heavy = torch.ones(800, dtype=F64)
@@ -210,12 +309,39 @@ def test_a_new_row_with_most_of_the_weight_has_an_unbounded_set() -> None:
     assert interval(_rows(out, slice(0, 3)))[1][0] == math.inf
 
 
+def test_a_spread_that_is_not_finite_is_no_scale() -> None:
+    """A Student-t with two degrees of freedom has no variance, and with one no mean."""
+    x, y, _ = _problem(1000, 9)
+
+    def law(df: float, rows: slice) -> StudentT:
+        return StudentT(torch.full_like(x[rows], df), x[rows], 0.2 + 0.5 * x[rows])
+
+    cal, new = slice(0, 500), slice(500, None)
+    for df in (1.0, 2.0):
+        with pytest.raises(ValueError, match="500 of 500 predictions have no finite.*use CQR"):
+            SplitConformal(alpha=ALPHA).fit(law(df, cal), y[cal])
+        for cls in (CQR, DistributionalConformal):
+            covered = contains(cls(alpha=ALPHA).fit(law(df, cal), y[cal])(law(df, new)), y[new])
+            assert covered.double().mean() == pytest.approx(0.9, abs=0.04)
+    # among new rows, only those without a scale get the whole line
+    cp = SplitConformal(alpha=ALPHA).fit(law(5.0, cal), y[cal])
+    q = cp.threshold_.clone()
+    some = tree_map(lambda a, b, c: torch.cat([a, b[:1], c[:1]]), *(law(d, new) for d in (5, 1, 2)))
+    with pytest.warns(UserWarning, match="2 of 502 prediction sets.*no finite mean or standard"):
+        lower, upper = interval(cp(some))
+    want = interval(cp(law(5.0, new)))
+    torch.testing.assert_close((lower[:500], upper[:500]), want)
+    assert lower[500:].tolist() == [-math.inf] * 2 and upper[500:].tolist() == [math.inf] * 2
+    cp.update(law(1.0, new), y[new])  # each of them holds its target
+    assert cp.threshold_ < q
+
+
 def test_intervals_that_are_points_are_calibrated_like_the_others() -> None:
     """Claims that are mostly zero: on many rows every tree predicts 0."""
     _, y, pred = _problem(2000, 8)
     zero = torch.rand(2000, generator=torch.Generator().manual_seed(8)) < 0.4
     y = torch.where(zero & (y < 2.0), 0.0, y)
-    low, high = (torch.where(zero, 0.0, q) for q in interval(pred, ALPHA))
+    low, high = (torch.where(zero, 0.0, q) for q in interval(pred, alpha=ALPHA))
     law = Empirical(torch.stack([low] * 10 + [high] * 10))
     cal, new = slice(0, 1000), slice(1000, None)
     cp = CQR(alpha=ALPHA).fit(_rows(law, cal), y[cal])
@@ -313,9 +439,9 @@ def test_points_get_the_law_of_the_residuals() -> None:
     half = (y[cal] - x[cal]).abs().sort().values
     q = half[math.ceil(1001 * 0.9) - 1]
     torch.testing.assert_close(interval(out), (x[new] - q, x[new] + q))
-    # at another level, nearly the split-conformal set of that level: the shape is the law of
+    # its quantiles are nearly the split-conformal sets of other levels: the shape is the law of
     # the residuals, not a Normal
-    lower, upper = interval(out, alpha=0.5)
+    lower, upper = quantile(out, torch.tensor([0.25, 0.75]))
     q50 = half[math.ceil(1001 * 0.5) - 1]
     torch.testing.assert_close((upper - lower) / 2, q50.expand(2000), rtol=0.05, atol=0.0)
     assert bool(torch.isfinite(out.mean).all()) and bool(torch.isfinite(out.variance).all())
@@ -324,6 +450,7 @@ def test_points_get_the_law_of_the_residuals() -> None:
 
 def test_a_mean_and_its_distribution_give_the_same_sets() -> None:
     _, y, pred = _problem(1500, 2)
+    pred = Normal(pred.mean, 0.7)  # one spread for all rows, as for points
     cp = SplitConformal(alpha=ALPHA).fit(_rows(pred, slice(0, 1000)), y[:1000])
     new = _rows(pred, slice(1000, None))
     cp_points = SplitConformal(alpha=ALPHA).fit(pred.mean[:1000], y[:1000])
@@ -386,16 +513,14 @@ def test_errors_say_what_to_do() -> None:
         SplitConformal(alpha=ALPHA)(pred)
     with pytest.raises(TypeError, match=r"QuantileDistribution\(\[0.05, 0.95\]"):
         CQR(alpha=ALPHA).fit(pred.mean, y)
-    with pytest.raises(TypeError, match=r"Normal\(mu, sigma\)"):
-        SplitConformal(normalize=True).fit(pred.mean, y)
     with pytest.raises(TypeError, match="the targets are a Normal; the prediction goes first"):
         SplitConformal().fit(torch.zeros(20), Normal(torch.zeros(20), 1.0))
     with pytest.raises(TypeError, match="DistributionalConformal needs a torch.distributions"):
         DistributionalConformal().fit(pred.mean, y)
     coin = Bernoulli(probs=torch.full((200,), 0.5, dtype=F64))
-    with pytest.raises(TypeError, match="continuous"):
+    with pytest.raises(NotImplementedError, match="Bernoulli has no cdf"):
         DistributionalConformal().fit(coin, (y > 0).double())
-    with pytest.raises(TypeError, match="that of draws has steps; use CQR"):
+    with pytest.raises(TypeError, match="needs the tails of a CDF, and draws have none; use CQR"):
         DistributionalConformal().fit(Empirical(pred.sample((9,))), y)
     with pytest.raises(ValueError, match="y has shape"):
         SplitConformal().fit(pred, y[:100])

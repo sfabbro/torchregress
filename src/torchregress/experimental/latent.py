@@ -40,14 +40,13 @@ from ..distributions import (
     propagate,
     tree_map,
 )
-from ..distributions._special import _lower_factor
-from ..distributions._support import log_density
+from ..distributions._special import _lower_factor, _sum_factor
+from ..distributions._support import is_a, log_density
 from ..distributions._univariate import _quantile
-from ..distributions.operators import _in_layout
-from ..distributions.pytree import _reference_tensor
+from ..distributions.operators import _in_layout, _root
+from ..distributions.pytree import _expanded, _reference_tensor
 from ..losses.base import BaseLoss
-from ..utils.numerics import full_precision, inverse_softplus, safe_cholesky
-from ..utils.validation import _values_checked
+from ..utils.numerics import full_precision, inverse_softplus, traced
 
 __all__ = [
     "ForwardComponents",
@@ -105,13 +104,13 @@ def _normals(law: Distribution) -> Optional[_Normals]:
         log_w = law.probs.expand_as(half).clamp_min(torch.finfo(edges.dtype).tiny).log()
         return _Normals(log_w, centres[..., None], half[..., None, None])
     log_w = None
-    if isinstance(law, MixtureSameFamily):
+    if is_a(law, MixtureSameFamily):
         log_w, law = cast(Tensor, law.mixture_distribution.logits), law.component_distribution
-    if isinstance(law, (MultivariateNormal, LowRankMultivariateNormal)):
-        loc, root = law.loc, cast(Tensor, law.scale_tril)
+    if is_a(law, MultivariateNormal, LowRankMultivariateNormal):
+        loc, root = law.loc, cast(Tensor, _root(law))
     else:
-        base = law.base_dist if isinstance(law, Independent) else law
-        if type(base) is not Normal:
+        base = law.base_dist if is_a(law, Independent) else law
+        if not is_a(base, Normal):
             return None
         loc, scale = (p if law.event_shape else p[..., None] for p in (base.loc, base.scale))
         root = scale.diag_embed()
@@ -131,7 +130,7 @@ def _slices(law: Distribution) -> Histogram:
 
 def _relevant(laws: _Normals) -> _Normals:
     """``laws`` without the components that weigh less than 1e-20 of the largest of their row."""
-    if torch.compiler.is_compiling():
+    if traced():
         return laws
     least = laws.log_w.detach().amax(1, keepdim=True) + math.log(1e-20)
     keep = max(1, int((laws.log_w > least).sum(1).amax()))
@@ -187,7 +186,7 @@ def _read(
                 "work: Empirical(label.sample((64,)), event_dims=1)"
             )
         log_w, loc, root = _relevant(laws or cast(_Normals, _normals(_slices(law))))
-        tied = bool(law.event_shape) and not isinstance(law, (Independent, Empirical))
+        tied = bool(law.event_shape) and not is_a(law, Independent, Empirical)
     else:  # exact values
         loc = torch.as_tensor(label)
         loc = loc.reshape(len(loc), 1, -1)
@@ -201,7 +200,7 @@ def _read(
     seen = known.any(1)
     valid = (known | ~seen[:, None]).all(-1) & seen.any(1, keepdim=True)
     use = valid[..., None] & seen[:, None]
-    if _values_checked() and bool((use & ~root.isfinite().all(-1)).any()):
+    if not traced() and bool((use & ~root.isfinite().all(-1)).any()):
         raise ValueError("a label has an error that is not finite")
     root = torch.where(use[..., None], root, 0.0)
     unit = torch.eye(root.shape[-1], dtype=root.dtype, device=root.device)
@@ -387,7 +386,8 @@ class LabelSource(nn.Module):
         if self.outliers is not None:
             wrong = tree_map(lambda t: t.to(like), self.outliers)
             if not one:
-                wrong = Independent(wrong.expand((len(self.targets),)), 1, validate_args=False)
+                wrong = _expanded(wrong, torch.Size((len(self.targets),)))
+                wrong = Independent(wrong, 1, validate_args=False)
             logit = self._of(self.outlier_logit, context, like).reshape(-1)
             law = mixture([law, wrong], torch.stack([torch.zeros_like(logit), logit], -1))
         return _in_layout(law, pred) if alone else law
@@ -409,7 +409,7 @@ class LabelSource(nn.Module):
             outliers = tree_map(lambda t: t.to(like), self.outliers)
             density = torch.where(seen[:, None], log_density(outliers, value), 0.0).sum(-1)
             density = (log_w + density).logsumexp(1)
-            if _values_checked() and bool((labelled & density.isneginf()).any()):
+            if not traced() and bool((labelled & density.isneginf()).any()):
                 raise ValueError("a label lies outside the support of the outliers of its source")
             logit = self._of(self.outlier_logit, context, like).reshape(-1)
             right = torch.full_like(logit, -math.inf) if wrong else F.logsigmoid(-logit)
@@ -424,7 +424,7 @@ class LabelSource(nn.Module):
             loc, scale = (t.to(like) for t in (self.interim_prior.loc, self.interim_prior.scale))
             var = torch.where((log_w > -math.inf)[..., None], root[..., 0].square(), 0.0)
             left = scale.square() - var
-            if _values_checked() and not bool((left > 0).all()):
+            if not traced() and not bool((left > 0).all()):
                 raise ValueError("a label is not more precise than the interim prior of its source")
             off = value - loc
             log_w = (log_w + 0.5 * (off.square() / left - left.log())[..., 0]).log_softmax(1)
@@ -437,7 +437,7 @@ class LabelSource(nn.Module):
         design = slope[:, None] * F.one_hot(torch.tensor(self.targets, device=like.device), d)
         design, value = design[None, None], value - bias[:, None]
         if tied:  # the same as independent measurements of sums of the targets
-            chol = safe_cholesky(root @ root.mT + var.diag_embed())
+            chol = _sum_factor(root, var.sqrt().diag_embed())
             std = chol.diagonal(dim1=-2, dim2=-1)
             unit = chol / std[..., None, :]
             design, value = (
@@ -617,7 +617,7 @@ class LatentLabelLoss(BaseLoss):
             log_s = F.logsigmoid(torch.where(has[:, None, None], logit, -logit))
             if name in in_parent:
                 could = torch.as_tensor(in_parent[name], device=has.device).reshape(-1).bool()
-                if _values_checked() and bool((has & ~could).any()):
+                if not traced() and bool((has & ~could).any()):
                     raise ValueError(f"source {name!r} has labels outside of its parent sample")
                 log_s = torch.where(could[:, None, None], log_s, 0.0)
             log_p = log_p + log_s
@@ -660,7 +660,9 @@ class LatentLabelLoss(BaseLoss):
         """
         (log_w, loc, root), _ = self._given(y_pred, target, in_parent, context, weights_only=False)
         factor = _lower_factor(root)
-        least = torch.finfo(loc.dtype).eps * (1.0 + loc.abs())  # for an exact label, or a draw
+        # An exact label, or a draw, has the spread of its rounding.
+        info = torch.finfo(loc.dtype)
+        least = (info.eps * loc.abs()).clamp_min(info.tiny**0.5)
         width = factor.diagonal(dim1=-2, dim2=-1)
         factor = factor + (least - width).clamp_min(0.0).diag_embed()
         law = StudentTMixture(log_w, loc, scale_tril=factor, validate_args=False)
@@ -777,12 +779,11 @@ class OrthogonalResidualForward(nn.Module):
             jac_w, resid_w = jac / s.unsqueeze(-1), resid / s
         else:
             s, jac_w, resid_w = None, jac, resid
-        gram = jac_w.transpose(-1, -2) @ jac_w  # [N, D, D]
-        d = gram.shape[-1]
-        scale = gram.diagonal(dim1=-2, dim2=-1).mean(-1).clamp_min(1e-30)
-        eye = torch.eye(d, dtype=gram.dtype, device=gram.device)
-        gram = gram + (self.ridge * scale)[:, None, None] * eye
-        coef = torch.linalg.solve(gram, (jac_w.transpose(-1, -2) @ resid_w.unsqueeze(-1)))
+        # Columns of unit length: the units of a parameter do not matter.
+        length = torch.linalg.vector_norm(jac_w, dim=-2, keepdim=True)
+        jac_w = jac_w / torch.where(length > 0, length, 1.0)
+        gram = jac_w.mT @ jac_w + self.ridge * torch.eye(jac_w.shape[-1]).to(jac_w)  # [N, D, D]
+        coef = torch.linalg.solve(gram, jac_w.mT @ resid_w.unsqueeze(-1))
         par_w = (jac_w @ coef).squeeze(-1)
         return par_w if s is None else par_w * s
 
@@ -818,6 +819,5 @@ class OrthogonalResidualForward(nn.Module):
         jac = self._jacobian(theta, context)
         par = self._project(jac, discrepancy, noise_std)
         s = 1.0 if noise_std is None else noise_std
-        num = (par / s).square().sum(-1)
-        den = (discrepancy / s).square().sum(-1).clamp_min(1e-30)
-        return num / den
+        num, den = (torch.linalg.vector_norm(v / s, dim=-1) for v in (par, discrepancy))
+        return (num / den.clamp_min(torch.finfo(den.dtype).tiny)).square()

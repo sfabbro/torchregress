@@ -18,9 +18,9 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
-from torchregress.distributions._support import log_density
+from torchregress.distributions._support import is_a, log_density
 from torchregress.distributions.operators import _alike, _per_row
-from torchregress.distributions.pytree import _map_params, _reference_tensor
+from torchregress.distributions.pytree import _expanded, _lean, _map_params, _reference_tensor
 from torchregress.utils.numerics import row_blocks, to_f64
 from torchregress.utils.quadratic import simplex_program
 
@@ -115,7 +115,7 @@ def stacking_weights(
             f"y has shape {tuple(y.shape)}; it needs the members' event shape {tuple(event)} last, "
             f"and their batch shape {tuple(batch)} must broadcast to the rows of y"
         )
-    members = [m.expand(rows) for m in members]
+    members = [_expanded(m, rows) for m in members]
     with torch.no_grad():
         if score == "log":
             weights = _log_score_weights(members, y, max_iter=max_iter, tol=tol)
@@ -220,13 +220,13 @@ def _crps_terms_draws(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
 
 def _crps_weights(members: list[Distribution], y: Tensor, *, n_samples: int) -> Tensor:
     target = to_f64(y.reshape(-1))
-    bases = [m.base_dist if isinstance(m, Independent) else m for m in members]
-    if all(type(d) is Normal for d in bases):
+    bases = [m.base_dist if is_a(m, Independent) else m for m in members]
+    if all(is_a(d, Normal) for d in bases):
         loc = to_f64(torch.stack([d.loc.reshape(-1) for d in bases]))
         scale = to_f64(torch.stack([d.scale.reshape(-1) for d in bases]))
         a, b = _crps_terms_normal(loc, scale, target)
     else:
-        draws = [m.sample((n_samples,)).reshape(n_samples, -1) for m in members]
+        draws = [_lean(m).sample((n_samples,)).reshape(n_samples, -1) for m in members]
         a, b = _crps_terms_draws(to_f64(torch.stack(draws, 1).permute(2, 1, 0)), target)
     if not (torch.isfinite(a).all() and torch.isfinite(b).all()):
         raise ValueError("the CRPS terms are not finite: do the members have a finite mean?")

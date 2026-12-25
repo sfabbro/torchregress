@@ -71,6 +71,18 @@ def test_several_targets_with_a_missing_one() -> None:
     torch.testing.assert_close(got, want[[0, 1, 3]].mean())
 
 
+@pytest.mark.parametrize("n_targets", [2, 5])
+def test_targets_much_more_precise_than_the_inputs(n_targets) -> None:
+    """The normal equations of this step are singular in single precision."""
+    torch.manual_seed(0)
+    a = torch.randn(3, n_targets)
+    x, y = torch.randn(50, 3), torch.randn(50, 3) @ a + 1e-4 * torch.randn(50, n_targets)
+    loss = OrthogonalDistanceRegressionLoss(lambda xi: xi @ a.to(xi), reduction="none")
+    exact = loss(Normal(x.double(), 1.0), Normal(y.double(), 1e-4))
+    got = loss(Normal(x, 1.0), Normal(y, 1e-4)).double()
+    torch.testing.assert_close(got, exact, rtol=0.02, atol=0)
+
+
 def test_curved_model_is_solved_to_the_nearest_point() -> None:
     """y = x^2: compare with a dense search over the true input."""
     x, y = torch.tensor([[0.9], [-1.5], [0.2]], dtype=F64), torch.tensor([1.3, 1.9, 0.5], dtype=F64)

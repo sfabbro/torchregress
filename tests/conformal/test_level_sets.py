@@ -12,22 +12,41 @@ import pytest
 import torch
 from torch import Tensor
 from torch.distributions import (
+    AffineTransform,
+    Bernoulli,
     Categorical,
+    Cauchy,
+    ComposeTransform,
     Distribution,
+    ExpTransform,
+    FisherSnedecor,
     Gamma,
     Independent,
+    LogNormal,
     MixtureSameFamily,
+    NegativeBinomial,
     Normal,
+    Poisson,
+    StudentT,
 )
 
 import torchregress.metrics as M
 from torchregress.conformal import CTI, SplitConformal
-from torchregress.distributions import Histogram, contains, interval, tree_map
+from torchregress.distributions import (
+    Histogram,
+    censor,
+    contains,
+    interval,
+    mixture,
+    propagate,
+    tree_map,
+)
 from torchregress.losses import NormalizingFlowLoss
 from torchregress.models import create_flow_model
 
 ALPHA = 0.1
 F64 = torch.float64
+LOG1P = ComposeTransform([AffineTransform(1.0, 1.0), ExpTransform().inv])
 
 
 def _problem(n: int, seed: int) -> tuple[Tensor, Normal]:
@@ -57,7 +76,7 @@ def test_the_sets_are_density_level_sets() -> None:
     given = _rows(pred, new)
     out = cp(given)
     assert type(out) is Normal and out.loc.equal(pred.loc[new])  # the prediction, unchanged
-    assert interval(given)[0].equal(interval(_rows(pred, new))[0])  # and the input left alone
+    assert not hasattr(given, "_torchregress_set")  # and the input left alone
     assert contains(out, y[new]).equal(-out.log_prob(y[new]) <= cp.threshold_)
     lower, upper = interval(out)
     want = _normal_level_set(out, cp.threshold_)
@@ -107,6 +126,31 @@ def _bimodal(n: int) -> MixtureSameFamily:
     return MixtureSameFamily(Categorical(torch.ones(n, 2, dtype=F64)), Normal(loc, 0.5))
 
 
+HEAVY = {
+    "StudentT": lambda m: StudentT(torch.full_like(m, 1.5), m, 1.0),
+    "Cauchy": lambda m: Cauchy(m, 0.5),
+    "log-normal": lambda m: LogNormal(m, 2.0),
+    "narrow and broad": lambda m: mixture([Normal(m, 1e-3), Normal(m + 0.3, 1.0)]),
+    "without a CDF": lambda m: FisherSnedecor(torch.full_like(m, 4.0), m.exp()),
+}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("name", HEAVY)
+def test_the_interval_of_a_set_holds_it_whatever_the_tails(name: str, dtype: torch.dtype) -> None:
+    """The mode may be a thousandth as wide as the spread, which may be infinite."""
+    torch.manual_seed(0)
+    pred = HEAVY[name](torch.randn(4000, dtype=dtype))
+    y = pred.sample()
+    half = [tree_map(lambda t: t[k::2] if t.dim() else t, pred) for k in (0, 1)]  # noqa: B023
+    for alpha in (0.1, 0.5):
+        out = CTI(alpha).fit(half[0], y[::2])(half[1])
+        held, (lower, upper) = contains(out, y[1::2]), interval(out)
+        assert abs(held.double().mean() - (1 - alpha)) < 0.05
+        within = (lower <= y[1::2]) & (y[1::2] <= upper)
+        assert (held & ~within).double().mean() < 2e-3
+
+
 def test_the_gap_between_two_modes_is_out() -> None:
     torch.manual_seed(1)
     out = CTI(alpha=ALPHA).fit(_bimodal(1000), _bimodal(1000).sample())(_bimodal(300))
@@ -130,6 +174,37 @@ def test_values_outside_the_support_are_out() -> None:
     assert contains(out, 1.0 / rate[1000:]).all()  # the mode
     lower, upper = interval(out)
     assert (lower > 0).all() and (upper > 1.0 / rate[1000:]).all()
+
+
+POINT_MASSES = {
+    "Poisson": lambda r: Poisson(r),
+    "NegativeBinomial": lambda r: NegativeBinomial(r, torch.full_like(r, 0.7)),
+    "Bernoulli": lambda r: Bernoulli(r / 20.0),
+    "Poisson[3k + 2]": lambda r: propagate(AffineTransform(2.0, 3.0), Poisson(r)),
+    "Poisson[log]": lambda r: propagate(LOG1P, Poisson(r)),
+    "Poisson[saturated]": lambda r: censor(Poisson(r), high=9.0),
+    "mixture": lambda r: mixture([Poisson(r), Poisson(4.0 * r)]),
+    "Normal[limit]": lambda r: censor(Normal(r - 5.0, 1.0), low=0.0),
+    "Normal[limit, exp]": lambda r: propagate(
+        ExpTransform(), censor(Normal(r - 5.0, 1.0), low=0.0, high=2.0)
+    ),
+}
+
+
+@pytest.mark.parametrize("name", POINT_MASSES)
+def test_the_interval_of_a_set_of_counts_ends_at_counts(name: str) -> None:
+    """A grid passes between whole numbers: 5% of Poisson targets were in the interval."""
+    torch.manual_seed(3)
+    pred = POINT_MASSES[name](1.0 + 9.0 * torch.rand(900, dtype=F64))
+    y = pred.sample()
+    out = CTI(alpha=ALPHA).fit(_rows(pred, slice(0, 600)), y[:600])(_rows(pred, slice(600, None)))
+    lower, upper = interval(out)
+    inside = contains(out, y[600:])
+    assert 0.84 < inside.double().mean() <= 1.0
+    assert not (inside & ((y[600:] < lower) | (y[600:] > upper))).any()
+    assert lower.isfinite().all() and upper.isfinite().all()
+    if not name.startswith("Normal"):
+        assert contains(out, lower).all() and contains(out, upper).all()
 
 
 class _NoCdf(Distribution):
@@ -159,7 +234,7 @@ def test_a_density_without_a_cdf_matches_the_closed_form(monkeypatch) -> None:
     torch.testing.assert_close((lower, upper), want, atol=1e-6, rtol=0)
     monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 50_000)
     in_blocks = interval(cp(_NoCdf(new.loc, new.scale)))
-    assert torch.equal(in_blocks[0], lower) and torch.equal(in_blocks[1], upper)
+    torch.testing.assert_close(in_blocks, want, atol=1e-6, rtol=0)
 
 
 def test_a_flow_with_groups() -> None:

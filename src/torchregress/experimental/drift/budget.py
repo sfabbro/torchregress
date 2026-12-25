@@ -15,10 +15,12 @@ conformal threshold.
    conformal at ``beta = g^{-1}(1 - alpha)`` (Cauchois et al. 2024).
 3. A weight box ``l_i <= w_i <= u_i`` replaces exact weights when the weights
    are only known to lie in an interval: selection that depends on ``y`` (the
-   marginal sensitivity model, Jin, Ren and Candès 2023; see
-   :func:`selection_weight_box`) or estimated density ratios with confidence
-   bounds (Jonkers and Ziegel 2026).  The worst case over the box is one sort
-   and two prefix sums, and it composes with any budget.
+   marginal sensitivity model, Jin, Ren and Candès 2023: with a propensity
+   ``e(x)`` of being labelled whose odds may be off by a factor ``gamma``, the
+   unlabelled rows have ``w = (1/e - 1) / gamma`` to ``(1/e - 1) * gamma``) or
+   estimated density ratios with confidence bounds (Jonkers and Ziegel 2026).
+   The worst case over the box is one sort and two prefix sums, and it
+   composes with any budget.
 
 Every output is a threshold or a band; ``+inf`` means the requested coverage
 cannot be certified at this sample size, budget and test weight.
@@ -43,13 +45,13 @@ import torch
 from scipy.special import betaincinv
 from torch import Tensor
 
+from torchregress._parameters import Shown
 from torchregress.conformal._thresholds import _ROUND_OFF, finite_sample_quantile
 
 __all__ = [
     "DriftBudget",
     "DriftRobustConformal",
     "DriftStatement",
-    "selection_weight_box",
 ]
 
 BudgetFamily = Literal["none", "kl", "chi2", "tv", "odds_tilt", "levy_prokhorov"]
@@ -377,50 +379,6 @@ class DriftBudget:
 # ---------------------------------------------------------------------------
 
 
-def selection_weight_box(
-    propensity: Tensor,
-    gamma: float,
-    *,
-    target: Literal["unlabeled", "population"] = "unlabeled",
-) -> WeightBox:
-    """Weight box for labelling that may depend on ``y``, under the marginal sensitivity model.
-
-    With nominal labelling propensity ``e(x) = P(labelled | x)``, the marginal
-    sensitivity model with parameter ``gamma`` (Tan 2006) lets the true
-    propensity ``e(x, y)`` have odds within a factor ``gamma`` of ``e(x)``'s.
-    The weight that turns labelled rows into the target then lies in a box
-    (Jin, Ren and Candès 2023):
-
-    - ``target="unlabeled"`` (the rows without labels), ``w = (1 - e)/e``:
-      ``[(1/e - 1)/gamma, gamma (1/e - 1)]``;
-    - ``target="population"`` (all rows), ``w = 1/e``:
-      ``[1 + (1/e - 1)/gamma, 1 + gamma (1/e - 1)]``.
-
-    Pass the result as ``weight_box`` (calibration rows) or
-    ``test_weight_box`` (test rows) of :class:`DriftRobustConformal`.
-
-    Args:
-        propensity: Nominal labelling propensities in ``(0, 1]``.
-        gamma: Sensitivity parameter, at least 1 (1 = labelling ignores ``y``).
-        target: Which population the predictions are for.
-
-    Returns:
-        ``(lower, upper)`` float64 tensors shaped like ``propensity``.
-    """
-    gamma = float(gamma)
-    if not gamma >= 1.0 or math.isinf(gamma):
-        raise ValueError(f"gamma must be finite and >= 1, got {gamma}")
-    e = propensity.to(torch.float64)
-    if bool(((e <= 0) | (e > 1) | ~torch.isfinite(e)).any()):
-        raise ValueError("propensities must lie in (0, 1]")
-    odds = 1.0 / e - 1.0
-    if target == "unlabeled":
-        return odds / gamma, odds * gamma
-    if target == "population":
-        return 1.0 + odds / gamma, 1.0 + odds * gamma
-    raise ValueError(f"target must be 'unlabeled' or 'population', got {target!r}")
-
-
 # ---------------------------------------------------------------------------
 # Statement
 # ---------------------------------------------------------------------------
@@ -492,7 +450,7 @@ def _weight_diagnostics(weights: Optional[Tensor], n: int) -> Dict[str, float]:
     }
 
 
-class DriftRobustConformal:
+class DriftRobustConformal(Shown):
     """Split or weighted conformal threshold that keeps ``1 - alpha`` under a drift budget.
 
     The source procedure runs at level ``beta = g^{-1}(1 - alpha)``, where
@@ -507,7 +465,9 @@ class DriftRobustConformal:
     Scores are any nonconformity scores (larger = worse); ``interval``
     assumes absolute residuals, optionally divided by a scale.  Test weights
     are on the same raw scale as the calibration weights (unit scale when
-    unweighted).
+    unweighted).  After a fit with weights, a new row without one gets the
+    largest of them (or of their upper bounds), which is safe for every row
+    that is no rarer among the calibration rows.
 
     Args:
         alpha: Requested miscoverage in ``(0, 1)``.
@@ -707,11 +667,11 @@ class DriftRobustConformal:
                 raise ValueError("calibration_conditional supports unweighted scores only")
             out = self._pac_threshold(1.0 - a_eff)
         else:
-            thr = finite_sample_quantile(
-                scores, a_eff, weights=self._weights, test_weights=test_upper
-            )
-            out = thr.reshape(-1).expand(m).clone() if thr.dim() == 0 else thr
-            out = out.to(scores.dtype)
+            own = test_upper
+            if own is None and self._weights is not None:
+                own = self._weights.max()
+            thr = finite_sample_quantile(scores, a_eff, weights=self._weights, test_weights=own)
+            out = thr.reshape(-1).to(scores.dtype)
         if budget.threshold_shift != 0.0:
             out = out + budget.threshold_shift
         return out
@@ -738,8 +698,8 @@ class DriftRobustConformal:
 
         Returns:
             ``[m]`` thresholds, ``[1]`` without test weights (then the test
-            weight is the mean calibration weight, or the largest upper bound
-            with a weight box).  ``+inf`` where nothing can be certified.
+            weight is the largest calibration weight, or the largest upper
+            bound with a weight box).  ``+inf`` where nothing can be certified.
         """
         upper = self._test_upper(test_weights, test_weight_box)
         return self._thresholds(self.budget, upper)
@@ -830,11 +790,7 @@ class DriftRobustConformal:
             w = self._weights.reshape(-1).to(device=s.device, dtype=torch.float64)
         w_mean = w.mean()
         w = w[scores.argsort()] / w_mean
-        wt = (
-            torch.ones(1, 1, dtype=torch.float64, device=s.device)
-            if test_upper is None
-            else (test_upper / w_mean).reshape(-1, 1)
-        )
+        wt = (w.max() if test_upper is None else test_upper / w_mean).reshape(-1, 1)
         cw = torch.cat([w.new_zeros(1), torch.cumsum(w, 0)])
         total = cw[-1] + wt
         return cw[k] / total, (cw[k] + wt) / total

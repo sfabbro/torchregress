@@ -27,8 +27,9 @@ alpha)`` covers the truth in a share :math:`1 - \alpha` of repeated experiments.
 t, with the degrees of freedom of the few labels and the error of the fitted :math:`\hat\lambda`
 counted as in a linear regression of :math:`y` on :math:`f`, which matters below about 30 labels.
 
-The labelled rows must be a random part of the population, and must not have trained the model
-(or be predicted out of fold, see :func:`~torchregress.inference.cross_fit_predict`). For weights,
+The labelled rows must be a random part of the population, and must not have trained the model that
+predicts them: without rows to spare, train one model per fold, predict each labelled row with the
+model that has not seen it, and average the models for the unlabelled rows. For weights,
 blocks of dependent rows, regression coefficients or any other parameter see
 :class:`~torchregress.inference.EstimatingEquationPPI`.
 """
@@ -211,8 +212,11 @@ def ppi_quantile(
     # Differences of shares can decrease: sorting is the monotone rearrangement.
     level = _cdf(StudentT(df, 0.0, 1.0), z).sort().values
     levels = torch.arange(1, _LEVELS, dtype=torch.float64, device=y.device) / _LEVELS
-    first = torch.searchsorted(level, levels).clamp_max(len(points) - 1)
-    return QuantileDistribution(levels.to(like), points[first].to(like))
+    at = points[torch.searchsorted(level, levels).clamp_max(len(points) - 1)]
+    # The CDF jumps at a point: the lowest and the highest level there say all.
+    ends = torch.ones_like(at, dtype=torch.bool)
+    ends[1:-1] = at[2:] != at[:-2]
+    return QuantileDistribution(levels[ends].to(like), at[ends].to(like))
 
 
 def _thinned(v: Tensor) -> Tensor:

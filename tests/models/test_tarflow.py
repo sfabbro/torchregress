@@ -9,17 +9,22 @@ import torch
 
 from torchregress.losses import NormalizingFlowLoss
 from torchregress.metrics import hpd_level
-from torchregress.models import create_flow_model, recommended_tail_bound
+from torchregress.models import create_flow_model
 from torchregress.models._tarflow import TransformerAutoregressiveTransform, TransformerFlow
 
 UNIVARIATES = ("spline", "affine")
+
+
+def _blocks(flow: torch.nn.Module) -> list[TransformerAutoregressiveTransform]:
+    layers = flow.transform.transforms
+    return [layer for layer in layers if isinstance(layer, TransformerAutoregressiveTransform)]
 
 
 def _randomize(flow: TransformerFlow, std: float = 0.3) -> TransformerFlow:
     """Move every block away from its identity initialization."""
     generator = torch.Generator().manual_seed(123)
     with torch.no_grad():
-        for block in flow.transform.transforms:
+        for block in _blocks(flow):
             block.head.weight.copy_(torch.randn(block.head.weight.shape, generator=generator) * std)
             block.head.bias.copy_(torch.randn(block.head.bias.shape, generator=generator) * std)
     return flow
@@ -94,19 +99,19 @@ def test_sampling_shapes_and_broadcasting() -> None:
 def test_create_flow_model_maps_the_shared_knobs() -> None:
     flow = create_flow_model(3, 4, flow_type="tarflow", n_transforms=2, hidden_dims=[32, 48])
     assert isinstance(flow, TransformerFlow)
-    blocks = flow.transform.transforms
+    blocks = _blocks(flow)
     assert len(blocks) == 2
     assert blocks[0].head.in_features == 48  # width = largest hidden entry
     assert len(blocks[0].encoder.layers) == 2  # one layer per hidden entry
     assert getattr(flow, "context") == 4
     deep = create_flow_model(3, 4, flow_type="tarflow", n_layers=(3, 1), hidden_dims=[32])
-    assert [len(b.encoder.layers) for b in deep.transform.transforms] == [3, 1]
+    assert [len(b.encoder.layers) for b in _blocks(deep)] == [3, 1]
 
     spline = create_flow_model(2, 1, flow_type="tarflow", bound=9.0)
     assert spline.tail_bound == 9.0
     assert spline.transform.transforms[0].univariate.keywords["bound"] == 9.0
     affine = create_flow_model(2, 1, flow_type="tarflow", univariate="affine", bound=7.0)
-    assert not hasattr(affine, "tail_bound")
+    assert affine.tail_bound is None
     assert affine.transform.transforms[0].conditioner_bound == 7.0
 
 
@@ -126,7 +131,7 @@ def test_validation_errors() -> None:
 
 
 def test_loss_warns_when_targets_leave_the_spline_domain() -> None:
-    loss = NormalizingFlowLoss(create_flow_model(2, 2, flow_type="tarflow"))
+    loss = NormalizingFlowLoss(create_flow_model(2, 2, flow_type="tarflow", bound=5.0))
     with pytest.warns(UserWarning, match="beyond 5"):
         loss(torch.randn(4, 2), torch.tensor([[0.0, 7.0]] * 4))
     affine = NormalizingFlowLoss(create_flow_model(2, 2, flow_type="tarflow", univariate="affine"))
@@ -170,7 +175,6 @@ def test_fits_a_curved_conditional_density(univariate: str) -> None:
         "tarflow",
         n_transforms=2,
         hidden_dims=[32, 32],
-        bound=recommended_tail_bound(y),
         univariate=univariate,
     )
     loss = NormalizingFlowLoss(flow)

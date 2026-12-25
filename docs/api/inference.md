@@ -24,7 +24,6 @@ icon: lucide/sigma
 | [`ScoreMaximum`][torchregress.inference.ScoreMaximum] | Result of [`maximize_score`][torchregress.inference.maximize_score] (unpacks as ``theta, score, at_bound``). |
 | [`block_folds`][torchregress.inference.block_folds] | Assign whole blocks to ``n_folds`` folds, balancing total size (or weight). |
 | [`cross_fit_density_ratio`][torchregress.inference.cross_fit_density_ratio] | Out-of-fold density ratio \(r(x) = p_T(x) / p_G(x)\) ``[n]`` at the gold rows. |
-| [`cross_fit_predict`][torchregress.inference.cross_fit_predict] | Out-of-fold gold predictions and fold-averaged unlabeled predictions. |
 | [`doubly_robust_scores`][torchregress.inference.doubly_robust_scores] | One value per row and treatment whose mean is the outcome under that treatment. |
 | [`likelihood_ratio_statistic`][torchregress.inference.likelihood_ratio_statistic] | Likelihood-ratio statistic \(\lambda = s_{\max} - s(\theta_0, x)\). |
 | [`maximize_score`][torchregress.inference.maximize_score] | Batched global maximization of a score over a box (the MLE). |
@@ -32,8 +31,6 @@ icon: lucide/sigma
 | [`ppi_mean`][torchregress.inference.ppi_mean] | Mean of an outcome, from a few labels and many predictions. |
 | [`ppi_quantile`][torchregress.inference.ppi_quantile] | Quantile of an outcome, from a few labels and many predictions. |
 | [`profile_interval`][torchregress.inference.profile_interval] | Profile-likelihood interval for one parameter, batched over rows. |
-| [`project_monotone_cdf`][torchregress.inference.project_monotone_cdf] | Nearest point to ``x`` with \(0 \le \theta_1 \le \dots \le \theta_K \le 1\). |
-| [`project_simplex`][torchregress.inference.project_simplex] | Nearest point to ``x`` with entries \(\ge 0\) that sum to one. |
 
 ::: torchregress.inference.CriticalValueRegressor
     options:
@@ -83,10 +80,6 @@ icon: lucide/sigma
     options:
       heading_level: 2
 
-::: torchregress.inference.cross_fit_predict
-    options:
-      heading_level: 2
-
 ::: torchregress.inference.doubly_robust_scores
     options:
       heading_level: 2
@@ -112,13 +105,5 @@ icon: lucide/sigma
       heading_level: 2
 
 ::: torchregress.inference.profile_interval
-    options:
-      heading_level: 2
-
-::: torchregress.inference.project_monotone_cdf
-    options:
-      heading_level: 2
-
-::: torchregress.inference.project_simplex
     options:
       heading_level: 2
