@@ -39,7 +39,7 @@ from torch.distributions import (
 )
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution
-from torchregress.distributions._support import log_density
+from torchregress.distributions._support import is_a, log_density, with_moments
 from torchregress.distributions._univariate import _cdf_ends
 from torchregress.distributions.masking import match_target
 from torchregress.distributions.operators import _covariance, _diag_normal, _per_target
@@ -145,9 +145,9 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
         bins = dist.density.log().expand_as(probs)  # log_p is one of them, to the last bit
         level = (probs * (bins > log_p)).sum(-1) + 0.5 * (probs * (bins == log_p)).sum(-1)
         return level.clamp(0.0, 1.0)
-    if type(dist) is Normal:
+    if is_a(dist, Normal):
         return torch.special.erf(((y - dist.loc) / dist.scale).abs() / math.sqrt(2.0))
-    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
+    gaussian = is_a(dist, MultivariateNormal, LowRankMultivariateNormal)
     if not gaussian and _diag_normal(dist) is None:
         return None
     half_m2 = (log_density(dist, dist.mean) - log_density(dist, y)).clamp_min(0.0)
@@ -307,7 +307,7 @@ def calibration_error(
     pred = as_dist(pred, "calibration_error")
     value = pit(pred, y_true)
     if levels is None:
-        base = pred.base_dist if isinstance(pred, Independent) else pred
+        base = pred.base_dist if is_a(pred, Independent) else pred
         shared = isinstance(base, QuantileDistribution) and base.levels.dim() == 1
         levels = base.levels if shared else torch.linspace(0.05, 0.95, 19)
     tau = _levels(levels, value)
@@ -599,7 +599,8 @@ def dependence_error(
     scale = covariance.diagonal(dim1=-2, dim2=-1).sqrt()
     correlation = covariance / (scale.unsqueeze(-1) * scale.unsqueeze(-2))
     predicted = correlation.reshape(-1, *correlation.shape[-2:]).mean(0)
-    empirical = torch.corrcoef(((y - dist.mean) / scale).reshape(-1, y.shape[-1]).mT)
+    residual = (y - with_moments(dist).mean) / scale
+    empirical = torch.corrcoef(residual.reshape(-1, y.shape[-1]).mT)
     return {
         "predicted": predicted,
         "empirical": empirical,

@@ -23,6 +23,7 @@ back to draws).
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union, cast
@@ -48,7 +49,16 @@ from ..distributions._affine import _apply, _Map
 from ..distributions._draws import MARGINALS, MOMENTS, kept_draws
 from ..distributions._recalibrated import RecalibratedJoint
 from ..distributions._special import _lower_factor
-from ..distributions._support import Density, atoms, density, pooled, stacked, within
+from ..distributions._support import (
+    Density,
+    atoms,
+    density,
+    is_a,
+    pooled,
+    stacked,
+    with_moments,
+    within,
+)
 from ..distributions._univariate import _from_normal_scores, _normal_scores
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
@@ -74,6 +84,7 @@ from ..distributions.operators import (
 from ..distributions.pytree import (
     _PROVENANCE,
     _draw,
+    _lean,
     _map_params,
     _Normal,
     _reference_tensor,
@@ -368,7 +379,7 @@ def _view(dist: Distribution) -> JointPredictive:
         return SampleJoint(dist.samples)
     if type(dist) is Mixture:
         return MixtureJoint([as_joint(c) for c in dist.components], dist.logits)
-    if isinstance(dist, TransformedDistribution) and not atoms(dist):
+    if is_a(dist, TransformedDistribution) and not atoms(dist):
         units = _affine_map(dist)
         if units is not None:
             return rescale(as_joint(dist.base_dist), *units)
@@ -462,20 +473,20 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
     if normal is not None:
         loc, scale = normal.loc, normal.scale
         return (lambda y: (y - loc) / scale), (lambda z: loc + scale * z)
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+    if is_a(dist, MultivariateNormal, LowRankMultivariateNormal):
         return _latent_maps(_view(dist))
     forward: Callable[[Tensor], Tensor]
     if isinstance(dist, FlowDistribution):
         forward, inverse, base = dist._to_base, dist._from_base, dist.base
     elif isinstance(dist, NormalizingFlow):
         forward, inverse, base = dist.transform, dist.transform.inv, dist.base
-    elif isinstance(dist, TransformedDistribution):
+    elif is_a(dist, TransformedDistribution):
         inverse, base = ComposeTransform(dist.transforms), dist.base_dist
         forward = inverse.inv
     elif isinstance(dist, RecalibratedJoint):
         marginals, dtype, base = dist.marginals, _reference_tensor(dist).dtype, dist.base
         forward, inverse = (lambda y: marginals.pull(y)[0].to(dtype)), marginals.push
-    elif isinstance(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
+    elif is_a(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
         each = dist.base_dist
         if isinstance(each, Empirical) or atoms(each):
             return None
@@ -491,9 +502,10 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
 
 def _has_density(dist: Distribution) -> bool:
     """``False`` for draws, also transformed or as the components of a mixture."""
-    while isinstance(dist, (MixtureSameFamily, TransformedDistribution)):
-        mixed = isinstance(dist, MixtureSameFamily)
-        dist = dist.component_distribution if mixed else dist.base_dist
+    if is_a(dist, MixtureSameFamily):
+        return _has_density(dist.component_distribution)
+    if is_a(dist, TransformedDistribution):
+        return _has_density(dist.base_dist)
     return not isinstance(dist, Empirical) and getattr(dist, "has_density", True)
 
 
@@ -504,7 +516,7 @@ class DistributionJoint(JointPredictive):
         self.distribution = distribution
         super().__init__(distribution.batch_shape, distribution.event_shape)
         self.has_density = _has_density(distribution)
-        self.has_rsample = distribution.has_rsample
+        self.has_rsample = _lean(distribution).has_rsample
         self.exact_marginals = exact_marginals(distribution)
         self.has_latent = _latent_maps(distribution) is not None
 
@@ -516,7 +528,7 @@ class DistributionJoint(JointPredictive):
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         if not self.has_rsample:
             return super().rsample(sample_shape)
-        return self.distribution.rsample(sample_shape_of(sample_shape))
+        return _lean(self.distribution).rsample(sample_shape_of(sample_shape))
 
     def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
         y = self._check(value)
@@ -549,12 +561,17 @@ class DistributionJoint(JointPredictive):
     def _closed_marginals(self) -> Optional[Distribution]:
         return _closed_marginals(self.distribution)
 
+    def _known(self, name: str) -> Optional[Tensor]:
+        """A moment by the formula of the distribution, if it has one."""
+        if with_moments(self.distribution) is self.distribution:
+            with contextlib.suppress(NotImplementedError):
+                return cast(Tensor, getattr(self.distribution, name))
+        return None
+
     @property
     def mean(self) -> Tensor:
-        try:
-            return self.distribution.mean
-        except NotImplementedError:
-            return super().mean
+        known = self._known("mean")
+        return super().mean if known is None else known
 
     @property
     def covariance_matrix(self) -> Tensor:
@@ -563,10 +580,8 @@ class DistributionJoint(JointPredictive):
 
     @property
     def variance(self) -> Tensor:
-        try:
-            return self.distribution.variance
-        except NotImplementedError:
-            return super().variance
+        known = self._known("variance")
+        return super().variance if known is None else known
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -41,10 +41,10 @@ from ..distributions import (
     tree_map,
 )
 from ..distributions._special import _lower_factor, _sum_factor
-from ..distributions._support import log_density
+from ..distributions._support import is_a, log_density
 from ..distributions._univariate import _quantile
 from ..distributions.operators import _in_layout, _root
-from ..distributions.pytree import _reference_tensor
+from ..distributions.pytree import _expanded, _reference_tensor
 from ..losses.base import BaseLoss
 from ..utils.numerics import full_precision, inverse_softplus, traced
 
@@ -104,13 +104,13 @@ def _normals(law: Distribution) -> Optional[_Normals]:
         log_w = law.probs.expand_as(half).clamp_min(torch.finfo(edges.dtype).tiny).log()
         return _Normals(log_w, centres[..., None], half[..., None, None])
     log_w = None
-    if isinstance(law, MixtureSameFamily):
+    if is_a(law, MixtureSameFamily):
         log_w, law = cast(Tensor, law.mixture_distribution.logits), law.component_distribution
-    if isinstance(law, (MultivariateNormal, LowRankMultivariateNormal)):
+    if is_a(law, MultivariateNormal, LowRankMultivariateNormal):
         loc, root = law.loc, cast(Tensor, _root(law))
     else:
-        base = law.base_dist if isinstance(law, Independent) else law
-        if type(base) is not Normal:
+        base = law.base_dist if is_a(law, Independent) else law
+        if not is_a(base, Normal):
             return None
         loc, scale = (p if law.event_shape else p[..., None] for p in (base.loc, base.scale))
         root = scale.diag_embed()
@@ -186,7 +186,7 @@ def _read(
                 "work: Empirical(label.sample((64,)), event_dims=1)"
             )
         log_w, loc, root = _relevant(laws or cast(_Normals, _normals(_slices(law))))
-        tied = bool(law.event_shape) and not isinstance(law, (Independent, Empirical))
+        tied = bool(law.event_shape) and not is_a(law, Independent, Empirical)
     else:  # exact values
         loc = torch.as_tensor(label)
         loc = loc.reshape(len(loc), 1, -1)
@@ -386,7 +386,8 @@ class LabelSource(nn.Module):
         if self.outliers is not None:
             wrong = tree_map(lambda t: t.to(like), self.outliers)
             if not one:
-                wrong = Independent(wrong.expand((len(self.targets),)), 1, validate_args=False)
+                wrong = _expanded(wrong, torch.Size((len(self.targets),)))
+                wrong = Independent(wrong, 1, validate_args=False)
             logit = self._of(self.outlier_logit, context, like).reshape(-1)
             law = mixture([law, wrong], torch.stack([torch.zeros_like(logit), logit], -1))
         return _in_layout(law, pred) if alone else law

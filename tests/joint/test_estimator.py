@@ -793,7 +793,7 @@ def test_data_are_checked() -> None:
     for interest, message in (([5], r"target index 5 is outside \[0, 3\)"), ([0, 0], "distinct")):
         with pytest.raises(ValueError, match=message):
             model.region(x[:3], interest=interest)
-    with pytest.raises(ValueError, match="needs at least 99: raise alpha"):
+    with pytest.raises(ValueError, match="needs at least 99: raise alpha, fit with cv=5"):
         model.region(x[:3], alpha=0.01)
 
 

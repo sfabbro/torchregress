@@ -18,6 +18,7 @@ from torch.distributions import (
 )
 
 from ..distributions._special import _low_rank_terms, _observed_terms
+from ..distributions._support import is_a
 from ..distributions.crps import exact_crps
 from ..distributions.masking import decoupled, fill_masked, match_target
 from ..utils.numerics import matvec
@@ -132,7 +133,7 @@ class GaussianNLLLoss(DistributionLoss):
     ) -> tuple[Normal, Tensor]:
         """The Normal per entry, and the target in its shape with masked entries filled."""
         dist = self._resolve(y_pred)
-        dist = dist.base_dist if isinstance(dist, Independent) else dist
+        dist = dist.base_dist if is_a(dist, Independent) else dist
         target = match_target(dist, target)
         if mask is not None:
             target = fill_masked(dist, target, effective_weights(target, mask) > 0)

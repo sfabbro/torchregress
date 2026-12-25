@@ -29,13 +29,15 @@ from ..utils.numerics import row_blocks, traced
 from ..utils.validation import as_dist
 from ._affine import AffineTransformed, _apply, _Map
 from ._special import _lower_factor
-from ._support import Transformed, atoms, counts
+from ._support import Transformed, atoms, counts, is_a, with_moments
 from .empirical import Empirical
 from .operators import Mixture, _per_row, _root
 from .pytree import (
     _SET,
     BoundsSet,
+    _adopt,
     _carry_bounds,
+    _Inverse,
     _map_params,
     _reference_tensor,
     _widest,
@@ -91,6 +93,9 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
         for part in transform.parts:
             dist = _through(part, dist)
         return dist
+    if type(transform) is _Inverse and type(transform.inv) is AffineTransform:
+        units = transform.inv
+        transform = AffineTransform(-units.loc / units.scale, 1.0 / units.scale, units.event_dim)
     if type(transform) is AffineTransform:
         scale = torch.as_tensor(transform.scale)
         if not traced() and not bool((scale.abs() > 0).all()):
@@ -108,17 +113,20 @@ def _transformed(transform: Transform, dist: Any) -> Distribution:
         event += transform.codomain.event_dim
         return Empirical(transform(dist.samples), 0, event, validate_args=False)
     if not (transform.domain.event_dim or transform.codomain.event_dim):  # a map of single values
-        if type(dist) is Independent:
+        if is_a(dist, Independent):
             base = _through(transform, dist.base_dist)
             return Independent(base, dist.reinterpreted_batch_ndims, validate_args=False)
-        if type(dist) is Normal and type(transform) is ExpTransform:
+        if is_a(dist, Normal) and type(transform) is ExpTransform:
             return LogNormal(dist.loc, dist.scale, validate_args=False)
+        if is_a(dist, LogNormal) and type(transform) is _Inverse:
+            if type(transform.inv) is ExpTransform:
+                return Normal(dist.loc, dist.scale, validate_args=False)
         parts = getattr(dist, "components", [getattr(dist, "component_distribution", None)])
         # The slope counts in the parts without a point mass, and draws stay draws.
         if (atoms(dist) and not counts(dist)) or any(type(c) is Empirical for c in parts):
             if isinstance(dist, Mixture):
                 return Mixture([_through(transform, c) for c in dist.components], dist.logits)
-            if isinstance(dist, MixtureSameFamily):
+            if is_a(dist, MixtureSameFamily):
                 event = len(dist.event_shape)
 
                 def spread(t: Tensor) -> Tensor:  # over the components
@@ -156,7 +164,8 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     with ``propagate(units, dist)``. Units in double precision give a prediction in double
     precision: the single precision of a network has not the digits of a date. An affine transform
     keeps the family of ``dist``, whichever it is (with a negative scale, if the family is
-    symmetric), and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``. Any other gives a
+    symmetric), and ``ExpTransform`` turns a ``Normal`` into a ``LogNormal``; ``units.inv`` goes
+    back. Any other, one of your own included, gives a
     :class:`~torch.distributions.transformed_distribution.TransformedDistribution`, for one target
     with its CDF, quantiles, mean and variance. The values of a count and the bounds of
     :func:`censor` keep their probabilities.
@@ -207,6 +216,7 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     """
     dist = as_dist(dist, "propagate(fn, dist)")
     if isinstance(fn, Transform):
+        _adopt(fn)
         if not _follows(getattr(dist, _SET, None), fn):
             raise TypeError(
                 "propagate: the calibrated set that this prediction carries does not follow this "
@@ -219,12 +229,13 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
         out = torch.cat([each(x[rows]) for rows in row_blocks(len(x), x[0].numel())])
         lead = x.shape if x.dim() < 3 and not dist.event_shape else x.shape[:-1]
         return Empirical(out, 0, int(out.shape not in (lead, (*lead, 1))), validate_args=False)
-    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
-    if not gaussian and dist.event_shape and not isinstance(dist, Independent):
+    gaussian = is_a(dist, MultivariateNormal, LowRankMultivariateNormal)
+    if not gaussian and dist.event_shape and not is_a(dist, Independent):
         raise TypeError(
             f"propagate cannot read the covariance of a {type(dist).__name__}; pass "
             "MultivariateNormal(mean, covariance_matrix)"
         )
+    dist = with_moments(dist)
     x, of_rows = dist.mean, fn
     if x.dim() < 2 and not dist.event_shape:  # one number per row
         x, of_rows = x.unsqueeze(-1), lambda rows: fn(rows.squeeze(-1))

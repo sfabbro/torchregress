@@ -15,7 +15,7 @@ from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
 from ..distributions._draws import MARGINALS, kept_draws
 from ..distributions._recalibrated import Recalibrated, RecalibratedJoint, _Spline, range_map
-from ..distributions._support import density
+from ..distributions._support import density, is_a
 from ..distributions._univariate import _score_ends
 from ..distributions.empirical import Empirical, QuantileDistribution
 from ..distributions.masking import fill_masked
@@ -133,7 +133,7 @@ def _apply_maps(
         new = Recalibrated(base, maps, cell)
         if not dist.event_shape:
             return new
-        if isinstance(dist, Independent):
+        if is_a(dist, Independent):
             return Independent(new, 1, validate_args=False)
         return RecalibratedJoint(dist, new)
     # Each draw moves to the new quantile at its level, so the ranks of the draws stay.

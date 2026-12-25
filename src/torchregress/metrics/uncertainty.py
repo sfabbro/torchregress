@@ -10,8 +10,9 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution
 
-from ..distributions._support import log_density
+from ..distributions._support import log_density, with_moments
 from ..distributions.operators import _alike, _per_row, mixture
+from ..distributions.pytree import _expanded, _lean
 from ._common import as_float
 
 __all__ = ["risk_coverage_curve", "uncertainty_decomposition"]
@@ -88,10 +89,12 @@ def uncertainty_decomposition(
     if measure == "entropy":
         return _entropies(components, logits, dim, axis, n_samples)
     if isinstance(components, Distribution):
-        means, variances = (t.movedim(axis, 0) for t in (components.mean, components.variance))
+        parts = with_moments(components)
+        means, variances = (t.movedim(axis, 0) for t in (parts.mean, parts.variance))
     else:
-        means = torch.stack([m.mean for m in components])
-        variances = torch.stack([m.variance for m in components])
+        members = [with_moments(m) for m in components]
+        means = torch.stack([m.mean for m in members])
+        variances = torch.stack([m.variance for m in members])
     weight = _member_weights(logits, means)
     mean = (weight * means).sum(0)
     aleatoric = (weight * variances).sum(0)
@@ -125,12 +128,12 @@ def _entropies(
     shape = torch.Size([n_samples])
     with torch.no_grad():
         if isinstance(components, Distribution):
-            draws = components.sample(shape)  # [S, *batch, *event], with the members in the batch
+            draws = _lean(components).sample(shape)  # [S, *batch, *event], members in the batch
             own = log_density(components, draws).mean(0).movedim(axis, 0)
             pooled = log_density(pool, draws.movedim(1 + axis, 0)).mean(1)
         else:
-            members = [m.expand(pool.batch_shape) for m in components]
-            samples = [m.sample(shape) for m in members]
+            members = [_expanded(m, pool.batch_shape) for m in components]
+            samples = [_lean(m).sample(shape) for m in members]
             own = torch.stack([log_density(m, y).mean(0) for m, y in zip(members, samples)])
             pooled = torch.stack([log_density(pool, y).mean(0) for y in samples])
         weight = _member_weights(logits, own)

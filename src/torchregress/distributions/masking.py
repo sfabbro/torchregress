@@ -29,6 +29,7 @@ from ._support import (
     density,
     elementwise,
     invert,
+    is_a,
     pooled,
     stacked,
     support_point,
@@ -136,7 +137,7 @@ def observed_log_prob(
         raise ValueError("partial masks are supported for vector events only")
     row = mask.any(-1)
     target = fill_masked(dist, target, mask)
-    if bool((row == mask.all(-1)).all()):  # only whole rows are missing
+    if not traced() and bool((row == mask.all(-1)).all()):  # only whole rows are missing
         return _checked(dist, density(dist, target), strict), row
     return _checked(dist, _observed(dist, target, mask), strict), row
 
@@ -147,7 +148,7 @@ def _checked(dist: Distribution, found: Density, strict: bool) -> Tensor:
     if inside is None:
         return lp
     if strict and not traced() and not bool(inside.all()):
-        while isinstance(dist, Independent):
+        while is_a(dist, Independent):
             dist = dist.base_dist
         raise ValueError(
             f"{int((~inside).sum())} of {inside.numel()} rows have a target outside the support "
@@ -160,15 +161,15 @@ def exact_marginals(dist: Distribution) -> bool:
     """Whether :func:`observed_log_prob` can integrate out some targets of a row."""
     if getattr(dist, "exact_marginals", False):  # it takes mask= itself
         return True
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         return dist.reinterpreted_batch_ndims == 1
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+    if is_a(dist, MultivariateNormal, LowRankMultivariateNormal):
         return True
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         return exact_marginals(dist.component_distribution)
     if isinstance(dist, Mixture):
         return all(exact_marginals(c) for c in dist.components)
-    if isinstance(dist, TransformedDistribution):
+    if is_a(dist, TransformedDistribution):
         return elementwise(dist) is not None and exact_marginals(dist.base_dist)
     return False
 
@@ -186,17 +187,17 @@ def _observed(dist: Any, target: Tensor, mask: Tensor) -> Density:
         if hasattr(dist, "_density"):
             return dist._density(target, mask)
         return dist.log_prob(target, mask=mask), None
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         lp, inside = density(dist.base_dist, target)
         inside = None if inside is None else (inside | ~mask).all(-1)
         return torch.where(mask, lp, 0.0).sum(-1), inside
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+    if is_a(dist, MultivariateNormal, LowRankMultivariateNormal):
         return _observed_gaussian(dist, target, mask), None
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         lp, inside = _observed(
             dist.component_distribution, target.unsqueeze(-2), mask.unsqueeze(-2)
         )
-        log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
+        log_w = torch.log_softmax(cast(Tensor, dist.mixture_distribution.logits), dim=-1)
         return pooled(log_w + lp, inside, -1)
     if isinstance(dist, Mixture):
         lp, inside = stacked([_observed(c, target, mask) for c in dist.components])

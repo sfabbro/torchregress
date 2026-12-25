@@ -13,7 +13,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution, Independent
 
-from .distributions._support import atoms, with_moments
+from .distributions._support import atoms, is_a, with_moments
 from .distributions.pytree import _reference_tensor
 from .utils.validation import as_dist, match_shape
 
@@ -78,19 +78,19 @@ def center(pred: Prediction, who: str) -> Tensor:
 
 def mean_and_variance(dist: Distribution, who: str) -> tuple[Tensor, Tensor]:
     """Both from one integral, for the distributions that have no formula."""
-    dist = with_moments(dist)
-    base: Any = scalar_base(dist)
+    known = with_moments(dist)
+    base: Any = scalar_base(known)
     try:
         if getattr(base, "_by_quadrature", False):
             return base._moments()
-        return dist.mean, dist.variance
+        return known.mean, known.variance
     except NotImplementedError as err:
         raise _lacks(dist, "mean and variance", who, err) from err
 
 
 def scalar_base(dist: Distribution) -> Distribution:
     """The distribution of one component of an ``Independent`` one."""
-    while isinstance(dist, Independent):
+    while is_a(dist, Independent):
         dist = dist.base_dist
     return dist
 

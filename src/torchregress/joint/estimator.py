@@ -1210,10 +1210,11 @@ class JointRegressor(Parameters):
         lowest = min(alpha_levels(alpha)[0])
         n_complete, need = int(rows.complete.sum()), rows_needed(lowest)
         if n_complete < need:
+            more = ", fit with cv=5 to calibrate on every row, or call calibrate() with more rows"
             raise ValueError(
                 f"only {n_complete} complete calibration rows (every target observed); a region "
                 f"at alpha = {lowest} needs at least {need}: raise alpha"
-                + ("" if self._cross else " or conformal_fraction, or call calibrate() with more")
+                + ("" if self._cross else more)
             )
         # Rows with missing targets calibrate a second region, for test rows with a mask.
         masked = self.score_fn or MahalanobisScore()

@@ -5,7 +5,18 @@ import math
 import pytest
 import torch
 import torch.nn.functional as F
-from torch.distributions import Distribution, Independent, Laplace, MixtureSameFamily, Normal
+from torch.distributions import (
+    Beta,
+    Distribution,
+    Gamma,
+    Independent,
+    Laplace,
+    LogNormal,
+    MixtureSameFamily,
+    Normal,
+    Poisson,
+    kl_divergence,
+)
 from torch.utils.data import DataLoader, TensorDataset
 
 from torchregress.distributions import Empirical, Histogram, QuantileDistribution, mixture
@@ -518,6 +529,27 @@ def test_predictive_agreement_score_values() -> None:
     score = predictive_agreement_score(views, n_support=64)
     assert score.shape == (2,)
     assert torch.all(score >= 0.0)
+
+
+@pytest.mark.parametrize(
+    "family, values",
+    [(Gamma, (3.0, 0.8)), (LogNormal, (1.0, 0.4)), (Beta, (3.0, 2.0)), (Poisson, (3.0,))],
+)
+def test_views_whose_support_has_ends(family: type, values: tuple[float, ...]) -> None:
+    """The grid goes beyond them."""
+    first = [torch.full((3,), value) for value in values]
+    p, q = family(*(1.05 * t for t in first)), family(*(t.requires_grad_() for t in first))
+    score = predictive_agreement_score([p, q], n_support=2000, gaussian_std_span=9.0)
+    exact = 0.5 * (kl_divergence(p, q) + kl_divergence(q, p))
+    torch.testing.assert_close(score, exact, rtol=0.02, atol=0.0)
+    loss = distributional_pseudo_loss(q, mixture([p, p]), n_support=2000, gaussian_std_span=9.0)
+    if family is Poisson:
+        lp = p.log_prob(torch.arange(40.0)[:, None])
+        entropy = -(lp.exp() * lp).sum(0)
+    else:
+        entropy = p.entropy()
+    torch.testing.assert_close(loss, (entropy + kl_divergence(p, q)).mean(), rtol=0.0, atol=0.01)
+    assert all(g.isfinite().all() for g in torch.autograd.grad(loss, first))
 
 
 def _tiny_trainer_setup(lr: float = 5e-3):

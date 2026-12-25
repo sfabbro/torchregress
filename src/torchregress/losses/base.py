@@ -30,6 +30,7 @@ from torch.distributions import (
     transform_to,
 )
 
+from ..distributions._support import is_a
 from ..distributions.families import GEV, SkewT
 from ..distributions.masking import observed_log_prob
 from ..utils.numerics import full_precision, not_half
@@ -227,7 +228,7 @@ class DistributionLoss(BaseLoss):
     def _resolve(self, pred: Any) -> Distribution:
         if not isinstance(pred, Distribution):
             return self.distribution(pred)
-        base = pred.base_dist if isinstance(pred, Independent) else pred
+        base = pred.base_dist if is_a(pred, Independent) else pred
         if self.accepts and not isinstance(base, self.accepts):
             names = ", ".join(t.__name__ for t in self.accepts)
             raise TypeError(

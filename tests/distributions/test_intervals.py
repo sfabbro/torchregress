@@ -139,6 +139,15 @@ def test_far_tails_of_mixtures_and_noisy_targets(upper: bool, dtype: torch.dtype
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_far_quantiles_of_a_censored_law_are_those_of_the_law(dtype: torch.dtype) -> None:
+    """In single precision ``1 - F`` has no digits left there."""
+    law = D.Laplace(torch.zeros(2, dtype=dtype), 1.0)
+    low, high = interval(censor(law, low=-1.0), alpha=1e-12)
+    assert (low == -1.0).all()
+    torch.testing.assert_close(high, interval(law, alpha=1e-12)[1])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
 def test_an_interval_holds_the_point_masses_at_its_ends(dtype: torch.dtype) -> None:
     share = torch.linspace(0.06, 0.6, 500, dtype=dtype)
     at = _r(500).to(dtype)

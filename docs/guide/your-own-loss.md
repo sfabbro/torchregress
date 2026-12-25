@@ -65,10 +65,70 @@ loss_fn = WithBackground()
 You do not need a class for
 
 - a family of `torch.distributions`: [`DistributionNLLLoss(Gumbel)`][torchregress.losses.DistributionNLLLoss]
-  builds the head;
+  builds the head, also for a class of your own (below);
 - a likelihood that you use once: `nll(dist, y)` takes any distribution, also one made with the
   [operators](compose.md);
 - a sum of losses or a penalty: `loss_a(out, y) + 0.1 * penalty`.
+
+## A distribution of your own
+
+Write its density and its CDF, here for a target whose spread differs on the two sides of its peak:
+
+```python
+import math
+
+from torch.distributions import Distribution, constraints
+
+
+class SplitNormal(Distribution):
+    """Two halves of a normal distribution, each with its own width."""
+
+    arg_constraints = {
+        "loc": constraints.real, "left": constraints.positive, "right": constraints.positive
+    }
+    support = constraints.real
+
+    def __init__(self, loc, left, right, validate_args=None):
+        self.loc, self.left, self.right = torch.broadcast_tensors(loc, left, right)
+        super().__init__(self.loc.shape, validate_args=validate_args)
+
+    def _half(self, y):
+        scale = torch.where(y < self.loc, self.left, self.right)
+        return (y - self.loc) / scale, scale / (self.left + self.right)
+
+    def log_prob(self, y):
+        z, _ = self._half(y)
+        return math.log(math.sqrt(2 / math.pi)) - (self.left + self.right).log() - z.square() / 2
+
+    def cdf(self, y):
+        z, share = self._half(y)
+        below = 2 * share * torch.special.ndtr(z)
+        return torch.where(z < 0, below, 1 - 2 * share * torch.special.ndtr(-z))
+```
+
+It is now a head for a network, and a prediction in every function:
+
+```python
+from torchregress.distributions import convolve, interval
+from torchregress.losses import DistributionNLLLoss
+
+split_fn = DistributionNLLLoss(SplitNormal)              # 3 outputs per target
+p = split_fn.distribution(torch.zeros(4, 3))
+low, high = interval(convolve(p, Normal(0.0, 0.2)), alpha=0.1)
+```
+
+The mean, the variance, the quantiles, the scores and the draws that a function needs all come from
+the CDF. Add `rsample` for faster draws, and for `p.sample()`.
+
+A class derived from one of PyTorch, such as `Normal` or `MixtureSameFamily`, keeps the formulas of its
+parent, unless it writes a `log_prob` of its own. Then it needs a `cdf` of its own too, and only the
+parameters and the support are still those of the parent. The distributions of GPyTorch and Pyro work
+as those of PyTorch do.
+
+The operators take the parameters apart and build the distribution again. For this, the constructor
+keeps each argument as an attribute of the same name, and `arg_constraints` lists the tensors among
+them. A `Transform` of your own, written by the same two rules, goes into
+[`propagate`][torchregress.distributions.propagate].
 
 ## Check it
 

@@ -76,6 +76,7 @@ from torch.distributions import Distribution, Independent, MultivariateNormal
 from torch.types import _size
 
 from .._parameters import Shown
+from ..distributions._support import is_a
 from ..distributions._univariate import _from_normal_scores, _normal_scores
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
@@ -109,7 +110,7 @@ _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
 def _univariate(marginals: Distribution) -> Distribution:
     """The univariate distributions behind ``Independent(marginals, 1)``."""
-    while isinstance(marginals, Independent):
+    while is_a(marginals, Independent):
         marginals = marginals.base_dist
     return marginals
 

@@ -340,6 +340,26 @@ def test_crps_with_normal_noise_trains(name: str) -> None:
         torch.testing.assert_close(one, two, atol=2e-3, rtol=0)
 
 
+def test_crps_with_normal_noise_of_a_map_with_a_pole() -> None:
+    """The reciprocal of a gamma is infinite at the end 0 of the gamma's support."""
+    y = torch.tensor([0.4, 2.5], dtype=F64)
+    a = torch.tensor([3.0, 6.0], dtype=F64, requires_grad=True)
+
+    def law(a: torch.Tensor) -> D.Distribution:
+        return convolve(D.InverseGamma(a, 2.0), D.Normal(0.0 * y, 0.4))
+
+    def score(a: torch.Tensor) -> torch.Tensor:
+        return crps(law(a), y, reduction="none")
+
+    x = law(a).sample((1_000_000,))
+    drawn = (x - y).abs().mean(0) - 0.5 * (x[::2] - x[1::2]).abs().mean(0)
+    torch.testing.assert_close(score(a), drawn, atol=4e-3, rtol=0)
+    (slope,) = torch.autograd.grad(score(a).sum(), a)
+    step = 1e-4
+    change = (score(a + step) - score(a - step)) / (2.0 * step)
+    torch.testing.assert_close(slope, change, rtol=1e-3, atol=1e-6)
+
+
 def test_crps_with_normal_noise_of_one_law() -> None:
     """Without a batch axis, and with the noise first."""
     one = convolve(D.Normal(0.0, 0.5), D.StudentT(3.0, 1.0, 2.0))

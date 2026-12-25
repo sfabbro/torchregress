@@ -36,6 +36,7 @@ from torch.distributions import (
 from torchregress.distributions import Histogram, QuantileDistribution
 from torchregress.distributions._draws import MARGINALS
 from torchregress.distributions._special import _lower_factor, _observed_terms
+from torchregress.distributions._support import is_a, with_moments
 from torchregress.distributions._univariate import _quantile
 from torchregress.distributions.crps import ensemble_crps, exact_crps
 from torchregress.distributions.masking import match_target, observed_log_prob
@@ -122,7 +123,8 @@ def crps(
     :class:`~torchregress.distributions.Empirical` (fair estimator),
     :class:`~torchregress.distributions.QuantileDistribution` and
     :class:`~torchregress.distributions.Histogram` (piecewise-linear CDF). Any other
-    distribution with a CDF is integrated numerically, with an error near 1e-5 of the score.
+    distribution with a CDF is integrated numerically, with an error near 1e-5 of the score if it
+    has a mean.
     Only one without a CDF, such as a flow over several targets, is scored on ``n_samples``
     draws, by the same fair estimator, which has no bias at any number of draws. A vector event
     is scored target by target, ``[N, D]``; :func:`energy_score` is its joint counterpart.
@@ -228,8 +230,8 @@ def _covariance_factor(dist: Distribution, what: str) -> Tensor:
 
 def _gaussian_variogram(dist: Distribution, p: float) -> Optional[Tensor]:
     """``E|X_i - X_j|^p`` of a Gaussian for ``p`` in {1, 2}, ``[..., D, D]``."""
-    gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)) or (
-        isinstance(dist, Independent) and isinstance(dist.base_dist, Normal)
+    gaussian = is_a(dist, MultivariateNormal, LowRankMultivariateNormal) or (
+        is_a(dist, Independent) and is_a(dist.base_dist, Normal)
     )
     if p not in (1.0, 2.0) or not gaussian:
         return None
@@ -322,7 +324,7 @@ def dawid_sebastiani(
         >>> dawid_sebastiani(Normal(torch.zeros(2), torch.ones(2)), torch.ones(2))
         tensor(1.)
     """
-    dist = as_dist(pred, "dawid_sebastiani")
+    dist = with_moments(as_dist(pred, "dawid_sebastiani"))
     y = match_target(dist, y_true)
     if len(dist.event_shape) == 0:
         var = dist.variance
@@ -371,7 +373,7 @@ def reduced_chi2(
         >>> reduced_chi2(right, y).round(decimals=1), reduced_chi2(narrow, y).round(decimals=1)
         (tensor(1.), tensor(3.9000))
     """
-    dist = as_dist(pred, "reduced_chi2")
+    dist = with_moments(as_dist(pred, "reduced_chi2"))
     y = match_target(dist, y_true)
     if len(dist.event_shape) > 1:
         raise ValueError("reduced_chi2 needs a scalar or a vector event (event_shape [D])")
@@ -385,7 +387,7 @@ def reduced_chi2(
         seen = effective_weights(y, mask) > 0
     resid = torch.where(seen, y - dist.mean, 0.0)
     count = seen.sum(-1).to(y.dtype)
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         chi2 = (resid.square() / dist.variance).sum(-1)
     else:
         chi2 = _observed_terms(_covariance_factor(dist, "reduced_chi2"), resid, seen)[0]

@@ -12,6 +12,7 @@ from typing_extensions import Self
 from .._parameters import Shown
 from .._rows import not_fitted
 from ..distributions._special import _lower_factor
+from ..distributions._support import with_moments
 from ._noisy_inputs import noisy_rows
 
 __all__ = ["RegressionCalibration"]
@@ -113,7 +114,7 @@ class RegressionCalibration(Shown):
         floor = _FLOOR * signal.diagonal().sqrt().diag().expand(noise.shape)
         parts = [(eye - gain) @ torch.linalg.cholesky(signal), gain @ _root(noise), floor]
         factor = _lower_factor(torch.cat(parts, dim=-1))
-        like = x.mean
+        like = with_moments(x).mean
         if like.dim() == 1:
             sd = factor[:, 0, 0].expand(len(w))
             return Normal(centre[:, 0].to(like), sd.to(like), validate_args=False)

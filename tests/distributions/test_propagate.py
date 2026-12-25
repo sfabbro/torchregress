@@ -14,11 +14,12 @@ from torch.distributions.transforms import (
     AffineTransform,
     ComposeTransform,
     ExpTransform,
+    PowerTransform,
     SigmoidTransform,
 )
 
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import contains, interval, propagate
+from torchregress.distributions import contains, interval, propagate, tree_map
 from torchregress.losses import GaussianNLLLoss, MixtureDensityLoss
 from torchregress.metrics import crps, nll, report, rmse
 
@@ -77,6 +78,27 @@ def test_exp_of_a_normal_is_a_lognormal_with_moments():
     vector = propagate(ExpTransform(), D.Independent(D.Normal(torch.zeros(4, 2), 0.3), 1))
     assert vector.event_shape == (2,)
     torch.testing.assert_close(vector.mean, torch.full((4, 2), 0.045).exp())
+
+
+@pytest.mark.parametrize("shape", [None, (), (1,), (6, 1)])
+def test_the_inverse_of_the_units_goes_back_to_the_family(shape):
+    base = D.Normal(torch.linspace(-1.0, 1.0, 6)[:, None], 0.3)
+    loc, scale = (v if shape is None else torch.full(shape, v) for v in (500.0, 80.0))
+    linear = AffineTransform(loc, scale)
+    for units in (linear, ComposeTransform([AffineTransform(0.5, 2.0), ExpTransform()])):
+        back = propagate(units.inv, propagate(units, base))
+        assert type(back) is D.Normal
+        torch.testing.assert_close(back.mean, base.mean, rtol=0.0, atol=1e-6)
+        torch.testing.assert_close(back.stddev, base.stddev)
+    heavy = D.StudentT(4.0, base.loc, 0.3)
+    assert type(propagate(linear.inv, propagate(linear, heavy))) is D.StudentT
+
+
+def test_rows_of_the_inverse_of_a_power():
+    base = D.LogNormal(torch.linspace(-1.0, 1.0, 6), 0.3)
+    root = propagate(PowerTransform(torch.tensor(2.0)).inv, base)  # one exponent for all rows
+    part = tree_map(lambda t: t[2:4], root)
+    torch.testing.assert_close(part.cdf(torch.ones(2)), root.cdf(torch.ones(6))[2:4])
 
 
 def test_other_transforms_give_the_exact_transformed_distribution():

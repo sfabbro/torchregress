@@ -17,6 +17,7 @@ from torch.distributions import (
 from torch.linalg import solve_triangular
 
 from ..distributions._special import _lower_factor
+from ..distributions._support import is_a
 from ..distributions.operators import _root
 from ..distributions.propagation import _jacobian
 from ..utils.reduction import effective_weights
@@ -110,8 +111,8 @@ class OrthogonalDistanceRegressionLoss(BaseLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
     ) -> Tensor:
-        base = y_pred.base_dist if isinstance(y_pred, Independent) else y_pred
-        if not isinstance(base, (Normal, *_DENSE)) or not isinstance(target, Normal):
+        base = y_pred.base_dist if is_a(y_pred, Independent) else y_pred
+        if not is_a(base, Normal, *_DENSE) or not is_a(target, Normal):
             raise TypeError(
                 "pass the observed input as Normal(x, sigma_x) or MultivariateNormal(x, cov) and "
                 "the observed target as Normal(y, sigma_y)"

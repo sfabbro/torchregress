@@ -58,7 +58,8 @@ everyone = mixture(p, dim=0)
 
 Each result is a prediction again: train with its `nll`, score it, take its `interval`, or go on. The
 pieces can hold learned parameters, such as the scale of the noise, the share of bad labels, or the
-weights of `gated` from a network, which is then a mixture of experts.
+weights of `gated` from a network, which is then a mixture of experts. A distribution or a transform
+[of your own](your-own-loss.md#a-distribution-of-your-own) composes in the same way.
 
 The rest of the page builds one model from such pieces: labels with known errors and upper limits,
 constraints, an ensemble, a recalibrated conformal interval and a table on disk. The example

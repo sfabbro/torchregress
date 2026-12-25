@@ -38,10 +38,11 @@ from torch import Tensor
 from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 
 from ..utils.numerics import to_f64
+from ._support import is_a, plain
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .operators import _per_target
-from .pytree import _draw, _map_params, _reference_tensor
+from .pytree import _apart, _draw, _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
 
@@ -204,6 +205,7 @@ def _as_tensor(value: Any) -> Tensor:
 
 
 def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
+    dist = plain(dist)
     if type(dist) not in _pytree.SUPPORTED_NODES:
         raise TypeError(
             f"{type(dist).__name__} is not a registered pytree node; store it with "
@@ -221,10 +223,10 @@ def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
 
 
 def _mixture(dist: Distribution) -> dict[str, Tensor]:
-    if type(dist) is Normal:
+    if is_a(dist, Normal):
         loc, scale = dist.loc.unsqueeze(-1), dist.scale.unsqueeze(-1)
         return {"weights": torch.ones_like(loc), "means": loc, "scales": scale}
-    if type(dist) is MixtureSameFamily and type(dist.component_distribution) is Normal:
+    if is_a(dist, MixtureSameFamily) and is_a(dist.component_distribution, Normal):
         comp = dist.component_distribution
         k = comp.batch_shape[-1:]
         weights = cast(Tensor, dist.mixture_distribution.probs).expand(dist.batch_shape + k)
@@ -235,14 +237,11 @@ def _mixture(dist: Distribution) -> dict[str, Tensor]:
     )
 
 
-def _registered(dist: Distribution) -> bool:
-    return type(dist) in _pytree.SUPPORTED_NODES
-
-
 def _rows(dist: Distribution) -> Distribution:
-    """``dist`` with its batch flattened to one row axis (unchanged if unregistered)."""
+    """``dist`` with its batch flattened to one row axis (unchanged if its parameters are not
+    known)."""
     nb = len(dist.batch_shape)
-    if nb == 1 or not _registered(dist):
+    if nb == 1 or not _apart(dist):
         return dist
     rows = math.prod(dist.batch_shape)
     return _map_params(lambda t: t.reshape((rows,) + t.shape[nb:]), dist)

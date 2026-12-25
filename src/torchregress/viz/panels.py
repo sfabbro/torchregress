@@ -11,6 +11,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.distributions import interval
+from torchregress.distributions._support import with_moments
 from torchregress.distributions.intervals import _level
 from torchregress.metrics import calibration_error, coverage, pit
 from torchregress.utils.validation import as_dist, carrier
@@ -200,7 +201,7 @@ def plot_uncertainty(
         >>> len(ax.lines[-1].get_xdata())
         5
     """
-    pred, y = as_dist(pred, "plot_uncertainty"), as_numpy(y_true).reshape(-1)
+    pred, y = with_moments(as_dist(pred, "plot_uncertainty")), as_numpy(y_true).reshape(-1)
     mean = np.broadcast_to(as_numpy(pred.mean).reshape(-1), y.shape)
     sd = np.broadcast_to(as_numpy(pred.stddev).reshape(-1), y.shape)
     groups = np.array_split(np.argsort(sd, kind="stable"), min(bins, y.size))

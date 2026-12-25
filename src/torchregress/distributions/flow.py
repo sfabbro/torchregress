@@ -13,7 +13,7 @@ from torch.distributions import Distribution, Independent, constraints
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
 from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
-from ._support import Integrated
+from ._support import Integrated, is_a
 from ._univariate import _from_normal_scores, _normal_scores
 from .operators import _register_marginal
 from .pytree import _register, _widest
@@ -162,7 +162,7 @@ class _FlowMarginal(Integrated):
     def __init__(self, joint: FlowDistribution) -> None:
         self.joint = joint
         base = joint.base
-        while isinstance(base, Independent):
+        while is_a(base, Independent):
             base = base.base_dist
         self._base = base
         super().__init__(joint.batch_shape, torch.Size(), validate_args=False)

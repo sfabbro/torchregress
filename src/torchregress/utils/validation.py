@@ -41,8 +41,11 @@ def carrier(pred: Any) -> Any:
 
 def as_dist(pred: Any, what: str) -> Distribution:
     """``pred``, checked to be a distribution. A joint region gives the one that carries it."""
+    from ..distributions.pytree import _adopt
+
     pred = carrier(pred)
     if isinstance(pred, Distribution):
+        _adopt(pred)
         return pred
     raise TypeError(
         f"{what} needs a torch.distributions.Distribution, got {type(pred).__name__}. "

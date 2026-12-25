@@ -15,6 +15,7 @@ from .._parameters import Shown
 from .._predictions import scalar_base
 from .._rows import mark, not_fitted
 from ..distributions._recalibrated import Reweighted, log_bin_masses
+from ..distributions.pytree import _lean
 from ..utils.numerics import seeded, to_f64
 
 __all__ = ["LabelShift"]
@@ -115,7 +116,7 @@ class LabelShift(Shown):
             labels = []
             for pred in (source, target):
                 with seeded(0):
-                    labels.append(to_f64(pred.sample().reshape(-1)))  # one draw per row
+                    labels.append(to_f64(_lean(pred).sample().reshape(-1)))  # one draw per row
             self.edges_, kernel = self._bins(torch.cat(labels))
         log_source = to_f64(self._log_mass(source, "LabelShift.fit"))
         log_target = to_f64(self._log_mass(target, "LabelShift.fit"))

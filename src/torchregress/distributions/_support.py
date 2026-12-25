@@ -11,7 +11,7 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Sequence
-from typing import Any, Optional, cast
+from typing import Any, Optional, TypeGuard, TypeVar, cast
 
 import torch
 import torch.utils._pytree as _pytree
@@ -31,9 +31,12 @@ from torch.distributions import (
     Weibull,
     constraints,
 )
+from torch.types import _size
 
 from ..utils.numerics import traced
 from . import _elementary
+
+_T = TypeVar("_T")
 
 
 def shown(dist: Distribution) -> str:
@@ -86,8 +89,8 @@ class Transformed(Integrated, TransformedDistribution):
     __repr__ = shown
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        *rest, last = self.transforms
-        if self.event_shape or not rest or type(last) is not AffineTransform:
+        rest, last = self.transforms[:-1], self.transforms[-1:]
+        if self.event_shape or not rest or type(last := last[0]) is not AffineTransform:
             return super()._moments()
         inner = Transformed(self.base_dist, rest, validate_args=False)
         mean, variance = inner._moments()  # the units, whose gradient the nodes would miss
@@ -106,16 +109,102 @@ class Transformed(Integrated, TransformedDistribution):
 
         return _quantile(self, value) if _is_transformed(self) else super().icdf(value)
 
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        from .pytree import _lean
+
+        return super(Transformed, cast(Transformed, _lean(self))).sample(sample_shape)
+
+    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        from .pytree import _lean
+
+        return super(Transformed, cast(Transformed, _lean(self))).rsample(sample_shape)
+
+
+#: The families of torch and of this library that tensors alone make (:mod:`.pytree` adds them).
+PARAMETRIC: set[type] = set()
+
+
+def ours(cls: type) -> bool:
+    """Whether ``cls`` is of torch or of this library, and not of a user."""
+    return cls.__module__.partition(".")[0] in ("torch", "torchregress")
+
+
+def law_of(cls: type) -> Any:
+    """The class of torch or of this library whose formulas hold for ``cls``: itself, or the one
+    that it is derived from. It is ``cls`` where a user gave it a density of its own in place of
+    that of a class of torch, or other axes; GPyTorch and Pyro compute the same one in another way.
+    """
+    if ours(cls):
+        return cls
+    base = next((base for base in cls.__mro__ if ours(base)), cls)
+    if base in PARAMETRIC or base in (Independent, MixtureSameFamily, TransformedDistribution):
+        for mine in cls.__mro__[: cls.__mro__.index(base)]:
+            same = mine.__module__.partition(".")[0] in ("gpytorch", "pyro")
+            if "event_shape" in vars(mine) or ("log_prob" in vars(mine) and not same):
+                return cls
+    return base
+
+
+def node_of(cls: Any) -> Any:
+    """How to take apart the class of torch or of this library that ``cls`` has the law of, or
+    ``None``."""
+    law = law_of(cls)
+    same = ours(law) and issubclass(cls, Distribution) and cls.log_prob is law.log_prob
+    return _pytree.SUPPORTED_NODES.get(law) if same or law in PARAMETRIC else None
+
+
+def plain(dist: Any) -> Any:
+    """``dist`` as torch's own object, if a class that a user derived from one of its families has
+    the law of the family; so are the distributions that it is made of."""
+    cls = type(dist)
+    if ours(cls) or (node := node_of(cls)) is None:
+        return dist
+    parts, context = node.flatten_fn(dist)
+    return node.unflatten_fn(
+        [plain(p) if isinstance(p, Distribution) else p for p in parts], context
+    )
+
+
+def is_a(dist: Any, *families: type[_T]) -> TypeGuard[_T]:
+    """Whether the formulas of one of ``families`` hold for ``dist``."""
+    law = law_of(type(dist))
+    return ours(law) and issubclass(law, families)
+
+
+def gives(dist: Any, name: str) -> bool:
+    """Whether ``dist`` has the method, the property or the attribute ``name`` for its own law:
+    those that a class with a law of its own inherits from a family are not (:func:`law_of`)."""
+    for base in type(dist).__mro__:
+        if name in vars(base):
+            inherited = ours(base) and not ours(law_of(type(dist)))
+            return base is not Distribution and not inherited
+    return hasattr(dist, name)
+
+
+def has_moments(dist: Distribution) -> bool:
+    """Whether the class of ``dist`` has a mean and a variance."""
+    return gives(dist, "mean") and gives(dist, "variance")
+
 
 def with_moments(dist: Distribution) -> Distribution:
-    """``dist``, or in place of torch's own ``TransformedDistribution``, which has no mean, a
-    :class:`Transformed`."""
-    if type(dist) is TransformedDistribution:
-        return Transformed(dist.base_dist, dist.transforms, validate_args=False)
-    if type(dist) is Independent:
+    """``dist``, or where its class has no mean or no variance, as torch's own
+    ``TransformedDistribution`` and many a class of a user, a :class:`Transformed` equal to it."""
+    if is_a(dist, Independent):
         inner, dims = with_moments(dist.base_dist), dist.reinterpreted_batch_ndims
         return dist if inner is dist.base_dist else Independent(inner, dims, validate_args=False)
-    return dist
+    if is_a(dist, MixtureSameFamily):
+        parts, each = dist.component_distribution, with_moments(dist.component_distribution)
+        if each is parts:
+            return dist
+        return MixtureSameFamily(dist.mixture_distribution, each, validate_args=False)
+    if has_moments(dist):
+        return dist
+    if type(dist) is TransformedDistribution:
+        return Transformed(dist.base_dist, dist.transforms, validate_args=False)
+    from .pytree import _adopt
+
+    _adopt(dist)
+    return Transformed(dist, [], validate_args=False)
 
 
 class _OpenInterval(constraints.interval):
@@ -128,9 +217,9 @@ def _constraint(dist: Distribution) -> Any:
 
     A Gamma density is 0 or infinite at 0, and a Beta one at 0 and 1: these ends are left out.
     """
-    if isinstance(dist, Gamma):
+    if is_a(dist, Gamma):
         return constraints.positive
-    if isinstance(dist, (Beta, Kumaraswamy)):
+    if is_a(dist, Beta, Kumaraswamy):
         return _OpenInterval(0.0, 1.0)
     try:
         return dist.support
@@ -149,11 +238,11 @@ def atoms(dist: Any) -> int:
         return 3
     if hasattr(dist, "_atoms"):
         return int(dist._atoms)
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         return atoms(dist.base_dist)
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         return min(2, atoms(dist.component_distribution))
-    return min(2, atoms(dist.base_dist)) if isinstance(dist, TransformedDistribution) else 0
+    return min(2, atoms(dist.base_dist)) if is_a(dist, TransformedDistribution) else 0
 
 
 def counts(dist: Any) -> bool:
@@ -166,9 +255,9 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
     that has a probability; NaN if there is none."""
     if hasattr(dist, "_nearest"):
         return dist._nearest(x, masses)
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         return nearest(dist.base_dist, x, masses)
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         axis = -1 - len(dist.event_shape)
         return closest(nearest(dist.component_distribution, x.unsqueeze(axis), masses), x, axis)
     if is_discrete(dist):
@@ -177,9 +266,10 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
         x = x if low is None else x.clamp(min=low)
         x = x if high is None else x.clamp(max=high)
         if masses:  # Poisson(0) is a mass at zero, and at no other count
-            x = torch.where(log_density(dist, x) > -math.inf, x, dist.mean.round())
+            near = with_moments(dist).mean.round()
+            x = torch.where(log_density(dist, x) > -math.inf, x, near)
         return x
-    if isinstance(dist, TransformedDistribution) and atoms(dist):
+    if is_a(dist, TransformedDistribution) and atoms(dist):
         start = origin(dist, x)
         near = nearest(dist.base_dist, start, masses)
         image = _push(dist, near)
@@ -192,7 +282,7 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
 def massive(dist: Any, y: Tensor) -> Tensor:
     """Whether ``dist`` gives ``y`` a probability and not a density: a point mass, or a value
     beyond a limit."""
-    if isinstance(dist, TransformedDistribution) and atoms(dist):
+    if is_a(dist, TransformedDistribution) and atoms(dist):
         return _masses(dist, y, _endless(*_back(dist.transforms, y)))[2]
     return (nearest(dist, y, masses=True) == y) | beyond(dist, y)
 
@@ -204,14 +294,14 @@ def beyond(dist: Any, y: Tensor) -> Tensor:
         return dist._beyond(y)
     if not atoms(dist) or is_discrete(dist):
         return torch.zeros_like(y, dtype=torch.bool)
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         axis = -1 - len(dist.event_shape)
         return beyond(dist.component_distribution, y.unsqueeze(axis)).all(axis)
     if hasattr(dist, "components"):
         return functools.reduce(torch.logical_and, (beyond(c, y) for c in dist.components))
-    if isinstance(dist, TransformedDistribution):
+    if is_a(dist, TransformedDistribution):
         return beyond(dist.base_dist, _endless(*_back(dist.transforms, y)))
-    return beyond(dist.base_dist if isinstance(dist, Independent) else dist.base, y)
+    return beyond(dist.base_dist if is_a(dist, Independent) else dist.base, y)
 
 
 def closest(near: Tensor, x: Tensor, axis: int) -> Tensor:
@@ -260,11 +350,25 @@ def into_support(
     return torch.where(inside, y, point), side
 
 
+def off_the_ends(dist: Distribution, x: Tensor) -> Tensor:
+    """Draws ``x`` of ``dist``, those that rounding has put on an end of its support next to it:
+    the density may be infinite there."""
+    if atoms(dist):
+        return x
+    for end, way in zip(_bounds(_constraint(dist)), (1.0, -1.0), strict=True):
+        if end is not None:
+            end = torch.as_tensor(end).to(x).detach()
+            near = end + way * torch.finfo(x.dtype).tiny  # not 0, nor a number that may become 0
+            near = torch.where(near == end, torch.nextafter(end, end + way), near)
+            x = torch.where(x == end, near, x)
+    return x
+
+
 def _is_transformed(d: Distribution) -> bool:
     """Whether ``d`` is a one-to-one image of another distribution of one target."""
     return (
-        isinstance(d, TransformedDistribution)
-        and type(d) not in _elementary.FAMILIES
+        is_a(d, TransformedDistribution)
+        and law_of(type(d)) not in _elementary.FAMILIES
         and not (hasattr(d, "_to_normal") or d.event_shape or d.base_dist.event_shape)
         and all(t.bijective for t in d.transforms)
     )
@@ -320,7 +424,7 @@ def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     """For ``y`` that comes from ``x`` in the base of a transformed ``d``: the closest value of the
     base with a probability, whether ``y`` is its image, up to rounding, and whether ``y`` has a
     probability: there, and also beyond a limit."""
-    base = d.base_dist.base_dist if isinstance(d.base_dist, Independent) else d.base_dist
+    base = d.base_dist.base_dist if is_a(d.base_dist, Independent) else d.base_dist
     mass, eps = nearest(base, x, masses=True), 8.0 * torch.finfo(y.dtype).eps
     image = _push(d, mass)
     slack = eps * y.abs() + (_push(d, mass * (1.0 + eps)) - image).abs().nan_to_num(0.0)
@@ -365,7 +469,7 @@ def elementwise(dist: TransformedDistribution) -> Optional[list[Transform]]:
 def support_point(dist: Distribution, like: Tensor) -> Tensor:
     """A value inside the support of ``dist``, one for all rows or one for each, with the dtype
     and the device of ``like``."""
-    if isinstance(dist, MixtureSameFamily):  # of its first component, if they differ
+    if is_a(dist, MixtureSameFamily):  # of its first component, if they differ
         point = support_point(dist.component_distribution, like)
         k = -1 - len(dist.event_shape)
         return point.select(k, 0) if point.dim() >= -k else point
@@ -378,7 +482,7 @@ def support_point(dist: Distribution, like: Tensor) -> Tensor:
         value = 1.0 / dist.event_shape[-1]
     elif low is not None or high is not None:
         value = _between(low, high, support.is_discrete)
-    elif isinstance(dist, TransformedDistribution) and (maps := elementwise(dist)) is not None:
+    elif is_a(dist, TransformedDistribution) and (maps := elementwise(dist)) is not None:
         value = support_point(dist.base_dist, like)
         for t in maps:
             value = t(value)
@@ -408,13 +512,26 @@ def density(dist: Distribution, y: Tensor) -> Density:
     The second is ``None`` for a support without bounds. A distribution whose support depends on
     its parts answers by a method ``_density(y)``.
     """
+    if not ours(next(base for base in type(dist).__mro__ if "log_prob" in vars(base))):
+        support = _constraint(dist)  # a user wrote it
+        at, side = into_support(support, y)
+        lp = dist.log_prob(at)
+        if side is not None and not support.is_discrete:
+            odd = ~lp.isfinite()
+            if traced() or bool(odd.any()):  # an end where it is 0 or infinite, as for a Gamma
+                odd = odd.reshape(odd.shape + (1,) * len(dist.event_shape))
+                odd = odd & (into_support(support, y, ends=False)[1] != 0)
+                at, side = into_support(support, y, out=odd)
+                lp = dist.log_prob(at)
+        return lp, None if side is None else side == 0
+    dist = plain(dist)
     if hasattr(dist, "_density"):
         return dist._density(y)
-    if isinstance(dist, Independent):
+    if is_a(dist, Independent):
         lp, inside = density(dist.base_dist, y)
         n = dist.reinterpreted_batch_ndims
         return _sum(lp, n), _all(None, inside, n)
-    if isinstance(dist, MixtureSameFamily):
+    if is_a(dist, MixtureSameFamily):
         parts, event = dist.component_distribution, len(dist.event_shape)
         lp, inside = density(parts, y := y.unsqueeze(-1 - event))
         log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
@@ -423,7 +540,7 @@ def density(dist: Distribution, y: Tensor) -> Density:
         sure = _sum(massive(parts, y), event), _sum(beyond(parts, y), event)
         return pooled(log_w + lp, inside, -1, *sure)
     if (
-        isinstance(dist, TransformedDistribution)
+        is_a(dist, TransformedDistribution)
         and type(dist).log_prob in (TransformedDistribution.log_prob, Transformed.log_prob)
         and type(dist) not in (Weibull, Kumaraswamy)
     ):

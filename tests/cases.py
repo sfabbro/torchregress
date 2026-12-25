@@ -273,6 +273,7 @@ OPERATORS: dict[str, Callable[[Tensor, Tensor], Any]] = {
     "interval[bisection]": lambda t, y: interval(_two_bumps(t), alpha=0.2),
     "interval[LogNormal]": lambda t, y: interval(LogNormal(t, 1.0), alpha=0.2),
     "contains": lambda t, y: contains(Normal(t, 1.0), y, alpha=0.2),
+    "nll[missing targets]": lambda t, y: metrics.nll(_plane(t), _pair(y), mask=_pair(y) > 0.0),
     "crps": lambda t, y: _crps(Normal(t, 1.0), y),
     "crps[StudentT]": lambda t, y: _crps(StudentT(5.0, t, 1.0), y),
     "crps[censored]": lambda t, y: _crps(censor(Normal(t, 1.0), -0.5, 1.0), y),

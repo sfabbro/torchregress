@@ -100,8 +100,9 @@ the simulator, not that the simulator is right.
 - The `nll` of `Independent(Normal(...), 1)`, one law per row, adds up its `d` targets: it is `d` times
   that of the `Normal` of shape `[n, d]`, which counts each value. Compare models in the same form.
 - Scores are exact where a formula exists. [`crps`][torchregress.metrics.crps] integrates the CDF of
-  any other distribution, one of your own included, with an error near 1e-5 of the score. The scores
-  of several targets, and distributions without a CDF, use `n_samples=256` draws.
+  any other distribution, [one of your own](your-own-loss.md#a-distribution-of-your-own) included, with
+  an error near 1e-5 of the score. The scores of several targets, and distributions without a CDF, use
+  `n_samples=256` draws.
 - `relative=True` divides residuals by \(1 + y\), the convention for photometric redshifts.
 - Arrays, lists and tensors all work; `[n]` and `[n, 1]` match, nothing else broadcasts.
 

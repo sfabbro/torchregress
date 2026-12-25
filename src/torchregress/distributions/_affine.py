@@ -27,7 +27,7 @@ from torch.distributions.transforms import AffineTransform
 from torch.types import _size
 
 from ._recalibrated import Recalibrated, RecalibratedJoint, Reweighted
-from ._support import Transformed, counts
+from ._support import Transformed, counts, with_moments
 from .empirical import Empirical, Histogram, QuantileDistribution
 from .families import GEV, AsymmetricLaplace, JohnsonSU, SinhArcsinh, SkewNormal, SkewT
 from .operators import (
@@ -249,21 +249,25 @@ class AffineTransformed(Transformed):
         return cast(AffineTransform, self.transforms[0])
 
     @property
+    def _base(self) -> Any:
+        return with_moments(self.base_dist)
+
+    @property
     def _by_quadrature(self) -> bool:
-        return bool(getattr(self.base_dist, "_by_quadrature", False))
+        return bool(getattr(self._base, "_by_quadrature", False))
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        t, (mean, variance) = self._affine, cast(Any, self.base_dist)._moments()
+        t, (mean, variance) = self._affine, self._base._moments()
         return t.loc + t.scale * mean, t.scale * t.scale * variance
 
     @property
     def mean(self) -> Tensor:
         t = self._affine
-        return t.loc + t.scale * self.base_dist.mean
+        return t.loc + t.scale * self._base.mean
 
     @property
     def variance(self) -> Tensor:
-        return self._affine.scale * self._affine.scale * self.base_dist.variance
+        return self._affine.scale * self._affine.scale * self._base.variance
 
     @property
     def covariance_matrix(self) -> Tensor:

@@ -9,6 +9,8 @@ from torch import Tensor
 from torch.distributions import Distribution
 from torch.utils import _pytree as pytree
 
+from ..distributions._support import with_moments
+from ..distributions.pytree import _lean
 from ..utils.numerics import seeded, to_f64
 from ._noisy_inputs import noisy_rows
 
@@ -111,7 +113,7 @@ def simex(
         raise ValueError(f"levels must be distinct numbers from 0 up, got {tuple(levels)}")
     weights = _extrapolation_weights(grid, extrapolant, x)
 
-    w = x.mean
+    w, x = with_moments(x).mean, _lean(x)
     totals: list[list[Tensor]] = [[] for _ in grid]
     counts = [0] * len(grid)
     values: list[Tensor] = []

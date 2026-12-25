@@ -28,6 +28,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.conformal._crossfit import n_rows, take_rows
+from torchregress.distributions.pytree import _lean
 from torchregress.joint.regions import JointRegion, MahalanobisScore, MaxResidualScore
 
 from ._common import MAIN, PALETTE, as_numpy
@@ -57,7 +58,7 @@ def _draws(obj: Any, row: int, n_samples: int, name: str) -> np.ndarray:
         except TypeError:
             pass
         with torch.no_grad():
-            obj = obj.sample((n_samples,)).reshape(n_samples, -1, *obj.event_shape)
+            obj = _lean(obj).sample((n_samples,)).reshape(n_samples, -1, *obj.event_shape)
     out = as_numpy(obj)
     if out.ndim == 3 or isinstance(obj, Distribution):
         out = out[:, row]

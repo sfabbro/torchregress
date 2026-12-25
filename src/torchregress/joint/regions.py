@@ -17,7 +17,7 @@ import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Any, Optional, Union
+from typing import Any, Optional, Union, cast
 
 import numpy as np
 import torch
@@ -31,6 +31,7 @@ from .._rows import check_fresh, mark, not_fitted, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal._thresholds import Calibration, rank
 from ..distributions._special import _observed_terms
+from ..distributions._support import is_a
 from ..distributions.pytree import _draw, tree_map
 from ..utils.numerics import safe_cholesky, seeded, solve_root
 from ..utils.validation import alpha_levels, to_tensor
@@ -803,10 +804,10 @@ def _spread(law: JointPredictive) -> JointPredictive:
     if law.has_latent:
         return _SpreadLatent(law)
     dist = getattr(law, "distribution", None)
-    if law.has_density and isinstance(dist, MixtureSameFamily):
-        each = dist.component_distribution
+    if law.has_density and is_a(dist, MixtureSameFamily):
+        each, logits = dist.component_distribution, cast(Tensor, dist.mixture_distribution.logits)
         parts = [tree_map(lambda t, i=i: t[:, i], each) for i in range(each.batch_shape[1])]
-        return MixtureJoint([_spread(as_joint(c)) for c in parts], dist.mixture_distribution.logits)
+        return MixtureJoint([_spread(as_joint(c)) for c in parts], logits)
     first = law if law.has_density else smoothed(law)
     return MixtureJoint([first, *(smoothed(law, 64, c) for c in _WIDTHS[1:])])
 

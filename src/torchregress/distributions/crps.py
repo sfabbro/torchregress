@@ -38,7 +38,10 @@ from ._quadrature import crps_by_quadrature
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import (
     _is_transformed,
+    law_of,
     log_density,
+    ours,
+    plain,
 )
 from ._univariate import _cdf
 from .empirical import Empirical, _LinearCDF
@@ -67,7 +70,9 @@ def exact_crps(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     score, finite = None, y.isfinite()
     at = torch.where(finite, y, 0.0)
     try:
-        for cls in type(dist).__mro__:
+        dist = plain(dist)
+        law = law_of(type(dist))
+        for cls in law.__mro__ if ours(law) else ():
             if cls in _REGISTRY and score is None:
                 score = _REGISTRY[cls](dist, at)
         score = crps_by_quadrature(dist, at) if score is None else score

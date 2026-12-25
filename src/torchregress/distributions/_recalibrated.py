@@ -40,7 +40,7 @@ from ._univariate import (
 )
 from .masking import _observed, exact_marginals
 from .operators import _log_interval_mass, _register_marginal, marginal
-from .pytree import _map_params, _reference_tensor, _register
+from .pytree import _expanded, _lean, _map_params, _reference_tensor, _register
 
 _END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
 _ROUNDS = 30  # of EM for targets of which only a range of scores is known
@@ -236,7 +236,8 @@ class Recalibrated(Integrated):
 
     def expand(self, batch_shape: _size, _instance: Any = None) -> Recalibrated:
         batch_shape = torch.Size(batch_shape)
-        return Recalibrated(self.base.expand(batch_shape), self.maps, self.cell.expand(batch_shape))
+        base = _expanded(self.base, batch_shape)
+        return Recalibrated(base, self.maps, self.cell.expand(batch_shape))
 
     def _work(self, value: Any) -> Tensor:
         return torch.as_tensor(value, dtype=work_dtype(self._device), device=self._device)
@@ -391,7 +392,7 @@ class Reweighted(Recalibrated):
     def expand(self, batch_shape: _size, _instance: Any = None) -> Reweighted:
         batch_shape = torch.Size(batch_shape)
         rows = (t.expand(batch_shape + t.shape[-1:]) for t in (self.old, self.new, self.log_factor))
-        return Reweighted(self.base.expand(batch_shape), *rows)
+        return Reweighted(_expanded(self.base, batch_shape), *rows)
 
     def _map(self, w: Tensor, inverse: bool = False) -> tuple[Tensor, Tensor]:
         batch, shape = self.batch_shape, torch.broadcast_shapes(w.shape, self.batch_shape)
@@ -455,7 +456,7 @@ class RecalibratedJoint(Integrated):
     def expand(self, batch_shape: _size, _instance: Any = None) -> RecalibratedJoint:
         batch_shape = torch.Size(batch_shape)
         marginals = self.marginals.expand(batch_shape + self.event_shape)
-        return RecalibratedJoint(self.base.expand(batch_shape), marginals)
+        return RecalibratedJoint(_expanded(self.base, batch_shape), marginals)
 
     def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
         dtype = self.marginals._dtype
@@ -473,7 +474,7 @@ class RecalibratedJoint(Integrated):
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
-            return self.marginals.push(self.base.sample(torch.Size(sample_shape)))
+            return self.marginals.push(_lean(self.base).sample(torch.Size(sample_shape)))
 
 
 @_register_marginal(RecalibratedJoint)

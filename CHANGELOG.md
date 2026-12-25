@@ -38,7 +38,13 @@ one.
   them one by one, through a function too. Predictions and values per row of one target combine whether they have shape
   `[N]` or `[N, 1]`. `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of
   the target, or a log flux to a magnitude, whose scale is negative, and counts and limits keep their probabilities
-  under it. A distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
+  under it. With `transform.inv` it goes the other way, and a `Normal` stays one. A distribution of plain numbers, such
+  as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
+- **Your own distributions and transforms** work in every operator, metric and post-hoc step, like those of PyTorch, with
+  nothing to register. A density and a CDF are enough: quantiles, intervals, draws, the mean and the variance come from
+  them. The constructor keeps its arguments under their names, and `arg_constraints` lists the tensors. A class derived
+  from one of PyTorch with a `log_prob` of its own is not scored by the formulas of its parent, and the distributions of
+  GPyTorch and Pyro have those of PyTorch.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and

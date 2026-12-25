@@ -14,7 +14,7 @@ from .._predictions import continuous, mean_and_variance, target_like
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
 from ..distributions._affine import scale_about, shift
-from ..distributions._support import _bounds, _constraint, log_density
+from ..distributions._support import _bounds, _constraint, is_a, log_density
 from ..distributions.empirical import Empirical, _LinearCDF
 from ..distributions.operators import _per_target
 from ..distributions.pytree import _map_params
@@ -222,7 +222,7 @@ class VarianceTemperatureScaler(_Saved):
         continuous(pred, who)
         mean, var = mean_and_variance(pred, who)
         new = self.temperature_ * var * (var / self.unit_) ** self.power_ + self.floor_
-        base = pred.base_dist if isinstance(pred, Independent) else pred
+        base = pred.base_dist if is_a(pred, Independent) else pred
         if type(base) is not Normal and not self.student_t:
             ratio = (new / var.clamp_min(torch.finfo(var.dtype).tiny)).sqrt()
             return mark(scale_about(pred, mean, ratio), pred, self)

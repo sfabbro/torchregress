@@ -25,7 +25,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from torchregress._predictions import center
+from torchregress._predictions import center, mean_and_variance
 from torchregress.distributions import (
     GEV,
     FlowDistribution,
@@ -41,7 +41,14 @@ from torchregress.distributions import (
     truncate,
 )
 from torchregress.joint import as_joint
-from torchregress.metrics import crps, report, rmse
+from torchregress.metrics import (
+    crps,
+    dawid_sebastiani,
+    reduced_chi2,
+    report,
+    rmse,
+    uncertainty_decomposition,
+)
 from torchregress.models import create_flow_model
 
 F64 = torch.float64
@@ -283,3 +290,28 @@ def test_the_scores_of_points_take_a_transformed_distribution_of_torch() -> None
     )
     torch.testing.assert_close(rmse(vector, y.reshape(25, 2)), rmse(exact, y), rtol=1e-5, atol=0.0)
     assert report(plain, y)["rmse"] == pytest.approx(report(exact, y)["rmse"], rel=1e-5)
+
+
+def test_parts_that_have_no_moments_of_their_own() -> None:
+    """torch's TransformedDistribution inside the operators, and in the scores of moments."""
+    torch.manual_seed(0)
+    loc, y = torch.randn(50, 1), torch.randn(50, 1).exp()
+    other = Normal(loc, 1.0)
+    inside = (
+        lambda law: mixture([law, other]),
+        lambda law: mixture(law, dim=0),
+        lambda law: convolve(law, Normal(0.0, 0.3)),
+        lambda law: convolve(other, law),
+        lambda law: propagate(AffineTransform(1.0, -2.0), law),
+        lambda law: marginal(Independent(law, 1), 0),
+        lambda law: propagate(torch.square, law),
+    )
+    laws = TransformedDistribution(Normal(loc, 0.5), ExpTransform()), LogNormal(loc, 0.5)
+    for make in inside:
+        for got, want in zip(*(mean_and_variance(make(law), "this") for law in laws), strict=True):
+            torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-6)
+    for score in (dawid_sebastiani, reduced_chi2):
+        torch.testing.assert_close(score(laws[0], y), score(laws[1], y), rtol=1e-5, atol=0.0)
+    parts = [uncertainty_decomposition([law, other]) for law in laws]
+    for name, got in parts[0].items():
+        torch.testing.assert_close(got, parts[1][name], rtol=1e-5, atol=1e-6)

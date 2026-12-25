@@ -60,7 +60,9 @@ def moments(dist: Any) -> tuple[Tensor, Tensor]:
         raise NotImplementedError(UNKNOWN_BEYOND)
     ref = _reference_tensor(dist)
     double = work_dtype(ref.device)
-    dist = _map_params(lambda t: t.to(double) if t.is_floating_point() else t, dist)
+    dist = _map_params(
+        lambda t: t.to(double) if isinstance(t, Tensor) and t.is_floating_point() else t, dist
+    )
     at, x, weight, tail, above = _rule(dist)
     area = torch.where(above, weight, -weight) * tail
     index, area_beyond, x_beyond = _ends(dist, at)
