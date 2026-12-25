@@ -13,7 +13,7 @@ estimator).
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, cast
 
 import torch
 from torch import Tensor
@@ -188,8 +188,11 @@ def _crps_mixture(d: Any, y: Tensor) -> Optional[Tensor]:
     if isinstance(comp, Categorical):
         return _crps_categorical(Categorical(probs=(w.unsqueeze(-1) * comp.probs).sum(-2)), y)
     if type(comp) is not Normal:
-        from .operators import _crps_with_noise
+        from .operators import _components, _crps_with_draws, _crps_with_noise
 
+        if type(comp) is Empirical:
+            parts, _ = cast(Any, _components(d))
+            return _crps_with_draws(d, parts, w, y)
         return _crps_with_noise(d, y)
     if w.shape[-1] > 50:  # more pairs than nodes
         return None

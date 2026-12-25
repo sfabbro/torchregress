@@ -408,10 +408,14 @@ def test_the_shape_of_a_noisy_gamma_learns(dtype: torch.dtype) -> None:
             assert slope.item() == pytest.approx(want, rel=2e-3, abs=1e-3)
 
 
+@pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("sigma", [1e-3, 0.3, 30.0])
-def test_noise_around_a_peak_with_a_corner(sigma: float) -> None:
+def test_noise_around_a_peak_with_a_corner(sigma: float, turned: bool) -> None:
     """The two sides of an asymmetric Laplace with noise are exponentially modified Gaussians."""
-    base = AsymmetricLaplace(*(torch.tensor(v, dtype=F64) for v in (0.0, 1.2, 1.7)))
+    kappa = 1 / 1.7 if turned else 1.7
+    base = AsymmetricLaplace(*(torch.tensor(v, dtype=F64) for v in (0.0, 1.2, kappa)))
+    if turned:
+        base = propagate(D.AffineTransform(0.0, -1.0), base)
     up, down = math.sqrt(2.0) / (1.7 * 1.2), math.sqrt(2.0) * 1.7 / 1.2
     y = np.concatenate([sigma * np.array([-3.0, -0.5, 0.0, 0.2, 2.0]), [-1.5, 0.1, 3.0]])
     sides = [

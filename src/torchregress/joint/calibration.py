@@ -29,14 +29,13 @@ from torch.types import _size
 
 from .._rows import mark, not_fitted, records_fit, row_keys
 from .._state import _Saved
-from ..distributions._recalibrated import _Spline
+from ..distributions._recalibrated import _Spline, score_map
 from ..distributions.pytree import _register
-from ..utils.numerics import lbfgs, to_f64
+from ..utils.numerics import lbfgs, normal_cdf, to_f64
 from .predictive import JointPredictive, as_joint, rescale
 
 __all__ = ["LatentRecalibrator", "ScaleRecalibrator"]
 
-_F64 = torch.float64
 _LOG_TINY = -700.0  # log of the smallest latent norm (exp(-700) > 0 in float64)
 
 
@@ -278,16 +277,17 @@ class LatentRecalibrator(_Saved):
         Z \sim \mathcal N(0, I_d), \qquad r(l) = \hat F_L^{-1}\big(F_{\chi_d}(l)\big),
 
     whose latent norm has CDF :math:`\hat F_L`. It keeps the density and the latent map. In
-    :math:`\log l` and :math:`\log r`, the map is a monotone rational-quadratic spline through
-    the :math:`\chi_d` quantiles and the empirical ones at levels :math:`(k + \tfrac12) / K`,
-    linear (a power law) beyond them.
+    :math:`\log l` and :math:`\log r`, the map is a monotone rational-quadratic spline from the
+    :math:`\chi_d` quantiles at the levels :math:`k / (n + 1)` to the :math:`k`-th smallest of the
+    ``n`` norms, at the ranks :math:`k` that :class:`~torchregress.calibration.PITCalibrator`
+    takes, and linear (a power law) beyond them.
 
     The map is radial: it corrects over- and under-confidence and the weight of the tails, not
     the direction or shape of the residuals, and it is fitted on average over :math:`x`.
 
     Args:
-        n_knots: Number of knots :math:`K`. Default :math:`n^{1/3} / 2`, between 4 and 20. The
-            noise of the density grows like :math:`\sqrt{K / n}`.
+        n_knots: Number of knots :math:`K`. Default: about :math:`\sqrt n / 2`, between 10 and
+            100. The noise of the density grows like :math:`\sqrt{K / n}`.
 
     Example:
         >>> import torch
@@ -321,14 +321,9 @@ class LatentRecalibrator(_Saved):
         joint = _latent_joint(dist)
         y = _targets(joint, y)
         with torch.no_grad():
-            log_norm = _log_norm(joint.to_latent(y))
-        k = self.n_knots or min(20, max(4, round(0.5 * len(y) ** (1.0 / 3.0))))
-        levels = (torch.arange(k, dtype=_F64) + 0.5) / k
-        expected = 2.0 * torch.as_tensor(gammaincinv(0.5 * joint.event_dim, levels.numpy()))
-        found = torch.quantile(log_norm, levels.to(log_norm.device)).cpu()
-        step = 1e-9 * torch.arange(k, dtype=_F64)  # repeated norms: keep it increasing
-        found = torch.cummax(found - step, dim=0).values + step
-        self.spline_ = _Spline(0.5 * expected.log(), found)
+            found = score_map(_log_norm(joint.to_latent(y)), self.n_knots)
+        half = gammaincinv(0.5 * joint.event_dim, normal_cdf(found.y).numpy())
+        self.spline_ = _Spline(0.5 * (2.0 * torch.as_tensor(half)).log(), found.x, found.args[2])
         self._rows = row_keys(dist, y, rows)
         return self
 

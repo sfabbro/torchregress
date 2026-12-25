@@ -74,8 +74,6 @@ __all__ = ["StudentTMixture"]
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
-#: Numbers that the CDF of a Student-t, an incomplete beta function, holds for each value.
-
 
 # ---------------------------------------------------------------------------
 # scalar Student-t pieces (float64 work, tensor-valued df, df = inf exact)

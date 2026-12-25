@@ -34,10 +34,11 @@ one.
   function), `censor`, `truncate` and `marginal`. They use closed forms where these exist, and quadrature or draws
   elsewhere: intervals and scores of each target also come out of a flow over several targets, or of a mixture that
   holds one. The noise may itself be a mixture, such as a Gaussian with rare gross errors: sums go component by
-  component. Predictions and values per row of one target combine whether they have shape `[N]` or `[N, 1]`.
-  `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of the target, or a log
-  flux to a magnitude, whose scale is negative, and counts and limits keep their probabilities under it. A distribution
-  of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
+  component. Draws need no approximation either: `convolve` puts the noise around each of them, and `propagate` maps
+  them one by one, through a function too. Predictions and values per row of one target combine whether they have shape
+  `[N]` or `[N, 1]`. `propagate(transform, dist)` with a torch transform also takes a prediction back to the units of
+  the target, or a log flux to a magnitude, whose scale is negative, and counts and limits keep their probabilities
+  under it. A distribution of plain numbers, such as `Normal(0.0, 0.5)`, takes the device and the dtype of the others.
 - **Storage**: `to_table` and `from_table` keep any prediction as tensor columns and a few header strings, which FITS and
   Parquet files take as they are.
 - **torch.func and torch.compile**: every distribution is a pytree, so `torch.func.vmap` returns ensembles and
@@ -436,6 +437,10 @@ The names stay, but the numbers differ from 0.5.0.
   flow without them.
 - `JointRegressor` raises an error when there are too few calibration rows for `alpha`, where it returned an unbounded
   region.
+- `PITCalibrator` fits a smooth map with a density, through about `sqrt(m) / 2` of the `m` PIT values, where it took the
+  empirical distribution of all of them. `LatentRecalibrator` chooses its knots by the same rule. Their normal scores are
+  evenly spaced, from the smallest value to the largest, and the coverage of 95% regions is off by a third less in our
+  tests.
 - `ScaleRecalibrator` scales the prediction of a flow about the image of its latent origin, not about a mean that took
   1,024 draws of each row at every call.
 - The mean and the covariance of a joint prediction without closed forms come from draws of a random stream of their own,

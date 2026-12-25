@@ -57,7 +57,7 @@ for color, (name, p) in zip(["C2", "C0", "C1"], curves.items()):
 
 ![Share of targets below each predicted quantile, before and after two recalibrations](../assets/gallery/recalibration.png)
 
-- With the spread of the training residuals, 90% intervals hold 51% of the test patients. The repairs bring that to 87 and 88%, and the CRPS falls from 55 to 49.
+- With the spread of the training residuals, 90% intervals hold 51% of the test patients. Both repairs bring that to 87%, and the CRPS falls from 55 to 49.
 - One factor is enough here, because the shape was right. The PIT map can also repair a wrong shape, and needs more rows: a few hundred.
 
 **Used here:** [`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler], [`PITCalibrator`][torchregress.calibration.PITCalibrator], [`plot_calibration`][torchregress.viz.plot_calibration], [definitions](../math/calibration.md).

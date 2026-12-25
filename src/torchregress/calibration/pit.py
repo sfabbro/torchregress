@@ -161,9 +161,9 @@ class PITCalibrator(_Saved):
     ``fit(pred, y)`` takes the probability integral transforms :math:`u_i = F(y_i \mid x_i)` of
     ``m`` held-out rows, sorted as :math:`u_{(1)} < \dots < u_{(m)}`, and builds a smooth
     increasing map :math:`G` of :math:`[0, 1]` through the points :math:`(u_{(k)}, k / (m + 1))`
-    at :math:`K` evenly spaced ranks :math:`k`, from 1 to ``m``. Calling the fitted calibrator
-    on a distribution returns the one with CDF :math:`G(F(y))`, whose PIT values are uniform on
-    rows like the calibration rows.
+    at :math:`K` ranks :math:`k`, from 1 to ``m``. Calling the fitted calibrator on a
+    distribution returns the one with CDF :math:`G(F(y))`, whose PIT values are uniform on rows
+    like the calibration rows.
 
     With several targets (an event of shape ``[d]``) each has its own map, and the dependence
     between targets, the copula of ``pred``, is unchanged:
@@ -200,10 +200,12 @@ class PITCalibrator(_Saved):
     (:class:`BinnedPITCalibrator` does it by cells) nor for the dependence between targets.
 
     **Knots.** :math:`G` is a monotone rational-quadratic spline between normal scores,
-    :math:`\Phi^{-1}(u) \mapsto \Phi^{-1}(G(u))`, linear beyond the end knots. With more knots
-    it follows the calibration sample, noise included, and the density suffers: on predictions
-    that were calibrated to begin with, the default costs 0.020, 0.008 and 0.004 nats per target
-    at ``m`` = 300, 2000 and 8000, and a knot at every rank 0.45 nats at each of them.
+    :math:`\Phi^{-1}(u) \mapsto \Phi^{-1}(G(u))`, linear beyond the end knots. The scores
+    :math:`\Phi^{-1}(k / (m + 1))` of its knots are evenly spaced, so the tails, where the ends of
+    90 and 95% intervals lie, have knots too. With more knots it follows the calibration sample,
+    noise included, and the density suffers: on predictions that were calibrated to begin with,
+    the default costs 0.020, 0.006 and 0.003 nats per target at ``m`` = 300, 2000 and 8000, and a
+    knot at every rank 0.45 nats at each of them.
 
     Args:
         n_knots: Number of knots :math:`K`. Default: about :math:`\sqrt m / 2`, between 10 and
@@ -327,7 +329,7 @@ class BinnedPITCalibrator(_Saved):
         >>> model = Normal(torch.zeros(5000), 1.0)
         >>> cal = BinnedPITCalibrator(n_bins=5).fit(model, y, width)
         >>> cal(model, width).stddev[:3], width[:3]
-        (tensor([1.0031, 1.2373, 0.6019]), tensor([0.9963, 1.2682, 0.5885]))
+        (tensor([0.9922, 1.2267, 0.6102]), tensor([0.9963, 1.2682, 0.5885]))
 
     References:
         Vovk, Gammerman & Shafer (2005). *Algorithmic Learning in a Random World*, section 4.5.

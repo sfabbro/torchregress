@@ -8,6 +8,7 @@ censored.
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Sequence
 from typing import Any, Optional, cast
@@ -18,6 +19,7 @@ from torch import Tensor
 from torch.distributions import (
     AffineTransform,
     Beta,
+    ComposeTransform,
     Distribution,
     Gamma,
     Independent,
@@ -30,6 +32,7 @@ from torch.distributions import (
     constraints,
 )
 
+from ..utils.numerics import traced
 from . import _elementary
 
 
@@ -81,6 +84,14 @@ class Transformed(Integrated, TransformedDistribution):
     a map does not change."""
 
     __repr__ = shown
+
+    def _moments(self) -> tuple[Tensor, Tensor]:
+        *rest, last = self.transforms
+        if self.event_shape or not rest or type(last) is not AffineTransform:
+            return super()._moments()
+        inner = Transformed(self.base_dist, rest, validate_args=False)
+        mean, variance = inner._moments()  # the units, whose gradient the nodes would miss
+        return last.loc + last.scale * mean, last.scale * last.scale * variance
 
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
@@ -172,7 +183,9 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
         start = origin(dist, x)
         near = nearest(dist.base_dist, start, masses)
         image = _push(dist, near)
-        return image if atoms(dist) > 1 else torch.where(near == start, x, image)
+        if atoms(dist) > 1:
+            return image
+        return torch.where(near == start, x + (image - image.detach()), image)
     return torch.full_like(x, math.nan) if masses else x
 
 
@@ -181,10 +194,24 @@ def massive(dist: Any, y: Tensor) -> Tensor:
     beyond a limit."""
     if isinstance(dist, TransformedDistribution) and atoms(dist):
         return _masses(dist, y, _endless(*_back(dist.transforms, y)))[2]
-    same = nearest(dist, y, masses=True) == y
-    while not hasattr(dist, "_beyond") and hasattr(dist, "base"):  # recalibrated, truncated
-        dist = dist.base
-    return same | dist._beyond(y) if hasattr(dist, "_beyond") else same
+    return (nearest(dist, y, masses=True) == y) | beyond(dist, y)
+
+
+def beyond(dist: Any, y: Tensor) -> Tensor:
+    """Whether ``y`` lies beyond a limit of ``dist``, which gives it the probability of the
+    limit."""
+    if hasattr(dist, "_beyond"):
+        return dist._beyond(y)
+    if not atoms(dist) or is_discrete(dist):
+        return torch.zeros_like(y, dtype=torch.bool)
+    if isinstance(dist, MixtureSameFamily):
+        axis = -1 - len(dist.event_shape)
+        return beyond(dist.component_distribution, y.unsqueeze(axis)).all(axis)
+    if hasattr(dist, "components"):
+        return functools.reduce(torch.logical_and, (beyond(c, y) for c in dist.components))
+    if isinstance(dist, TransformedDistribution):
+        return beyond(dist.base_dist, _endless(*_back(dist.transforms, y)))
+    return beyond(dist.base_dist if isinstance(dist, Independent) else dist.base, y)
 
 
 def closest(near: Tensor, x: Tensor, axis: int) -> Tensor:
@@ -213,10 +240,12 @@ def _between(low: Any, high: Any, discrete: bool) -> Any:
     return torch.where(torch.isinf(high), low + 1, 0.5 * (low + high))
 
 
-def into_support(constraint: Any, y: Tensor, ends: bool = True) -> tuple[Tensor, Optional[Tensor]]:
+def into_support(
+    constraint: Any, y: Tensor, ends: bool = True, out: Optional[Tensor] = None
+) -> tuple[Tensor, Optional[Tensor]]:
     """``y`` with the values outside the bounds of ``constraint`` moved to a point between them,
     and where each was: -1 below, 1 above, 0 inside. ``None`` if there are no bounds, which
-    themselves count as outside unless ``ends``."""
+    themselves count as outside unless ``ends``; so do the values that ``out`` marks."""
     low, high = _bounds(constraint)
     if low is None and high is None:
         return y, None
@@ -226,6 +255,7 @@ def into_support(constraint: Any, y: Tensor, ends: bool = True) -> tuple[Tensor,
     inside = constraint.check(y) | y.isnan()  # NaN stays NaN
     for end in () if ends else (low, high):
         inside = inside if end is None else inside & (y != end)
+    inside = inside if out is None else inside & ~out
     side = torch.where(inside, 0, torch.where(y < point, -1, 1))
     return torch.where(inside, y, point), side
 
@@ -246,16 +276,38 @@ def _push(d: Any, x: Tensor) -> Tensor:
     return x
 
 
-def _back(transforms: Sequence[Transform], y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
+def steps(transforms: Sequence[Transform]) -> list[Transform]:
+    """The transforms one by one: the range of a composed one is only that of its last part."""
+    out: list[Transform] = []
+    for t in transforms:
+        out += steps(t.parts) if isinstance(t, ComposeTransform) else [t]
+    return out
+
+
+def invert(t: Transform, y: Tensor, ends: bool = True) -> tuple[Tensor, Tensor, Optional[Tensor]]:
+    """``y`` moved into the range of ``t``, where it comes from, and where it was (see
+    :func:`into_support`). An end of the range that only an infinite value reaches, as for a tanh,
+    counts as outside."""
+    inside, side = into_support(t.codomain, y, ends)
+    x = t.inv(inside)
+    if side is not None and (traced() or bool(x.isinf().any())):
+        inside, side = into_support(t.codomain, y, ends, x.isinf())
+        x = t.inv(inside)
+    return inside, x, side
+
+
+def _back(
+    transforms: Sequence[Transform], y: Tensor, ends: bool = True
+) -> tuple[Tensor, Any, Optional[Tensor]]:
     """Where ``y`` comes from, the sign of the map there, and where ``y`` lies outside its range
-    (see :func:`into_support`)."""
+    (see :func:`invert`)."""
     sign, outside = 1, None
-    for t in reversed(transforms):
-        y, side = into_support(t.codomain, y)
+    for t in reversed(steps(transforms)):
+        _, y, side = invert(t, y, ends)
         if side is not None:
             side = sign * side
             outside = side if outside is None else torch.where(outside == 0, side, outside)
-        y, sign = t.inv(y), sign * t.sign
+        sign = sign * t.sign
     return y, sign, outside
 
 
@@ -280,11 +332,13 @@ def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
 
 
 def _pull(d: Any, y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
-    """:func:`_back` for a transformed ``d``, onto its point masses."""
-    x, sign, outside = _back(d.transforms, y)
+    """:func:`_back` for a transformed ``d``, onto its point masses. The ends of the range have
+    probabilities of 0 and 1 below them, also where the inverse is finite there, as torch's logit
+    is."""
+    x, sign, outside = _back(d.transforms, y, ends=False)
     if atoms(d.base_dist):
         mass, same, _ = _masses(d, y, _endless(x, sign, outside))
-        x = torch.where(same, mass, x)
+        x = torch.where(same, mass.detach(), x)
         outside = None if outside is None else torch.where(same, 0, outside)
     return x, sign, outside
 
@@ -298,7 +352,7 @@ def origin(d: Any, y: Tensor) -> Tensor:
 def elementwise(dist: TransformedDistribution) -> Optional[list[Transform]]:
     """The transforms of ``dist`` as maps of single targets, or ``None`` if one mixes targets."""
     out = []
-    for t in dist.transforms:
+    for t in steps(dist.transforms):
         t = t.base_transform if isinstance(t, IndependentTransform) else t
         if type(t) is AffineTransform and t.event_dim:  # one target at a time all the same
             t = AffineTransform(t.loc, t.scale)
@@ -364,8 +418,10 @@ def density(dist: Distribution, y: Tensor) -> Density:
         parts, event = dist.component_distribution, len(dist.event_shape)
         lp, inside = density(parts, y := y.unsqueeze(-1 - event))
         log_w = torch.log_softmax(dist.mixture_distribution.logits, dim=-1)
-        sure = _sum(massive(parts, y), event) if atoms(dist) == 1 else None
-        return pooled(log_w + lp, inside, -1, sure)
+        if atoms(dist) != 1:
+            return pooled(log_w + lp, inside, -1)
+        sure = _sum(massive(parts, y), event), _sum(beyond(parts, y), event)
+        return pooled(log_w + lp, inside, -1, *sure)
     if (
         isinstance(dist, TransformedDistribution)
         and type(dist).log_prob in (TransformedDistribution.log_prob, Transformed.log_prob)
@@ -376,11 +432,10 @@ def density(dist: Distribution, y: Tensor) -> Density:
         if maps is not None:  # a probability takes no slope
             start = _endless(*_back(maps, y))
             mass, same, flat = _masses(dist, y, start)
-        for t in reversed(maps or dist.transforms):
-            y, side = into_support(t.codomain, y)
+        for t in reversed(maps or steps(dist.transforms)):
+            y, x, side = invert(t, y)
             if side is not None:
                 ok = _all(ok, side == 0 if maps is None else (side == 0) | flat, event)
-            x = t.inv(y)
             event += t.domain.event_dim - t.codomain.event_dim
             slope = t.log_abs_det_jacobian(x, y)
             slope = slope if maps is None else torch.where(flat, 0.0, slope)
@@ -414,14 +469,21 @@ def log_sum(parts: Tensor, dim: int) -> Tensor:
 
 
 def pooled(
-    parts: Tensor, inside: Optional[Tensor], dim: int, sure: Optional[Tensor] = None
+    parts: Tensor,
+    inside: Optional[Tensor],
+    dim: int,
+    sure: Optional[Tensor] = None,
+    past: Any = 0,
 ) -> Density:
     """The density of a mixture from the weighted ones of its components on axis ``dim``, of
     which only those whose support holds the value count. Where some of them give a probability
-    to the value (to ``sure`` many of its numbers), densities do not count."""
+    to the value (to ``sure`` many of its numbers), densities do not count. A component for which
+    the value lies beyond a limit (``past`` many of its numbers) counts if no other gives it."""
     if sure is not None:
-        sure = torch.where(within(parts, inside) > -math.inf, sure, 0)
-        parts = torch.where(sure == sure.amax(dim, keepdim=True), parts, -math.inf)
+        likely, past = within(parts, inside) > -math.inf, torch.as_tensor(past > 0)
+        past = past & (likely & ~past).any(dim, keepdim=True)
+        sure = torch.where(likely & ~past, sure, 0)
+        parts = torch.where((sure == sure.amax(dim, keepdim=True)) & ~past, parts, -math.inf)
     if inside is None:
         return log_sum(parts, dim), None
     some = inside.any(dim, keepdim=True)

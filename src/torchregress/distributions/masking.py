@@ -28,7 +28,7 @@ from ._support import (
     atoms,
     density,
     elementwise,
-    into_support,
+    invert,
     pooled,
     stacked,
     support_point,
@@ -209,9 +209,8 @@ def _observed(dist: Any, target: Tensor, mask: Tensor) -> Density:
         mass, on, same = _masses(dist, target, start)
         mass = torch.where(on, mass, start)
     for t in reversed(maps):
-        target, side = into_support(t.codomain, target)
+        target, before, side = invert(t, target)
         ok = ok if side is None else ok & (side == 0)
-        before = t.inv(target)
         log_jacobian = log_jacobian + t.log_abs_det_jacobian(before, target)
         target = before
     lp, inside = _observed(dist.base_dist, torch.where(same, mass, target), mask)

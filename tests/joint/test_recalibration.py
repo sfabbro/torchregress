@@ -6,9 +6,9 @@ import math
 
 import pytest
 import torch
-from scipy.stats import kstest
+from scipy.stats import chi, kstest
 from torch import Tensor
-from torch.distributions import Distribution, Independent, MultivariateNormal
+from torch.distributions import Distribution, Independent, MultivariateNormal, StudentT
 
 from torchregress.distributions import Empirical, QuantileDistribution, mixture, tree_map
 from torchregress.joint import (
@@ -177,6 +177,21 @@ def test_the_latent_norm_of_gaussians_is_corrected(stretch):
     levels = [hpd_level(d, y_test, n_samples=512).numpy() for d in (test, out)]
     p_values = [kstest(level, "uniform").pvalue for level in levels]
     assert p_values[0] < 1e-6 and p_values[1] > 0.01
+
+
+def test_large_regions_of_a_heavy_tailed_target_cover_what_they_should():
+    """The average over 40 calibration samples of 500 rows, in the latent norm."""
+    torch.manual_seed(0)
+    pred, _ = _data(500, 0)
+    tail = StudentT(4.0)
+    radius = torch.tensor(chi.ppf([0.9, 0.95], D), dtype=F64)
+    inside = torch.zeros(2, dtype=F64)
+    for _ in range(40):
+        z, test = (tail.sample((500, D)).to(F64) @ CHOL.mT for _ in range(2))
+        out = as_joint(LatentRecalibrator().fit(pred, pred.mean + z)(pred))
+        norm = out.to_latent(pred.mean + test).norm(dim=-1)
+        inside += (norm.unsqueeze(-1) <= radius).double().mean(0) / 40
+    torch.testing.assert_close(inside, inside.new_tensor([0.9, 0.95]), atol=0.008, rtol=0)
 
 
 def test_a_calibrated_prediction_keeps_its_density():

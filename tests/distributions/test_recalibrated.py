@@ -77,7 +77,7 @@ def test_spline_rejects_bad_knots() -> None:
         _Spline([0.0, 1.0, 1.0], [0.0, 1.0, 2.0])
 
 
-@pytest.mark.parametrize(("m", "expected"), [(5, 5), (300, 10), (2000, 22), (100_000, 100)])
+@pytest.mark.parametrize(("m", "expected"), [(5, 5), (300, 10), (2000, 22), (100_000, 98)])
 def test_score_map_picks_its_number_of_knots(m: int, expected: int) -> None:
     assert len(score_map(_randn(m)).x) == expected
 
@@ -95,6 +95,16 @@ def test_score_map_puts_ranks_on_normal_scores() -> None:
     torch.testing.assert_close(log_slope, torch.zeros(2, dtype=F64))
     with pytest.raises(ValueError, match="at least one"):
         score_map(torch.zeros(0))
+
+
+@pytest.mark.parametrize("m", [300, 2000, 20_000])
+def test_the_knots_have_evenly_spaced_normal_scores(m: int) -> None:
+    """From the smallest score to the largest, up to the rounding of the first and last ranks."""
+    w = _randn(m)
+    spline = score_map(w)
+    assert spline.x[0] == w.min() and spline.x[-1] == w.max()
+    gap = spline.y.diff()
+    assert gap[2:-2].max() < 1.2 * gap[2:-2].min() and gap.max() < 1.8 * gap.min()
 
 
 @pytest.mark.parametrize("n_knots", [None, "all", 2, 6])

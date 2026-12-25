@@ -25,6 +25,7 @@ The sum of two mixtures is the mixture of the sums of their components, so it is
 for Gaussian mixtures as well: this is extreme deconvolution
 ([Bovy, Hogg and Roweis 2011](https://doi.org/10.1214/10-AOAS439)). The part of a mixture
 between limits, and its image under a map, are mixtures too, and are taken in the same way.
+For \(S\) draws \(y_s\) in place of \(f\), it is the average of \(g(y - y_s)\), whatever the noise.
 For any other two distributions of one target, a sum over nodes \(e_i\) with weights
 \(w_i\) gives
 
@@ -58,7 +59,9 @@ exact for polynomials up to degree 7, and for any function if \(m \le 4\).
 
 If the instrument measures a function \(t\) of the target, as a flux for its
 logarithm, \(f\) is the distribution of \(t(y^\ast)\):
-`convolve(propagate(t, pred), noise)`.
+`convolve(propagate(t, pred), noise)`. With the density \(p\) of \(y^\ast\), the sum then runs over
+values of the target, \(\sum_i w_i\, p(y^\ast_i)\, g(y - t(y^\ast_i))\): the density of
+\(t(y^\ast)\) may grow without bounds where \(t\) levels off, as a sigmoid does.
 
 ## Errors in the inputs
 

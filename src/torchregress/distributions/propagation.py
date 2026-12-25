@@ -25,11 +25,12 @@ from torch.distributions.transforms import (
     Transform,
 )
 
-from ..utils.numerics import traced
+from ..utils.numerics import row_blocks, traced
 from ..utils.validation import as_dist
 from ._affine import AffineTransformed, _apply, _Map
 from ._special import _lower_factor
 from ._support import Transformed, atoms, counts
+from .empirical import Empirical
 from .operators import Mixture, _per_row, _root
 from .pytree import (
     _SET,
@@ -102,13 +103,19 @@ def _through(transform: Transform, dist: Distribution) -> Distribution:
 def _transformed(transform: Transform, dist: Any) -> Distribution:
     if type(dist) in (TransformedDistribution, Transformed, AffineTransformed):
         return Transformed(dist.base_dist, [*dist.transforms, transform], validate_args=False)
+    if type(dist) is Empirical:
+        event = max(dist.event_dims, transform.domain.event_dim) - transform.domain.event_dim
+        event += transform.codomain.event_dim
+        return Empirical(transform(dist.samples), 0, event, validate_args=False)
     if not (transform.domain.event_dim or transform.codomain.event_dim):  # a map of single values
         if type(dist) is Independent:
             base = _through(transform, dist.base_dist)
             return Independent(base, dist.reinterpreted_batch_ndims, validate_args=False)
         if type(dist) is Normal and type(transform) is ExpTransform:
             return LogNormal(dist.loc, dist.scale, validate_args=False)
-        if atoms(dist) and not counts(dist):  # its slope counts in the parts without a point mass
+        parts = getattr(dist, "components", [getattr(dist, "component_distribution", None)])
+        # The slope counts in the parts without a point mass, and draws stay draws.
+        if (atoms(dist) and not counts(dist)) or any(type(c) is Empirical for c in parts):
             if isinstance(dist, Mixture):
                 return Mixture([_through(transform, c) for c in dist.components], dist.logits)
             if isinstance(dist, MixtureSameFamily):
@@ -163,8 +170,9 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
         \qquad J = \left. \frac{\partial f}{\partial x} \right|_{x = \mu} .
 
     This is the propagation of errors: exact for a linear ``fn`` of a Gaussian input, and
-    accurate while ``fn`` is close to linear over the width of ``dist``. Beyond that, mix the
-    predictions for draws of the input:
+    accurate while ``fn`` is close to linear over the width of ``dist``. Beyond that, take draws of
+    the input: ``fn`` maps the draws of an :class:`Empirical`, ``Empirical(dist.sample((1000,)))``,
+    one by one. For a network that predicts a distribution, mix its predictions for them:
     ``mixture(loss_fn.distribution(net(dist.rsample((64,)))), dim=0)``.
 
     To learn a relation from inputs with errors, ``dist`` has to be the distribution of the true
@@ -184,7 +192,7 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
     Returns:
         For a ``Transform``, the distribution of the transformed value. For a function, ``Normal``
         in the shape of the output for one output, ``MultivariateNormal`` over the ``M`` outputs
-        for several.
+        for several; of draws, an :class:`Empirical`.
 
     Example:
         >>> import torch
@@ -205,6 +213,12 @@ def propagate(fn: Union[Transform, Callable[[Tensor], Tensor]], dist: Distributi
                 "transform; transform the predictions first, then calibrate them"
             )
         return _through(fn, dist)
+    if isinstance(dist, Empirical):
+        x = dist.samples
+        each = torch.vmap(fn, randomness="different")
+        out = torch.cat([each(x[rows]) for rows in row_blocks(len(x), x[0].numel())])
+        lead = x.shape if x.dim() < 3 and not dist.event_shape else x.shape[:-1]
+        return Empirical(out, 0, int(out.shape not in (lead, (*lead, 1))), validate_args=False)
     gaussian = isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal))
     if not gaussian and dist.event_shape and not isinstance(dist, Independent):
         raise TypeError(

@@ -93,7 +93,8 @@ def cdf(dist: Distribution, x: Union[float, Tensor]) -> Tensor:
     Args:
         dist: A predictive distribution of one target or of a vector of targets.
         x: Values that broadcast to ``batch_shape + event_shape``: a number, one value for each
-            row, or ``[K, 1]`` for ``K`` values that all rows share.
+            row, or ``[K, 1]`` for ``K`` values that all rows share. ``[N]`` is one value for each
+            row also where the prediction has the shape ``[N, 1]``.
 
     Returns:
         A tensor of the broadcast shape.
@@ -108,6 +109,8 @@ def cdf(dist: Distribution, x: Union[float, Tensor]) -> Tensor:
     base = _per_target(as_dist(dist, "cdf(dist, x)"))
     ref = _reference_tensor(base)
     x = torch.as_tensor(x, dtype=ref.dtype, device=ref.device)
+    if x.shape + (1,) == base.batch_shape:  # one value for each row, not all for all of them
+        x = x.unsqueeze(-1)
     return _cdf(base, x.expand(torch.broadcast_shapes(x.shape, base.batch_shape)))
 
 

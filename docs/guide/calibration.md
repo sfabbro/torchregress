@@ -78,8 +78,8 @@ for name, p in steps.items():
 |:--|--:|--:|--:|
 | network | 0.880 | 0.073 | 0.872 |
 | one number | 0.709 | 0.085 | 0.923 |
-| one map | 0.450 | 0.010 | 0.933 |
-| one map per bin of `x` | 0.384 | 0.009 | 0.909 |
+| one map | 0.437 | 0.009 | 0.925 |
+| one map per bin of `x` | 0.386 | 0.007 | 0.911 |
 
 The noise is skewed and the head is Gaussian, so a wider Gaussian is not enough here: the map also
 changes the shape.

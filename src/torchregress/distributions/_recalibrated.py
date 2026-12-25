@@ -44,7 +44,7 @@ from .pytree import _map_params, _reference_tensor, _register
 
 _END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
 _ROUNDS = 30  # of EM for targets of which only a range of scores is known
-_EVEN = 0.003  # share of further targets, spread evenly over the bins, in that EM
+_MORE = 0.003  # share of further targets in that EM, spread as the random scores are
 
 
 class _Spline:
@@ -109,8 +109,10 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     r"""The map :math:`\tilde G` fitted on the normal scores ``w`` of ``m`` held-out targets.
 
     A :class:`_Spline` through :math:`(w_{(k)}, \Phi^{-1}(k / (m + 1)))` at ``n_knots`` ranks
-    :math:`k`, evenly spaced from 1 to ``m`` and symmetric about the middle one. Tied scores
-    share one knot at their mean rank, and a single distinct score gives a shift.
+    :math:`k` from 1 to ``m``, those whose :math:`\Phi^{-1}(k / (m + 1))` come closest to an even
+    spacing. Even ranks would leave one interval of the spline for all levels below 0.07 at
+    ``m`` = 1000. Tied scores share one knot at their mean rank, and a single distinct score
+    gives a shift.
     """
     w = to_f64(scores.detach().reshape(-1)).cpu().sort().values
     m = w.numel()
@@ -121,7 +123,9 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     if n_knots is None:
         n_knots = 2 * min(50, max(5, round(0.25 * math.sqrt(m))))
     if n_knots != "all" and n_knots < value.numel():
-        near = torch.linspace(1, m, n_knots, dtype=torch.float64).floor()
+        end = normal_icdf(torch.tensor(m / (m + 1), dtype=torch.float64)).item()
+        near = torch.linspace(-end, end, n_knots, dtype=torch.float64)
+        near = ((m + 1) * normal_cdf(near)).round()
         half = near[: n_knots // 2]
         low = torch.searchsorted(rank, near[: (n_knots + 1) // 2])
         high = value.numel() - 1 - torch.searchsorted((m + 1 - rank).flip(0), half)
@@ -154,7 +158,7 @@ def range_map(
     one side unless hardly any other is there. The shares of the bins between them have the largest
     likelihood, by EM: each round spreads a target over its range as the map of the last one does
     (Turnbull 1976). So the recalibrated prediction hardly depends on how wrong the spread of the
-    first one was. A few targets more, spread evenly over the inner bins, keep the map increasing.
+    first one was. A few targets more, spread as the random scores are, keep the map increasing.
     """
     low, high = (to_f64(t.detach().reshape(-1)).cpu() for t in (low, high))
     m, wide = high.numel(), _apart(low, high)
@@ -173,11 +177,10 @@ def range_map(
     first, last = torch.searchsorted(knots, low, right=True), torch.searchsorted(knots, high)
     inner = first >= last  # the range lies in one bin
     n_bins = len(knots) + 1
-    counts = torch.bincount(last[inner], minlength=n_bins).double()
-    counts[1:-1] += _EVEN * m / (n_bins - 2)
-    first, last, low, high = (t[~inner] for t in (first, last, low, high))
     share = torch.bincount(torch.searchsorted(knots, drawn), minlength=n_bins) + 0.5
     share = share.double() / share.sum()
+    counts = torch.bincount(last[inner], minlength=n_bins) + _MORE * m * share
+    first, last, low, high = (t[~inner] for t in (first, last, low, high))
     for _ in range(_ROUNDS):
         ends = F.pad(normal_cdf(spline.y), (1, 1))
         ends[-1] = 1.0

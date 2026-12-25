@@ -20,6 +20,7 @@ from torchregress.distributions import (
     Empirical,
     Histogram,
     StudentTMixture,
+    cdf,
     interval,
     marginal,
     mixture,
@@ -65,6 +66,23 @@ def test_recalibrated_pit_is_uniform_on_held_out_rows() -> None:
     assert float(((yt >= lo) & (yt <= hi)).double().mean()) == pytest.approx(0.9, abs=0.01)
     torch.testing.assert_close(out.mean, test.mean, atol=0.1, rtol=0)
     assert float(out.variance.mean()) == pytest.approx(4.0, rel=0.08)
+
+
+@pytest.mark.parametrize("m", [300, 1000])
+@pytest.mark.parametrize("df", [3.0, 1e6])
+def test_the_ends_of_wide_intervals_are_calibrated(df: float, m: int) -> None:
+    """The average of the exact coverage over 60 calibration samples. Knots at even ranks leave
+    one interval of the spline for all levels below 0.07: 95% intervals then cover 97.7%."""
+    torch.manual_seed(0)
+    truth = StudentT(torch.full((60,), df, dtype=F64), 0.3, 1.5)
+    y = truth.sample((m,))
+    flat = Normal(torch.zeros(m, 60, dtype=F64), 1.0)
+    pred = Normal(torch.zeros(1, 60, dtype=F64), 1.0)
+    out = PITCalibrator().fit(Independent(flat, 1), y)(Independent(pred, 1))
+    for alpha in (0.1, 0.05):
+        low, high = interval(out, alpha=alpha)
+        cover = (cdf(truth, high) - cdf(truth, low)).mean()
+        assert float(cover) == pytest.approx(1.0 - alpha, abs=0.006)
 
 
 def test_stored_pit_values_are_targets_of_the_uniform_law() -> None:

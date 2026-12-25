@@ -29,8 +29,13 @@ def crps_by_quadrature(dist: Any, y: Tensor) -> Tensor:
     r"""The integral of :math:`F^2` below ``y`` and of :math:`(1 - F)^2` above, for a ``dist`` with
     a CDF ``F``."""
     y = y.expand(torch.broadcast_shapes(dist.batch_shape, y.shape))
-    at, _, weight, tail, _ = _rule(dist, y)
+    at, x, weight, tail, _ = _rule(dist, y)
     out = (weight * tail.square()).sum((0, 1))
+    if atoms(dist) == 1 and torch.is_grad_enabled():  # limits may have a gradient, nodes have not
+        mass = nearest(dist, x[:2].detach(), masses=True)
+        moves = torch.where((mass == x[:2]) & (x[0] < x[1]), mass - mass.detach(), 0.0)
+        start, end = (moves * tail[:2].square()).sum(1)
+        out = out + end - start
     if at is y:
         return out
     return out + (y - at) * (2.0 * _cdf_ends(dist, y)[0] - 1.0)
@@ -123,7 +128,9 @@ def _rule(dist: Any, y: Optional[Tensor] = None) -> tuple[Tensor, Tensor, Tensor
         t = _from_normal_scores(d, z.expand((-1,) + d.batch_shape)).detach()
         at = centre = t[len(t) // 2]
     else:
-        t, at, centre = landmarks(d, y), y, y
+        at = centre = y
+        with torch.no_grad():
+            t = landmarks(d, y)
     if whole:
         t = torch.cat([t.floor(), t[-1:].floor() + 1.0]).clamp_min(0.0)
         at = (origin(dist, y) if image and y is not None else at).floor()
@@ -159,7 +166,7 @@ def _rule(dist: Any, y: Optional[Tensor] = None) -> tuple[Tensor, Tensor, Tensor
             if whole:
                 middle = middle.floor()
             elif atoms(d):
-                mass = nearest(d, middle, masses=True)
+                mass = nearest(d, middle, masses=True).detach()
                 middle = torch.where((low < mass) & (mass < high), mass, middle)
         t, order = torch.cat([t, middle]).sort(dim=0)
         f = torch.cat([f, in_blocks(ends, middle, 1)], 1).gather(1, order.expand(2, *order.shape))
