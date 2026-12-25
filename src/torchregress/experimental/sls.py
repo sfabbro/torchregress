@@ -17,7 +17,6 @@ from ..distributions.pytree import _register
 from ..joint.predictive import JointPredictive
 from ..joint.regions import ConformalScore, JointConformal, JointRegion, _State
 from ..losses.base import BaseLoss
-from ..losses.gaussian import lower_triangular
 from ..utils.numerics import pinball, solve_root
 from ..utils.validation import match_shape, to_tensor
 
@@ -61,6 +60,17 @@ class _Coupling(nn.Module):
         return torch.cat([moved, zero] if self.swap else [zero, moved], dim=-1)
 
 
+def _lower_triangular(raw: Tensor, size: int, min_diagonal: float) -> Tensor:
+    """Lower-triangular matrices from raw outputs ``[..., size (size + 1) / 2]``, row by row.
+
+    The diagonal goes through softplus and is at least ``min_diagonal``.
+    """
+    row, column = torch.tril_indices(size, size, device=raw.device)
+    out = raw.new_zeros(raw.shape[:-1] + (size, size))
+    out[..., row, column] = torch.where(row == column, F.softplus(raw) + min_diagonal, raw)
+    return out
+
+
 class _Component(nn.Module):
     r"""Level sets :math:`\{y : (F(y) - \mu)^\top P (F(y) - \mu) \le t\}` for one row each.
 
@@ -90,7 +100,7 @@ class _Component(nn.Module):
         out = self.net(context)
         centre, shape = out[..., :d], out[..., d:]
         if self.rank is None:
-            return centre, lower_triangular(shape, d, 1e-6)
+            return centre, _lower_triangular(shape, d, 1e-6)
         diagonal = (F.softplus(shape[..., :d]) + 1e-6).sqrt()  # P = diag + V V^T
         factor = shape[..., d:].reshape(*shape.shape[:-1], d, self.rank)
         return centre, _lower_factor(torch.cat([torch.diag_embed(diagonal), factor], dim=-1))

@@ -36,17 +36,6 @@ __all__ = [
 ]
 
 
-def lower_triangular(raw: Tensor, size: int, min_diagonal: float) -> Tensor:
-    """Lower-triangular matrices from raw outputs ``[..., size (size + 1) / 2]``, row by row.
-
-    The diagonal goes through softplus and is at least ``min_diagonal``.
-    """
-    row, column = torch.tril_indices(size, size, device=raw.device)
-    out = raw.new_zeros(raw.shape[:-1] + (size, size))
-    out[..., row, column] = torch.where(row == column, F.softplus(raw) + min_diagonal, raw)
-    return out
-
-
 def spread(raw: Tensor) -> Tensor:
     """Standard deviations from raw outputs ``s``: ``exp(s / 2)`` up to 1, then ``1 + s / 2``."""
     half = 0.5 * raw
@@ -58,8 +47,8 @@ def regressions(
     raw: Tensor, size: int, min_std: float, positive: Callable[[Tensor], Tensor] = spread
 ) -> tuple[Tensor, Tensor]:
     """Slopes ``[..., size, size]`` of each target on those before it, zero from the diagonal
-    on, and spreads ``[..., size]``, from raw outputs in the order of :func:`lower_triangular`,
-    those of the diagonal through ``positive``.
+    on, and spreads ``[..., size]``, from the raw outputs ``[..., size (size + 1) / 2]``: a lower
+    triangle row by row, with the spreads on the diagonal, before ``positive``.
 
     A slope is its output divided by ``size``. A target has up to ``size - 1`` of them: read as
     they are, those of an untrained layer add up to noise, and together they learn too fast.
