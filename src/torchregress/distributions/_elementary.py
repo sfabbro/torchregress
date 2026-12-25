@@ -142,8 +142,8 @@ def log_tail(d: Any, x: Tensor, upper: bool) -> Optional[Tensor]:
         if upper:
             return _LOG_2 + _symmetric_log_cdf(d.base_dist, -z)
         z = z.clamp_min(tiny)
-        if type(d) is HalfNormal:
-            return torch.erf(z / math.sqrt(2.0)).log()
+        if type(d) is HalfNormal:  # in single precision ARM processors have no digits near 0
+            return torch.erf(z.to(work_dtype(z.device)) / math.sqrt(2.0)).log().to(z)
         return (z.atan() * (2.0 / math.pi)).log()
     if type(d) is Exponential:
         log_sf = -d.rate * x

@@ -171,9 +171,11 @@ def test_a_limit_at_the_value_of_several_quantiles() -> None:
 def test_gradients_are_finite(name: str) -> None:
     d = _prediction()
     values, q = d.values.clone().requires_grad_(), torch.tensor([0.05, 0.35, 0.55, 0.9], dtype=F64)
+    # The image of the upper end of a range may be outside of it, by the rounding of the map.
+    top = 0.89 if name == "range, map" else 0.9
     for t in MAPS.values():
         law = STEPS[name][0](QuantileDistribution(d.levels, values), t)
-        y = t(_places(d).clamp(0.0, 0.9))
+        y = t(_places(d).clamp(0.0, top))
         scores = [f(law, row) for f in (crps, nll) for row in y.unique(dim=0)]
         for out in (cdf(law, y), quantile(law, q), *scores):
             (slope,) = torch.autograd.grad(out.sum(), values, retain_graph=True)
