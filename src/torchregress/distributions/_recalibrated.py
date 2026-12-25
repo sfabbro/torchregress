@@ -24,7 +24,6 @@ from ..utils.numerics import (
     normal_cdf,
     normal_icdf,
     normal_log_cdf,
-    row_blocks,
     to_f64,
     work_dtype,
 )
@@ -189,13 +188,8 @@ class Recalibrated(Distribution):
         return self._map(_normal_scores(self.base, self._work(y)))[0]
 
     def _from_normal(self, z: Tensor) -> Tensor:
-        """The values with normal scores ``z``, in blocks of draws or of levels."""
-        z, batch = self._work(z), self.batch_shape
-        if z.dim() > len(batch):
-            blocks = row_blocks(len(z), 16 * z[:1].numel())
-            if len(blocks) > 1:
-                return torch.cat([self._from_normal(z[b]) for b in blocks])
-        w = self._map(z, inverse=True)[0]
+        """The values with normal scores ``z``."""
+        w = self._map(self._work(z), inverse=True)[0]
         return _from_normal_scores(self.base, w).to(self._dtype)
 
     def _scored(self, y: Tensor) -> tuple[Tensor, Density]:
@@ -216,13 +210,13 @@ class Recalibrated(Distribution):
 
     def push(self, v: Tensor) -> Tensor:
         """The value here at the level that ``v`` has under ``base``: the inverse of ``pull``."""
-        return self._from_normal(_normal_scores(self.base, self._work(v)))
+        return _from_normal_scores(self, _normal_scores(self.base, self._work(v)))
 
     def cdf(self, value: Tensor) -> Tensor:
         return normal_cdf(self._to_normal(value)).to(self._dtype)
 
     def icdf(self, value: Tensor) -> Tensor:
-        return self._from_normal(normal_icdf(self._work(value)))
+        return _from_normal_scores(self, normal_icdf(self._work(value)))
 
     def _density(self, value: Tensor) -> Density:
         _, (lp, inside) = self._scored(self._work(value))
@@ -234,14 +228,14 @@ class Recalibrated(Distribution):
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = torch.Size(sample_shape) + self.batch_shape
         with torch.no_grad():
-            return self._from_normal(torch.randn(shape, device=self._device))
+            return _from_normal_scores(self, torch.randn(shape, device=self._device))
 
     def _moments(self) -> tuple[Tensor, Tensor]:
         z = self._work(torch.linspace(-_SPAN, _SPAN, _NODES))
         z = z.reshape((-1,) + (1,) * len(self.batch_shape))
         weight = torch.exp(-0.5 * z.square())
         weight = weight / weight.sum()
-        x = self._from_normal(z.expand((-1,) + self.batch_shape)).to(z.dtype)
+        x = _from_normal_scores(self, z.expand((-1,) + self.batch_shape)).to(z.dtype)
         mean = (weight * x).sum(0)
         return mean.to(self._dtype), (weight * (x - mean).square()).sum(0).to(self._dtype)
 

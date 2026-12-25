@@ -41,7 +41,8 @@ from torchregress.distributions import Empirical, Histogram, QuantileDistributio
 from torchregress.distributions._support import log_density
 from torchregress.distributions._univariate import _cdf, _cdf_ends
 from torchregress.distributions.operators import _covariance, _per_target
-from torchregress.utils.numerics import row_blocks, work_dtype
+from torchregress.distributions.pytree import _draw
+from torchregress.utils.numerics import row_blocks, solve_root, work_dtype
 from torchregress.utils.validation import _values_checked, as_dist
 
 from ._common import as_float, as_target, draws_of, reduce_scores
@@ -148,9 +149,7 @@ def _exact_hpd_level(dist: Distribution, y: Tensor) -> Optional[Tensor]:
     ):
         m2 = ((y - dist.mean) / dist.stddev).square().sum(-1)
     elif isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        resid = (y - dist.mean).unsqueeze(-1)
-        r = torch.linalg.solve_triangular(dist.scale_tril, resid, upper=False)
-        m2 = r.squeeze(-1).square().sum(-1)
+        m2 = solve_root(dist.scale_tril, y - dist.mean).square().sum(-1)
     else:
         return None
     return torch.special.gammainc(torch.full_like(m2, dist.event_shape[-1] / 2.0), m2 / 2.0)
@@ -191,8 +190,8 @@ def hpd_level(pred: Distribution, y_true: Any, *, n_samples: int = 256) -> Tenso
             "hpd_level needs a density and Empirical draws have none; use tarp_level"
         )
     with torch.no_grad():
-        draws = dist.sample(torch.Size([n_samples]))
-        return _rank_level(log_density(dist, y), log_density(dist, draws), "log-densities")
+        draws = _draw(dist, n_samples, lambda x: log_density(dist, x))
+        return _rank_level(log_density(dist, y), draws, "log-densities")
 
 
 def tarp_level(pred: Distribution, y_true: Any, reference: Any, *, n_samples: int = 256) -> Tensor:

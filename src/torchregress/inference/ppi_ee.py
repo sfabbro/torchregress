@@ -13,8 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Union
 
 import torch
-from scipy.stats import chi2
-from scipy.stats import f as f_ratio
+from scipy.special import chdtrc, chdtri, fdtrc
 from torch import Tensor
 
 from ..conformal._thresholds import rank
@@ -271,7 +270,7 @@ class _BlockTotals:
             return z, math.nan
         corr = (cov / torch.outer(se, se))[some][:, some]
         squared = float(z[some] @ torch.linalg.lstsq(corr, z[some, None]).solution[:, 0])
-        return z, float(f_ratio.sf(squared * (k - q) / (q * (k - 1)), q, k - q))
+        return z, float(fdtrc(q, k - q, squared * (k - q) / (q * (k - 1))))
 
 
 # ---------------------------------------------------------------------------
@@ -844,8 +843,7 @@ class EstimatingEquationPPI:
         u, sigma = tot.score(lam)[None], tot.covariance(lam)[None]
         stat = float(self._statistic(u, sigma, tot.jacobian(lam), nuis)[0])
         if critical == "chi2":
-            crit = float(chi2.isf(alpha, dof))
-            pval = float(chi2.sf(stat, dof))
+            crit, pval = float(chdtri(dof, alpha)), float(chdtrc(dof, stat))
         elif critical == "block_bootstrap":
             if n_boot < 1:
                 raise ValueError("n_boot must be >= 1")

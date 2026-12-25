@@ -17,7 +17,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import safe_cholesky
+from ..utils.numerics import safe_cholesky, solve_root
 from ..utils.validation import _values_checked, match_shape
 from ._special import _lower_factor
 from ._support import (
@@ -99,9 +99,8 @@ def masked_quadratic(resid: Tensor, covariance: Tensor, mask: Tensor) -> tuple[T
     seen = mask.to(covariance.dtype)
     # A masked target gets unit variance, no covariance with the rest and no residual.
     decoupled = covariance * seen.unsqueeze(-1) * seen.unsqueeze(-2) + torch.diag_embed(1.0 - seen)
-    flat = torch.where(mask, resid, 0.0).reshape(-1, *covariance.shape[:-1]).movedim(0, -1)
-    z = torch.linalg.solve_triangular(safe_cholesky(decoupled), flat, upper=False)
-    quad = z.square().sum(-2).movedim(-1, 0).reshape(resid.shape[:-1])
+    z = solve_root(safe_cholesky(decoupled), torch.where(mask, resid, 0.0))
+    quad = z.square().sum(-1)
     return quad, seen.sum(-1).expand_as(quad)
 
 

@@ -54,7 +54,14 @@ from torch import Tensor
 from torch.distributions import Distribution, constraints
 from torch.types import _size
 
-from ..utils.numerics import normal_icdf, normal_log_cdf, row_blocks, work_dtype
+from ..utils.numerics import (
+    matvec,
+    normal_icdf,
+    normal_log_cdf,
+    row_blocks,
+    solve_root,
+    work_dtype,
+)
 from ._special import _student_t_log_cdf_vec, _t_log_density
 
 __all__ = ["StudentTMixture"]
@@ -369,25 +376,17 @@ class StudentTMixture(Distribution):
         """
         if mask is not None:
             return self._masked_component_log_prob(value, mask)
-        resid = value.unsqueeze(-2) - self.loc
-        n_dim = self.event_shape[0]
+        resid, factor = value.unsqueeze(-2) - self.loc, self._factor
         if self._form == "diag":
-            u2 = (resid / self._factor).square().sum(-1)
-            half_log_det = torch.log(self._factor).sum(-1)
-        elif self._form == "scale_tril":
-            lmat = self._factor
-            rhs = resid.unsqueeze(-1)
-            shape = torch.broadcast_shapes(lmat.shape[:-2], rhs.shape[:-2])
-            u = torch.linalg.solve_triangular(
-                lmat.expand(*shape, n_dim, n_dim), rhs.expand(*shape, n_dim, 1), upper=False
-            )
-            u2 = u.square().sum((-2, -1))
-            half_log_det = torch.log(lmat.diagonal(dim1=-2, dim2=-1)).sum(-1)
+            u, half_log_det = resid / factor, factor.log().sum(-1)
         else:
-            t = self._factor
-            u2 = (resid.unsqueeze(-2) @ t).square().sum((-2, -1))
-            half_log_det = -torch.log(t.diagonal(dim1=-2, dim2=-1)).sum(-1)
-        dim = torch.full((), float(n_dim), dtype=u2.dtype, device=u2.device)
+            half_log_det = factor.diagonal(dim1=-2, dim2=-1).log().sum(-1)
+            if self._form == "scale_tril":
+                u = solve_root(factor, resid)
+            else:
+                u, half_log_det = matvec(factor.mT, resid), -half_log_det
+        u2 = u.square().sum(-1)
+        dim = torch.full((), float(self.event_shape[0]), dtype=u2.dtype, device=u2.device)
         return _t_log_density(u2, half_log_det, self.df, dim)
 
     def _masked_component_log_prob(self, value: Tensor, mask: Tensor) -> Tensor:
@@ -415,11 +414,7 @@ class StudentTMixture(Distribution):
     def _gaussian_form_terms(self, resid: Tensor, cov: Tensor, dim: Tensor) -> Tensor:
         """Student-t log density from a residual and an SPD matrix (NaN if not SPD)."""
         chol, info = torch.linalg.cholesky_ex(cov)
-        shape = torch.broadcast_shapes(chol.shape[:-1], resid.shape)
-        u = torch.linalg.solve_triangular(
-            chol.expand(*shape, shape[-1]), resid.expand(shape).unsqueeze(-1), upper=False
-        )
-        u2 = u.square().sum((-2, -1))
+        u2 = solve_root(chol, resid).square().sum(-1)
         half_log_det = torch.log(chol.diagonal(dim1=-2, dim2=-1)).sum(-1)
         out = _t_log_density(u2, half_log_det, self.df, dim)
         return torch.where(info == 0, out, torch.full_like(out, math.nan))
@@ -783,12 +778,13 @@ class StudentTMixture(Distribution):
             p.to(work).expand(*batch, *p.shape[-2:]).reshape(-1, *p.shape[-2:])
             for p in (logw, loc, scale, df)
         ]
-        n_rows = params[1].shape[0]
-        outs = [
-            StudentTMixture._solve_quantiles(levels, *(p[b] for p in params), tol, max_iter)
-            for b in row_blocks(n_rows, _CDF_NUMBERS * n_dim * levels.numel() * n_comp)
-        ]
-        out = torch.cat(outs, dim=0) if outs else params[1].new_zeros(0, n_dim, levels.numel())
+        blocks = row_blocks(len(params[1]), _CDF_NUMBERS * n_dim * levels.numel() * n_comp)
+        out = torch.cat(
+            [
+                StudentTMixture._solve_quantiles(levels, *(p[b] for p in params), tol, max_iter)
+                for b in blocks
+            ]
+        )
         out = out.reshape(*batch, n_dim, levels.numel()).to(self.loc.dtype)
         return out.squeeze(-1) if scalar else out
 
@@ -865,30 +861,33 @@ class StudentTMixture(Distribution):
     def sample(self, sample_shape: torch.Size | Sequence[int] = torch.Size()) -> Tensor:
         """Draw ``sample_shape + batch_shape + (P,)`` samples (component index, then
         ``x = μ_k + S_k ε / sqrt(g)``, ``g ~ χ²_ν/ν``); not reparameterised."""
-        shape = torch.Size(sample_shape) + self.batch_shape
-        n_dim = self.event_shape[0]
+        shape = torch.Size(sample_shape)
+        blocks = row_blocks(shape.numel(), 4 * self.loc.numel())
         with torch.no_grad():
-            idx = torch.distributions.Categorical(logits=self.log_weights).sample(
-                torch.Size(sample_shape)
-            )
-            eps = torch.randn(*shape, n_dim, dtype=self.loc.dtype, device=self.loc.device)
-            loc = _gather_component(self.loc, idx, shape, (n_dim,))
-            if self._form == "diag":
-                draw = _gather_component(self._factor, idx, shape, (n_dim,)) * eps
-            else:
-                fac = _gather_component(self._factor, idx, shape, (n_dim, n_dim))
-                if self._form == "scale_tril":
-                    draw = (fac @ eps.unsqueeze(-1)).squeeze(-1)
-                else:  # x = mu + T^{-T} eps has covariance (T T^T)^{-1}
-                    draw = torch.linalg.solve_triangular(
-                        fac.mT, eps.unsqueeze(-1), upper=True
-                    ).squeeze(-1)
-            nu = _gather_component(self.df, idx, shape, ())
-            inf = torch.isinf(nu)
-            nu_s = torch.where(inf, torch.ones_like(nu), nu)
-            g = torch.distributions.Chi2(nu_s).sample() / nu_s
-            g = torch.where(inf, torch.ones_like(g), g)
-            return loc + draw * torch.rsqrt(g).unsqueeze(-1)
+            draws = torch.cat([self._draws(b.stop - b.start) for b in blocks])
+        return draws.reshape(self._extended_shape(shape))
+
+    def _draws(self, n: int) -> Tensor:
+        """``[n, *batch, P]``."""
+        shape, n_dim = torch.Size((n,)) + self.batch_shape, self.event_shape[0]
+        idx = torch.distributions.Categorical(logits=self.log_weights).sample((n,))
+        eps = torch.randn(*shape, n_dim, dtype=self.loc.dtype, device=self.loc.device)
+        loc = _gather_component(self.loc, idx, shape, (n_dim,))
+        if self._form == "diag":
+            draw = _gather_component(self._factor, idx, shape, (n_dim,)) * eps
+        else:  # of every component, by one product or solve for all draws
+            each = eps.unsqueeze(-2)
+            if self._form == "scale_tril":
+                each = matvec(self._factor, each)
+            else:  # x = mu + T^{-T} eps has covariance (T T^T)^{-1}
+                each = solve_root(self._factor.mT, each, upper=True)
+            draw = _gather_component(each, idx, shape, (n_dim,))
+        nu = _gather_component(self.df, idx, shape, ())
+        inf = torch.isinf(nu)
+        nu_s = torch.where(inf, torch.ones_like(nu), nu)
+        g = torch.distributions.Chi2(nu_s).sample() / nu_s
+        g = torch.where(inf, torch.ones_like(g), g)
+        return loc + draw * torch.rsqrt(g).unsqueeze(-1)
 
 
 def _gather_component(

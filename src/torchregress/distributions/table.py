@@ -40,7 +40,7 @@ from torch.distributions import Categorical, Distribution, MixtureSameFamily, No
 from ..utils.numerics import to_f64
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
-from .pytree import _map_params, _reference_tensor
+from .pytree import _draw, _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
 
@@ -289,7 +289,8 @@ def _samples(
         return {"samples": dist.samples.movedim(0, nb)}
     if n_samples is None:
         raise ValueError("kind='samples' needs n_samples= unless dist is Empirical")
-    return {"samples": dist.sample(torch.Size([n_samples])).movedim(0, nb)}
+    with torch.no_grad():
+        return {"samples": _draw(dist, n_samples).movedim(0, nb)}
 
 
 def _histogram(

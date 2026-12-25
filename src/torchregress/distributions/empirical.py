@@ -270,7 +270,8 @@ class _LinearCDF(Distribution):
         d, y, shape = self._points(value)
         k = d._search(d._x, y, right=True) - (y == d._x[..., -1:]).long()  # both ends are inside
         seg = (k - 1).clamp(0, d._mass.shape[-1] - 1)
-        inside = d._take((d._mass / d._x.diff(dim=-1)).log(), seg)
+        width = d._take(d._x, seg + 1) - d._take(d._x, seg)
+        inside = (d._take(d._mass, seg) / width).log()
         if d._tails is None:
             outside = torch.full_like(inside, -math.inf)
             return self._join(k, inside, outside, outside, shape)

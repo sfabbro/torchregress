@@ -19,6 +19,7 @@ from torchregress.distributions import (
     QuantileDistribution,
     tree_map,
 )
+from torchregress.distributions.pytree import _draw
 
 # torch says this of every first draw of a Wishart
 pytestmark = pytest.mark.filterwarnings("ignore:Singular sample")
@@ -216,6 +217,35 @@ def test_quantile_levels_per_row() -> None:
         torch.testing.assert_close(d.log_prob(y)[i], row.log_prob(y[i : i + 1])[0])
         torch.testing.assert_close(d.icdf(u)[i], row.icdf(u[i : i + 1])[0])
         torch.testing.assert_close(d.mean[i], row.mean[0])
+
+
+def _normal(loc: torch.Tensor, factor: torch.Tensor) -> D.MultivariateNormal:
+    return D.MultivariateNormal(loc, scale_tril=factor)
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        _normal,
+        lambda *p: D.Independent(_normal(*p), 1),
+        lambda *p: D.TransformedDistribution(_normal(*p), D.ExpTransform()),
+        lambda *p: D.MixtureSameFamily(D.Categorical(torch.ones(4, 2)), _normal(*p)),
+    ],
+    ids=["normal", "independent", "transformed", "mixture"],
+)
+def test_draws_of_normals_are_those_of_torch(law) -> None:
+    """Without its copy of the factor for each draw."""
+    params = torch.randn(4, 2, 3, requires_grad=True), torch.eye(3).repeat(4, 2, 1, 1)
+    params[1].requires_grad_()
+    d = law(*params)
+    torch.manual_seed(0)
+    ours = _draw(d, 5)
+    torch.manual_seed(0)
+    theirs = (d.rsample if d.has_rsample else d.sample)((5,))
+    torch.testing.assert_close(ours, theirs)
+    if d.has_rsample:
+        grads = (torch.autograd.grad(x.square().sum(), params) for x in (ours, theirs))
+        torch.testing.assert_close(*grads)
 
 
 def test_registration_is_idempotent() -> None:

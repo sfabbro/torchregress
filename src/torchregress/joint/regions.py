@@ -22,8 +22,7 @@ from typing import Any, Optional, Union
 
 import numpy as np
 import torch
-from scipy.special import gammaln
-from scipy.stats import chi2
+from scipy.special import chdtri, gammaincinv, gammaln
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.types import _size
@@ -32,7 +31,8 @@ from .._rows import check_fresh, mark, not_fitted, records_fit, row_keys
 from ..conformal import _outputs as _out
 from ..conformal._thresholds import Calibration, rank
 from ..distributions.masking import masked_quadratic
-from ..utils.numerics import row_blocks, safe_cholesky
+from ..distributions.pytree import _draw, _draw_blocks
+from ..utils.numerics import row_blocks, safe_cholesky, solve_root
 from ..utils.validation import alpha_levels, to_tensor
 from ._common import flat_draws, sample_shape_of
 from .predictive import GaussianJoint, JointPredictive, as_joint
@@ -109,9 +109,9 @@ def _chi2_isf_from_neg_log(t: np.ndarray, dof: int) -> np.ndarray:
         p = np.exp(-np.where(finite, t, 0.0))
     direct = finite & (p > _SF_SWITCH)
     low = direct & (p > 0.5)  # small t: F = -expm1(-t) keeps its digits
-    out[low] = chi2.ppf(-np.expm1(-t[low]), dof)
+    out[low] = 2.0 * gammaincinv(0.5 * dof, -np.expm1(-t[low]))
     high = direct & ~low
-    out[high] = chi2.isf(p[high], dof)
+    out[high] = chdtri(dof, p[high])
     tail = finite & ~direct
     if tail.any():
         a, target = 0.5 * dof, t[tail]
@@ -309,8 +309,7 @@ class HPDScore(ConformalScore):
             raise ValueError(f"HPDScore needs a predictive with a density; {predictive!r} has none")
 
     def _prepare(self, predictive: JointPredictive) -> _State:
-        draws = predictive.sample((self.n_samples,))
-        ref = predictive.log_prob(draws)  # [M, n]
+        ref = _draw(predictive, self.n_samples, predictive.log_prob)  # [M, n]
         return {"ref": ref.T.sort(dim=1).values.contiguous()}  # [n, M]
 
     def _evaluate(
@@ -420,16 +419,13 @@ class MahalanobisScore(ConformalScore):
     def _evaluate(
         self, predictive: JointPredictive, y: Tensor, mask: Optional[Tensor], state: _State
     ) -> Tensor:
-        mean, cov = state["mean"].to(y), state["cov"].to(y)
-        resid = flat_draws(y) - mean  # [S, n, d]
+        resid = y - state["mean"].to(y)
         if mask is None:
-            chol = state["chol"].to(y)
-            z = torch.linalg.solve_triangular(chol, resid.permute(1, 2, 0), upper=False)
-            return _like_input(z.square().sum(1).sqrt(), y)
+            return torch.linalg.vector_norm(solve_root(state["chol"].to(y), resid), dim=-1)
         # Exact marginalisation of the missing targets.
-        quad, k = masked_quadratic(resid, cov, mask)
+        quad, k = masked_quadratic(resid, state["cov"].to(y), mask)
         level = _chi2_neg_log_sf(quad, k)
-        return torch.where(k > 0, level, torch.zeros_like(level)).reshape(y.shape[:-1])
+        return torch.where(k > 0, level, torch.zeros_like(level))
 
     @staticmethod
     def _radius(threshold: Tensor, masked: bool, d: int) -> Tensor:
@@ -1034,13 +1030,13 @@ class JointRegion:
         return self._squeeze(est, -1), self._squeeze(se, -1)
 
     def _importance_log_volume(self, n_samples: int) -> tuple[Tensor, Tensor]:
+        law = self.predictive
         with torch.no_grad():
-            if self.predictive.has_latent:
-                draws, log_q = self._latent_mixture_draws(n_samples)
+            if law.has_latent:
+                log_q, inside = self._latent_mixture_draws(n_samples)
             else:
-                draws = self.predictive.sample((n_samples,))
-                log_q = self.predictive.log_prob(draws)  # [K, n]
-            inside = self._inside(draws) & torch.isfinite(log_q).unsqueeze(-1)  # [K, n, L]
+                log_q, inside = _draw(law, n_samples, lambda y: (law.log_prob(y), self._inside(y)))
+            inside = inside & torch.isfinite(log_q).unsqueeze(-1)  # [K, n, L]
         neg = (-log_q).unsqueeze(-1).expand_as(inside)
         terms = torch.where(inside, neg, torch.full_like(neg, -math.inf))
         est = torch.logsumexp(terms, dim=0) - math.log(n_samples)  # [n, L]
@@ -1049,28 +1045,31 @@ class JointRegion:
         return est, se
 
     def _latent_mixture_draws(self, n_samples: int) -> tuple[Tensor, Tensor]:
-        r"""Draws and log proposal density for the defensive latent-scale mixture.
+        r"""Log proposal density ``[K, n]`` of the draws of the defensive latent-scale mixture,
+        and their membership ``[K, n, L]``.
 
         Latent draws :math:`z_k \sim \mathcal N(0, c_k^2 I)` with the scales
         :math:`c \in \{1, 2, 4\}` allocated in turn (fractions :math:`\pi_c`),
         pushed through ``from_latent``.  With :math:`r^2 = \lVert z \rVert^2`,
         :math:`q(y) / \hat p(y) = \sum_c \pi_c\, c^{-d} \exp\big(r^2 (1 - c^{-2}) / 2\big)`.
         """
-        probe = self.predictive.sample()
-        n, d = self.predictive.batch_size, self.predictive.event_dim
-        scales = torch.tensor(_IS_LATENT_SCALES, dtype=probe.dtype, device=probe.device)
-        component = torch.arange(n_samples, device=probe.device) % scales.numel()
+        law, d = self.predictive, self.predictive.event_dim
+        scales = torch.tensor(_IS_LATENT_SCALES, dtype=law.dtype, device=law.device)
+        component = torch.arange(n_samples, device=law.device) % len(scales)
         # Actual allocation fractions keep the estimator unbiased for any K.
-        log_frac = (torch.bincount(component, minlength=scales.numel()).to(probe) / n_samples).log()
-        z = torch.randn(n_samples, n, d, dtype=probe.dtype, device=probe.device)
-        z = z * scales[component].view(-1, 1, 1)
-        draws = self.predictive.from_latent(z)
-        lp = self.predictive.log_prob(draws)
-        r2 = z.square().sum(-1, keepdim=True)  # [K, n, 1]
-        log_ratio = torch.logsumexp(
-            log_frac - d * scales.log() + 0.5 * r2 * (1.0 - scales.pow(-2)), dim=-1
-        )
-        return draws, lp + log_ratio
+        log_frac = (torch.bincount(component, minlength=len(scales)).to(scales) / n_samples).log()
+        log_q, inside = [], []
+        for b in _draw_blocks(law, n_samples):
+            c = scales[component[b]].view(-1, 1, 1)  # [K, 1, 1]
+            z = c * torch.randn(len(c), law.batch_size, d, dtype=law.dtype, device=law.device)
+            draws = law.from_latent(z)
+            r2 = z.square().sum(-1, keepdim=True)  # [K, n, 1]
+            log_ratio = torch.logsumexp(
+                log_frac - d * scales.log() + 0.5 * r2 * (1.0 - scales.pow(-2)), dim=-1
+            )
+            log_q.append(law.log_prob(draws) + log_ratio)
+            inside.append(self._inside(draws))
+        return torch.cat(log_q), torch.cat(inside)
 
     def _box_mc_log_volume(self, n_samples: int) -> tuple[Tensor, Tensor]:
         draws = self._state["draws"]  # [n, K, d]
@@ -1091,8 +1090,7 @@ class JointRegion:
     def _propose(self, n_draws: int, level: int) -> tuple[Tensor, Tensor]:
         """One rejection round: candidate draws ``[B, n, d]`` and which are kept ``[B, n]``."""
         with torch.no_grad():
-            draws = self.predictive.sample((n_draws,))
-        return draws, self._inside(draws)[..., level]
+            return _draw(self.predictive, n_draws, lambda y: (y, self._inside(y)[..., level]))
 
     def sample(
         self,

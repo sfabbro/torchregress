@@ -40,8 +40,8 @@ one.
 - **Metrics**: `nll`, `crps`, `pinball`, `pit`, `hpd_level`, `coverage`, `interval_score` and the others take any
   distribution, with `mask=` and `weights=`; `report(pred, y)` returns all the scores that apply. `coverage_by_group` and
   `conditional_coverage` show where intervals fail.
-- **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows. Scores that compare
-  pairs, and flows with many draws, work in blocks.
+- **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
+  with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
   level, not once per row. A million Student-t intervals with one `df` take a second.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
@@ -240,7 +240,7 @@ In the tables, `Normal`, `StudentT`, `MultivariateNormal`, `Categorical` and the
 | `SWAG(net, max_num_models=20)`; `collect_model`; `sample` | `SWAG(net, rank=20)`; `update_parameters(net)`; `posterior_predictive(net, x, head, posterior=swag.posterior())` |
 | `MultiSWAG` | `mixture` of several of these |
 | `FullNetworkLaplace`, `algorithms.HeteroscedasticLaplaceRegressor`, `algorithms.NaturalHeteroscedasticHead`, `algorithms.NaturalReparamHead` | `laplace(last_layer, features, head)`, then `posterior_predictive` |
-| `algorithms.IVON(params, lr, ess)` with `sampled_params()` | `ensemble.IVON(params, lr, n_data=n)` with `step(closure)`, then `posterior()` |
+| `algorithms.IVON(params, lr, ess, beta2=...)` with `sampled_params()` and a scheduler | `ensemble.IVON(params, lr, n_data=n, n_steps=epochs * len(loader))` with `step(closure)`, then `posterior()`: it sets both rates itself |
 | `parse_heteroscedastic_output(out)` | `GaussianNLLLoss().distribution(out)` |
 
 #### Algorithms

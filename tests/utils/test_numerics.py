@@ -17,6 +17,7 @@ from torchregress.utils.numerics import (
     interp,
     inverse_softplus,
     lbfgs,
+    matvec,
     median,
     mills_ratio,
     normal_cdf,
@@ -25,6 +26,7 @@ from torchregress.utils.numerics import (
     pinball,
     safe_cholesky,
     seeded,
+    solve_root,
 )
 
 F64 = torch.float64
@@ -148,6 +150,20 @@ def test_median_matches_numpy(n: int) -> None:
 
 def test_mad_constant() -> None:
     assert math.isclose(MAD_TO_SIGMA, 1.0 / special.ndtri(0.75), rel_tol=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("rows", "draws"),
+    [((), ()), ((), (5,)), ((4,), (4,)), ((4,), (2, 5, 4)), ((1,), (5, 4)), ((4, 2), (5, 4, 1))],
+)
+def test_products_and_solves_of_many_draws(rows: tuple[int, ...], draws: tuple[int, ...]) -> None:
+    root = torch.randn(*rows, 3, 3, dtype=F64).tril(-1) + torch.eye(3)
+    x = torch.randn(*draws, 3, dtype=F64)
+    y = matvec(root, x)
+    torch.testing.assert_close(y, (root @ x.unsqueeze(-1)).squeeze(-1))
+    torch.testing.assert_close(solve_root(root, y), x.expand_as(y))
+    y = matvec(root.mT, x)
+    torch.testing.assert_close(solve_root(root.mT, y, upper=True), x.expand_as(y))
 
 
 def test_safe_cholesky_touches_only_the_rows_that_fail() -> None:

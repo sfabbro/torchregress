@@ -71,7 +71,14 @@ from ._univariate import (
 from .crps import register_crps
 from .empirical import Empirical, _LinearCDF
 from .families import SkewNormal, SkewT
-from .pytree import _carry_bounds, _expand_transform, _map_params, _reference_tensor, _register
+from .pytree import (
+    _carry_bounds,
+    _draw,
+    _expand_transform,
+    _map_params,
+    _reference_tensor,
+    _register,
+)
 from .student_t_mixture import StudentTMixture
 
 __all__ = [
@@ -407,7 +414,7 @@ class Mixture(Distribution):
                 need = m if traced else int(taken.sum(0).max())
                 if not need:
                     continue
-                draws = component.sample(torch.Size((need,)))
+                draws = _draw(component, need)
                 place = (taken.cumsum(0) - 1).clamp(0, need - 1)  # among the draws of its row
                 place = place.reshape(place.shape + event).expand((m, *draws.shape[1:]))
                 draws = draws.gather(0, place)

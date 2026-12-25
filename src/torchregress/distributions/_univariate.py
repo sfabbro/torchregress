@@ -358,8 +358,7 @@ def _solve_mixture(d: Distribution, q: Tensor, upper: Optional[Tensor]) -> Optio
         row = torch.arange(b.start, b.stop, device=q.device) % max(1, flat[0].shape[0])
         at = [p[row] for p in flat]
         out.append(_mixture_tail_quantile(tail[b], side[b], *at, tol=1e-12, max_iter=100))
-    solved = torch.cat(out) if out else tail
-    return solved.reshape(shape).to(part.loc.dtype)
+    return torch.cat(out).reshape(shape).to(part.loc.dtype)
 
 
 def _ndtri_exp(log_p: Tensor) -> Tensor:
@@ -416,9 +415,14 @@ def _normal_scores(d: Distribution, y: Tensor, eps: float = 0.0) -> Tensor:
 
 
 def _from_normal_scores(d: Distribution, z: Tensor, eps: float = 0.0) -> Tensor:
-    r"""Inverse of :func:`_normal_scores`: :math:`F^{-1}(\Phi(z))`."""
+    r"""Inverse of :func:`_normal_scores`: :math:`F^{-1}(\Phi(z))`, in blocks of draws or of
+    levels ``z [S, *batch]``."""
     if type(d) is Normal:
         return d.loc + d.scale * z
+    if z.dim() > len(d.batch_shape):
+        blocks = row_blocks(len(z), 16 * z[:1].numel())
+        if len(blocks) > 1:
+            return torch.cat([_from_normal_scores(d, z[b], eps) for b in blocks])
     z = _clip(z, eps)
     if type(d) is Uniform:
         return d.low + (d.high - d.low) * normal_cdf(z)
