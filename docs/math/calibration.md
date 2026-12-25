@@ -30,6 +30,12 @@ likelihood alone. There \(T\) minimises the [CRPS](scores.md#eq-crps)
 With `power` and `floor` the variance becomes \(T v_0 (v / v_0)^{1 + c} + f\), with \(v_0\) the
 median variance, fitted in the same way.
 
+In a likelihood one wrong label could decide \(T\) alone. Rows that each weigh more than all lighter
+rows together are therefore left out with a warning, at most one in a hundred. Row \(i\) weighs
+\((y_i - \mu_i)^2 / v_i\) for a normal distribution, and \(\lvert r\, \partial_r \log p_i(\mu_i + r) \rvert\) at
+\(r = y_i - \mu_i\) for any other. If the errors have a finite variance, the share of the heaviest row
+goes to zero as rows are added.
+
 ## PIT recalibration
 
 If the [PIT](checks.md#eq-pit) \(u = F(y \given x)\) has the CDF \(G\) instead of a uniform one,

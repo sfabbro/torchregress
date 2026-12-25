@@ -85,7 +85,8 @@ one.
 - **Calibration**: `VarianceTemperatureScaler` stretches a prediction of any shape by the factor with the highest
   likelihood, or with the lowest CRPS for draws, quantiles and histograms. It can fit a floor, a power law of the
   predicted variance and Student-t tails, and takes noisy targets (`target_var=`) and targets that may be wrong
-  (`inlier_prob=`). `BinnedPITCalibrator` can nest its bins. `state_dict()` and `load_state_dict()` save and load a
+  (`inlier_prob=`); a single label that would decide the factor alone is left out with a warning. `BinnedPITCalibrator`
+  can nest its bins. `state_dict()` and `load_state_dict()` save and load a
   fitted calibrator.
 - **Ensembles**: `posterior_predictive` for MC dropout, variational layers, SWAG and IVON; `laplace` for the last layer;
   `stacking_weights` for the weights of a mixture.

@@ -108,6 +108,9 @@ The numbers of rows are rough guides.
 - **Noisy labels** make good predictions look too narrow. Pass their variances as `target_var=` to
   `VarianceTemperatureScaler`, or compare `convolve(pred, noise)` with the labels
   ([Noisy labels and inputs](noise.md)).
+- **Wrong labels** do the same. `VarianceTemperatureScaler` leaves out single ones that would decide
+  its factor alone, and warns which rows they are. If 1% of the labels may be wrong, give
+  `inlier_prob=0.99`.
 - **Counts, limits and draws.** The two PIT calibrators take them too: a value with a probability
   of its own, such as a count, gets a new probability, and draws move to new places
   ([K2](../math/calibration.md#eq-pit-map)). The other calibrators need a continuous prediction.

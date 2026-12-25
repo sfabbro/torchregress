@@ -1,6 +1,7 @@
 """VarianceTemperatureScaler: closed form, known parameters, noisy and wrong labels."""
 
 import math
+import warnings
 
 import pytest
 import torch
@@ -103,6 +104,47 @@ def test_wrong_labels_do_not_widen_the_predictions():
     assert sure.temperature_ == pytest.approx(
         VarianceTemperatureScaler().fit(pred, y).temperature_, rel=1e-6
     )
+
+
+@pytest.mark.parametrize("parts", [1, 2])
+def test_one_wrong_label_does_not_decide_a_likelihood(parts):
+    pred, y = _rows(2000, t=1.5)
+    if parts == 2:
+        pred = mixture([Normal(pred.mean, s * pred.stddev) for s in (0.7, 1.2)])
+    right = torch.ones(2000, dtype=torch.bool).index_fill(0, torch.tensor([3, 70]), False)
+    clean = VarianceTemperatureScaler().fit(pred, y, right).temperature_
+    y[3], y[70] = 1e6, -9999.0
+    with pytest.warns(UserWarning, match=r"leaves out 2 of 2000 targets, at \[3, 70\]") as caught:
+        cal = VarianceTemperatureScaler().fit(pred, y)
+    assert cal.temperature_ == clean and caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert VarianceTemperatureScaler().fit(pred, y, inlier_prob=1.0).temperature_ > 1e6
+        # Heavy tails give no row much weight.
+        heavy = VarianceTemperatureScaler(student_t=True).fit(pred, y)(pred)
+        assert float(contains(heavy, y, alpha=0.1).double().mean()) == pytest.approx(0.9, abs=0.04)
+        # Fewer than a hundred rows cannot tell, nor can rows with no error at all.
+        assert VarianceTemperatureScaler().fit(pred, y, torch.arange(2000) < 50).temperature_ > 1e6
+        y = pred.mean.clone().index_fill(0, torch.tensor(5), 50.0)
+        assert VarianceTemperatureScaler().fit(pred, y).temperature_ > 0.1
+
+
+def test_at_most_one_label_in_a_hundred_is_left_out():
+    pred = Normal(torch.zeros(300, dtype=DT), 1.0)
+    y = 2.0 ** torch.arange(300, dtype=DT)  # each outweighs all smaller ones
+    with pytest.warns(UserWarning, match=r"leaves out 3 of 300 targets, at \[299, 298, 297\]:"):
+        cal = VarianceTemperatureScaler().fit(pred, y)
+    assert cal.temperature_ == pytest.approx(float(y[:-3].square().mean()), rel=1e-12)
+
+
+def test_wrong_labels_are_named_by_row_and_target():
+    torch.manual_seed(0)
+    pred = Independent(Normal(torch.zeros(300, 2, dtype=DT), 1.0), 1)
+    y = pred.sample()
+    y[7, 1] = 1e3
+    with pytest.warns(UserWarning, match=r"1 of 600 targets, at \[\[7, 1\]\]"):
+        cal = VarianceTemperatureScaler().fit(pred, y)
+    assert cal.temperature_ == pytest.approx(1.0, abs=0.1)
 
 
 def test_other_families_are_stretched_about_their_mean():

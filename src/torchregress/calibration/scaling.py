@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import warnings
 from typing import Any, Optional, Union
 
 import torch
@@ -24,6 +26,8 @@ from ..utils.numerics import lbfgs, median, to_f64
 __all__ = ["VarianceTemperatureScaler"]
 
 _STEPS = (Empirical, _LinearCDF)
+# Warnings point at the user's call, not at a frame in here or in a decorator of torch.
+_INSIDE = tuple(os.path.dirname(f) + os.sep for f in (os.path.dirname(__file__), torch.__file__))
 
 
 def _is_smooth(dist: Distribution) -> bool:
@@ -31,6 +35,15 @@ def _is_smooth(dist: Distribution) -> bool:
     parts = tree_leaves(dist, is_leaf=lambda part: isinstance(part, _STEPS))
     whole = _bounds(_constraint(dist)) == (None, None)
     return whole and not any(isinstance(part, _STEPS) for part in parts)
+
+
+def _alone(weight: Tensor) -> Tensor:
+    """The rows, at most one in a hundred, that each weigh more than all lighter rows together, and
+    those above them. In a sum with a finite mean the share of one row goes to zero with ``n``."""
+    top, order = weight.sort(descending=True)
+    lighter = top.flip(0).cumsum(0).flip(0)[1:]
+    more = ((top[:-1] > lighter) & (lighter > 0))[: len(weight) // 100]
+    return order[: int(more.nonzero().max()) + 1 if bool(more.any()) else 0]
 
 
 def _plain(t: Any) -> Any:
@@ -137,7 +150,10 @@ class VarianceTemperatureScaler(_Saved):
             inlier_prob: Probability that a label is right, a number or one per target, so that
                 wrong labels and catastrophic failures do not widen every prediction. In a
                 likelihood the others are uniform over the range of the residuals; in a CRPS,
-                which grows only linearly with an error, it is the weight of the row.
+                which grows only linearly with an error, it is the weight of the row. Without it,
+                a label that would decide a likelihood alone, with more weight than all other rows
+                together, is left out with a warning, at most one in a hundred.
+                ``inlier_prob=1`` keeps every label.
             rows: Integer ids of the rows, for the check that conformal predictors make.
         """
         who = "VarianceTemperatureScaler.fit"
@@ -172,6 +188,8 @@ class VarianceTemperatureScaler(_Saved):
             v.new_zeros(()) if target_var is None else per_target(target_var, "target_var") / unit
         )
         prior = None if inlier_prob is None else per_target(inlier_prob, "inlier_prob")
+        if prior is not None and bool((prior == 1.0).all()):
+            prior = None
         names = ["log_t"] + ["log_f"] * self.floor + ["c"] * self.power
         names += ["log_df"] * self.student_t
 
@@ -204,12 +222,30 @@ class VarianceTemperatureScaler(_Saved):
         first = {"log_t": float(start.clamp_min(1e-6).log()), "log_f": -1.0, "c": 0.0}
         theta = r.new_tensor([first.get(name, math.log(10.0)) for name in names])
         smooth = smooth and bool(loss(theta).isfinite())  # no target beyond a bound
+        still = theta.new_tensor([-math.inf if name == "log_f" else 0.0 for name in names])
+        if inlier_prob is None and (gaussian or smooth):  # no row has much say in a CRPS
+            with torch.enable_grad():
+                r.requires_grad_()
+                (slope,) = torch.autograd.grad(loss(still), r)
+                r = r.detach()
+            alone = _alone((r * slope).abs())
+            if len(alone):
+                at = seen.nonzero()[alone]
+                far = float((r.abs() / (0.5 * log_v).exp())[alone].min())
+                warnings.warn(
+                    f"{who} leaves out {len(alone)} of {len(r)} targets, at "
+                    f"{at.squeeze(-1)[:3].tolist()}{' and others' * (len(alone) > 3)}: errors of "
+                    f"{far:,.0f} predicted standard deviations or more would decide the fit alone. "
+                    "If the labels are right, keep them with inlier_prob=1.",
+                    skip_file_prefixes=_INSIDE,
+                )
+                seen = seen.index_put(tuple(at.T), seen.new_zeros(()))
+                return self.fit(pred, y, seen, target_var=target_var, inlier_prob=1.0, rows=rows)
         if not gaussian or names != ["log_t"] or target_var is not None or prior is not None:
             theta = lbfgs(loss, theta, max_iter=500, tolerance_grad=1e-7, tolerance_change=1e-10)
         elif float(start) > 0:
             theta = start.log().reshape(1)
         if not (gaussian or smooth or self.student_t):  # a value of several quantiles is a kink
-            still = theta.new_tensor([-math.inf if name == "log_f" else 0.0 for name in names])
             theta = still if bool(loss(still) <= loss(theta)) else theta
         fitted = unpack(theta)
         self.temperature_ = float(fitted["log_t"].exp())
