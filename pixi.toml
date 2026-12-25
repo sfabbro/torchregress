@@ -49,6 +49,9 @@ mkdocstrings-python = ">=1.18"
 [pypi-dependencies]
 torchregress = { path = ".", editable = true }
 
+[target.osx-arm64.activation.env]
+OMP_PREFIX = "$CONDA_PREFIX" # Apple's compiler has no OpenMP: torch.compile finds it here
+
 [environments]
 default = { features = ["dev", "test", "docs"], solve-group = "default" }
 cuda = { features = ["cuda", "dev", "test"], solve-group = "cuda" }
