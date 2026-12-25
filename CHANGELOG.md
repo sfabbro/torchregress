@@ -70,7 +70,9 @@ one.
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
   level, not once per row. A million Student-t intervals with one `df` take a second. So does the CRPS of 50,000
-  Student-t predictions with Gaussian noise added.
+  Student-t predictions with Gaussian noise added. On a CUDA GPU a training step with nearly any loss, also with a
+  `mask`, can be captured as a CUDA graph. `JointRegressor` replays such graphs for tables with missing targets too: on
+  an L4 a step of its mixture network takes 0.7 ms for ten targets, instead of 6.7 ms.
 - **Conformal prediction**: every predictor takes `groups=`, `weights=` (covariate shift) and `x=` with `bandwidth=` (local
   intervals with exact marginal coverage, Hore and Barber 2025). `folds=5` fits a recalibrator and a conformal predictor
   on the same rows; without it, a fit refuses rows that an earlier step has already used. `SplitConformal` scales the

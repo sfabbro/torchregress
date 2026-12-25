@@ -33,7 +33,7 @@ from torch.distributions import (
 )
 from torch.types import _size
 
-from ..utils.numerics import traced
+from ..utils.numerics import as_like, traced
 from . import _elementary
 
 _T = TypeVar("_T")
@@ -339,6 +339,8 @@ def _between(low: Any, high: Any, discrete: bool) -> Any:
         return low + 1
     if discrete:
         return low
+    if not isinstance(low, Tensor) and not isinstance(high, Tensor):
+        return low + 1 if math.isinf(high) else 0.5 * (low + high)
     low, high = torch.as_tensor(low), torch.as_tensor(high)
     return torch.where(torch.isinf(high), low + 1, 0.5 * (low + high))
 
@@ -352,9 +354,7 @@ def into_support(
     low, high = _bounds(constraint)
     if low is None and high is None:
         return y, None
-    point = torch.as_tensor(
-        _between(low, high, constraint.is_discrete), dtype=y.dtype, device=y.device
-    )
+    point = as_like(_between(low, high, constraint.is_discrete), y)
     inside = constraint.check(y) | y.isnan()  # NaN stays NaN
     for end in () if ends else (low, high):
         inside = inside if end is None else inside & (y != end)
@@ -370,7 +370,7 @@ def off_the_ends(dist: Distribution, x: Tensor) -> Tensor:
         return x
     for end, way in zip(_bounds(_constraint(dist)), (1.0, -1.0), strict=True):
         if end is not None:
-            end = torch.as_tensor(end).to(x).detach()
+            end = as_like(end, x).detach()
             near = end + way * torch.finfo(x.dtype).tiny  # not 0, nor a number that may become 0
             near = torch.where(near == end, torch.nextafter(end, end + way), near)
             x = torch.where(x == end, near, x)
@@ -499,7 +499,7 @@ def support_point(dist: Distribution, like: Tensor) -> Tensor:
         value = support_point(dist.base_dist, like)
         for t in maps:
             value = t(value)
-    return torch.as_tensor(value, dtype=like.dtype, device=like.device)
+    return as_like(value, like)
 
 
 def _sum(t: Tensor, n: int) -> Tensor:

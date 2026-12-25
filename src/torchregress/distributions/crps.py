@@ -33,7 +33,7 @@ from torch.distributions import (
     TransformedDistribution,
 )
 
-from ..utils.numerics import work_dtype
+from ..utils.numerics import as_like, work_dtype
 from ._quadrature import crps_by_quadrature
 from ._special import _lgamma_ratio, _student_t_log_cdf_vec, _t_log_density
 from ._support import (
@@ -235,7 +235,7 @@ def _crps_linear_cdf(d: Any, y: Tensor) -> Tensor:
     """Exact CRPS of a CDF that is linear between knots, with exponential tails or none:
     the integral of ``(F(t) - 1{y <= t})^2`` over each piece."""
     x, f = d._q, d._f
-    y = torch.as_tensor(y, dtype=x.dtype, device=x.device)
+    y = as_like(y, x)
     y = y.expand(torch.broadcast_shapes(y.shape, d.batch_shape)).unsqueeze(-1)
     a, b, fa, fb = x[..., :-1], x[..., 1:], f[..., :-1], f[..., 1:]
     c = torch.minimum(torch.maximum(y, a), b)

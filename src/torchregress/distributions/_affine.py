@@ -26,6 +26,7 @@ from torch.distributions import Distribution
 from torch.distributions.transforms import AffineTransform
 from torch.types import _size
 
+from ..utils.numerics import as_like
 from ._recalibrated import Recalibrated, RecalibratedJoint, Reweighted
 from ._support import Transformed, counts, with_moments
 from .empirical import Empirical, Histogram, QuantileDistribution
@@ -274,7 +275,7 @@ class AffineTransformed(Transformed):
         cov = _covariance(self.base_dist)
         if cov is None:
             raise NotImplementedError("the base distribution has no closed-form covariance")
-        k = torch.as_tensor(self._affine.scale, dtype=cov.dtype, device=cov.device)
+        k = as_like(self._affine.scale, cov)
         k = k.expand(self.batch_shape + self.event_shape)
         return cov * k.unsqueeze(-1) * k.unsqueeze(-2)
 
