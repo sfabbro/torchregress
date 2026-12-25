@@ -65,6 +65,7 @@ from ._support import (
     into_support,
     is_a,
     is_discrete,
+    jumps,
     log_sum,
     massive,
     nearest,
@@ -141,11 +142,11 @@ def _own_tail(d: Any, x: Tensor, upper: bool = False, log: bool = False) -> Tens
 def _log_tail(d: Any, x: Tensor, upper: bool, before: bool = False) -> Tensor:
     """``log P(Y <= x)``, or ``log P(Y > x)`` if ``upper``: accurate in that tail for torch's
     families, their mixtures and transforms, and distributions with a method for it. With
-    ``before`` a point mass at ``x`` lies above it: ``log P(Y < x)`` and ``log P(Y >= x)``."""
+    ``before`` a jump at ``x`` lies above it: ``log P(Y < x)`` and ``log P(Y >= x)``."""
     d = plain(d)
     if before and is_discrete(d):
         x, before = x.ceil() - 1.0, False
-    split = {"before": True} if before and atoms(d) else {}
+    split = {"before": True} if before and jumps(d) else {}
     if hasattr(d, "_to_normal"):
         z = d._to_normal(x, **split)
         return normal_log_cdf(-z if upper else z)
@@ -195,19 +196,21 @@ def _cdf(d: Any, x: Tensor) -> Tensor:
     return c if side is None else torch.where(side == 0, c, (side > 0).to(c.dtype))
 
 
-def _cdf_ends(d: Any, x: Tensor) -> tuple[Tensor, Tensor]:
-    """``P(Y < x)`` and ``P(Y <= x)``: one tensor for a ``d`` without point masses."""
+def _cdf_ends(d: Any, x: Tensor, wide: bool = False) -> tuple[Tensor, Tensor]:
+    """``P(Y < x)`` and ``P(Y <= x)``: one tensor for a ``d`` whose CDF does not jump. Beyond
+    quantiles that are all equal up to an end, whose tail has no width, nothing is known: with
+    ``wide`` the two are 0 and the first level there, or the last level and 1."""
     d = plain(d)
     if hasattr(d, "_cdf_ends"):
-        return d._cdf_ends(x)
+        return d._cdf_ends(x, wide)
     if is_a(d, MixtureSameFamily) and not d.event_shape:
         w = cast(Tensor, d.mixture_distribution.probs)
-        ends = _cdf_ends(d.component_distribution, x.unsqueeze(-1))
+        ends = _cdf_ends(d.component_distribution, x.unsqueeze(-1), wide)
         upto = (ends[1] * w).sum(-1)
         return upto if ends[0] is ends[1] else (ends[0] * w).sum(-1), upto
-    if _is_transformed(d) and atoms(d):
+    if _is_transformed(d) and jumps(d):
         x, sign, side = _pull(d, x)
-        ends = torch.stack(_cdf_ends(d.base_dist, x))
+        ends = torch.stack(_cdf_ends(d.base_dist, x, wide))
         ends = _by_sign(sign, lambda: ends, lambda: 1.0 - ends.flip(0))
         if side is not None:
             ends = torch.where(side == 0, ends, (side > 0).to(ends.dtype))
@@ -215,7 +218,7 @@ def _cdf_ends(d: Any, x: Tensor) -> tuple[Tensor, Tensor]:
     upto = _cdf(d, x)
     if is_discrete(d):
         return _cdf(d, x.ceil() - 1.0), upto
-    return _log_tail(d, x, upper=False, before=True).exp() if atoms(d) else upto, upto
+    return _log_tail(d, x, upper=False, before=True).exp() if jumps(d) else upto, upto
 
 
 def _quantile(
@@ -399,6 +402,12 @@ def _location_and_scale(d: Any, like: Tensor) -> tuple[Tensor, Tensor]:
         return part(d.base)
     if _is_transformed(d) or hasattr(d, "_from_normal"):
         low, high = (_quantile(d, like.new_tensor(q)) for q in (0.16, 0.84))
+        for q in (0.02, 1e-3, 1e-5):  # further out where one value has most of the probability
+            apart = low < high
+            if not traced() and bool(apart.all()):
+                break
+            low = torch.where(apart, low, _quantile(d, like.new_tensor(q)))
+            high = torch.where(apart, high, _quantile(d, like.new_tensor(1.0 - q)))
         return 0.5 * (low + high), 0.5 * (high - low)
     if hasattr(d, "components"):
         parts = torch.broadcast_tensors(*(t for c in d.components for t in part(c)))
@@ -505,15 +514,15 @@ def _search(
     n_steps = 80 if q.dtype == torch.float64 else 48
     least = (b - a) * 2.0**-n_steps  # as narrow as that many halvings make it
     enough = eps * q.abs()
-    whole, single = is_discrete(d), atoms(d) == 1
+    whole, single = is_discrete(d), atoms(d) < 2 and jumps(d)
     if whole:  # from here on a and b are whole numbers, and the CDF reaches q at b, not at a
         a, b = torch.where(fa < 0, a.floor(), a.ceil() - 1.0), b.floor()
         fa = torch.where(fa < 0, fa, -math.inf)
         least, enough = torch.full_like(least, 1.5), torch.full_like(enough, -1.0)
 
     def on_mass(x: Tensor) -> tuple[Tensor, Tensor]:
-        mass = nearest(d, x, masses=True)
-        return mass, (cdf(mass, True) <= q) & (q <= cdf(mass))
+        mass, slack = nearest(d, x, masses=2), 4.0 * enough
+        return mass, (cdf(mass, True) <= q + slack) & (q - slack <= cdf(mass))
 
     t, left = torch.full_like(least, 0.5), torch.ones_like(q, dtype=torch.bool)
     for step in range(n_steps if fixed else 4 * n_steps):
@@ -654,32 +663,38 @@ def _nearer_tail(below: Tensor, above: Tensor) -> Tensor:
     return torch.where(above < below, -z, z)
 
 
+def _score(d: Any, y: Tensor, before: bool = False) -> Tensor:
+    r""":math:`\Phi^{-1}(P(Y \le y))`, or :math:`\Phi^{-1}(P(Y < y))` if ``before``."""
+    return _nearer_tail(*(_log_tail(d, y, upper, before) for upper in (False, True)))
+
+
 def _normal_scores(d: Any, y: Tensor, eps: float = 0.0) -> Tensor:
     r""":math:`\Phi^{-1}(F(y))`, with ``F(y)`` kept in ``[eps, 1 - eps]``; affine for a Normal,
-    where nothing is clipped."""
+    where nothing is clipped. At a value that several quantiles share it is the score of the
+    middle of the step, as one number for all of it."""
     if type(d) is Normal:
         return (y - d.loc) / d.scale
-    if hasattr(d, "_to_normal"):
-        z = d._to_normal(y)
-    elif _is_transformed(d) and not atoms(d):
+    if _is_transformed(d) and not atoms(d):
         x, sign, side = _pull(d, y)
         z = sign * _normal_scores(d.base_dist, x)
         z = z if side is None else torch.where(side == 0, z, side * math.inf)
+    elif jumps(d) and not atoms(d):
+        tails = ([_log_tail(d, y, up, before) for before in (True, False)] for up in (False, True))
+        z = _nearer_tail(*(torch.logaddexp(*ends) - math.log(2.0) for ends in tails))
     else:
-        z = _nearer_tail(_log_tail(d, y, upper=False), _log_tail(d, y, upper=True))
+        z = d._to_normal(y) if hasattr(d, "_to_normal") else _score(d, y)
     return _clip(z, eps)
 
 
-def _score_ends(d: Distribution, y: Tensor, equal: bool = False) -> tuple[Tensor, Tensor]:
-    """The normal scores of ``P(Y < y)`` and ``P(Y <= y)``: one tensor for a ``d`` without point
-    masses. With ``equal``, the value of several quantiles counts as one."""
-    upto = _normal_scores(d, y)
+def _score_ends(d: Distribution, y: Tensor, wide: bool = False) -> tuple[Tensor, Tensor]:
+    """The normal scores of the two of :func:`_cdf_ends`: one tensor for a ``d`` whose CDF does not
+    jump."""
+    if not jumps(d):
+        score = _normal_scores(d, y)
+        return score, score
     if atoms(d):
-        below, above = (_log_tail(d, y, upper, before=True) for upper in (False, True))
-        return _nearer_tail(below, above), upto
-    ends = _cdf_ends(d, y) if equal else (upto, upto)
-    if ends[0] is ends[1]:
-        return upto, upto
+        return _score(d, y, before=True), _normal_scores(d, y)
+    ends, upto = _cdf_ends(d, y, wide), _score(d, y)
     below, up = (torch.where(ends[0] < ends[1], normal_icdf(p), upto) for p in ends)
     return below, up
 

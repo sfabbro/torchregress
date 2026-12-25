@@ -686,7 +686,7 @@ class DistributionalConformal(_IntervalPredictor):
 
     def _score(self, pred: Prediction, y: Tensor) -> tuple[Tensor, Tensor]:
         base = self._univariate(pred)
-        below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype), equal=True)
+        below, upto = _score_ends(base, y.to(_reference_tensor(base).dtype), wide=True)
         score = torch.maximum(below, -upto).clamp_min(0.0)  # infinite outside the support
         return score, score
 
@@ -696,11 +696,13 @@ class DistributionalConformal(_IntervalPredictor):
         beyond = q + 128 * torch.finfo(q.dtype).eps * (1 + q)  # outward, as in _outputs.pin
         lower, upper = (_from_normal_scores(base, z) for z in (-beyond, beyond))
         lower, upper = lower - _out.rounding(lower), upper + _out.rounding(upper)
-        # Values outside the interval must score more than q. Where the bound does not, the tail
-        # is too thin for a number, all values beyond it score the same, and the set holds them.
+        # Values outside the interval must score more than q. Where the bound does not, and the CDF
+        # does not jump there, the tail is too thin for a number: all values beyond the bound score
+        # the same, and the set holds them.
+        (a, b), (c, d) = (_score_ends(base, end, wide=True) for end in (lower, upper))
         return (
-            torch.where(_score_ends(base, lower, equal=True)[0] < -q, lower, -math.inf),
-            torch.where(_score_ends(base, upper, equal=True)[1] > q, upper, math.inf),
+            torch.where((a < -q) | (a < b), lower, -math.inf),
+            torch.where((d > q) | (c < d), upper, math.inf),
         )
 
 

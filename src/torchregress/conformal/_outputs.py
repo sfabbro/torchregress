@@ -38,7 +38,7 @@ from .._predictions import scalar_base
 from ..distributions._affine import onto
 from ..distributions._draws import kept_draws
 from ..distributions._recalibrated import Recalibrated, _Spline, score_map
-from ..distributions._support import atoms, log_density, nearest
+from ..distributions._support import atoms, jumps, log_density, nearest
 from ..distributions._univariate import _from_normal_scores
 from ..distributions.empirical import Empirical, Histogram
 from ..distributions.intervals import _central
@@ -291,8 +291,8 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
         return lower.reshape(batch), upper.reshape(batch)
     every = t == math.inf  # the set holds every value
 
-    def possible(v: Tensor, masses: bool = False) -> Tensor:  # the closest value, or point mass
-        near = nearest(base, v.reshape(v.shape + event), masses) if atoms(base) else v
+    def possible(v: Tensor, masses: int = 0) -> Tensor:  # the closest value, or jump of the CDF
+        near = nearest(base, v.reshape(v.shape + event), masses) if masses or atoms(base) else v
         return near.reshape(v.shape)
 
     def score_of(v: Tensor) -> Tensor:  # v [*S, *batch] -> [*S, *batch]
@@ -337,8 +337,8 @@ def density_hull(dist: Distribution, threshold: Tensor, grid_size: int) -> tuple
     out_lo = torch.where(last_lo == in_lo, possible(out_lo), last_lo)
     out_hi = torch.where(last_hi == in_hi, possible(out_hi), last_hi)
     lower, upper = torch.where(has, out_lo, math.inf), torch.where(has, out_hi, -math.inf)
-    if atoms(base) == 1:  # single values with a probability, which a grid passes by
-        mass = possible(grid, masses=True)
+    if atoms(base) < 2 and jumps(base):  # single values with a probability: a grid passes by
+        mass = possible(grid, masses=2)
         held = scores(mass) <= t
         lower = torch.minimum(lower, torch.where(held, mass, math.inf).amin(0))
         upper = torch.maximum(upper, torch.where(held, mass, -math.inf).amax(0))

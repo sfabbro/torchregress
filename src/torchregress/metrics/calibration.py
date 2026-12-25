@@ -100,7 +100,7 @@ def pit(pred: Distribution, y_true: Any, /, *, seed: int = 0) -> Tensor:
     """
     dist = _per_target(as_dist(pred, "pit"))
     y = match_target(dist, y_true)
-    below, upto = _cdf_ends(dist, y)
+    below, upto = _cdf_ends(dist, y, wide=True)
     if isinstance(dist, QuantileDistribution):
         lo, hi = y < dist.values[..., 0], y > dist.values[..., -1]
         below = torch.where(lo, 0.0, torch.where(hi, dist.levels[..., -1], below))

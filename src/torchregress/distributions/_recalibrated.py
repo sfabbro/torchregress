@@ -29,12 +29,23 @@ from ..utils.numerics import (
     work_dtype,
 )
 from ._quadrature import moments
-from ._support import Density, Integrated, atoms, density, log_density, nearest, shown, within
+from ._support import (
+    Density,
+    Integrated,
+    atoms,
+    density,
+    jumps,
+    log_density,
+    nearest,
+    shown,
+    within,
+)
 from ._univariate import (
     _distinct,
     _from_normal_scores,
     _nearer_tail,
     _normal_scores,
+    _score,
     _score_ends,
     _standardized,
 )
@@ -264,12 +275,16 @@ class Recalibrated(Integrated):
     def _atoms(self) -> int:
         return atoms(self.base)
 
-    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+    @property
+    def _jumps(self) -> bool:
+        return jumps(self.base)
+
+    def _nearest(self, x: Tensor, masses: int) -> Tensor:
         return nearest(self.base, x, masses)
 
-    def _cdf_ends(self, y: Tensor) -> tuple[Tensor, Tensor]:
+    def _cdf_ends(self, y: Tensor, wide: bool) -> tuple[Tensor, Tensor]:
         """``P(Y < y)`` and ``P(Y <= y)``."""
-        ends = _score_ends(self.base, self._work(y), equal=True)
+        ends = _score_ends(self.base, self._work(y), wide)
         upto = normal_cdf(self._map(ends[1])[0]).to(self._dtype)
         if ends[0] is ends[1]:
             return upto, upto
@@ -278,7 +293,7 @@ class Recalibrated(Integrated):
     def _to_normal(self, y: Tensor, before: bool = False) -> Tensor:
         """The normal scores of ``y``, or those of what lies ``before`` it."""
         y = self._work(y)
-        w = _score_ends(self.base, y)[0] if before else _normal_scores(self.base, y)
+        w = _score(self.base, y, before) if jumps(self.base) else _normal_scores(self.base, y)
         return self._map(w)[0]
 
     def _from_normal(self, z: Tensor) -> Tensor:

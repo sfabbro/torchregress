@@ -45,6 +45,7 @@ from torchregress.distributions import (
     interval,
     mixture,
     propagate,
+    quantile,
     truncate,
 )
 from torchregress.distributions._support import atoms, log_density, nearest
@@ -326,7 +327,7 @@ def test_an_amount_that_is_often_zero(name: str, units: str) -> None:
     part = AMOUNTS[name](LOC)
     d, zero = propagate(f, _often_zero(part)), torch.zeros(3, dtype=F64)
     assert atoms(d) == 1
-    assert torch.equal(nearest(d, f(zero + 3.0), masses=True), zero)  # 3 is not a count of this one
+    assert torch.equal(nearest(d, f(zero + 3.0), masses=1), zero)  # 3 is not a count of this one
 
     y = torch.tensor([0.2, 0.7, 2.5], dtype=F64)
     want = torch.log1p(-P0) + part.log_prob(y) - f.log_abs_det_jacobian(y, f(y))
@@ -369,8 +370,7 @@ def test_the_crps_of_an_amount_that_is_often_zero(name: str) -> None:
 def test_quantiles_at_a_value_with_a_probability_carry_no_gradient() -> None:
     loc = LOC.clone().requires_grad_()
     level = torch.tensor([0.1, 0.9, 0.5], dtype=F64)  # a zero, an amount and a zero
-    quantile = _quantile(_often_zero(LogNormal(loc, 0.5)), level)
-    (got,) = torch.autograd.grad(quantile.sum(), loc)
+    (got,) = torch.autograd.grad(_quantile(_often_zero(LogNormal(loc, 0.5)), level).sum(), loc)
     rest = LogNormal(loc, 0.5).icdf((0.9 - P0) / (1.0 - P0))
     (want,) = torch.autograd.grad(rest[1], loc)
     torch.testing.assert_close(got, want)
@@ -437,6 +437,26 @@ def test_exact_values_of_mixtures_of_counts_in_other_units() -> None:
     for level in (0.1, 0.5, 0.9):
         q = torch.full((3,), level, dtype=F64)
         assert torch.equal(image.icdf(q), tenth(counts.icdf(q)))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("units", ["exp", "expm1", "1/2 - 2 y"])
+def test_quantiles_on_both_sides_of_a_limit_in_a_mixture(units: str, dtype: torch.dtype) -> None:
+    """Exact at the limit, and right beside it where it has most of the probability."""
+    t: Transform = AffineTransform(0.5, -2.0)
+    if units != "1/2 - 2 y":
+        t = ComposeTransform([ExpTransform(), AffineTransform(-float(units == "expm1"), 1.0)])
+    loc = torch.tensor([0.3, -0.5, -1.0, -1.5, -2.0, -3.0], dtype=dtype)  # 0.9987 at the limit
+    q = torch.tensor([1e-3, 0.05, 0.3, 0.72, 0.9, 0.97, 0.99, 0.9995], dtype=dtype)
+    slack = 1e-8 if dtype == F64 else 1e-3
+    for d in (censor(Normal(loc, 1.0), low=0.0), censor(Normal(-loc, 1.0), high=0.0)):
+        want = t(quantile(d, q if t.sign > 0 else 1.0 - q))
+        two = [propagate(t, d), propagate(t, d)]
+        for law in (mixture(two), propagate(t, mixture([d, d])), truncate(mixture(two), low=-99.0)):
+            got = quantile(law, q)
+            torch.testing.assert_close(got, want, rtol=slack, atol=slack)
+            limit = t(torch.zeros((), dtype=dtype))
+            assert torch.equal(got == limit, want == limit)
 
 
 def test_a_zero_far_from_zero() -> None:

@@ -106,7 +106,7 @@ def _fit_maps(
         raise ValueError(f"{who}: y holds NaN; drop those rows, or mask missing targets")
     y = fill_masked(base, y, cell >= 0)
     if draws is None:
-        low, high = _score_ends(base, y, equal=True)
+        low, high = _score_ends(base, y, wide=True)
         lp, inside = density(base, y)
         possible = torch.isfinite(lp) & (torch.isfinite(high) | (low < high))
         possible = possible if inside is None else possible & inside
@@ -116,8 +116,8 @@ def _fit_maps(
         parts = []
         for b in row_blocks(len(rows), draws[:, :1].numel()):
             law = _Smoothed(draws[:, b])
-            low, high = _score_ends(law, rows[b], equal=True)
-            before = torch.minimum(low, _score_ends(law, rows[b] - 1.0, equal=True)[1])
+            low, high = _score_ends(law, rows[b])
+            before = torch.minimum(low, _score_ends(law, rows[b] - 1.0)[1])
             parts.append((torch.where(_whole(draws[:, b]), before, low), high))
         low, high = (torch.cat(ends).reshape(y.shape) for ends in zip(*parts, strict=True))
         possible = torch.isfinite(high) | (low < high)

@@ -154,7 +154,9 @@ print(coverage(pred, rain, alpha=0.1))
 ```
 
 At zero the loss is the log probability of a zero, elsewhere the log density of the amount. Every
-score, interval and [recalibration](calibration.md) takes such a prediction.
+score, interval and [recalibration](calibration.md) takes such a prediction. Boosted trees with a
+quantile loss need no mixture: several of their quantiles are then zero, and `cdf(pred, 0.0)` is the
+chance of a dry day here, too.
 
 ## Ordered classes
 

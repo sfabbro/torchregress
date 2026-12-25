@@ -249,10 +249,23 @@ def counts(dist: Any) -> bool:
     return atoms(dist) == 3
 
 
-def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
+def jumps(dist: Any) -> bool:
+    """Whether the CDF of ``dist`` may jump: at its point masses, or at a value that several
+    quantiles of a prediction share, which has a density all the same."""
+    if atoms(dist):
+        return True
+    if is_a(dist, MixtureSameFamily):
+        return jumps(dist.component_distribution)
+    if is_a(dist, Independent, TransformedDistribution):
+        return jumps(dist.base_dist)
+    return bool(getattr(dist, "_jumps", False))
+
+
+def nearest(dist: Any, x: Tensor, masses: int = 0) -> Tensor:
     """``x`` on the closest value that ``dist`` can take: a whole number for counts, their image
-    under a map, and the limit for what is censored beyond it. With ``masses``, the closest value
-    that has a probability; NaN if there is none."""
+    under a map, and the limit for what is censored beyond it. With ``masses`` of 1, the closest
+    value that has a probability; NaN if there is none. With 2, the closest value where the CDF
+    jumps (see :func:`jumps`)."""
     if hasattr(dist, "_nearest"):
         return dist._nearest(x, masses)
     if is_a(dist, Independent):
@@ -269,11 +282,11 @@ def nearest(dist: Any, x: Tensor, masses: bool = False) -> Tensor:
             near = with_moments(dist).mean.round()
             x = torch.where(log_density(dist, x) > -math.inf, x, near)
         return x
-    if is_a(dist, TransformedDistribution) and atoms(dist):
+    if is_a(dist, TransformedDistribution) and (atoms(dist) or masses == 2 and jumps(dist)):
         start = origin(dist, x)
         near = nearest(dist.base_dist, start, masses)
         image = _push(dist, near)
-        if atoms(dist) > 1:
+        if masses == 2 or atoms(dist) > 1:
             return image
         return torch.where(near == start, x + (image - image.detach()), image)
     return torch.full_like(x, math.nan) if masses else x
@@ -284,7 +297,7 @@ def massive(dist: Any, y: Tensor) -> Tensor:
     beyond a limit."""
     if is_a(dist, TransformedDistribution) and atoms(dist):
         return _masses(dist, y, _endless(*_back(dist.transforms, y)))[2]
-    return (nearest(dist, y, masses=True) == y) | beyond(dist, y)
+    return (nearest(dist, y, masses=1) == y) | beyond(dist, y)
 
 
 def beyond(dist: Any, y: Tensor) -> Tensor:
@@ -420,12 +433,12 @@ def _endless(x: Tensor, sign: Any, outside: Optional[Tensor]) -> Tensor:
     return x if outside is None else torch.where(outside == 0, x, sign * outside * math.inf)
 
 
-def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+def _masses(d: Any, y: Tensor, x: Tensor, masses: int = 1) -> tuple[Tensor, Tensor, Tensor]:
     """For ``y`` that comes from ``x`` in the base of a transformed ``d``: the closest value of the
-    base with a probability, whether ``y`` is its image, up to rounding, and whether ``y`` has a
-    probability: there, and also beyond a limit."""
+    base with a probability (see :func:`nearest`), whether ``y`` is its image, up to rounding, and
+    whether ``y`` has a probability: there, and also beyond a limit."""
     base = d.base_dist.base_dist if is_a(d.base_dist, Independent) else d.base_dist
-    mass, eps = nearest(base, x, masses=True), 8.0 * torch.finfo(y.dtype).eps
+    mass, eps = nearest(base, x, masses), 8.0 * torch.finfo(y.dtype).eps
     image = _push(d, mass)
     slack = eps * y.abs() + (_push(d, mass * (1.0 + eps)) - image).abs().nan_to_num(0.0)
     if counts(base):  # images of counts that were once rounded to single precision
@@ -436,12 +449,12 @@ def _masses(d: Any, y: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
 
 
 def _pull(d: Any, y: Tensor) -> tuple[Tensor, Any, Optional[Tensor]]:
-    """:func:`_back` for a transformed ``d``, onto its point masses. The ends of the range have
-    probabilities of 0 and 1 below them, also where the inverse is finite there, as torch's logit
-    is."""
+    """:func:`_back` for a transformed ``d``, onto the values where its CDF jumps. The ends of the
+    range have probabilities of 0 and 1 below them, also where the inverse is finite there, as
+    torch's logit is."""
     x, sign, outside = _back(d.transforms, y, ends=False)
-    if atoms(d.base_dist):
-        mass, same, _ = _masses(d, y, _endless(x, sign, outside))
+    if jumps(d.base_dist):
+        mass, same, _ = _masses(d, y, _endless(x, sign, outside), masses=2)
         x = torch.where(same, mass.detach(), x)
         outside = None if outside is None else torch.where(same, 0, outside)
     return x, sign, outside

@@ -14,7 +14,16 @@ import torch
 from torch import Tensor
 
 from ..utils.numerics import normal_log_cdf, row_blocks, traced, work_dtype
-from ._support import _is_transformed, _push, atoms, counts, is_discrete, nearest, origin
+from ._support import (
+    _is_transformed,
+    _push,
+    atoms,
+    counts,
+    is_discrete,
+    jumps,
+    nearest,
+    origin,
+)
 from ._univariate import _cdf, _cdf_ends, _from_normal_scores, _quantile, landmarks
 from .pytree import _map_params, _reference_tensor
 
@@ -32,7 +41,7 @@ def crps_by_quadrature(dist: Any, y: Tensor) -> Tensor:
     at, x, weight, tail, _ = _rule(dist, y)
     out = (weight * tail.square()).sum((0, 1))
     if atoms(dist) == 1 and torch.is_grad_enabled():  # limits may have a gradient, nodes have not
-        mass = nearest(dist, x[:2].detach(), masses=True)
+        mass = nearest(dist, x[:2].detach(), masses=1)
         moves = torch.where((mass == x[:2]) & (x[0] < x[1]), mass - mass.detach(), 0.0)
         start, end = (moves * tail[:2].square()).sum(1)
         out = out + end - start
@@ -167,8 +176,8 @@ def _rule(dist: Any, y: Optional[Tensor] = None) -> tuple[Tensor, Tensor, Tensor
             middle = 0.5 * (low + high)
             if whole:
                 middle = middle.floor()
-            elif atoms(d):
-                mass = nearest(d, middle, masses=True).detach()
+            elif jumps(d):
+                mass = nearest(d, middle, masses=2).detach()
                 middle = torch.where((low < mass) & (mass < high), mass, middle)
         t, order = torch.cat([t, middle]).sort(dim=0)
         f = torch.cat([f, in_blocks(ends, middle, 1)], 1).gather(1, order.expand(2, *order.shape))

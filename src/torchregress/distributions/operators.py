@@ -77,6 +77,7 @@ from ._support import (
     gives,
     is_a,
     is_discrete,
+    jumps,
     law_of,
     log_density,
     log_sum,
@@ -423,7 +424,11 @@ class Mixture(Distribution):
         kinds = [atoms(c) for c in self.components]
         return 2 if min(kinds) > 1 else min(1, max(kinds))
 
-    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+    @property
+    def _jumps(self) -> bool:
+        return any(jumps(c) for c in self.components)
+
+    def _nearest(self, x: Tensor, masses: int) -> Tensor:
         near = [nearest(c, x, masses) for c in self.components]
         if masses and self._atoms == 1:  # none of them where a component is cut
             near = [
@@ -459,9 +464,9 @@ class Mixture(Distribution):
     def log_prob(self, value: Tensor) -> Tensor:
         return log_density(self, value)
 
-    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
+    def _cdf_ends(self, value: Tensor, wide: bool) -> tuple[Tensor, Tensor]:
         """``P(Y < y)`` and ``P(Y <= y)``."""
-        below, upto = zip(*(_cdf_ends(c, value) for c in self.components), strict=True)
+        below, upto = zip(*(_cdf_ends(c, value, wide) for c in self.components), strict=True)
         return self._weighted(self._stack(below)), self._weighted(self._stack(upto))
 
     def cdf(self, value: Tensor) -> Tensor:
@@ -1499,13 +1504,17 @@ class _Bounded(Distribution):
     def _atoms(self) -> int:
         return atoms(self.base)
 
-    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+    @property
+    def _jumps(self) -> bool:
+        return jumps(self.base)
+
+    def _nearest(self, x: Tensor, masses: int) -> Tensor:
         return nearest(self.base, x, masses)
 
     def _between(self, x: Tensor, log_tail: Tensor, upper: bool, before: bool) -> Tensor:
         """``log_tail``, that of :func:`_log_tail`, for ``x`` between the limits; beyond them the
         probability is 0 or 1."""
-        masses = atoms(self) > 0
+        masses = jumps(self)
         if self.low is not None:
             none = x < self.low if masses and not before else x <= self.low
             log_tail = torch.where(none, 0.0 if upper else -math.inf, log_tail)
@@ -1614,7 +1623,7 @@ class Censored(_Bounded):
     def _atoms(self) -> int:
         return max(1, atoms(self.base))
 
-    def _nearest(self, x: Tensor, masses: bool) -> Tensor:
+    def _nearest(self, x: Tensor, masses: int) -> Tensor:
         ends = [torch.where(b.isinf(), math.nan, b) for b in (self.low, self.high) if b is not None]
         near = torch.broadcast_tensors(self._clamp(nearest(self.base, x, masses)), *ends)
         return closest(torch.stack(near, -1), x, -1)
@@ -1657,10 +1666,10 @@ class Censored(_Bounded):
             c = torch.where(value >= self.high, torch.ones_like(c), c)
         return c
 
-    def _cdf_ends(self, value: Tensor) -> tuple[Tensor, Tensor]:
+    def _cdf_ends(self, value: Tensor, wide: bool) -> tuple[Tensor, Tensor]:
         """``P(Y < y)`` and ``P(Y <= y)``."""
         value = self._value(value)
-        below, upto = _cdf_ends(self.base, self._clamp(value))
+        below, upto = _cdf_ends(self.base, self._clamp(value), wide)
         if self.low is not None:
             below = torch.where(value <= self.low, 0.0, below)
             upto = torch.where(value < self.low, 0.0, upto)

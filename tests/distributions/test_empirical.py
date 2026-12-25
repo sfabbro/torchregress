@@ -173,7 +173,7 @@ def test_equal_quantiles_are_a_narrow_peak_around_their_value(
     assert torch.equal(dist.values, values)
     apart = 1e-4 if zero == 0.0 or dtype == F64 else 0.03  # neighbouring numbers are 5e-4 apart
     ends = zero + torch.tensor([-apart, 0.0, apart], dtype=dtype)
-    expected = torch.tensor([0.0, 0.5 * (levels[0] + levels[49]), levels[49]], dtype=dtype)
+    expected = torch.tensor([0.0, levels[49], levels[49]], dtype=dtype)
     torch.testing.assert_close(dist.cdf(ends), expected, rtol=0.0, atol=2e-2)
     assert bool(torch.isfinite(dist.log_prob(values)).all())
 
@@ -190,7 +190,7 @@ def test_the_cdf_rises_through_equal_and_nearly_equal_quantiles(limit: float) ->
     below, upto = _cdf_ends(dist, x)
     assert bool(((below <= u + 1e-3) & (u <= upto + 1e-3)).all())
     torch.testing.assert_close(dist.cdf(dist.values[:6]), levels[:6], atol=1e-3, rtol=0.0)
-    torch.testing.assert_close(dist.cdf(dist.values[6]), 0.5 * (levels[6] + levels[7]))
+    torch.testing.assert_close(dist.cdf(dist.values[6]), levels[7])
     y = torch.cat([x, limit + torch.tensor([-1e-14, 1e-14], dtype=F64)]).sort().values
     assert bool((dist.cdf(y).diff() >= 0.0).all())
 
@@ -206,7 +206,7 @@ def test_the_value_of_several_quantiles_is_a_point_mass(dtype: torch.dtype) -> N
     below, upto = _cdf_ends(dist, zero)
     torch.testing.assert_close(below, zero + levels[0])
     torch.testing.assert_close(upto, zero + 0.6)
-    assert torch.equal(dist.icdf(zero + 0.3), zero)
+    assert torch.equal(dist.cdf(zero), upto) and torch.equal(dist.icdf(zero + 0.3), zero)
     draws = dist.sample((20_000,))
     assert abs(float((draws == 0.0).double().mean()) - 0.59) < 0.01  # one level lies below zero
     # An interval holds zero wherever its end falls among the zeros, and nothing else moves.
