@@ -60,11 +60,10 @@ def test_default_effect_is_least_squares_on_splines_with_the_error_hc2() -> None
     y, t, z = (v.double() for v in _continuous(80, 5))
     est = partially_linear_effect(y, t, z)
     design = torch.cat([_splines(z), t.unsqueeze(-1)], 1)
-    inverse = torch.linalg.inv(design.mT @ design)
-    beta = inverse @ design.mT @ y
-    torch.testing.assert_close(est.mean, beta[-1])
-    rest = torch.eye(80).double() - design @ inverse @ design.mT  # what is left of the targets
-    row = (design @ inverse)[:, -1].square() / rest.diagonal()
+    solve = torch.linalg.pinv(design)  # the inverse of design.mT @ design is off by 1e-7 here
+    torch.testing.assert_close(est.mean, solve[-1] @ y)
+    rest = torch.eye(80).double() - design @ solve  # what is left of the targets
+    row = solve[-1].square() / rest.diagonal()
     torch.testing.assert_close(est.scale.square(), (row * (rest @ y).square()).sum())
     # The square of that error is a quadratic form of the noise, y.mT @ form @ y.
     form = rest @ row.diag() @ rest
