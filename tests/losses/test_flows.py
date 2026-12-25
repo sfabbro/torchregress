@@ -13,10 +13,16 @@ import zuko
 from scipy import stats
 from torch import Tensor, nn
 from torch.distributions import Independent, MultivariateNormal, Normal
+from torch.nn.functional import softplus
 
 from torchregress.distributions import interval, marginal
 from torchregress.distributions.flow import _collect_transform_cycles
-from torchregress.losses import FlowMatchingLoss, GaussianCopulaSplineLoss, NormalizingFlowLoss
+from torchregress.losses import (
+    FlowMatchingLoss,
+    GaussianCopulaSplineLoss,
+    MultivariateGaussianLoss,
+    NormalizingFlowLoss,
+)
 from torchregress.models import FlowMatchingMLP, create_flow_model
 
 
@@ -301,6 +307,17 @@ def test_copula_with_identity_splines_is_a_gaussian_with_exact_missing_targets()
     torch.testing.assert_close(got, torch.stack(want).mean(), rtol=1e-7, atol=0)
     got.backward()
     assert raw.grad.isfinite().all() and raw.grad[1].count_nonzero() == 0
+
+
+def test_copula_reads_a_covariance_like_the_gaussian_loss() -> None:
+    loss, raw = _copula(4, 6, spline=1.0)
+    raw, spreads = raw.detach(), [4, 6, 9, 13]
+    raw[:, spreads] -= 2.0  # spreads below 1, which the other loss reads as log variances
+    out = raw[:, :14].clone()
+    out[:, spreads] = 2 * softplus(raw[:, spreads]).log()
+    want = MultivariateGaussianLoss(4, min_std=loss.min_scale).distribution(out)
+    got = loss.distribution(raw).base_dist
+    torch.testing.assert_close((got.loc, got.scale_tril), (want.loc, want.scale_tril))
 
 
 def test_copula_integrates_a_missing_target_out() -> None:

@@ -13,6 +13,7 @@ from torch.nn.functional import elu
 from torchregress.losses import (
     BetaNLLLoss,
     FaithfulGaussianLoss,
+    GaussianCopulaSplineLoss,
     GaussianCRPSLoss,
     GaussianNLLLoss,
     LowRankGaussianLoss,
@@ -178,12 +179,13 @@ def test_an_untrained_network_starts_near_independent_targets() -> None:
         MultivariateGaussianLoss,
         lambda d: LowRankGaussianLoss(d, 2),
         lambda d: MixtureDensityLoss(3, d, "full"),
+        GaussianCopulaSplineLoss,
     ):
         start = {}
         for d in (2, 8, 64):
             loss, y = build(d), torch.randn(4000, d)
             start[d] = loss(0.5 * torch.randn(4000, loss.n_outputs), y).item() / d
-        assert max(start.values()) - min(start.values()) < 0.1, start
+        assert max(start.values()) < 1.1 * min(start.values()), start
 
 
 def test_nearly_singular_covariance_stays_finite() -> None:

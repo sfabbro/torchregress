@@ -61,9 +61,11 @@ class MixtureDensityLoss(DistributionLoss):
 
     Shapes:
         ``y_pred`` is ``[..., n_outputs]``: the logits, the means component by component, then
-        the spreads, before softplus (diagonal) or with the slopes in the layout of
-        :class:`MultivariateGaussianLoss` (full); or a ``StudentTMixture`` or
-        ``MixtureSameFamily``. ``target`` is ``[..., D]``, or ``[...]`` when ``D = 1``.
+        the spreads before softplus (diagonal), or one lower triangle per component, row by row
+        (full): entry ``(j, k)`` is ``D`` times the slope of target ``k`` on target ``j``, and
+        ``(j, j)`` the :math:`s` of target ``j``, as in :class:`MultivariateGaussianLoss`. Or
+        ``y_pred`` is a ``StudentTMixture`` or ``MixtureSameFamily``. ``target`` is
+        ``[..., D]``, or ``[...]`` when ``D = 1``.
 
     Example:
         >>> import torch

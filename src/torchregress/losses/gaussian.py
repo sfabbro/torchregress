@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union
 
 import torch
@@ -54,9 +54,12 @@ def spread(raw: Tensor) -> Tensor:
     return torch.where(above, 1.0 + half, half.masked_fill(above, 0.0).exp())
 
 
-def regressions(raw: Tensor, size: int, min_std: float) -> tuple[Tensor, Tensor]:
+def regressions(
+    raw: Tensor, size: int, min_std: float, positive: Callable[[Tensor], Tensor] = spread
+) -> tuple[Tensor, Tensor]:
     """Slopes ``[..., size, size]`` of each target on those before it, zero from the diagonal
-    on, and spreads ``[..., size]``, from raw outputs in the order of :func:`lower_triangular`.
+    on, and spreads ``[..., size]``, from raw outputs in the order of :func:`lower_triangular`,
+    those of the diagonal through ``positive``.
 
     A slope is its output divided by ``size``. A target has up to ``size - 1`` of them: read as
     they are, those of an untrained layer add up to noise, and together they learn too fast.
@@ -64,13 +67,15 @@ def regressions(raw: Tensor, size: int, min_std: float) -> tuple[Tensor, Tensor]
     row, column = torch.tril_indices(size, size, device=raw.device)
     table = raw.new_zeros(raw.shape[:-1] + (size, size))
     table[..., row, column] = raw
-    return table.tril(-1) / size, spread(table.diagonal(dim1=-2, dim2=-1)) + min_std
+    return table.tril(-1) / size, positive(table.diagonal(dim1=-2, dim2=-1)) + min_std
 
 
-def regression_factor(raw: Tensor, size: int, min_std: float) -> Tensor:
+def regression_factor(
+    raw: Tensor, size: int, min_std: float, positive: Callable[[Tensor], Tensor] = spread
+) -> Tensor:
     r"""Cholesky factor :math:`(I - \Phi)^{-1} \operatorname{diag}(\sigma)` of the covariance of
     those :func:`regressions`."""
-    slopes, std = regressions(raw, size, min_std)
+    slopes, std = regressions(raw, size, min_std, positive)
     return torch.linalg.solve_triangular(
         -slopes, torch.diag_embed(std), upper=False, unitriangular=True
     )
