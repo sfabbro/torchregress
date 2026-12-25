@@ -42,6 +42,7 @@ from ._support import (
     log_density,
     ours,
     plain,
+    undo,
 )
 from ._univariate import _cdf
 from .empirical import Empirical, _LinearCDF
@@ -221,7 +222,7 @@ def _crps_affine(d: Any, y: Tensor) -> Optional[Tensor]:
     if type(last) is not AffineTransform or not _is_transformed(d):
         return None
     base = TransformedDistribution(d.base_dist, rest, validate_args=False) if rest else d.base_dist
-    score = exact_crps(base, last.inv(y))
+    score = exact_crps(base, undo(last, y))
     return None if score is None else score * abs(last.scale)
 
 

@@ -401,15 +401,36 @@ def steps(transforms: Sequence[Transform]) -> list[Transform]:
     return out
 
 
+def _parts(t: Any) -> list[Transform]:
+    """``t`` and the transforms that it is made of."""
+    inner = (
+        getattr(t, "base_transform", None),
+        *getattr(t, "parts", ()),
+        *getattr(t, "transforms", ()),
+    )
+    return [t, *(part for each in inner if isinstance(each, Transform) for part in _parts(each))]
+
+
+def undo(t: Transform, y: Tensor) -> Tensor:
+    """``t.inv(y)``, which leaves no inverse behind. PyTorch's transforms keep theirs, and it refers
+    back to them: that cycle would hold the tensors of a training step, and their memory on a GPU,
+    until Python's garbage collector runs."""
+    fresh = [part for part in _parts(t) if getattr(part, "_inv", t) is None]
+    x = t.inv(y)
+    for part in fresh:
+        part._inv = None
+    return cast(Tensor, x)
+
+
 def invert(t: Transform, y: Tensor, ends: bool = True) -> tuple[Tensor, Tensor, Optional[Tensor]]:
     """``y`` moved into the range of ``t``, where it comes from, and where it was (see
     :func:`into_support`). An end of the range that only an infinite value reaches, as for a tanh,
     counts as outside."""
     inside, side = into_support(t.codomain, y, ends)
-    x = t.inv(inside)
+    x = undo(t, inside)
     if side is not None and (traced() or bool(x.isinf().any())):
         inside, side = into_support(t.codomain, y, ends, x.isinf())
-        x = t.inv(inside)
+        x = undo(t, inside)
     return inside, x, side
 
 

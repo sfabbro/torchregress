@@ -68,6 +68,8 @@ one.
   at its ends. `mixture([Poisson(torch.zeros(n)), LogNormal(mu, sigma)], logits)` is an amount that is often zero.
 - **Memory**: no operator, metric or post-hoc step needs memory that grows faster than the rows, nor joint distributions
   with full covariances memory that grows faster than the targets. Scores that compare pairs, and draws, work in blocks.
+  The memory of a training step is free when it ends, also with a transformed distribution, whose inverse PyTorch would
+  keep until Python's garbage collector runs.
 - **Speed**: the quantiles of a Student-t, a skew-normal, a skew-t or a gamma are solved once for each distinct shape and
   level, not once per row. A million Student-t intervals with one `df` take a second. So does the CRPS of 50,000
   Student-t predictions with Gaussian noise added. On a CUDA GPU a training step with nearly any loss, also with a
