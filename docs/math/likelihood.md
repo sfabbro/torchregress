@@ -120,6 +120,9 @@ $$
 Both come from one QR decomposition of \((I_k;\, D^{-1/2} W)\). The Woodbury identity gives the
 same numbers as a difference of two large ones, which has few correct digits when \(D\) is small.
 
+The outputs of the network are \(d\,\phi_{jk}\) and \(\sqrt d\,W\). The slopes and the loadings of many
+targets act together: read as they are, they start as noise and learn too fast.
+
 ## Student-t
 
 Heavy-tailed noise around the predicted location \(\mu\), with scale \(s\)
@@ -152,8 +155,9 @@ $$
 \tag{L8}
 $$
 
-computed with a log-sum-exp for stability. Mixtures fit multimodal targets
-that no single Gaussian can.
+computed with a log-sum-exp for stability. A full \(\Sigma_k\) is again a
+regression of each target on others, here on those after it. Mixtures fit
+multimodal targets that no single Gaussian can.
 
 ## Normalizing flows
 

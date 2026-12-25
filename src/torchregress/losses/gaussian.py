@@ -57,11 +57,14 @@ def spread(raw: Tensor) -> Tensor:
 def regressions(raw: Tensor, size: int, min_std: float) -> tuple[Tensor, Tensor]:
     """Slopes ``[..., size, size]`` of each target on those before it, zero from the diagonal
     on, and spreads ``[..., size]``, from raw outputs in the order of :func:`lower_triangular`.
+
+    A slope is its output divided by ``size``. A target has up to ``size - 1`` of them: read as
+    they are, those of an untrained layer add up to noise, and together they learn too fast.
     """
     row, column = torch.tril_indices(size, size, device=raw.device)
     table = raw.new_zeros(raw.shape[:-1] + (size, size))
     table[..., row, column] = raw
-    return table.tril(-1), spread(table.diagonal(dim1=-2, dim2=-1)) + min_std
+    return table.tril(-1) / size, spread(table.diagonal(dim1=-2, dim2=-1)) + min_std
 
 
 def regression_factor(raw: Tensor, size: int, min_std: float) -> Tensor:
@@ -359,8 +362,10 @@ class MultivariateGaussianLoss(_CovarianceLoss):
 
     Shapes:
         ``y_pred`` is ``[..., n_outputs]``: the mean, then the regressions one after the
-        other, each with its slopes and then its :math:`s` for a spread as in
+        other, each with its :math:`D\phi_{jk}` and then its :math:`s` for a spread as in
         :class:`GaussianNLLLoss`; or a ``MultivariateNormal``. ``target`` is ``[..., D]``.
+        The factor :math:`D` lets a network start near independent targets and keeps its many
+        slopes from learning faster than the rest.
 
     Example:
         >>> import torch
@@ -424,7 +429,7 @@ class LowRankGaussianLoss(_CovarianceLoss):
         n_outputs: Size of the network output, ``D (r + 2)``.
 
     Shapes:
-        ``y_pred`` is ``[..., n_outputs]``: the mean, :math:`V` row by row, then the
+        ``y_pred`` is ``[..., n_outputs]``: the mean, :math:`\sqrt D\, V` row by row, then the
         :math:`s` of each :math:`\sigma_d`, as in :class:`GaussianNLLLoss`; or a
         ``LowRankMultivariateNormal``. ``target`` is ``[..., D]``.
 
@@ -452,7 +457,9 @@ class LowRankGaussianLoss(_CovarianceLoss):
         """``V`` and the variances ``sigma^2``."""
         factor, spreads = raw.split([self.n_targets * self.rank, self.n_targets], dim=-1)
         variance = (spread(spreads) + self.min_std).square()
-        return factor.unflatten(-1, (self.n_targets, self.rank)), variance
+        # A column adds up over all targets: its scale must not grow with their number.
+        factor = factor.unflatten(-1, (self.n_targets, self.rank)) / math.sqrt(self.n_targets)
+        return factor, variance
 
     def distribution(self, y_pred: Tensor) -> LowRankMultivariateNormal:
         y_pred, d = self._outputs(y_pred), self.n_targets

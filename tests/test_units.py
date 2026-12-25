@@ -540,8 +540,9 @@ def test_estimates_far_from_zero(name: str) -> None:
 # ------------------------------------------------------------ the joint regressor
 
 
-@pytest.mark.parametrize("method", ["gaussian", "energy"])
-def test_joint_regressor(method: Any) -> None:
+# The factors of the recalibration of a density are those of ``ScaleRecalibrator[nll]`` above.
+@pytest.mark.parametrize("method, single", [("gaussian", 5e-3), ("energy", 2e-5)])
+def test_joint_regressor(method: Any, single: float) -> None:
     targets = torch.stack([OUTCOME, GUESS], 1)
 
     def run(c: float, dtype: torch.dtype) -> Any:
@@ -555,7 +556,7 @@ def test_joint_regressor(method: Any) -> None:
         torch.manual_seed(0)
         return draws, model.region(x[:20], 0.3).contains(y[:20]), model.scale_
 
-    _assert_free_of_units(run)
+    _assert_free_of_units(run, single)
 
 
 def test_joint_regressor_keeps_the_digits_of_dates() -> None:

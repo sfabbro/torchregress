@@ -16,6 +16,7 @@ from torchregress.losses import (
     GaussianCRPSLoss,
     GaussianNLLLoss,
     LowRankGaussianLoss,
+    MixtureDensityLoss,
     MultivariateGaussianLoss,
     WeightedMSELoss,
 )
@@ -110,13 +111,13 @@ def test_faithful_loss_with_huber_is_linear_for_outliers() -> None:
 
 
 def _dense(raw: torch.Tensor, d: int, min_std: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """The documented layout: means, then each regression's slopes and spread.
+    """The documented layout: means, then each regression's slopes times ``d`` and spread.
 
     The covariance grows target by target: ``y_j`` is its regression plus ``std_j`` times noise.
     """
     cov, k = raw.new_zeros(len(raw), 0, 0), d
     for j in range(d):
-        slopes, s = raw[:, None, k : k + j], raw[:, k + j]
+        slopes, s = raw[:, None, k : k + j] / d, raw[:, k + j]
         k += j + 1
         cross = slopes @ cov
         own = cross @ slopes.mT + (_spread(s) + min_std).square()[:, None, None]
@@ -135,7 +136,7 @@ def test_missing_targets_are_integrated_out(kind) -> None:
     else:
         loss = LowRankGaussianLoss(d, 2, min_std=0.1, reduction="none")
         raw = torch.randn(8, loss.n_outputs, dtype=F64, requires_grad=True)
-        mean, factor = raw[:, :d], raw[:, d : 3 * d].reshape(8, d, 2)
+        mean, factor = raw[:, :d], raw[:, d : 3 * d].reshape(8, d, 2) / math.sqrt(d)
         cov = factor @ factor.mT + torch.diag_embed((_spread(raw[:, 3 * d :]) + 0.1).square())
     mask = torch.rand(8, d) < 0.6
     mask[0], mask[1] = True, False
@@ -168,6 +169,21 @@ def test_a_full_covariance_is_a_regression_on_the_targets_before() -> None:
     for mask, rtol in ((None, 1e-5), (torch.rand(4, 64) < 0.8, 0.01)):
         want = loss(raw.double(), y.double(), mask=mask).float()
         torch.testing.assert_close(loss(raw, y, mask=mask), want, rtol=rtol, atol=0)
+
+
+def test_an_untrained_network_starts_near_independent_targets() -> None:
+    """The outputs of a plain layer are random. Per target, many of them cost no more than few."""
+    torch.manual_seed(0)
+    for build in (
+        MultivariateGaussianLoss,
+        lambda d: LowRankGaussianLoss(d, 2),
+        lambda d: MixtureDensityLoss(3, d, "full"),
+    ):
+        start = {}
+        for d in (2, 8, 64):
+            loss, y = build(d), torch.randn(4000, d)
+            start[d] = loss(0.5 * torch.randn(4000, loss.n_outputs), y).item() / d
+        assert max(start.values()) - min(start.values()) < 0.1, start
 
 
 def test_nearly_singular_covariance_stays_finite() -> None:

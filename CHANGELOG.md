@@ -425,8 +425,10 @@ The names stay, but the numbers differ from 0.5.0.
   of a network as the log variance only up to a standard deviation of 1. Beyond, that is `1 + s / 2`: the exponential
   could multiply the CRPS of a test set by five, all of it on a few unusual rows. Standardize the targets. For a log
   variance of your own, `nll(Normal(mean, (s / 2).exp()), y)`.
-- `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network, a full covariance as a regression
-  of each target on those before it. Partly observed rows are scored by the exact marginal of what was observed.
+- `MultivariateGaussianLoss` and `LowRankGaussianLoss` read the raw output of a network. A full covariance, also in a
+  `MixtureDensityLoss`, is a regression of each target on others. Its slopes are divided by the number of targets, and
+  low-rank loadings by the square root: with many targets networks learn better that way. Partly observed rows are
+  scored by the exact marginal of what was observed.
 - `iteratively_reweighted_fit` takes the MAD about zero, as statsmodels does.
 - `simex` extrapolates in the reliability of the inputs instead of fitting a parabola to the added noise.
 - `metrics.nll` is infinite for a target outside the support of its law, where it raised an error. The losses raise it.
