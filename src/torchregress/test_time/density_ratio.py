@@ -7,13 +7,14 @@ from typing import Optional
 import torch
 from torch import Tensor
 
+from .._parameters import Shown
 from .._rows import not_fitted
-from ..utils.numerics import to_f64
+from ..utils.numerics import to_f64, units_of
 
 __all__ = ["DensityRatio"]
 
 
-class DensityRatio:
+class DensityRatio(Shown):
     r"""Importance weights :math:`w(x) = p_t(x) / p_s(x)` between two samples of inputs.
 
     A logistic regression tells the target rows from the source rows. With both samples given
@@ -79,9 +80,7 @@ class DensityRatio:
         )
         label = torch.cat([x_s.new_zeros(len(x_s)), x_t.new_ones(len(x_t))])
         x = torch.cat([x_s, x_t])
-        center, scale = x.mean(0), x.std(0)
-        scale = torch.where(scale > 0, scale, 1.0)  # a constant feature gets no coefficient
-        self._center, self._scale = center, scale
+        self._center, self._scale = center, scale = units_of(x)
         self._beta = _logistic_regression((x - center) / scale, label, w, self.l2)
         return self
 

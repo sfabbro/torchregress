@@ -303,7 +303,7 @@ def test_ratio_classifier_score_tracks_analytic_mle() -> None:
 
     torch.manual_seed(0)
     sigma = 0.5
-    classifier = RatioClassifier(1, 1, hidden_dims=(32, 32))
+    classifier = RatioClassifier(1, 1, hidden_dim=32)
     loss_fn = NeuralRatioLoss(classifier, criterion="cnre")
     optimiser = torch.optim.Adam(classifier.parameters(), lr=3e-3)
     for _ in range(400):

@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import (
+    Distribution,
     Independent,
     LowRankMultivariateNormal,
     MultivariateNormal,
     Normal,
 )
 
-from ..distributions.crps import crps_closed_form
-from ..distributions.masking import fill_masked, match_target
+from ..distributions._special import _low_rank_terms, _observed_terms
+from ..distributions._support import is_a
+from ..distributions.crps import exact_crps
+from ..distributions.masking import decoupled, fill_masked, match_target
+from ..utils.numerics import matvec
 from ..utils.reduction import effective_weights
-from ..utils.validation import validate_positive
+from ..utils.validation import match_shape, validate_positive
 from .base import DistributionLoss
 
 __all__ = [
@@ -32,23 +36,51 @@ __all__ = [
 ]
 
 
-def lower_triangular(raw: Tensor, size: int, min_diagonal: float) -> Tensor:
-    """Lower-triangular matrices from raw outputs ``[..., size (size + 1) / 2]``, row by row.
+def spread(raw: Tensor) -> Tensor:
+    """Standard deviations from raw outputs ``s``: ``exp(s / 2)`` up to 1, then ``1 + s / 2``."""
+    half = 0.5 * raw
+    above = half > 0
+    return torch.where(above, 1.0 + half, half.masked_fill(above, 0.0).exp())
 
-    The diagonal goes through softplus and is at least ``min_diagonal``.
+
+def regressions(
+    raw: Tensor, size: int, min_std: float, positive: Callable[[Tensor], Tensor] = spread
+) -> tuple[Tensor, Tensor]:
+    """Slopes ``[..., size, size]`` of each target on those before it, zero from the diagonal
+    on, and spreads ``[..., size]``, from the raw outputs ``[..., size (size + 1) / 2]``: a lower
+    triangle row by row, with the spreads on the diagonal, before ``positive``.
+
+    A slope is its output divided by ``size``. A target has up to ``size - 1`` of them: read as
+    they are, those of an untrained layer add up to noise, and together they learn too fast.
     """
     row, column = torch.tril_indices(size, size, device=raw.device)
-    out = raw.new_zeros(raw.shape[:-1] + (size, size))
-    out[..., row, column] = torch.where(row == column, F.softplus(raw) + min_diagonal, raw)
-    return out
+    table = raw.new_zeros(raw.shape[:-1] + (size, size))
+    table[..., row, column] = raw
+    return table.tril(-1) / size, positive(table.diagonal(dim1=-2, dim2=-1)) + min_std
+
+
+def regression_factor(
+    raw: Tensor, size: int, min_std: float, positive: Callable[[Tensor], Tensor] = spread
+) -> Tensor:
+    r"""Cholesky factor :math:`(I - \Phi)^{-1} \operatorname{diag}(\sigma)` of the covariance of
+    those :func:`regressions`."""
+    slopes, std = regressions(raw, size, min_std, positive)
+    return torch.linalg.solve_triangular(
+        -slopes, torch.diag_embed(std), upper=False, unitriangular=True
+    )
 
 
 class GaussianNLLLoss(DistributionLoss):
-    r"""Negative log likelihood of a Gaussian with predicted mean and variance.
+    r"""Negative log likelihood of a Gaussian with predicted mean and spread.
 
     .. math::
 
-        \ell = \frac{1}{2} \left[ \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{\sigma^2} \right]
+        \ell = \frac{1}{2} \left[ \log(2\pi\sigma^2) + \frac{(y - \mu)^2}{\sigma^2} \right],
+        \qquad \sigma = \begin{cases} e^{s / 2} & s \le 0 \\ 1 + s / 2 & s > 0 \end{cases}
+
+    The network outputs :math:`\mu` and :math:`s`, which is the log variance as long as
+    :math:`\sigma \le 1`. Beyond, :math:`\sigma` grows linearly: the exponential of what a
+    network extrapolates to on an unusual row can be astronomical. Standardize the targets.
 
     Args:
         min_variance: Smallest variance, which keeps the loss finite when the network fits
@@ -56,8 +88,8 @@ class GaussianNLLLoss(DistributionLoss):
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Shapes:
-        ``y_pred`` is ``[..., 2 D]``, the ``D`` means and then the ``D`` log variances, for
-        a ``target`` of ``[..., D]``; or a pair ``(mean, log_variance)``; or a ``Normal``.
+        ``y_pred`` is ``[..., 2 D]``, the ``D`` means and then the ``D`` values of :math:`s`,
+        for a ``target`` of ``[..., D]``; or a pair ``(mean, s)``; or a ``Normal``.
         With ``Independent(Normal, 1)`` the loss is one joint value per row.
 
     Example:
@@ -65,7 +97,7 @@ class GaussianNLLLoss(DistributionLoss):
         >>> from torch.distributions import Normal
         >>> from torchregress.losses import GaussianNLLLoss
         >>> loss_fn = GaussianNLLLoss()
-        >>> output, y = torch.zeros(4, 2), torch.zeros(4)  # mean 0, log variance 0
+        >>> output, y = torch.zeros(4, 2), torch.zeros(4)  # mean 0, variance 1
         >>> loss_fn(output, y)  # log(2 pi) / 2
         tensor(0.9189)
         >>> loss_fn(Normal(torch.zeros(4), 2.0), y)  # any Normal
@@ -85,21 +117,20 @@ class GaussianNLLLoss(DistributionLoss):
         if isinstance(y_pred, Tensor):
             if y_pred.shape[-1] % 2:
                 raise ValueError(
-                    "y_pred needs a mean and a log variance per target on its last axis, got "
+                    "y_pred needs a mean and a spread per target on its last axis, got "
                     f"{tuple(y_pred.shape)}"
                 )
             y_pred = y_pred.chunk(2, dim=-1)
-        mean, log_var = map(self._outputs, y_pred)
-        # The bounds keep exp from overflowing, and the variance from vanishing.
-        log_var = log_var.clamp(math.log(self.min_variance), 30.0)
-        return Normal(mean, (0.5 * log_var).exp(), validate_args=False)
+        mean, raw = map(self._outputs, y_pred)
+        std = spread(raw).clamp_min(math.sqrt(self.min_variance))
+        return Normal(mean, std, validate_args=False)
 
     def _elementwise(
         self, y_pred: Any, target: Tensor, mask: Optional[Tensor]
     ) -> tuple[Normal, Tensor]:
         """The Normal per entry, and the target in its shape with masked entries filled."""
         dist = self._resolve(y_pred)
-        dist = dist.base_dist if isinstance(dist, Independent) else dist
+        dist = dist.base_dist if is_a(dist, Independent) else dist
         target = match_target(dist, target)
         if mask is not None:
             target = fill_masked(dist, target, effective_weights(target, mask) > 0)
@@ -138,7 +169,7 @@ class GaussianCRPSLoss(GaussianNLLLoss):
         weights: Optional[Tensor] = None,
     ) -> Tensor:
         dist, target = self._elementwise(y_pred, target, mask)
-        crps = crps_closed_form(dist, target)
+        crps = exact_crps(dist, target)
         assert crps is not None
         return self._reduce(crps, mask, weights)
 
@@ -167,9 +198,9 @@ class BetaNLLLoss(GaussianNLLLoss):
     Example:
         >>> import torch
         >>> from torchregress.losses import BetaNLLLoss
-        >>> output = torch.tensor([[0.0, 0.0], [0.0, 2.0]])  # variances 1 and e^2
+        >>> output = torch.tensor([[0.0, 0.0], [0.0, 2.0]])  # standard deviations 1 and 2
         >>> BetaNLLLoss(beta=0.5, reduction="none")(output, torch.zeros(2)).squeeze(-1)
-        tensor([0.9189, 5.2162])
+        tensor([0.9189, 3.2242])
 
     Reference:
         Seitzer et al. (2022), "On the Pitfalls of Heteroscedastic Uncertainty Estimation
@@ -202,8 +233,11 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         \ell = w\,(\mu - y)^2 + \frac{1}{2} \left[ \log(2\pi\sigma^2)
             + \frac{(y - \mathrm{sg}(\mu))^2}{\sigma^2} \right].
 
-    The mean trains as in plain least squares, whatever the variance head does, and the
-    variance fits the residuals of that mean (:math:`\mathrm{sg}` stops the gradient).
+    The gradient on the mean output is that of plain least squares, whatever the variance output
+    says, and the variance fits the residuals of that mean (:math:`\mathrm{sg}` stops the
+    gradient). Layers that both outputs share still learn from the variance term. For a mean
+    that trains as if it were alone, give each its own head and stop that gradient too:
+    ``torch.cat([mean_head(h), spread_head(h.detach())], -1)`` of the shared features ``h``.
 
     Args:
         mean_weight: Weight :math:`w \ge 0` of the mean term: one number, or one per target.
@@ -261,28 +295,71 @@ class FaithfulGaussianLoss(GaussianNLLLoss):
         return self._reduce(loss, mask, weights)
 
 
-class MultivariateGaussianLoss(DistributionLoss):
+class _CovarianceLoss(DistributionLoss):
+    """Scores the outputs themselves. A ``Distribution`` would first factorize or invert a matrix
+    for each row, which loses digits, can fail, and lets a GPU wait."""
+
+    proper = True
+    n_targets: int
+
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
+        r"""``r^T Sigma^{-1} r`` and ``log det(Sigma) / 2`` over the observed targets."""
+        raise NotImplementedError
+
+    def forward(
+        self,
+        y_pred: Any,
+        target: Tensor,
+        mask: Optional[Tensor] = None,
+        weights: Optional[Tensor] = None,
+    ) -> Tensor:
+        if isinstance(y_pred, Distribution):
+            return super().forward(y_pred, target, mask, weights)
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        mean = y_pred[..., :d]
+        resid = match_shape(target.to(mean), mean.shape) - mean
+        count, rows = torch.full_like(mean[..., 0], d), None
+        if mask is not None:
+            mask = effective_weights(mean, mask) > 0
+            count, rows = mask.sum(-1).to(mean), mask.any(-1)
+            resid = torch.where(mask, resid, 0.0)
+        quad, half_log_det = self._terms(y_pred[..., d:], resid, mask)
+        loss = 0.5 * quad + half_log_det + 0.5 * math.log(2.0 * math.pi) * count
+        return self._reduce_rows(loss, mask, rows, weights)
+
+
+class MultivariateGaussianLoss(_CovarianceLoss):
     r"""Negative log likelihood of a Gaussian with full covariance over ``D`` targets.
 
     .. math::
 
         \ell = \frac{1}{2} \left[ D \log 2\pi + \log\det\Sigma
-            + (y - \mu)^\top \Sigma^{-1} (y - \mu) \right], \qquad \Sigma = L L^\top .
+            + (y - \mu)^\top \Sigma^{-1} (y - \mu) \right] .
 
-    The network predicts the mean and the lower-triangular factor :math:`L`. A row with
-    missing targets is scored by the exact marginal of the others.
+    The network predicts the covariance as a regression of each target on those before it,
+    with any slopes :math:`\phi_{jk}` and spreads :math:`\sigma_j > 0`:
+
+    .. math::
+
+        y_j = \mu_j + \sum_{k < j} \phi_{jk} (y_k - \mu_k) + \sigma_j \varepsilon_j,
+        \qquad \Sigma = L L^\top, \quad L = (I - \Phi)^{-1} \operatorname{diag}(\sigma) .
+
+    A row with missing targets is scored by the exact marginal of the others.
 
     Args:
         n_targets: Number of targets ``D``.
-        min_std: Smallest diagonal entry of :math:`L`.
+        min_std: Smallest :math:`\sigma_j`.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Attributes:
         n_outputs: Size of the network output, ``D (D + 3) / 2``.
 
     Shapes:
-        ``y_pred`` is ``[..., n_outputs]``: the mean, then :math:`L` row by row, with its
-        diagonal before softplus; or a ``MultivariateNormal``. ``target`` is ``[..., D]``.
+        ``y_pred`` is ``[..., n_outputs]``: the mean, then the regressions one after the
+        other, each with its :math:`D\phi_{jk}` and then its :math:`s` for a spread as in
+        :class:`GaussianNLLLoss`; or a ``MultivariateNormal``. ``target`` is ``[..., D]``.
+        The factor :math:`D` lets a network start near independent targets and keeps its many
+        slopes from learning faster than the rest.
 
     Example:
         >>> import torch
@@ -296,9 +373,12 @@ class MultivariateGaussianLoss(DistributionLoss):
         >>> dist = MultivariateNormal(torch.zeros(4, 2), cov)
         >>> MultivariateGaussianLoss(2)(dist, torch.zeros(4, 2))
         tensor(1.6147)
+
+    Reference:
+        Pourahmadi (1999), "Joint Mean-Covariance Models with Applications to Longitudinal
+        Data: Unconstrained Parameterisation", Biometrika 86, 677-690.
     """
 
-    proper = True
     accepts = (MultivariateNormal,)
 
     def __init__(self, n_targets: int, min_std: float = 1e-3, reduction: str = "mean") -> None:
@@ -308,13 +388,21 @@ class MultivariateGaussianLoss(DistributionLoss):
         self.min_std = float(validate_positive(min_std, "min_std"))
 
     def distribution(self, y_pred: Tensor) -> MultivariateNormal:
-        y_pred = self._outputs(y_pred)
-        mean, raw = y_pred[..., : self.n_targets], y_pred[..., self.n_targets :]
-        factor = lower_triangular(raw, self.n_targets, self.min_std)
-        return MultivariateNormal(mean, scale_tril=factor, validate_args=False)
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        factor = regression_factor(y_pred[..., d:], d, self.min_std)
+        return MultivariateNormal(y_pred[..., :d], scale_tril=factor, validate_args=False)
+
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
+        slopes, std = regressions(raw, self.n_targets, self.min_std)
+        if mask is None:  # the regressions one by one
+            z = (resid - matvec(slopes, resid)) / std
+            return z.square().sum(-1), std.log().sum(-1)
+        eye = torch.eye(self.n_targets, dtype=std.dtype, device=std.device)
+        root = ((eye - slopes) / std.unsqueeze(-1)).mT  # Sigma^-1 = root root^T
+        return _observed_terms(root, resid, mask, precision=True)
 
 
-class LowRankGaussianLoss(DistributionLoss):
+class LowRankGaussianLoss(_CovarianceLoss):
     r"""Negative log likelihood of a Gaussian with a low-rank plus diagonal covariance.
 
     .. math::
@@ -335,9 +423,9 @@ class LowRankGaussianLoss(DistributionLoss):
         n_outputs: Size of the network output, ``D (r + 2)``.
 
     Shapes:
-        ``y_pred`` is ``[..., n_outputs]``: the mean, :math:`V` row by row, then the
-        :math:`\sigma_d` before softplus; or a ``LowRankMultivariateNormal``. ``target`` is
-        ``[..., D]``.
+        ``y_pred`` is ``[..., n_outputs]``: the mean, :math:`\sqrt D\, V` row by row, then the
+        :math:`s` of each :math:`\sigma_d`, as in :class:`GaussianNLLLoss`; or a
+        ``LowRankMultivariateNormal``. ``target`` is ``[..., D]``.
 
     Example:
         >>> import torch
@@ -349,7 +437,6 @@ class LowRankGaussianLoss(DistributionLoss):
         (torch.Size([16, 100, 2]), torch.Size([]))
     """
 
-    proper = True
     accepts = (LowRankMultivariateNormal,)
 
     def __init__(
@@ -360,11 +447,21 @@ class LowRankGaussianLoss(DistributionLoss):
         self.n_outputs = self.n_targets * (self.rank + 2)
         self.min_std = float(validate_positive(min_std, "min_std"))
 
+    def _factor(self, raw: Tensor) -> tuple[Tensor, Tensor]:
+        """``V`` and the variances ``sigma^2``."""
+        factor, spreads = raw.split([self.n_targets * self.rank, self.n_targets], dim=-1)
+        variance = (spread(spreads) + self.min_std).square()
+        # A column adds up over all targets: its scale must not grow with their number.
+        factor = factor.unflatten(-1, (self.n_targets, self.rank)) / math.sqrt(self.n_targets)
+        return factor, variance
+
     def distribution(self, y_pred: Tensor) -> LowRankMultivariateNormal:
-        y_pred = self._outputs(y_pred)
-        d, r = self.n_targets, self.rank
-        mean, factor, raw = y_pred.split([d, d * r, d], dim=-1)
-        std = F.softplus(raw) + self.min_std
-        return LowRankMultivariateNormal(
-            mean, factor.unflatten(-1, (d, r)), std.square(), validate_args=False
-        )
+        y_pred, d = self._outputs(y_pred), self.n_targets
+        factor, variance = self._factor(y_pred[..., d:])
+        return LowRankMultivariateNormal(y_pred[..., :d], factor, variance, validate_args=False)
+
+    def _terms(self, raw: Tensor, resid: Tensor, mask: Optional[Tensor]) -> tuple[Tensor, Tensor]:
+        factor, variance = self._factor(raw)
+        if mask is not None:
+            factor, variance = decoupled(factor, variance, mask)
+        return _low_rank_terms(factor, variance, resid)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from torchregress.utils.numerics import (
     interp,
     inverse_softplus,
     lbfgs,
+    matvec,
     median,
     mills_ratio,
     normal_cdf,
@@ -25,6 +27,8 @@ from torchregress.utils.numerics import (
     pinball,
     safe_cholesky,
     seeded,
+    solve_root,
+    units_of,
 )
 
 F64 = torch.float64
@@ -77,6 +81,16 @@ def test_normal_functions_match_scipy(ours, reference, grid: np.ndarray) -> None
     np.testing.assert_allclose(out.detach().numpy(), reference(grid), rtol=1e-12)
     assert torch.isfinite(torch.autograd.grad(out.sum(), x)[0]).all()
     assert ours(x.detach().float()).dtype == torch.float32
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_the_slope_of_the_normal_tail(dtype: torch.dtype) -> None:
+    """phi / Phi, which is close to -z: that of torch.special.log_ndtr cancels, and in single
+    precision ends at 0."""
+    z = torch.tensor([-1e7, -1e4, -1000.0, -30.0, -1.0, 0.0, 2.0, 30.0], dtype=dtype)
+    (slope,) = torch.autograd.grad(normal_log_cdf(z.requires_grad_()).sum(), z)
+    want = math.sqrt(2 / math.pi) / special.erfcx(-z.detach().double().numpy() / math.sqrt(2))
+    np.testing.assert_allclose(slope, want, rtol=8 * torch.finfo(dtype).eps, atol=1e-30)
 
 
 def test_mills_ratio_neither_underflows_nor_cancels() -> None:
@@ -146,8 +160,39 @@ def test_median_matches_numpy(n: int) -> None:
     assert math.isnan(float(median(torch.empty(0))))
 
 
+def test_the_units_of_columns() -> None:
+    x = torch.tensor([[1.0, 1e-17, 3.0, 0.0], [2.0, 3e-17, 3.0, 0.0], [6.0, 5e-17, 3.0, 0.0]])
+    loc, scale = units_of(x)
+    close = partial(torch.testing.assert_close, rtol=1e-6, atol=0.0)
+    close(loc, torch.tensor([3.0, 3e-17, 3.0, 0.0]))
+    # The standard deviation, or the size of a constant column (1 for zeros).
+    close(scale, torch.tensor([7**0.5, 2e-17, 3.0, 1.0]))
+    close(units_of(x, still=1e-6)[1], torch.tensor([7**0.5, 2e-17, 3e-6, 1e-6]))
+    close(units_of(x[:1])[1], torch.tensor([1.0, 1e-17, 3.0, 1.0]))  # one row does not vary
+    # A sum of a tenth and rounding is no variation either.
+    close(units_of(torch.tensor([[0.1 + 0.2], [0.3]], dtype=F64))[1], torch.tensor([0.3]).to(F64))
+    seen = torch.tensor([[1, 0, 1, 1], [1, 1, 0, 1], [0, 1, 1, 1]], dtype=torch.bool)
+    loc, scale = units_of(torch.where(seen, x, math.nan), seen)
+    close(loc, torch.tensor([1.5, 4e-17, 3.0, 0.0]))
+    close(scale, torch.tensor([0.5**0.5, 2**0.5 * 1e-17, 3.0, 1.0]))
+
+
 def test_mad_constant() -> None:
     assert math.isclose(MAD_TO_SIGMA, 1.0 / special.ndtri(0.75), rel_tol=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("rows", "draws"),
+    [((), ()), ((), (5,)), ((4,), (4,)), ((4,), (2, 5, 4)), ((1,), (5, 4)), ((4, 2), (5, 4, 1))],
+)
+def test_products_and_solves_of_many_draws(rows: tuple[int, ...], draws: tuple[int, ...]) -> None:
+    root = torch.randn(*rows, 3, 3, dtype=F64).tril(-1) + torch.eye(3)
+    x = torch.randn(*draws, 3, dtype=F64)
+    y = matvec(root, x)
+    torch.testing.assert_close(y, (root @ x.unsqueeze(-1)).squeeze(-1))
+    torch.testing.assert_close(solve_root(root, y), x.expand_as(y))
+    y = matvec(root.mT, x)
+    torch.testing.assert_close(solve_root(root.mT, y, upper=True), x.expand_as(y))
 
 
 def test_safe_cholesky_touches_only_the_rows_that_fail() -> None:

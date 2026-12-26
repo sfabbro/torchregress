@@ -11,9 +11,11 @@ import torch
 from torch import Tensor
 from torch.distributions import Categorical, Distribution
 
-from .._predictions import continuous, scalar_base
+from .._parameters import Shown
+from .._predictions import scalar_base
 from .._rows import mark, not_fitted
 from ..distributions._recalibrated import Reweighted, log_bin_masses
+from ..distributions.pytree import _lean
 from ..utils.numerics import seeded, to_f64
 
 __all__ = ["LabelShift"]
@@ -21,7 +23,7 @@ __all__ = ["LabelShift"]
 _EM_STEPS, _EM_TOLERANCE = 2000, 1e-7
 
 
-class LabelShift:
+class LabelShift(Shown):
     r"""Correction of predictions for a shift of the labels.
 
     Under label shift the inputs of a given label have the same law in the source and in the
@@ -47,15 +49,16 @@ class LabelShift:
     calibrated predictions (Garg et al. 2020), so recalibrate them first. With the mean prediction,
     rather than label frequencies, no shift is found where there is none (Alexandari et al. 2020).
 
-    Classes (a :class:`~torch.distributions.Categorical`) have one free ratio each. For a
-    continuous target, where neighbouring labels are hard to tell apart, :math:`\log r` is a
+    Classes (a :class:`~torch.distributions.Categorical`) have one free ratio each. For
+    numbers, where neighbouring labels are hard to tell apart, :math:`\log r` is a
     smooth function: the penalty :math:`\tfrac{1}{2} \lVert \log r \rVert^2` in the norm of a
     Gaussian kernel, i.e. a Gaussian-process prior with unit variance, is subtracted. The ratio
     is evaluated on ``n_bins`` bins, so a corrected density has small steps at their edges.
 
     Args:
-        n_bins: Number of bins of a continuous target.
-        length_scale: Distance over which the log ratio of a continuous target changes, in
+        n_bins: Number of bins of a target that is a number, with equal shares of the rows. Small
+            counts have one bin each.
+        length_scale: Distance over which the log ratio of such a target changes, in
             standard deviations of the target. Lower it when the shift moves labels in or out
             of a narrow range and there are thousands of rows.
 
@@ -110,12 +113,10 @@ class LabelShift:
         self.edges_ = None
         kernel = torch.empty(0)
         if not _is_classes(source):
-            continuous(source, "LabelShift.fit")
-            continuous(target, "LabelShift.fit")
             labels = []
             for pred in (source, target):
                 with seeded(0):
-                    labels.append(to_f64(pred.sample().reshape(-1)))  # one draw per row
+                    labels.append(to_f64(_lean(pred).sample().reshape(-1)))  # one draw per row
             self.edges_, kernel = self._bins(torch.cat(labels))
         log_source = to_f64(self._log_mass(source, "LabelShift.fit"))
         log_target = to_f64(self._log_mass(target, "LabelShift.fit"))
@@ -179,11 +180,10 @@ class LabelShift:
 
     def _check(self, pred: Distribution, who: str) -> None:
         if _is_classes(pred) != (self.edges_ is None):
-            kind = "classes" if self.edges_ is None else "a continuous target"
+            kind = "classes" if self.edges_ is None else "numbers"
             raise TypeError(f"{who} was fitted on {kind}, got a {type(pred).__name__}")
         if self.edges_ is None:
             return
-        continuous(pred, who)
         if scalar_base(pred).event_shape or pred.event_shape:
             raise ValueError(
                 f"{who} corrects one target per prediction, got event shape "

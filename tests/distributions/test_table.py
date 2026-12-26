@@ -38,7 +38,17 @@ WRAPPERS = {
 
 
 class _Plain(D.Normal):
-    """A subclass that is not registered as a pytree node."""
+    """A class of a user with the law of its family."""
+
+
+class _Own(D.Normal):
+    """A class of a user with a law of its own."""
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        return super().log_prob(value)
+
+    def cdf(self, value: torch.Tensor) -> torch.Tensor:
+        return super().cdf(value)
 
 
 def _gmm(n: int = 5, k: int = 3) -> D.MixtureSameFamily:
@@ -117,6 +127,29 @@ def test_quantiles_match_icdf_and_rebuild() -> None:
     back = from_table(*_through_text(columns, meta))
     assert isinstance(back, QuantileDistribution)
     torch.testing.assert_close(back.icdf(torch.tensor(0.5, dtype=torch.float64)), d.mean)
+
+
+def test_the_quantiles_of_several_targets_are_those_of_each() -> None:
+    scale = torch.tensor([[1.0, 0.0], [3.0, 4.0]], dtype=torch.float64)
+    d = D.MultivariateNormal(torch.randn(4, 2, dtype=torch.float64), scale_tril=scale)
+    columns, meta = to_table(d, "quantiles", levels=[0.1, 0.5, 0.9])
+    assert {c.shape for c in columns.values()} == {(4, 2)}
+    each = D.Normal(d.mean, torch.tensor([1.0, 5.0], dtype=torch.float64))
+    q = torch.tensor(0.9, dtype=torch.float64)
+    torch.testing.assert_close(columns["q0.9"], each.icdf(q))
+    back = from_table(*_through_text(columns, meta))
+    assert isinstance(back, QuantileDistribution) and back.batch_shape == (4, 2)
+    torch.testing.assert_close(back.icdf(q), each.icdf(q))
+
+
+def test_default_levels_and_draws() -> None:
+    d = D.Normal(torch.randn(5), 1.0)
+    columns, _ = to_table(d, "quantiles")
+    assert list(columns) == [f"q{k / 20:g}" for k in range(1, 20)]
+    torch.testing.assert_close(columns["q0.95"], d.icdf(torch.tensor(0.95)))
+    own = QuantileDistribution([0.1, 0.4], torch.randn(2, 3, 2).sort(-1).values)
+    assert list(to_table(own, "quantiles")[0]) == ["q0.1", "q0.4"]
+    assert to_table(d, "samples")[0]["samples"].shape == (5, 1000)
 
 
 def test_quantiles_by_bisection() -> None:
@@ -211,20 +244,23 @@ def test_columns_are_detached() -> None:
     assert not any(c.requires_grad for c in columns.values())
 
 
-def test_unregistered_distributions() -> None:
-    d = _Plain(torch.randn(2, 3), torch.ones(2, 3))
-    with pytest.raises(TypeError, match="not a registered pytree node"):
+def test_a_class_that_a_reader_may_not_have() -> None:
+    loc, scale = torch.randn(2, 3), torch.ones(2, 3)
+    assert type(from_table(*to_table(_Plain(loc, scale)))) is D.Normal
+    d = _Own(loc, scale)
+    with pytest.raises(TypeError, match="another session may not have the class _Own"):
         to_table(d)
     columns, meta = to_table(d, "quantiles", levels=[0.25, 0.5])
     assert columns["q0.5"].shape == (6,)
     assert from_table(columns, meta).batch_shape == (2, 3)
+    with pytest.raises(TypeError, match="RelaxedBernoulli is not a registered pytree node"):
+        to_table(D.RelaxedBernoulli(torch.tensor(1.0), logits=loc))
 
 
 @pytest.mark.parametrize(
     ("dist", "kind", "kw", "error", "match"),
     [
         (D.Normal(0.0, 1.0), "moments", {}, ValueError, "kind must be one of"),
-        (D.Normal(0.0, 1.0), "quantiles", {}, ValueError, "needs levels"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.5]}, ValueError, "two levels"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.5, 0.1]}, ValueError, "increasing"),
         (D.Normal(0.0, 1.0), "quantiles", {"levels": [0.0, 0.5]}, ValueError, "inside"),
@@ -235,7 +271,6 @@ def test_unregistered_distributions() -> None:
             ValueError,
             "six significant",
         ),
-        (D.Normal(0.0, 1.0), "samples", {}, ValueError, "needs n_samples"),
         (D.Normal(0.0, 1.0), "histogram", {}, ValueError, "needs edges"),
         (D.Normal(0.0, 1.0), "histogram", {"edges": [1.0, 0.0]}, ValueError, "increasing"),
         (D.Normal(0.0, 1.0), "histogram", {"edges": [50.0, 51.0]}, ValueError, "no mass"),
@@ -247,13 +282,6 @@ def test_unregistered_distributions() -> None:
             "do not broadcast",
         ),
         (D.Laplace(0.0, 1.0), "mixture", {}, ValueError, "Gaussian mixtures"),
-        (
-            D.MultivariateNormal(torch.zeros(2), torch.eye(2, dtype=torch.float32)),
-            "quantiles",
-            {"levels": [0.25, 0.5]},
-            ValueError,
-            "scalar event",
-        ),
         (
             D.VonMises(torch.zeros(2), torch.ones(2)),
             "quantiles",

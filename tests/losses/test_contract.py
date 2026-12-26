@@ -12,15 +12,17 @@ from torch.distributions import LowRankMultivariateNormal, Normal, StudentT
 
 import torchregress.losses as losses
 from tests.cases import LOSSES, Case, N
+from torchregress.experimental import quantile, sls
 from torchregress.losses import BaseLoss, DistributionLoss
 from torchregress.metrics import nll
 
 # Predictions and targets that are distributions; tests/losses/test_noisy_inputs.py.
-DISTRIBUTIONS_ONLY = {"GaussianWassersteinBoundLoss", "OrthogonalDistanceRegressionLoss"}
+DISTRIBUTIONS_ONLY = {"OrthogonalDistanceRegressionLoss"}
 PUBLIC = {
     name: obj
-    for name in losses.__all__
-    if inspect.isclass(obj := getattr(losses, name)) and issubclass(obj, BaseLoss)
+    for module in (losses, quantile, sls)
+    for name in module.__all__
+    if inspect.isclass(obj := getattr(module, name)) and issubclass(obj, BaseLoss)
 }
 
 
@@ -98,6 +100,11 @@ def test_dtypes(name: str) -> None:
     torch.manual_seed(7)
     out = case.make().double()(y_pred.double(), y64, **double)
     assert out.dtype == torch.float64 and bool(out.isfinite())
+    if name == "NeuralRatioLoss":  # its two inputs are both data
+        return
+    # The usual slip: targets from NumPy, in double precision, and a network in single.
+    got, want = (_call(case, y_pred, t, **extra) for t in (y64, y))
+    torch.testing.assert_close(got, want, check_dtype=False)
 
 
 @every

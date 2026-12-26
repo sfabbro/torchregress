@@ -5,9 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import warnings
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional, Union
 
@@ -40,23 +38,6 @@ def flat_draws(y: Tensor) -> Tensor:
     return y.reshape(-1, *y.shape[-2:])
 
 
-def mlp(
-    in_dim: int, hidden: Sequence[int], out_dim: int, *, zero_last: bool = False
-) -> nn.Sequential:
-    """SiLU multilayer perceptron; ``zero_last`` zeroes the output layer's weight and bias."""
-    layers: list[nn.Module] = []
-    width = in_dim
-    for h in hidden:
-        layers += [nn.Linear(width, int(h)), nn.SiLU()]
-        width = int(h)
-    last = nn.Linear(width, out_dim)
-    if zero_last:
-        nn.init.zeros_(last.weight)
-        nn.init.zeros_(last.bias)
-    layers.append(last)
-    return nn.Sequential(*layers)
-
-
 @dataclass
 class TrainResult:
     """Outcome of :func:`train`."""
@@ -70,14 +51,14 @@ class TrainResult:
     graphed: bool = False  # full batches ran as a CUDA graph replay
 
 
-#: Devices on which :func:`train` takes a step without a host sync.
-_DEFERRED_DEVICES: tuple[str, ...] = ("cuda", "mps")
 #: On CUDA, capture the training step as a CUDA graph and replay it for every full batch.
 #: Small networks are launch-bound there: on an H100 MIG slice a Gaussian head's step took
 #: 5.4 ms eagerly, of which the GPU worked 0.4 ms, and 0.41 ms as a graph replay.
 _CUDA_GRAPHS = True
 _GRAPH_WARMUP = 3  # real steps on a side stream before the capture
 _GRAPH_MIN_BATCHES = 8  # full batches per epoch below which the step is not captured
+#: The trained model is an average of the weights over about the last ``1 / _RECENT`` of the steps.
+_RECENT = 8
 
 
 def _capture_step(step: Callable[[Tensor], None], idx: Tensor) -> Optional[Any]:
@@ -117,22 +98,24 @@ def train(
 
     ``batch_loss`` takes positions ``[0, n_train)`` of a batch (a random
     permutation drawn from ``generator`` each epoch) and returns a scalar loss.
-    The best validation checkpoint is restored and the module is left in eval
-    mode.  ``include_initial`` makes the weights before the first step a
-    candidate (so the result is never worse than the initial model on the
+    What is validated, and returned at its best, is an average of the weights:
+    at a constant rate the last weights are noisy.  Step ``t`` enters it with
+    weight ``k / (t + k - 1)`` (Shamir and Zhang 2013, arXiv:1212.1824), so that it
+    spans about the last ``1 / k`` of the steps, however long the training.  The
+    module is left in eval mode.  ``include_initial`` makes the weights before the
+    first step a candidate (so the result is never worse than the initial model on the
     validation rows).  ``skip_nonfinite`` skips batches whose loss is not
     finite; a warning reports skipped batches, and an error is raised when
     every batch was skipped.
 
-    On CUDA and MPS a step does not wait for the device: each epoch's
-    permutation is moved to the device once (the batch closures index device
-    tensors), and with ``skip_nonfinite`` a non-finite loss sets the fused
-    optimizer's ``found_inf`` flag on the device, which skips that step without
-    reading the loss on the host.  On CUDA, after three real steps on a side
-    stream, the whole step (loss, backward, clipping, optimizer) is captured as a
+    A step does not wait for the device: each epoch's permutation is moved to the device
+    once (the batch closures index device tensors), and with ``skip_nonfinite`` a
+    non-finite loss sets the fused optimizer's ``found_inf`` flag on the device, which
+    skips that step without reading the loss on the host.  On CUDA, after three real steps
+    on a side stream, the whole step (loss, backward, clipping, optimizer) is captured as a
     CUDA graph and replayed for every full batch; the last, smaller batch of an
     epoch runs eagerly.  A step that cannot be captured (a host read inside
-    ``batch_loss``, say) is trained eagerly.  On the CPU the loop is unchanged.
+    ``batch_loss``, say) is trained eagerly.
     """
     module.eval()
     best_epoch, best, initial = -1, math.inf, math.nan
@@ -146,20 +129,16 @@ def train(
         module.eval()
         return result
     params = list(module.parameters())
-    device = params[0].device if params else torch.device("cpu")
-    # Accelerators: no host sync per step (fused optimiser, device-side flag and order).
-    deferred = device.type in _DEFERRED_DEVICES
+    device = params[0].device
     use_graph = (
-        deferred
-        and device.type == "cuda"
-        and _CUDA_GRAPHS
-        and n_train // batch_size >= _GRAPH_MIN_BATCHES
+        device.type == "cuda" and _CUDA_GRAPHS and n_train // batch_size >= _GRAPH_MIN_BATCHES
     )
-    options: dict[str, Any] = {"fused": True, "capturable": use_graph} if deferred else {}
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, **options)
-    skipped = torch.zeros((), device=device) if deferred and skip_nonfinite else None
-    flag = torch.zeros((), device=device) if skipped is not None else None
-    if flag is not None:
+    opt = torch.optim.AdamW(
+        params, lr=lr, weight_decay=weight_decay, fused=True, capturable=use_graph
+    )
+    flag = skipped = None
+    if skip_nonfinite:
+        flag, skipped = torch.zeros(2, device=device)
         setattr(opt, "found_inf", flag)  # the fused step skips itself while the flag is set
 
     def device_step(idx: Tensor) -> None:
@@ -177,66 +156,67 @@ def train(
     graph: Optional[Any] = None
     static_idx: Optional[Tensor] = None
     n_warm, stream = 0, None
-    wait = 0
+
+    def step(idx: Tensor) -> None:
+        """One step on the batch ``idx``: replayed, captured or eager."""
+        nonlocal graph, static_idx, use_graph, n_warm, stream
+        full = int(idx.numel()) == batch_size
+        if graph is not None and static_idx is not None and full:
+            static_idx.copy_(idx)
+            graph.replay()
+            result.n_steps += 1
+            return
+        if use_graph and graph is None and full:
+            if n_warm < _GRAPH_WARMUP:  # real steps, on a side stream as capture needs
+                stream = stream or torch.cuda.Stream(device)
+                stream.wait_stream(torch.cuda.current_stream(device))
+                with torch.cuda.stream(stream):
+                    opt.zero_grad(set_to_none=True)
+                    device_step(idx)
+                torch.cuda.current_stream(device).wait_stream(stream)
+                n_warm += 1
+                result.n_steps += 1
+                return
+            opt.zero_grad(set_to_none=True)
+            captured = _capture_step(device_step, idx)
+            if captured is not None:
+                graph, static_idx = captured
+                graph.replay()  # this batch: the capture ran nothing
+                result.graphed = True
+                result.n_steps += 1
+                return
+            use_graph = False  # not capturable: eager from here on
+        opt.zero_grad(set_to_none=True)
+        device_step(idx)
+        result.n_steps += 1
+
+    # The parameters, and buffers such as the statistics of a batch normalization.
+    state = [t for t in module.state_dict(keep_vars=True).values() if t.is_floating_point()]
+    average = [t.detach().clone() for t in state]
+    current_state = [t.detach().clone() for t in state]
+    n_seen = wait = 0
     for epoch in range(max_epochs):
         module.train()
-        order = torch.randperm(n_train, generator=generator)
-        if deferred:
-            order = order.to(device)
+        order = torch.randperm(n_train, generator=generator).to(device)
         for start in range(0, n_train, batch_size):
-            idx = order[start : start + batch_size]
-            full = int(idx.numel()) == batch_size
-            if graph is not None and static_idx is not None and full:
-                static_idx.copy_(idx)
-                graph.replay()
-                result.n_steps += 1
-                continue
-            if use_graph and graph is None and full:
-                if n_warm < _GRAPH_WARMUP:  # real steps, on a side stream as capture needs
-                    stream = stream or torch.cuda.Stream(device)
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                    with torch.cuda.stream(stream):
-                        opt.zero_grad(set_to_none=True)
-                        device_step(idx)
-                    torch.cuda.current_stream(device).wait_stream(stream)
-                    n_warm += 1
-                    result.n_steps += 1
-                    continue
-                opt.zero_grad(set_to_none=True)
-                captured = _capture_step(device_step, idx)
-                if captured is not None:
-                    graph, static_idx = captured
-                    graph.replay()  # this batch: the capture ran nothing
-                    result.graphed = True
-                    result.n_steps += 1
-                    continue
-                use_graph = False  # not capturable: eager from here on
-            if deferred:
-                opt.zero_grad(set_to_none=True)
-                device_step(idx)
-                result.n_steps += 1
-                continue
-            loss = batch_loss(idx)
-            if skip_nonfinite and not bool(torch.isfinite(loss)):
-                result.n_skipped += 1
-                continue
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            if clip_norm is not None:
-                nn.utils.clip_grad_norm_(params, clip_norm)
-            opt.step()
-            result.n_steps += 1
+            step(order[start : start + batch_size])
+            n_seen += 1
+            with torch.no_grad():
+                torch._foreach_lerp_(average, state, _RECENT / (n_seen + _RECENT - 1))
         module.eval()
         with torch.no_grad():
+            torch._foreach_copy_(current_state, state)
+            torch._foreach_copy_(state, average)
             current = float(val_loss())
+            better = current < best - 1e-6
+            if better:
+                best, best_epoch = current, epoch
+                best_state = copy.deepcopy(module.state_dict())
+            torch._foreach_copy_(state, current_state)
         result.history.append(current)
-        if current < best - 1e-6:
-            best, best_epoch, wait = current, epoch, 0
-            best_state = copy.deepcopy(module.state_dict())
-        else:
-            wait += 1
-            if wait >= patience:
-                break
+        wait = 0 if better else wait + 1
+        if wait >= patience:
+            break
     if skipped is not None:
         result.n_skipped = int(skipped.item())
         result.n_steps -= result.n_skipped
@@ -261,50 +241,3 @@ def train(
     module.eval()
     result.best_epoch, result.best = best_epoch, best
     return result
-
-
-#: Seed of Monte Carlo predictive moments inside :func:`fixed_moment_seed`; ``None`` (the
-#: default) draws them from the caller's generators.
-MOMENT_SEED: ContextVar[Optional[int]] = ContextVar("torchregress_joint_moment_seed", default=None)
-
-
-@contextmanager
-def fixed_moment_seed(seed: int) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``seed``.
-
-    They are then a function of the predictive alone (kept apart from the moments drawn
-    from the caller's generators), which is what a fitted transform needs to give the
-    same output for the same predictive. Not under ``torch.compile`` (see :func:`seeded`).
-    """
-    if torch.compiler.is_compiling():
-        yield
-        return
-    token = MOMENT_SEED.set(seed)
-    try:
-        yield
-    finally:
-        MOMENT_SEED.reset(token)
-
-
-#: Draws behind the Monte Carlo ``mean``, ``variance``, ``covariance_matrix`` and
-#: ``center`` of a predictive without closed forms.
-MOMENT_DRAWS: ContextVar[int] = ContextVar("torchregress_joint_moment_draws", default=512)
-
-
-@contextmanager
-def moment_draws(n_samples: int) -> Generator[None]:
-    """Within the block, Monte Carlo moments of predictives use ``n_samples`` draws.
-
-    Not under ``torch.compile``, which cannot set a context variable: moments there use
-    the default number of draws (and the caller's generators, see :func:`seeded`).
-    """
-    if n_samples < 1:
-        raise ValueError(f"Monte Carlo moments need at least one draw, got {n_samples}")
-    if torch.compiler.is_compiling():
-        yield
-        return
-    token = MOMENT_DRAWS.set(int(n_samples))
-    try:
-        yield
-    finally:
-        MOMENT_DRAWS.reset(token)

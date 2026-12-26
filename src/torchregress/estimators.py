@@ -15,14 +15,15 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 
-from .conformal import CTI, CVPlus, SplitConformal
+from ._parameters import Parameters
+from .conformal import CQR, CTI, CVPlus, SplitConformal
 from .conformal.predictors import _IntervalPredictor
 from .distributions import QuantileDistribution, interval, tree_map
 
 __all__ = ["ConformalRegressor"]
 
 
-class ConformalRegressor:
+class ConformalRegressor(Parameters):
     r"""A regression model with conformal prediction intervals.
 
     ``fit`` holds rows out, trains a copy of the model on the others, and calibrates the
@@ -33,7 +34,7 @@ class ConformalRegressor:
         model: An object with ``fit(X, y)`` and ``predict(X)``, or two of them, for the lower and
             the upper quantile that :class:`~torchregress.conformal.CQR` corrects.
         predictor: The conformal predictor, with its ``alpha``. Default:
-            ``SplitConformal(alpha=0.1)``.
+            ``SplitConformal(alpha=0.1)``, and ``CQR(alpha=0.1)`` for two models.
         predict: Function ``(model, X)`` that returns what the predictor takes, one distribution or
             point per row. Default: ``model.predict(X)`` as points, and two models as the quantiles
             at :math:`\alpha/2` and :math:`1 - \alpha/2`.
@@ -65,8 +66,7 @@ class ConformalRegressor:
         >>> def spread(forest, X):
         ...     trees = np.stack([tree.predict(X) for tree in forest.estimators_])
         ...     return Normal(torch.tensor(trees.mean(0)), torch.tensor(trees.std(0)))
-        >>> scaled = SplitConformal(alpha=0.1, normalize=True)
-        >>> cr = ConformalRegressor(forest, scaled, predict=spread).fit(X[:1000], y[:1000])
+        >>> cr = ConformalRegressor(forest, predict=spread).fit(X[:1000], y[:1000])
         >>> cr.distribution(X[1000:]).batch_shape
         torch.Size([1000])
     """
@@ -87,7 +87,7 @@ class ConformalRegressor:
         if not 0.0 < held_out < 1.0:
             raise ValueError(f"held_out must lie in (0, 1), got {held_out}")
         self.model = model
-        self.predictor = SplitConformal() if predictor is None else predictor
+        self.predictor = predictor
         self.predict_fn = predict
         self.cv = cv
         self.held_out = held_out
@@ -106,7 +106,7 @@ class ConformalRegressor:
                 of ``X``: ``groups``, ``weights`` or ``x``.
         """
         y = np.asarray(y, dtype=np.float64)
-        n = len(y)
+        n, predictor = len(y), self._predictor()
         order = np.random.default_rng(self.seed).permutation(n)
         if self.cv is not None:
             if rows:
@@ -118,7 +118,7 @@ class ConformalRegressor:
             preds = [self._predict(m, _take(X, fold)) for m, fold in zip(self.models_, folds)]
             held_out = np.concatenate(folds)
             labels = torch.arange(n) % self.cv
-            self.predictor_ = CVPlus(copy.deepcopy(self.predictor)).fit(
+            self.predictor_ = CVPlus(predictor).fit(
                 tree_map(lambda *parts: torch.cat(parts), *preds),
                 torch.as_tensor(y[held_out]),
                 folds=labels.sort().values,
@@ -129,10 +129,30 @@ class ConformalRegressor:
         else:
             size = max(1, round(self.held_out * n))
             held_out, self.models_ = order[:size], [self._trained(X, y, order[size:])]
-        self.predictor_ = copy.deepcopy(self.predictor).fit(
+        self.predictor_ = predictor.fit(
             self._predict(self.models_[0], _take(X, held_out)),
             torch.as_tensor(y[held_out]),
             **{name: torch.as_tensor(np.asarray(v)[held_out]) for name, v in rows.items()},
+        )
+        return self
+
+    def update(self, X: Any, y: Any, *, rate: float = 0.1, **rows: Any) -> Self:
+        """Follow a stream: move the intervals after new rows whose targets are now known, with
+        the ``update`` of the predictor. The model stays as it is.
+
+        Args:
+            X: Features of the new rows, the oldest first.
+            y: Their targets.
+            rate: Size of a step.
+            **rows: What the call of the predictor takes for each row, as in :meth:`distribution`.
+        """
+        if self.cv is not None:
+            raise ValueError("cv= has no threshold to move; fit with held_out= to follow a stream")
+        self._fitted().update(
+            self._predict(self.models_[0], X),
+            torch.as_tensor(np.asarray(y, dtype=np.float64)),
+            rate=rate,
+            **{name: torch.as_tensor(np.asarray(value)) for name, value in rows.items()},
         )
         return self
 
@@ -144,11 +164,10 @@ class ConformalRegressor:
             **rows: What the call of the predictor takes for each row: ``groups``,
                 ``test_weights`` or ``x``.
         """
-        if self.predictor_ is None:
-            raise RuntimeError("ConformalRegressor must be fitted before use: call fit(X, y) first")
+        predictor = self._fitted()
         preds = [self._predict(model, X) for model in self.models_]
         call = {name: torch.as_tensor(np.asarray(value)) for name, value in rows.items()}
-        return self.predictor_(preds if self.cv is not None else preds[0], **call)
+        return predictor(preds if self.cv is not None else preds[0], **call)
 
     def predict(self, X: Any) -> np.ndarray:
         """Point predictions: the means of :meth:`distribution`."""
@@ -159,6 +178,19 @@ class ConformalRegressor:
         :meth:`distribution`."""
         lower, upper = interval(self.distribution(X, **rows))
         return lower.numpy(), upper.numpy()
+
+    def _predictor(self) -> Union[_IntervalPredictor, CTI]:
+        """A copy of the predictor, or the default one."""
+        if self.predictor is not None:
+            return copy.deepcopy(self.predictor)
+        pair = isinstance(self.model, (list, tuple)) and self.predict_fn is None
+        return CQR() if pair else SplitConformal()
+
+    def _fitted(self) -> Any:
+        """The calibrated predictor."""
+        if self.predictor_ is None:
+            raise RuntimeError("ConformalRegressor must be fitted before use: call fit(X, y) first")
+        return self.predictor_
 
     def _trained(self, X: Any, y: np.ndarray, idx: np.ndarray) -> Any:
         """A copy of the model (or of each of two) trained on rows ``idx``."""
@@ -173,7 +205,7 @@ class ConformalRegressor:
         if self.predict_fn is not None:
             pred = self.predict_fn(model, X)
         elif isinstance(model, (list, tuple)):
-            level = self.predictor.alpha / 2
+            level = self._predictor().alpha / 2
             values = np.stack([np.asarray(m.predict(X), dtype=np.float64) for m in model], axis=-1)
             pred = QuantileDistribution([level, 1.0 - level], torch.as_tensor(values))
         else:

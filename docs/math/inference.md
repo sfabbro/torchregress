@@ -6,7 +6,7 @@ icon: lucide/scale
 
 Estimates of a parameter \(\theta\) with a confidence interval. An estimate is
 returned as the distribution of its uncertainty, so
-`interval(estimate, alpha)` is the \(1 - \alpha\) confidence interval.
+`interval(estimate, alpha=alpha)` is the \(1 - \alpha\) confidence interval.
 
 ## Few labels, many predictions
 
@@ -74,7 +74,9 @@ $$
 $$
 
 A labelled row without a prediction has \(m_i = 0\), and the first term is then multiplied by the
-share of \(\sum_i b_i\) that has one (`labeled_pred_mask`).
+share of \(\sum_i b_i\) that has one (`labeled_pred_mask`). The default power minimises over
+\([0, 1]\) the mean of \(\Var_\lambda(\hat\theta_p) / \Var_0(\hat\theta_p)\) over the parameters
+\(p\), a quadratic in \(\lambda\) that does not depend on their units.
 
 The weights carry the design: \(b_i = a_i / \pi_i\) for a labelled sample drawn with
 probability \(\pi_i\), and \(b_i = a_i\, p_T(x_i) / p_G(x_i)\) when the labels come from
@@ -105,6 +107,18 @@ The confidence region is \(\{\theta_0 : T(\theta_0) \le c\}\), with \(c\) a quan
 consistent point estimate, so it stays valid when \(\theta\) is hardly identified.
 Nuisance coordinates are profiled, and each takes one degree of freedom.
 
+The covariance of \(\hat\theta\) itself is that of the jackknife. With
+\(\hat\theta_{(k)}\) the estimate without block \(k\), one Gauss-Newton step away,
+
+$$
+\widehat{\Cov}(\hat\theta) = \sum_{k=1}^K (\hat\theta_{(k)} - \hat\theta)
+(\hat\theta_{(k)} - \hat\theta)^\top ,
+$$
+
+which is HC3 for least squares and holds its level with few labelled rows, where the
+plain sandwich is too small
+([MacKinnon and White 1985](https://doi.org/10.1016/0304-4076(85)90158-7)).
+
 An independent measurement that depends on \(\theta\), with residual \(r(\theta)\), zero on average
 at the truth, and Gaussian errors of covariance \(C = L L^\top\), adds the equations
 \(L^{-1} r(\theta) = 0\) with unit covariance (`external`). It may have parameters of its own. There
@@ -121,7 +135,7 @@ spline of the distribution of \(y\).
 ## Effects
 
 **Partially linear model.** For \(y = \theta t + g(z) + \varepsilon\) with unknown
-\(g\), regress both \(y\) and \(t\) on \(z\) out of fold, and the residuals on each
+\(g\), regress both \(y\) and \(t\) on \(z\), and the residuals on each
 other ([`partially_linear_effect`][torchregress.inference.partially_linear_effect];
 [Robinson 1988](https://doi.org/10.2307/1912705);
 [Chernozhukov et al. 2018](https://doi.org/10.1111/ectj.12097)):
@@ -131,12 +145,23 @@ other ([`partially_linear_effect`][torchregress.inference.partially_linear_effec
 $$
 u = y - \hat\E[y \given z], \quad v = t - \hat\E[t \given z], \qquad
 \hat\theta = \frac{\sum_i v_i u_i}{\sum_i v_i^2}, \qquad
-\widehat{\Var}(\hat\theta) = \frac{\sum_i v_i^2 (u_i - \hat\theta v_i)^2}{\big( \sum_i v_i^2 \big)^2} .
+\widehat{\Var}(\hat\theta) =
+\frac{\sum_i v_i^2 (u_i - \hat\theta v_i)^2 / (1 - h_i)}{\big( \sum_i v_i^2 \big)^2} .
 \tag{I6}
 $$
 
 The errors of the two regressions enter only as a product, so each may converge
-more slowly than \(n^{-1/2}\).
+more slowly than \(n^{-1/2}\). With a `model` both are fitted out of fold, \(h_i = 0\), and the
+estimate is normal.
+
+By default \(g\) is a sum of natural cubic splines, one of each confounder, so that all three
+regressions are one least-squares fit of \(y\) on \(t\) and the splines
+([Donald and Newey 1994](https://doi.org/10.1006/jmva.1994.1032)), with \(h_i\) the leverage of row
+\(i\). The variance is then a quadratic form \(y^\top A\, y\), unbiased if the noise has one scale, and
+the estimate a Student-t with the degrees of freedom
+\(\nu = (\operatorname{tr} A)^2 / \operatorname{tr}(A^2)\) of Bell and McCaffrey
+([Imbens and Kolesár 2016](https://doi.org/10.1162/REST_a_00552)). Both hold with few rows for each
+term, so the splines have as many as a quarter of the rows, up to 39 for each confounder.
 
 **Doubly robust scores.** For a treatment \(t\) with several values and confounders
 \(z\), with out-of-fold regressions \(\hat\mu_k(z)\) of the outcome under treatment
@@ -249,8 +274,17 @@ a function of \(x\), which is enough for (I8) but not for \(\hat Z\).
 - Stock, J. H. and Wright, J. H. (2000). GMM with weak identification.
   *Econometrica* 68, 1055-1096.
   [doi:10.1111/1468-0262.00151](https://doi.org/10.1111/1468-0262.00151)
+- MacKinnon, J. G. and White, H. (1985). Some heteroskedasticity-consistent covariance
+  matrix estimators with improved finite sample properties. *Journal of Econometrics* 29,
+  305-325. [doi:10.1016/0304-4076(85)90158-7](https://doi.org/10.1016/0304-4076(85)90158-7)
 - Robinson, P. M. (1988). Root-N-consistent semiparametric regression.
   *Econometrica* 56, 931-954. [doi:10.2307/1912705](https://doi.org/10.2307/1912705)
+- Donald, S. G. and Newey, W. K. (1994). Series estimation of semilinear models. *Journal of
+  Multivariate Analysis* 50, 30-40.
+  [doi:10.1006/jmva.1994.1032](https://doi.org/10.1006/jmva.1994.1032)
+- Imbens, G. W. and Kolesár, M. (2016). Robust standard errors in small samples: some
+  practical advice. *The Review of Economics and Statistics* 98, 701-712.
+  [doi:10.1162/REST_a_00552](https://doi.org/10.1162/REST_a_00552)
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and
   structural parameters. *The Econometrics Journal* 21, C1-C68.
   [doi:10.1111/ectj.12097](https://doi.org/10.1111/ectj.12097)

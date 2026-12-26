@@ -8,7 +8,7 @@ import pytest
 import torch
 from scipy import stats
 
-from torchregress.losses import MixtureDensityLoss
+from torchregress.losses import MixtureDensityLoss, MultivariateGaussianLoss
 
 F64 = torch.float64
 
@@ -36,6 +36,20 @@ def test_nll_matches_scipy(covariance, df) -> None:
     ]
     want = -torch.logsumexp(log_w + torch.tensor(each), -1)
     torch.testing.assert_close(loss(out, y), want, rtol=1e-10, atol=1e-10)
+
+
+def test_a_full_component_is_a_regression_on_the_targets_after() -> None:
+    torch.manual_seed(0)
+    d, loss = 4, MixtureDensityLoss(2, 4, "full", min_std=0.1)
+    raw = torch.randn(5, loss.n_outputs, dtype=F64)
+    # With the targets in reverse order, each component is a regression on those before it.
+    one = MultivariateGaussianLoss(d, min_std=0.1)
+    slopes, column = raw[:, 2 + 2 * d :].reshape(5, 2, -1), torch.tril_indices(d, d)
+    table = raw.new_zeros(5, 2, d, d)
+    table[..., column[0], column[1]] = slopes
+    table = table.flip(-1, -2).mT[..., column[0], column[1]]
+    want = one.distribution(torch.cat([raw.new_zeros(5, 2, d), table], -1)).covariance_matrix
+    torch.testing.assert_close(_covariances(loss, raw), want.flip(-1, -2))
 
 
 def test_one_target_may_be_flat_and_a_row_may_be_partly_observed() -> None:
@@ -114,15 +128,15 @@ def test_max_std_per_target_and_bad_values() -> None:
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, F64])
-@pytest.mark.parametrize("off_diagonal", [10.0, 1e4])
-def test_a_precision_factor_whose_inverse_overflows_is_still_bounded(dtype, off_diagonal) -> None:
-    """The inverse grows like (off_diagonal / 1e-3)^7 for eight targets."""
+@pytest.mark.parametrize("slope", [10.0, 1e4])
+def test_a_covariance_that_overflows_is_still_bounded(dtype, slope) -> None:
+    """The spread grows like slope^7 for eight targets."""
     torch.manual_seed(5)
     d, k = 8, 2
     loss = MixtureDensityLoss(k, d, "full", max_std=3.0)
     out = torch.zeros(3, loss.n_outputs, dtype=dtype)
     i, j = torch.tril_indices(d, d)
-    out[:, k + k * d : k + k * d + len(i)] = torch.where(i == j, -50.0, off_diagonal).to(dtype)
+    out[:, k + k * d : k + k * d + len(i)] = torch.where(i == j, -50.0, slope * d).to(dtype)
     dist = loss.distribution(out)
     draws = dist.sample((2000,))
     assert draws.isfinite().all() and draws.abs().max() < 3 * math.sqrt(d) * 8

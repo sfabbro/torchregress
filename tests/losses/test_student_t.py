@@ -2,12 +2,11 @@
 
 import math
 
-import numpy as np
 import pytest
 import torch
-from scipy import integrate, stats
+from scipy import stats
 
-from torchregress.losses import effective_precision, student_t_efficiency, student_t_nll
+from torchregress.losses import effective_precision, student_t_nll
 from torchregress.losses.student_t import _student_t_log_norm
 
 
@@ -111,58 +110,6 @@ def test_effective_precision_tensor_eta_must_broadcast_to_precision(
     precision = torch.ones(3, 4, dtype=torch.float64)
     with pytest.raises(ValueError, match="broadcast"):
         effective_precision(precision, precision, torch.full(shape, 0.1, dtype=torch.float64))
-
-
-@pytest.mark.parametrize("nu", [1.0, 3.0, 5.0, 10.0])
-def test_student_t_efficiency_matches_quadrature(nu: float) -> None:
-    def psi(z: float) -> float:
-        return (nu + 1.0) * z / (nu + z * z)
-
-    def dpsi(z: float) -> float:
-        return (nu + 1.0) * (nu - z * z) / (nu + z * z) ** 2
-
-    for law, noise in ((stats.norm(), "gaussian"), (stats.t(df=nu), "student_t")):
-        e_psi2 = integrate.quad(lambda z: psi(z) ** 2 * law.pdf(z), -np.inf, np.inf)[0]
-        e_dpsi = integrate.quad(lambda z: dpsi(z) * law.pdf(z), -np.inf, np.inf)[0]
-        assert student_t_efficiency(nu, noise) == pytest.approx(
-            e_dpsi**2 / e_psi2, rel=1e-9, abs=0.0
-        )
-    assert student_t_efficiency(nu, "student_t") == (nu + 1.0) / (nu + 3.0)
-
-
-# E[ψ']²/E[ψ²] under N(0, 1), mpmath quadrature at 40 digits split at ±√ν
-# (the integrands are sharply peaked there for small ν).
-_GAUSSIAN_EFFICIENCY = {
-    1e-4: 0.015813318678772718,
-    0.01: 0.14597427213807549,
-    0.05: 0.2939222207513924,
-    0.1: 0.38566324700044832,
-    0.5: 0.64824609018873961,
-    1.0: 0.76154243304489677,
-    1.5: 0.82029895220324634,
-    2.0: 0.85705210814757343,
-    2.5: 0.88233723459860524,
-    3.0: 0.90079766745498764,
-    5.0: 0.94196183456315327,
-    30.0: 0.99545966064580325,
-    1e3: 0.99999408281288983,
-}
-
-
-@pytest.mark.parametrize("nu", sorted(_GAUSSIAN_EFFICIENCY))
-def test_student_t_gaussian_efficiency_matches_high_precision_reference(nu: float) -> None:
-    assert student_t_efficiency(nu) == pytest.approx(_GAUSSIAN_EFFICIENCY[nu], rel=1e-13, abs=0)
-
-
-def test_student_t_efficiency_limits_and_validation() -> None:
-    assert student_t_efficiency(math.inf) == 1.0
-    assert student_t_efficiency(math.inf, "student_t") == 1.0
-    assert student_t_efficiency(5.0) == pytest.approx(0.9419618345631522, rel=1e-14)
-    assert student_t_efficiency(1e6) == pytest.approx(1.0, abs=1e-5)
-    with pytest.raises(ValueError, match="noise"):
-        student_t_efficiency(5.0, "laplace")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="nu must be > 0"):
-        student_t_efficiency(-1.0)
 
 
 # log Γ(ν/2) − log Γ((ν+1)/2) + ½ log(νπ), mpmath at 50 digits.

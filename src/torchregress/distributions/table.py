@@ -38,9 +38,12 @@ from torch import Tensor
 from torch.distributions import Categorical, Distribution, MixtureSameFamily, Normal
 
 from ..utils.numerics import to_f64
+from ..utils.validation import as_dist
+from ._support import is_a, plain
 from ._univariate import _cdf, _quantile
 from .empirical import Empirical, Histogram, QuantileDistribution
-from .pytree import _map_params, _reference_tensor
+from .operators import _per_target
+from .pytree import _apart, _draw, _map_params, _reference_tensor
 
 __all__ = ["from_table", "to_table"]
 
@@ -60,14 +63,14 @@ def to_table(
 
     Args:
         dist: The predictive distribution.
-        kind: ``"params"`` (exact), ``"quantiles"`` (needs ``levels``),
-            ``"samples"`` (needs ``n_samples`` unless ``dist`` is
-            :class:`Empirical`), ``"histogram"`` (needs ``edges``, shared
-            ``[K + 1]`` or per row ``[*batch, K + 1]``; mass outside the edges is
-            dropped) or ``"mixture"`` (a Normal or a Gaussian mixture).
-        levels: Quantile levels in ``(0, 1)``.
-        n_samples: Draws per row.
-        edges: Histogram bin edges.
+        kind: ``"params"`` (exact), ``"mixture"`` (exact, for a Normal or a Gaussian mixture),
+            ``"quantiles"`` (of each target, if there are several), ``"samples"`` or
+            ``"histogram"`` (needs ``edges``).
+        levels: Quantile levels in ``(0, 1)``. Default: those that the rows of a
+            :class:`QuantileDistribution` share, else 0.05, 0.10, ..., 0.95.
+        n_samples: Draws per row. Default: all draws of an :class:`Empirical`, else 1000.
+        edges: Bin edges, shared ``[K + 1]`` or per row ``[*batch, K + 1]``. What lies outside is
+            dropped.
 
     Returns:
         ``(columns, meta)``: detached tensors with the rows first, and string
@@ -86,6 +89,7 @@ def to_table(
     """
     if kind not in _KINDS:
         raise ValueError(f"kind must be one of {_KINDS}, got {kind!r}")
+    dist = as_dist(dist, "to_table")
     batch = dist.batch_shape
     info: dict[str, Any] = {"batch_shape": list(batch)}
     lead = len(batch)  # batch axes in front of each computed column
@@ -203,6 +207,7 @@ def _as_tensor(value: Any) -> Tensor:
 
 
 def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
+    dist = plain(dist)
     if type(dist) not in _pytree.SUPPORTED_NODES:
         raise TypeError(
             f"{type(dist).__name__} is not a registered pytree node; store it with "
@@ -220,10 +225,10 @@ def _params(dist: Distribution, info: dict[str, Any]) -> dict[str, Tensor]:
 
 
 def _mixture(dist: Distribution) -> dict[str, Tensor]:
-    if type(dist) is Normal:
+    if is_a(dist, Normal):
         loc, scale = dist.loc.unsqueeze(-1), dist.scale.unsqueeze(-1)
         return {"weights": torch.ones_like(loc), "means": loc, "scales": scale}
-    if type(dist) is MixtureSameFamily and type(dist.component_distribution) is Normal:
+    if is_a(dist, MixtureSameFamily) and is_a(dist.component_distribution, Normal):
         comp = dist.component_distribution
         k = comp.batch_shape[-1:]
         weights = cast(Tensor, dist.mixture_distribution.probs).expand(dist.batch_shape + k)
@@ -234,14 +239,11 @@ def _mixture(dist: Distribution) -> dict[str, Tensor]:
     )
 
 
-def _registered(dist: Distribution) -> bool:
-    return type(dist) in _pytree.SUPPORTED_NODES
-
-
 def _rows(dist: Distribution) -> Distribution:
-    """``dist`` with its batch flattened to one row axis (unchanged if unregistered)."""
+    """``dist`` with its batch flattened to one row axis (unchanged if its parameters are not
+    known)."""
     nb = len(dist.batch_shape)
-    if nb == 1 or not _registered(dist):
+    if nb == 1 or not _apart(dist):
         return dist
     rows = math.prod(dist.batch_shape)
     return _map_params(lambda t: t.reshape((rows,) + t.shape[nb:]), dist)
@@ -263,9 +265,12 @@ def _cdf_or_raise(dist: Distribution, x: Tensor, kind: str) -> Tensor:
 
 
 def _quantiles(dist: Distribution, levels: Any, info: dict[str, Any]) -> dict[str, Tensor]:
-    _univariate(dist, "quantiles")
+    dist = _per_target(dist)
     if levels is None:
-        raise ValueError("kind='quantiles' needs levels=")
+        levels = torch.arange(1, 20, dtype=torch.float64) / 20
+        if isinstance(dist, QuantileDistribution):
+            own = dist.levels.reshape(-1, dist.levels.shape[-1])
+            levels = own[0] if bool((own == own[:1]).all()) else levels
     ref = _reference_tensor(dist)
     lv = to_f64(levels).reshape(-1)
     if len(lv) < 2:
@@ -287,9 +292,8 @@ def _samples(
     nb = len(dist.batch_shape)
     if isinstance(dist, Empirical) and n_samples is None:
         return {"samples": dist.samples.movedim(0, nb)}
-    if n_samples is None:
-        raise ValueError("kind='samples' needs n_samples= unless dist is Empirical")
-    return {"samples": dist.sample(torch.Size([n_samples])).movedim(0, nb)}
+    with torch.no_grad():
+        return {"samples": _draw(dist, 1000 if n_samples is None else n_samples).movedim(0, nb)}
 
 
 def _histogram(

@@ -9,7 +9,7 @@ from torchregress.experimental.multisource import (
     CommonScaleSplineHead,
     ConditionBiasHead,
     RelativeSurveySplineHead,
-    bspline_basis_with_derivative,
+    _bspline_basis,
 )
 
 
@@ -24,7 +24,7 @@ def test_basis_and_derivatives_against_scipy_and_linear_tails():
     x = torch.tensor(
         [-2.5, -2.0, -1.7, -0.3, 0.5, 1.9, 2.0, 2.5], dtype=torch.double, requires_grad=True
     )
-    basis, derivative, ood = bspline_basis_with_derivative(x, k)
+    basis, derivative, ood = _bspline_basis(x, k)
     coeff = np.eye(len(k) - 4)
     spline = BSpline(k.numpy(), coeff, 3, extrapolate=False)
     clipped = x.detach().numpy().clip(-2, 2)
@@ -101,7 +101,7 @@ def test_common_head_and_invalid_gauge():
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 def test_exact_endpoints_in_all_supported_float_types(dtype):
     k = knots().to(dtype)
-    values, deriv, ood = bspline_basis_with_derivative(torch.tensor([-2.0, 2.0], dtype=dtype), k)
+    values, deriv, ood = _bspline_basis(torch.tensor([-2.0, 2.0], dtype=dtype), k)
     assert values[0, 0] == 1 and values[1, -1] == 1
     assert torch.count_nonzero(values) == 2 and not ood.any()
     assert deriv[0, 0] == -3 and deriv[1, -1] == 3
@@ -109,13 +109,13 @@ def test_exact_endpoints_in_all_supported_float_types(dtype):
 
 def test_constant_and_error_boundary_are_explicit():
     x = torch.tensor([-3.0, 3.0], dtype=torch.double, requires_grad=True)
-    basis, derivative, ood = bspline_basis_with_derivative(x, knots(), boundary="constant")
+    basis, derivative, ood = _bspline_basis(x, knots(), boundary="constant")
     assert ood.all() and not derivative.any()
     assert basis[0, 0] == 1 and basis[1, -1] == 1
     grad = torch.autograd.grad(basis.sum(), x)[0]
     assert not grad.any()
     with pytest.raises(ValueError, match="outside"):
-        bspline_basis_with_derivative(x, knots(), boundary="error")
+        _bspline_basis(x, knots(), boundary="error")
 
 
 def test_narrow_half_precision_knots_remain_finite_with_autocast():
@@ -133,7 +133,7 @@ def test_narrow_half_precision_knots_remain_finite_with_autocast():
 
 def test_knot_multiplicity_and_degree_are_validated():
     with pytest.raises(ValueError, match="degree"):
-        bspline_basis_with_derivative(torch.tensor([0.0]), knots(), degree=True)
+        _bspline_basis(torch.tensor([0.0]), knots(), degree=True)
     bad = torch.tensor([-2.0, -2.0, -2.0, -2.0, -2.0, 2.0, 2.0, 2.0, 2.0])
     with pytest.raises(ValueError, match="multiplicities"):
-        bspline_basis_with_derivative(torch.tensor([0.0]), bad)
+        _bspline_basis(torch.tensor([0.0]), bad)

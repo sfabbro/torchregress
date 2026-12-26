@@ -34,20 +34,20 @@ for _ in range(500):
 with torch.no_grad():
     pred_cal, pred = (loss_fn.distribution(net(x[rows])) for rows in (cal, test))
 
-conformal = SplitConformal(alpha=0.1, normalize=True).fit(pred_cal, y[cal])
+conformal = SplitConformal(alpha=0.1).fit(pred_cal, y[cal])
 out = conformal(pred)      # a distribution again, moved onto the conformal interval
 low, high = interval(out)  # at the calibrated level
 print(coverage(interval(pred, alpha=0.1), y[test]), coverage((low, high), y[test]))
 ```
 
-The network alone covers 88.0% of the test rows, the calibrated intervals 91.5%.
+The network alone covers 88.2% of the test rows, the calibrated intervals 91.5%.
 
 ## Which predictor
 
 | The model gives | Predictor | Its interval |
 |:--|:--|:--|
 | points | [`SplitConformal`][torchregress.conformal.SplitConformal] | the same width everywhere |
-| a mean and a spread | `SplitConformal(normalize=True)` | the width follows the spread |
+| a mean and a spread | `SplitConformal` | the width follows the spread |
 | quantiles | [`CQR`][torchregress.conformal.CQR] | both ends move by one amount |
 | a full distribution | [`DistributionalConformal`][torchregress.conformal.DistributionalConformal] | the central interval at another level |
 | several modes, or bins | [`CTI`][torchregress.conformal.CTI] | the smallest set, in several pieces if need be |
@@ -66,26 +66,25 @@ points_cal, points = pred_cal.mean, pred.mean
 calibrated = {
     "points": SplitConformal(0.1).fit(points_cal, y[cal])(points),
     "points, local": SplitConformal(0.1).fit(points_cal, y[cal], x=x[cal])(points, x=x[test]),
-    "normalize=True": out,
+    "mean and spread": out,
     "CQR": CQR(0.1).fit(pred_cal, y[cal])(pred),
     "DistributionalConformal": DistributionalConformal(0.1).fit(pred_cal, y[cal])(pred),
     "CTI": CTI(0.1).fit(pred_cal, y[cal])(pred),
 }
 noisy = x[test, 0].abs() > 1.5
 for name, c in calibrated.items():
-    covered = contains(c, y[test])[:, 0]
-    split = coverage_by_group(covered, noisy.long())["coverage"]
+    split = coverage_by_group(contains(c, y[test]), noisy.long())["coverage"]
     print(f"{name:25s} {coverage(c, y[test]):.3f} {split[0]:.3f} {split[1]:.3f} {interval_width(c):.2f}")
 ```
 
 | | All rows | Quiet | Noisy | Width |
 |:--|--:|--:|--:|--:|
-| points | 0.923 | 0.961 | 0.802 | 1.61 |
-| points, local | 0.925 | 0.925 | 0.924 | 1.50 |
-| `normalize=True` | 0.915 | 0.911 | 0.928 | 1.42 |
-| `CQR` | 0.916 | 0.916 | 0.918 | 1.39 |
-| `DistributionalConformal` | 0.915 | 0.911 | 0.928 | 1.42 |
-| `CTI` | 0.922 | 0.933 | 0.886 | 1.38 |
+| points | 0.923 | 0.963 | 0.799 | 1.61 |
+| points, local | 0.922 | 0.921 | 0.924 | 1.50 |
+| mean and spread | 0.915 | 0.913 | 0.921 | 1.40 |
+| `CQR` | 0.922 | 0.926 | 0.909 | 1.42 |
+| `DistributionalConformal` | 0.915 | 0.913 | 0.921 | 1.40 |
+| `CTI` | 0.924 | 0.936 | 0.885 | 1.38 |
 
 With points alone, the noisy inputs pay for the quiet ones. A model of the noise repairs this, and
 gives narrower intervals.
@@ -99,8 +98,11 @@ gives narrower intervals.
 | for new inputs that are spread differently | `weights=` and `test_weights=` from a [`DensityRatio`][torchregress.test_time.DensityRatio]: [Shifted inputs](shift.md) |
 | while the relation of `y` to `x` drifts, up to a stated amount | [`experimental.drift`](experimental.md) |
 
+In a time series or another stream, `cp.update(pred, y)` after each new target keeps the coverage over
+time, however the data drift: [Intervals for a stream](shift.md#intervals-for-a-stream).
+
 For several targets, `per_target=True` makes each interval cover its own target. By default, the
-intervals of a row together cover its whole vector.
+intervals of a row together cover its whole vector, each with a width in the units of its target.
 
 For a score that none of these classes has, \(\{y : s(x, y) \le q\}\) covers just as well, with \(q\) the
 [`finite_sample_quantile(scores, alpha)`][torchregress.conformal.finite_sample_quantile] of the scores
@@ -123,7 +125,7 @@ print(coverage((low, high), y[test]))
 ```
 
 [`CVPlus`][torchregress.conformal.CVPlus] does the same for networks that you train yourself. If
-only a recalibration step shares its rows with the conformal one, pass `cv=5` to `fit` of the
+only a recalibration step shares its rows with the conformal one, pass `folds=5` to `fit` of the
 predictor: it cross-fits that step ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
 
 ## What is promised
@@ -133,16 +135,23 @@ A new row is covered with probability at least \(1 - \alpha\) ([C2](../math/conf
 - **On average over rows**, and over calibration sets. For one calibration set of \(n\) rows the
   coverage scatters by about \(\sqrt{\alpha(1-\alpha)/n}\): 0.013 for 500 rows at 90%.
 - **If the rows are exchangeable** with the new ones. Time series, spatial blocks and other
-  populations are not.
+  populations are not; for a time series, `update` keeps an average over time instead
+  ([C9](../math/conformal.md#eq-conformal-stream)).
 - **If nothing was fitted on the calibration rows.** The steps of torchregress remember their rows,
-  and `fit` raises when it meets them again. It cannot know the rows of your own network.
-- **At the level of the fit.** `interval(out)` uses it by default; other levels carry no promise.
-- **In other units too.** An interval follows `propagate(units, out)` and `marginal(out, j)`. The
-  sets of `CTI` and the joint regions do not: change the units before you calibrate them.
+  and `fit` raises when it meets them again. It cannot know the rows of your own network, nor those
+  of a step before a `convolve`, a `mixture` or a table, which drop the record.
+- **At the level of the fit.** `interval(out)` takes no other level. `quantile(out, q)` takes any, with
+  no promise.
+- **In other units too.** An interval follows `propagate(units, out)` and `marginal(out, j)`, and
+  `censor(out, low=0.0)` cuts it at zero. The sets of `CTI` and the joint regions do not: change the
+  units before you calibrate them.
 - **With at least \(1/\alpha - 1\) rows**, per group if there are groups: 9 at 90%, 99 at 99%. With
   fewer, `fit` raises.
-- **With `cv=`**, the proven bound is \(1 - 2\alpha\); in practice coverage is close to
-  \(1 - \alpha\).
+- **For counts, limits and exact zeros too.** An interval holds the values at its ends. If many
+  targets share a value, it can cover more than \(1 - \alpha\), as one count more or less changes
+  the coverage by a step.
+- **With `cv=` or `folds=`**, what is proven is weaker, about \(1 - 2\alpha\)
+  ([C8](../math/conformal.md#eq-cvplus-bound)); in practice coverage is close to \(1 - \alpha\).
 
 Definitions: [conformal prediction](../math/conformal.md). API:
 [conformal](../api/conformal.md), [estimators](../api/estimators.md).

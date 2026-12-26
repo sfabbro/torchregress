@@ -1,0 +1,307 @@
+"""Operators on what other operators made: noise on mapped predictions, draws in every operator,
+limits in one part of a mixture. The references are sums over the values that a part can take.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import pytest
+import torch
+import torch.distributions as D
+from torch.distributions.transforms import (
+    AffineTransform,
+    ComposeTransform,
+    ExpTransform,
+    SigmoidTransform,
+    SoftplusTransform,
+    TanhTransform,
+)
+
+from torchregress.distributions import (
+    AsymmetricLaplace,
+    Empirical,
+    QuantileDistribution,
+    cdf,
+    censor,
+    convolve,
+    mixture,
+    propagate,
+    quantile,
+    truncate,
+)
+from torchregress.metrics import crps, nll
+
+F64 = torch.float64
+ZERO, ONE = torch.zeros(4, dtype=F64), torch.ones(4, dtype=F64)
+
+
+def _draws(*shape: int, seed: int = 0) -> torch.Tensor:
+    return torch.randn(*shape, generator=torch.Generator().manual_seed(seed), dtype=F64)
+
+
+def _slopes(value: torch.Tensor, *params: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    return torch.autograd.grad(value.sum(), params, retain_graph=True)
+
+
+def _near(got: torch.Tensor, want: torch.Tensor, atol: float, rtol: float = 0.0) -> None:
+    torch.testing.assert_close(got.double(), want.double(), atol=atol, rtol=rtol)
+
+
+# ----------------------------------------------------------------- noise after a map
+
+
+MAPS = {
+    "sigmoid": SigmoidTransform(),
+    "tanh": TanhTransform(),
+    "softplus": SoftplusTransform(),
+    "between 5 and 15": ComposeTransform([SigmoidTransform(), AffineTransform(5.0, 10.0)]),
+}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("name", MAPS)
+def test_noise_on_a_mapped_prediction(name: str, dtype: torch.dtype) -> None:
+    """The density of ``g(X)`` may be infinite at the ends of its range; with noise it is smooth."""
+    g, unit = MAPS[name], 10.0 if name.startswith("between") else 1.0
+    grid = torch.cartesian_prod(torch.tensor([0.3, 2.0, 6.0]), torch.tensor([0.04, 0.4]))
+    spread, sigma = grid.to(dtype).T
+    loc, spread = torch.full_like(spread, 0.5).requires_grad_(), spread.requires_grad_()
+    noisy = convolve(propagate(g, D.Normal(loc, spread)), D.Normal(0.0 * sigma, unit * sigma))
+    z = torch.linspace(-8.0, 8.0, 2401, dtype=F64)
+    x = g(loc.double().unsqueeze(-1) + spread.double().unsqueeze(-1) * z)
+    around = D.Normal(x, unit * sigma.double().unsqueeze(-1))
+    exact = mixture(around, (-0.5 * z.square()).expand_as(x), dim=-1)
+    for at, off in ((-1.0, -0.5), (0.0, 0.0), (0.2, 1.0), (1.5, 0.3)):
+        y = (g(loc + at * spread) + off * unit * sigma).detach()
+        _near(noisy.log_prob(y), exact.log_prob(y.double()), 1e-2)
+        _near(cdf(noisy, y), cdf(exact, y.double()), 1e-3)
+        got, want = (crps(d, y.to(t), reduction="none") for d, t in ((noisy, dtype), (exact, F64)))
+        _near(got, want, 0.0, 2e-3)
+        for a, b in zip(_slopes(got, loc, spread), _slopes(want, loc, spread), strict=True):
+            _near(a, b, 2e-3 * unit, 1e-2)
+
+
+@pytest.mark.parametrize("name", MAPS)
+def test_the_ends_of_the_range_of_a_map(name: str) -> None:
+    d = propagate(MAPS[name], D.Normal(torch.zeros(5, dtype=F64), 1.0))
+    low, high = {"sigmoid": (0.0, 1.0), "tanh": (-1.0, 1.0), "softplus": (0.0, math.inf)}.get(
+        name, (5.0, 15.0)
+    )
+    middle = MAPS[name](ZERO[0]).item()
+    y = torch.tensor([low - 1.0, low, middle, high, high + 1.0], dtype=F64)
+    _near(cdf(d, y), torch.tensor([0.0, 0.0, 0.5, 1.0, 1.0]), 1e-12)
+    assert (nll(d, y, reduction="none")[[0, 1, 3, 4]] > 100.0).all()
+
+
+def test_the_slope_of_a_noisy_law_by_the_units_of_its_limit() -> None:
+    """A truncation in new units moves the place where the density jumps."""
+    unit = torch.tensor([0.5, 1.0, 1.0, 3.0], dtype=F64, requires_grad=True)
+    noise = D.Normal(ZERO, 0.4)
+    noisy = convolve(
+        propagate(AffineTransform(0.0, unit), truncate(D.Normal(ZERO, ONE), low=-0.5)), noise
+    )
+    z = torch.linspace(-0.5, 8.0, 3401, dtype=F64)
+    weight = (-0.5 * z.square()).exp()
+    weight[[0, -1]] *= 0.5  # the trapezoidal rule
+    around = D.Normal(unit.unsqueeze(-1) * z, noise.scale.unsqueeze(-1))
+    exact = mixture(around, weight.log().expand(4, -1), dim=-1)
+    y = torch.tensor([-0.3, -0.6, 1.0, 2.0], dtype=F64)
+    for f in (nll, crps):
+        got, want = (f(d, y, reduction="none") for d in (noisy, exact))
+        _near(got, want, 1e-4)
+        _near(*(_slopes(v, unit)[0] for v in (got, want)), 1e-3)
+
+
+def test_counts_with_two_noises() -> None:
+    """The sum over the counts stays outside, whatever the order of the sums."""
+    rate = torch.tensor([0.3, 2.0, 7.0, 40.0], dtype=F64)
+    gain, read = D.Gamma(2.0 * ONE, 4.0 * ONE), D.Laplace(ZERO, 0.3)
+    y = rate + torch.tensor([0.5, -0.8, 1.7, 6.0], dtype=F64)
+    k = torch.arange(100.0, dtype=F64).unsqueeze(-1)
+    both = convolve(gain, read)
+    want = (D.Poisson(rate).log_prob(k) + both.log_prob(y - k)).logsumexp(0)
+    for noisy in (
+        convolve(convolve(D.Poisson(rate), gain), read),
+        convolve(read, convolve(gain, D.Poisson(rate))),
+    ):
+        _near(noisy.log_prob(y), want, 1e-5)
+        _near(cdf(noisy, y), (D.Poisson(rate).log_prob(k).exp() * cdf(both, y - k)).sum(0), 1e-6)
+
+
+# ------------------------------------------------------------------------------ draws
+
+
+NOISES = {
+    "normal": D.Normal(ZERO, 0.7),
+    "heavy": D.StudentT(3.0 * ONE, ZERO, ONE),
+    "positive": D.LogNormal(ZERO, ONE),
+    "turned": propagate(AffineTransform(0.0, -1.0), AsymmetricLaplace(ZERO, ONE, 2.0 * ONE)),
+    "mapped": propagate(TanhTransform(), D.Normal(ZERO, ONE)),
+    "gross errors": mixture([D.Normal(ZERO, 0.3), D.Laplace(ZERO, 3.0)], torch.tensor([2.0, 0.0])),
+    "sum": convolve(D.Gamma(2.0 * ONE, ONE), D.Normal(ZERO, 0.3)),
+    "quantiles": QuantileDistribution(
+        torch.tensor([0.1, 0.5, 0.9]).double(), _draws(4, 3).sort(-1).values
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NOISES)
+def test_draws_with_noise(name: str) -> None:
+    """The mixture of the noise around each draw, in either order of the sum."""
+    x, noise, y = 2.0 * _draws(30, 4), NOISES[name], torch.tensor([-1.0, 0.3, 1.7, 4.0]).double()
+    for noisy in (convolve(Empirical(x), noise), convolve(noise, Empirical(x))):
+        log_p = noise.log_prob(y - x).nan_to_num(-math.inf)  # torch has NaN below a bound
+        _near(noisy.log_prob(y), log_p.logsumexp(0) - math.log(30.0), 1e-9)
+        _near(cdf(noisy, y), cdf(noise, y - x).mean(0), 1e-9)
+        _near(cdf(noisy, quantile(noisy, 0.2)), 0.2 * ONE, 1e-9)
+        _near(noisy.mean, x.mean(0) + noise.mean, 1e-3)
+        _near(noisy.variance, x.var(0, unbiased=False) + noise.variance, 0.0, 1e-2)
+
+
+def test_draws_between_limits_with_noise() -> None:
+    """Those that a truncation leaves, and no others."""
+    x, noise, y = _draws(30, 4), D.Normal(ZERO, 0.4), torch.tensor([-1.0, 0.0, 0.5, 2.0]).double()
+    left = truncate(Empirical(x), low=-0.3)
+    for noisy in (convolve(left, noise), convolve(noise, left)):
+        for i in range(4):
+            some = Empirical(x[x[:, i] >= -0.3, i])
+            want = convolve(some, D.Normal(ZERO[i], 0.4)).log_prob(y[i])
+            _near(noisy.log_prob(y)[i], want, 1e-9)
+    some = Empirical((x[x[:, 0] >= -0.3, 0].unsqueeze(-1) + x[:5, 0]).flatten())
+    _near(cdf(convolve(left, Empirical(x[:5])), y)[0], cdf(some, y[0]), 1e-9)
+
+
+def test_sums_of_draws() -> None:
+    """The sums of all pairs, or of 1,000 different ones with every draw in about as many."""
+
+    def pairs(x: torch.Tensor, e: torch.Tensor) -> torch.Tensor:
+        return (x.unsqueeze(1) + e).flatten(0, 1).sort(0).values
+
+    x, e = 2.0 * _draws(180, 4), _draws(60, 4, seed=1)
+    few = convolve(Empirical(e[:7]), Empirical(x[:30]))
+    assert isinstance(few, Empirical)
+    _near(few.samples.sort(0).values, pairs(x[:30], e[:7]), 1e-12)
+    many = convolve(Empirical(e), Empirical(x))
+    assert many.n_samples == 1080 == len(many.samples[:, 0].unique())
+    _near(many.samples.mean(0), x.mean(0) + e.mean(0), 1e-12)
+    y = torch.linspace(-4.0, 4.0, 9, dtype=F64).unsqueeze(-1).expand(-1, 4)
+    _near(cdf(many, y), cdf(Empirical(pairs(x, e)), y), 0.03)
+    torch.testing.assert_close(convolve(Empirical(e), Empirical(x)).samples, many.samples)
+
+
+def test_draws_of_one_target_in_a_column() -> None:
+    x, noise, y = _draws(30, 4), D.Normal(ZERO, 0.7), _draws(4, seed=2)
+    want = convolve(Empirical(x), noise).log_prob(y)
+    column, vector = Empirical(x.unsqueeze(-1)), Empirical(x.unsqueeze(-1), event_dims=1)
+    _near(convolve(column, noise).log_prob(y.unsqueeze(-1)), want.unsqueeze(-1), 1e-12)
+    _near(convolve(vector, noise).log_prob(y.unsqueeze(-1)), want, 1e-12)
+    rows = D.Independent(D.Normal(ZERO.unsqueeze(-1), 0.7), 1)
+    _near(convolve(rows, Empirical(x)).log_prob(y.unsqueeze(-1)), want, 1e-12)
+
+
+def test_a_map_or_a_function_takes_each_draw() -> None:
+    x = _draws(30, 4)
+    for fn in (ExpTransform(), torch.sin):
+        out = propagate(fn, Empirical(x))
+        assert isinstance(out, Empirical)
+        _near(out.samples, fn(x), 1e-12)
+    pairs = _draws(30, 4, 2)
+    out = propagate(lambda v: v[..., :1] * v[..., 1:], Empirical(pairs, event_dims=1))
+    _near(out.samples, pairs[..., :1] * pairs[..., 1:], 1e-12)
+
+
+def _score(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """The unbiased CRPS of draws, from all pairs."""
+    n = len(x)
+    pairs = (x.unsqueeze(1) - x).abs().sum((0, 1)) / (n * (n - 1))
+    return (x - y).abs().mean(0) - 0.5 * pairs
+
+
+@pytest.mark.parametrize("units", [None, AffineTransform(1.0, -2.0)])
+def test_the_crps_of_draws_with_limits(units: Any) -> None:
+    """The score of the draws moved to the limits, or of those that are left between them."""
+    x, y = _draws(30, 4).requires_grad_(), torch.tensor([-1.0, -0.4, 0.3, 1.5]).double()
+    move = units or AffineTransform(0.0, 1.0)
+    limited = censor(Empirical(x), low=-0.4, high=0.9)
+    clamped = _score(move(x.clamp(-0.4, 0.9)), move(y))
+    got = crps(limited if units is None else propagate(units, limited), move(y), reduction="none")
+    _near(got, clamped, 2e-3)
+    _near(_slopes(got, x)[0], _slopes(clamped, x)[0], 2e-3)
+    if units is None:
+        kept = crps(truncate(Empirical(x), low=-0.4), y, reduction="none")
+        for i in range(4):
+            left = x[x[:, i] >= -0.4, i].unsqueeze(-1)
+            _near(kept[i : i + 1], _score(left, y[i]), 1e-9)
+
+
+def test_the_crps_of_draws_in_a_mixture() -> None:
+    """``E|Y - y| - E|Y - Y'| / 2`` with the pairs of different draws, and its slopes."""
+
+    def mean_abs(loc: torch.Tensor, scale: float) -> torch.Tensor:  # E|X| of a normal X
+        z = D.Normal(0.0, 1.0)
+        return loc * (2.0 * z.cdf(loc / scale) - 1.0) + 2.0 * scale * z.log_prob(loc / scale).exp()
+
+    x, loc = _draws(40, 4).requires_grad_(), (0.5 * ONE).requires_grad_()
+    logits, y = torch.tensor([0.4, 0.0], dtype=F64), torch.tensor([-2.0, 0.0, 0.5, 3.0]).double()
+    got = crps(mixture([Empirical(x), D.Normal(loc, 1.5)], logits), y, reduction="none")
+    a, b = logits.softmax(0)
+    n = len(x)
+    pairs = a**2 * (x.unsqueeze(1) - x).abs().sum((0, 1)) / (n * (n - 1))
+    pairs = (
+        pairs + 2.0 * a * b * mean_abs(x - loc, 1.5).mean(0) + b**2 * mean_abs(ZERO, 1.5 * 2**0.5)
+    )
+    want = a * (x - y).abs().mean(0) + b * mean_abs(loc - y, 1.5) - 0.5 * pairs
+    _near(got, want, 3e-3)
+    for g, w in zip(_slopes(got, x, loc), _slopes(want, x, loc), strict=True):
+        _near(g, w, 3e-3)
+
+
+# ------------------------------------------------------------------- limits in one part
+
+
+def test_a_value_beyond_the_limit_of_one_part() -> None:
+    """It has the density of the other part. The limit itself has a probability."""
+    a, b = D.Normal(ZERO, 2.0), D.Normal(ONE, ONE)
+    y = torch.tensor([-1.0, 0.0, 0.5, 2.0], dtype=F64)
+    pa, pb = (0.5 * d.log_prob(y).exp() for d in (a, b))
+    below = [0.5 * d.cdf(t * ONE)[0] for d, t in ((a, 0.0), (b, 0.0), (b, 1.0))]
+    for units in (AffineTransform(0.0, 1.0), AffineTransform(3.0, -2.0)):
+
+        def prob(*parts: D.Distribution) -> torch.Tensor:
+            return propagate(units, mixture(parts)).log_prob(units(y)).exp()
+
+        size = abs(units.scale)  # a density is per unit, a probability is not
+        one = torch.stack([pa[0] / size, below[1], (pa + pb)[2] / size, (pa + pb)[3] / size])
+        _near(prob(a, censor(b, low=0.0)), one, 1e-9)
+        same = torch.stack([below[0] + below[1]] * 2 + [(pa + pb)[2] / size, (pa + pb)[3] / size])
+        _near(prob(censor(a, low=0.0), censor(b, low=0.0)), same, 1e-9)
+        apart = torch.stack([below[0], pa[2] / size, (pa + pb)[3] / size])
+        _near(prob(censor(a, low=0.0), censor(b, low=1.0))[1:], apart, 1e-9)
+
+
+def test_quantiles_of_a_mixture_with_limited_draws() -> None:
+    x, q = _draws(50, 4), torch.linspace(0.05, 0.95, 19, dtype=F64)
+    d = mixture([censor(Empirical(x), low=0.0), D.Normal(ONE, ONE)])
+    at = quantile(d, q)
+    held = (cdf(d, at - 1e-9) <= q.unsqueeze(-1)) & (q.unsqueeze(-1) <= cdf(d, at + 1e-9))
+    assert held.all() and (at.diff(dim=0) >= 0.0).all()
+    assert (at == 0.0).any(0).all()  # exactly the limit
+
+
+def test_one_value_for_every_row() -> None:
+    d = mixture([D.Normal(torch.arange(4.0), 1.0), D.Laplace(torch.zeros(4), 1.0)])
+    torch.testing.assert_close(d.log_prob(torch.tensor(0.5)), d.log_prob(torch.full((4,), 0.5)))
+    column = D.Normal(torch.arange(4.0).unsqueeze(-1), 1.0)
+    torch.testing.assert_close(cdf(column, torch.arange(4.0)), torch.full((4, 1), 0.5))
+
+
+def test_the_slope_of_a_mean_by_the_units_of_a_mapped_law() -> None:
+    """The mean of ``c g(X)`` is ``c`` times that of ``g(X)``, and its spread too."""
+    unit = torch.tensor([0.5, 1.0, 20.0, 1e3], dtype=F64, requires_grad=True)
+    share = propagate(SigmoidTransform(), D.StudentT(4.0 * ONE, ZERO, 2.0 * ONE))
+    amount = propagate(AffineTransform(0.0, unit), share)
+    _near(amount.mean, unit * share.mean, 0.0, 1e-9)
+    _near(_slopes(amount.mean, unit)[0], share.mean, 0.0, 1e-6)
+    _near(_slopes(amount.stddev, unit)[0], share.stddev, 0.0, 1e-6)

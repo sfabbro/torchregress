@@ -14,7 +14,11 @@ from torch.distributions import (
     MultivariateNormal,
     Normal,
 )
+from torch.linalg import solve_triangular
 
+from ..distributions._special import _lower_factor
+from ..distributions._support import is_a
+from ..distributions.operators import _root
 from ..distributions.propagation import _jacobian
 from ..utils.reduction import effective_weights
 from ..utils.validation import match_shape
@@ -28,6 +32,20 @@ _DENSE = (MultivariateNormal, LowRankMultivariateNormal)
 def _columns(values: Tensor, x: Tensor) -> Tensor:
     """``values [N]`` or ``[N, M]`` as ``[N, M]``, for rows ``x [N, D]``."""
     return values.unsqueeze(-1) if values.dim() == x.dim() - 1 else values
+
+
+def _ridge(design: Tensor, target: Tensor) -> Tensor:
+    """The ``s [..., D, 1]`` that minimizes ``|s|^2 + |design s - target|^2``, for ``design
+    [..., M, D]``, by a QR of its smaller side: the normal equations would square its condition
+    number."""
+    m, d = design.shape[-2:]
+    rows = design if m <= d else torch.cat([design, target], dim=-1).mT
+    eye = torch.eye(rows.shape[-2], dtype=rows.dtype, device=rows.device)
+    root = _lower_factor(torch.cat([rows, eye.expand(*rows.shape[:-1], -1)], dim=-1))
+    if m > d:
+        return solve_triangular(root[..., :d, :d].mT, root[..., d:, :d].mT, upper=True)
+    dual = solve_triangular(root.mT, solve_triangular(root, target, upper=False), upper=True)
+    return design.mT @ dual
 
 
 class OrthogonalDistanceRegressionLoss(BaseLoss):
@@ -93,14 +111,14 @@ class OrthogonalDistanceRegressionLoss(BaseLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
     ) -> Tensor:
-        base = y_pred.base_dist if isinstance(y_pred, Independent) else y_pred
-        if not isinstance(base, (Normal, *_DENSE)) or not isinstance(target, Normal):
+        base = y_pred.base_dist if is_a(y_pred, Independent) else y_pred
+        if not is_a(base, Normal, *_DENSE) or not is_a(target, Normal):
             raise TypeError(
                 "pass the observed input as Normal(x, sigma_x) or MultivariateNormal(x, cov) and "
                 "the observed target as Normal(y, sigma_y)"
             )
         x, dense = y_pred.mean, isinstance(y_pred, _DENSE)
-        root = cast(Tensor, y_pred.scale_tril) if dense else y_pred.stddev  # of Sigma_x
+        root = cast(Tensor, _root(y_pred)) if dense else y_pred.stddev  # of Sigma_x
         y, precision = _columns(target.loc, x), _columns(1.0 / target.scale, x)
         observed = None
         if mask is not None:
@@ -118,15 +136,13 @@ class OrthogonalDistanceRegressionLoss(BaseLoss):
             return shift.square().sum(-1) + misfit.square().sum(-1)
 
         with torch.no_grad():
-            start = shift = torch.zeros_like(x)
-            eye = torch.eye(y.shape[-1], dtype=x.dtype, device=x.device)
+            start = shift = x.new_zeros(*x.shape[:-1], root.shape[-1])
             for _ in range(self.n_steps):
                 out, jacobian = _jacobian(model, input_at(shift))
                 slope = jacobian @ root if dense else jacobian * root.unsqueeze(-2)
                 slope = precision.unsqueeze(-1) * slope
                 misfit = (precision * (y - out)).unsqueeze(-1) + slope @ shift.unsqueeze(-1)
-                factor = torch.linalg.cholesky(eye + slope @ slope.mT)
-                shift = (slope.mT @ torch.cholesky_solve(misfit, factor)).squeeze(-1)
+                shift = _ridge(slope, misfit).squeeze(-1)
             closer = distance(shift) <= distance(start)
             shift = torch.where(closer.unsqueeze(-1), shift, start)
         return self._reduce(

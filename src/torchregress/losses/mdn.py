@@ -11,10 +11,10 @@ from torch import Tensor, nn
 from torch.distributions import MixtureSameFamily
 
 from ..distributions.student_t_mixture import StudentTMixture
-from ..utils.numerics import work_dtype
+from ..utils.numerics import traced, work_dtype
 from ..utils.validation import validate_positive
 from .base import DistributionLoss
-from .gaussian import lower_triangular
+from .gaussian import regressions
 
 __all__ = ["MixtureDensityLoss"]
 
@@ -38,16 +38,15 @@ class MixtureDensityLoss(DistributionLoss):
         n_components: Number of components ``K``.
         n_targets: Number of targets ``D``.
         covariance_type: ``"diagonal"``: one standard deviation per target. ``"full"``: a
-            lower-triangular factor :math:`T_k` of the precision,
-            :math:`\Sigma_k^{-1} = T_k T_k^\top`. In this form the log density needs no
-            matrix solve and trains better in several dimensions than with a factor of
-            :math:`\Sigma_k`.
+            linear regression of each target on those after it, for each component, as in
+            :class:`MultivariateGaussianLoss`. The slopes and spreads make a triangular factor
+            of :math:`\Sigma_k^{-1}`, so the log density needs no matrix solve.
         df: Degrees of freedom :math:`\nu` of the components; finite values tolerate outliers.
         learn_df: Train one shared :math:`\nu = \texttt{df}\, e^{\rho}` with the network,
             :math:`\rho` starting at 0. Give the optimiser ``loss_fn.parameters()`` too, at a
             learning rate of about 0.01.
-        min_std: Smallest standard deviation (diagonal), or smallest diagonal entry of
-            :math:`T_k` (full).
+        min_std: Smallest standard deviation of a target (diagonal) or of the noise of a
+            regression (full).
         max_std: Largest spread of a component. Without it, the likelihood hardly sees a
             component of tiny weight and huge spread, whose draws are absurd. Diagonal: a
             bound on each standard deviation, one number or a tensor that broadcasts to
@@ -62,8 +61,11 @@ class MixtureDensityLoss(DistributionLoss):
 
     Shapes:
         ``y_pred`` is ``[..., n_outputs]``: the logits, the means component by component, then
-        the spreads (before softplus); or a ``StudentTMixture`` or ``MixtureSameFamily``.
-        ``target`` is ``[..., D]``, or ``[...]`` when ``D = 1``.
+        the spreads before softplus (diagonal), or one lower triangle per component, row by row
+        (full): entry ``(j, k)`` is ``D`` times the slope of target ``k`` on target ``j``, and
+        ``(j, j)`` the :math:`s` of target ``j``, as in :class:`MultivariateGaussianLoss`. Or
+        ``y_pred`` is a ``StudentTMixture`` or ``MixtureSameFamily``. ``target`` is
+        ``[..., D]``, or ``[...]`` when ``D = 1``.
 
     Example:
         >>> import torch
@@ -132,7 +134,9 @@ class MixtureDensityLoss(DistributionLoss):
         logits, means, raw = y_pred.split([k, k * d, y_pred.shape[-1] - k * (1 + d)], dim=-1)
         raw = raw.unflatten(-1, (k, -1))
         if self.covariance_type == "full":
-            factor = lower_triangular(raw, d, self.min_std)
+            slopes, std = regressions(raw, d, self.min_std)
+            eye = torch.eye(d, dtype=std.dtype, device=std.device)
+            factor = (eye - slopes) / std.unsqueeze(-2)  # each target on those after it
             return logits, means.unflatten(-1, (k, d)), self._shrink(factor)
         std = F.softplus(raw) + self.min_std
         if self.max_std is not None:
@@ -160,7 +164,7 @@ class MixtureDensityLoss(DistributionLoss):
         with torch.no_grad():
             wide = factor.isfinite().all(-1).all(-1) & ~(spread(factor) <= limit)
         capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        if not capturing and not bool(wide.any()):
+        if not (capturing or traced()) and not bool(wide.any()):
             return factor
         # Without boolean indexing or host reads, so that a CUDA graph can capture it: the
         # other components see the identity, which keeps NaN out of their gradient.

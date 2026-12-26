@@ -87,9 +87,13 @@ C(x) = \big[ F^{-1}\big( \Phi(-\hat q) \given x \big),\; F^{-1}\big( \Phi(\hat q
 \tag{C4}
 $$
 
+Where \(F\) jumps at \(y\), as for counts and limits, the score is the smallest \(q\) whose interval
+holds \(y\): \(s = \max\big\{ \Phi^{-1}\big(F(y^- \given x)\big),\; -\Phi^{-1}\big(F(y \given x)\big),\; 0 \big\}\).
+
 **Density level sets** ([`CTI`][torchregress.conformal.CTI];
 [Luo and Zhou 2025](https://arxiv.org/abs/2407.14495)) are the smallest sets on average when the
-density is right, and split into several intervals when it has several modes:
+density is right, and split into several intervals when it has several modes (for a count,
+\(f\) is the probability of each value):
 
 <a id="eq-cti"></a>
 
@@ -99,6 +103,22 @@ s = -\log f(y \given x),
 C(x) = \big\{ y : f(y \given x) \ge e^{-\hat q} \big\} .
 \tag{C5}
 $$
+
+## Several targets
+
+The intervals of a row cover its whole vector with probability \(1 - \alpha\), each in the units of
+its own target ([Rousseau and Messoudi 2026](https://arxiv.org/abs/2609.17091)). Let \(c_j\) be the
+conformal quantile (C1) of the scores of target \(j\) alone. A row is out by the factor
+\(t_i = \max_j s_{ij} / c_j\), and with \(\hat t\) the conformal quantile of these factors, the
+threshold of target \(j\) is \(\hat q_j = \hat t\, c_j\). A target that the model predicts badly
+then widens its own interval only. For (C2), the new row must count in \(c_j\) as well. That moves
+\(c_j\) at most from one order statistic of the calibration scores to the next, so \(t_i\) takes the
+smaller of the two and \(\hat q_j\) the larger.
+
+Scores of [`CQR`][torchregress.conformal.CQR] can be negative. There
+\(t_i = \max_j (s_{ij} - c_j) / d_j\) and \(\hat q_j = c_j + \hat t\, d_j\), with \(d_j\) the
+conformal quantile of the distance from \(y_j\) to the middle of its interval. With
+`per_target=True`, \(\hat q_j = c_j\), and each interval covers its own target.
 
 ## Group-wise coverage
 
@@ -112,6 +132,14 @@ enough calibration rows: \(n_g \ge 1/\alpha - 1\) for a finite threshold.
 let the calibration rows near \(x\) count more. A centre \(\tilde x\) is drawn from a kernel
 \(H(x, \cdot)\) around the test point, and row \(i\) gets the weight \(H(x_i, \tilde x)\) in
 (C6). Drawing the centre, instead of using \(x\) itself, keeps the marginal guarantee exact.
+The kernel is \(\mathcal N(x, h^2 D^2)\) with \(D\) the standard deviations of the \(p\) features. Its
+width \(h\) (`bandwidth=`) is that of Scott's rule, \(n^{-1/(p+4)}\), or, where that is wider, the
+one that would leave \(10 / \alpha\) effective rows of the \(n\) near a new one if the features were
+independent normal variables:
+
+$$
+n \left( \frac{h^2 (2 + h^2)}{(1 + h^2)^2} \right)^{p/2} e^{-p / (2 + h^2)} = \frac{10}{\alpha} .
+$$
 
 ## Covariate shift
 
@@ -167,20 +195,54 @@ $$
 In practice coverage is usually close to \(1 - \alpha\).
 
 The same holds for any score whose sets \(\{y : s(x, y) \le t\}\) are nested
-intervals \([\ell_t(x), u_t(x)]\) (Gupta et al. 2022): take the order statistics of
-\(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where \(R_i\) is the score of row
-\(i\) under the fit without its fold. The CQR score and the normalized residual
-\(|y - \mu|/\sigma\) are of this kind. `fit(..., cv=K)` uses this to cross-fit the
+intervals \([\ell_t(x), u_t(x)]\) ([Gupta et al. 2022](https://arxiv.org/abs/1910.10562)):
+take the order statistics of \(\ell^{-k(i)}_{R_i}(x)\) and \(u^{-k(i)}_{R_i}(x)\), where
+\(R_i\) is the score of row \(i\) under the fit without its fold. The CQR score and the normalized residual
+\(|y - \mu|/\sigma\) are of this kind. `fit(..., folds=K)` uses this to cross-fit the
 post-hoc steps upstream of a conformal predictor (a recalibrator, say) instead of the
 model: each step is refit without each fold, and a test row is predicted by the
 \(K\) chains of refitted steps.
 
 Several targets at once: [Joint prediction](joint.md#regions).
 
+## Streams
+
+In a stream the new rows drift away from the calibration rows, and (C2) says nothing about them.
+Where the target of each row is seen after its prediction, the threshold can follow
+([Gibbs and Candès 2021](https://arxiv.org/abs/2106.00170);
+[Angelopoulos, Candès and Tibshirani 2023](https://arxiv.org/abs/2307.16895); `update` of the
+predictors). With \(s_t\) the score of row \(t\) and \(e_t = 1\) if it is outside its set,
+\(s_t > \hat q_t\), and 0 if not,
+
+<a id="eq-conformal-stream"></a>
+
+$$
+\hat q_{t+1} = \hat q_t + \eta\, w\, (e_t - \alpha),
+\qquad
+\Big| \frac{1}{T} \sum_{t=1}^{T} e_t - \alpha \Big| \;\le\; \frac{1 + B / \eta}{T} .
+\tag{C9}
+$$
+
+\(\eta\) is the `rate`, and \(w\) the distance between the quantiles of the calibration scores at
+\((1 - \alpha)/2\) and \(1 - \alpha/2\), which gives the step the units of the score. No score is
+further than \(B w\) from the first threshold, that of `fit`.
+
+**Why.** The steps add up to \(\hat q_{T+1} - \hat q_1 = \eta\, w \sum_t (e_t - \alpha)\). Above all
+scores no row is outside, and the threshold falls; below all of them every row is, and it rises. So
+it never leaves \(\hat q_1\) by more than \((B + \eta)\, w\), and dividing by \(\eta\, w\, T\) gives
+the bound. It holds for every sequence, also one made to defeat it. It is an average over time, not a
+probability for one row, and a large \(\eta\) buys it with widths that vary more.
+
+With `groups=`, each group follows its own rows. With `weights=` or `x=`, the thresholds of all new
+rows move by the same amount. For several targets \(e_t = 1\) if any target is outside, and each
+\(\hat q_j\) moves in steps of its own \(w_j\); with `per_target=True` each follows its own target.
+
 ## References
 
 - Vovk, V., Gammerman, A. and Shafer, G. (2005). *Algorithmic Learning in a
   Random World*. Springer. [doi:10.1007/b106715](https://doi.org/10.1007/b106715)
+- Vovk, V. (2012). Conditional validity of inductive conformal predictors. *ACML*.
+  [PMLR 25](https://proceedings.mlr.press/v25/vovk12.html)
 - Lei, J. et al. (2018). Distribution-free predictive inference for regression.
   *JASA* 113, 1094-1111. [arXiv:1604.04173](https://arxiv.org/abs/1604.04173)
 - Romano, Y., Patterson, E. and Candès, E. (2019). Conformalized quantile
@@ -199,6 +261,12 @@ Several targets at once: [Joint prediction](joint.md#regions).
 - Gupta, C., Kuchibhotla, A. K. and Ramdas, A. (2022). Nested conformal prediction
   and quantile out-of-bag ensemble methods. *Pattern Recognition* 127, 108496.
   [arXiv:1910.10562](https://arxiv.org/abs/1910.10562)
+- Gibbs, I. and Candès, E. (2021). Adaptive conformal inference under distribution shift.
+  *NeurIPS*. [arXiv:2106.00170](https://arxiv.org/abs/2106.00170)
+- Angelopoulos, A. N., Candès, E. J. and Tibshirani, R. J. (2023). Conformal PID control for time
+  series prediction. *NeurIPS*. [arXiv:2307.16895](https://arxiv.org/abs/2307.16895)
+- Rousseau, S. and Messoudi, S. (2026). Scaling-score conformal prediction for multi-target
+  regression. [arXiv:2609.17091](https://arxiv.org/abs/2609.17091)
 - Angelopoulos, A. N. and Bates, S. (2023). Conformal prediction: a gentle
   introduction. *Foundations and Trends in ML* 16, 494-591.
   [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)

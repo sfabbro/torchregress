@@ -10,7 +10,8 @@ and returns a new distribution. None gives calibration at every single \(x\).
 ## Variance scaling
 
 A prediction with mean \(\mu_i\) and variance \(v_i\) gets the variance \(T v_i\)
-([`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler]):
+([`VarianceTemperatureScaler`][torchregress.calibration.VarianceTemperatureScaler]), the counterpart
+for regression of temperature scaling for classes ([Guo et al. 2017](https://arxiv.org/abs/1706.04599)):
 
 <a id="eq-temperature"></a>
 
@@ -20,8 +21,20 @@ T = \frac1n \sum_{i=1}^n \frac{(y_i - \mu_i)^2}{v_i},
 \tag{K1}
 $$
 
+This is the maximum-likelihood \(T\) for a normal distribution. Any other one is stretched about its
+mean, \(Y' = \mu_i + \sqrt T\, (Y - \mu_i)\), and \(T\) maximises the likelihood of that. Draws have no
+density, quantiles and histograms one with steps, and a bound of the support would decide a
+likelihood alone. There \(T\) minimises the [CRPS](scores.md#eq-crps)
+([Gneiting et al. 2005](https://doi.org/10.1175/MWR2904.1)).
+
 With `power` and `floor` the variance becomes \(T v_0 (v / v_0)^{1 + c} + f\), with \(v_0\) the
-median variance, fitted by maximum likelihood.
+median variance, fitted in the same way.
+
+In a likelihood one wrong label could decide \(T\) alone. Rows that each weigh more than all lighter
+rows together are therefore left out with a warning, at most one in a hundred. Row \(i\) weighs
+\((y_i - \mu_i)^2 / v_i\) for a normal distribution, and \(\lvert r\, \partial_r \log p_i(\mu_i + r) \rvert\) at
+\(r = y_i - \mu_i\) for any other. If the errors have a finite variance, the share of the heaviest row
+goes to zero as rows are added.
 
 ## PIT recalibration
 
@@ -44,6 +57,14 @@ with \(u_{(1)} < \dots < u_{(n)}\) the sorted PIT values of the held-out rows an
 increasing curve between them. If those rows and the test row are exchangeable, the new PIT
 is below \(k / (n + 1)\) with probability exactly \(k / (n + 1)\) at each knot \(k\), on average
 over \(x\).
+
+Where \(F\) jumps at \(y_i\) (counts, limits, exact zeros), a row says only that its level lies
+between \(F(y_i^- \given x_i)\) and \(F(y_i \given x_i)\). \(G\) is then the maximum-likelihood CDF of
+levels that are known up to such ranges ([Turnbull 1976](https://doi.org/10.1111/j.2517-6161.1976.tb01597.x)),
+and a value \(m\) with a jump gets the probability
+\(G\big(F(m \given x)\big) - G\big(F(m^- \given x)\big)\). Of \(S\) draws, the \(k\)-th smallest has the level
+\(k / (S + 1)\), and moves to the level \(G^{-1}\big(k / (S + 1)\big)\).
+
 [`BinnedPITCalibrator`][torchregress.calibration.BinnedPITCalibrator] fits one \(G\) per cell of
 the covariates.
 
@@ -111,18 +132,24 @@ r = \frac{p_t(y)}{p_s(y)} = \argmax_r \sum_{i \in \text{target}} \log \int r(y)\
 \tag{K6}
 $$
 
-It needs calibrated predictions and no target labels. For a continuous \(y\), \(\log r\) is
+It needs calibrated predictions and no target labels. For a \(y\) that is a number, \(\log r\) is
 kept smooth by a penalty.
 
 ## References
 
 - Guo, C. et al. (2017). On calibration of modern neural networks. *ICML*.
   [arXiv:1706.04599](https://arxiv.org/abs/1706.04599)
+- Gneiting, T., Raftery, A. E., Westveld, A. H. and Goldman, T. (2005). Calibrated probabilistic
+  forecasting using ensemble model output statistics and minimum CRPS estimation. *Mon. Weather
+  Rev.* 133, 1098-1118. [doi:10.1175/MWR2904.1](https://doi.org/10.1175/MWR2904.1)
 - Kuleshov, V., Fenner, N. and Ermon, S. (2018). Accurate uncertainties for deep learning
   using calibrated regression. *ICML*. [arXiv:1807.00263](https://arxiv.org/abs/1807.00263)
 - Kull, M. et al. (2019). Beyond temperature scaling: obtaining well-calibrated multiclass
   probabilities with Dirichlet calibration. *NeurIPS*.
   [arXiv:1910.12656](https://arxiv.org/abs/1910.12656)
+- Turnbull, B. W. (1976). The empirical distribution function with arbitrarily grouped, censored
+  and truncated data. *J. R. Stat. Soc. B* 38, 290-295.
+  [doi:10.1111/j.2517-6161.1976.tb01597.x](https://doi.org/10.1111/j.2517-6161.1976.tb01597.x)
 - Bickel, S., Brückner, M. and Scheffer, T. (2009). Discriminative learning under covariate
   shift. *JMLR* 10, 2137-2155. [jmlr.org](https://jmlr.org/papers/v10/bickel09a.html)
 - Saerens, M., Latinne, P. and Decaestecker, C. (2002). Adjusting the outputs of a classifier

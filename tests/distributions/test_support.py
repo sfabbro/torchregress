@@ -221,7 +221,7 @@ def test_a_recalibrated_positive_prediction_stays_positive() -> None:
 def test_beta_predictions_have_intervals() -> None:
     a, b = torch.tensor([2.0, 0.7], dtype=F64), torch.tensor([3.0, 4.0], dtype=F64)
     pred = D.Beta(a, b)
-    lower, upper = interval(pred, 0.1)
+    lower, upper = interval(pred, alpha=0.1)
     np.testing.assert_allclose(lower, stats.beta.ppf(0.05, a, b), rtol=1e-6)
     np.testing.assert_allclose(upper, stats.beta.ppf(0.95, a, b), rtol=1e-6)
-    assert contains(pred, torch.tensor([0.4, 1.5]), 0.1).tolist() == [True, False]
+    assert contains(pred, torch.tensor([0.4, 1.5]), alpha=0.1).tolist() == [True, False]

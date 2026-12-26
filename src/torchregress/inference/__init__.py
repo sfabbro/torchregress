@@ -27,9 +27,7 @@ from .ppi_ee import (
     PPIEstimate,
     PPIRegion,
     block_folds,
-    cross_fit_predict,
 )
-from .projections import project_monotone_cdf, project_simplex
 
 __all__ = [
     "CriticalValueRegressor",
@@ -44,7 +42,6 @@ __all__ = [
     "ScoreMaximum",
     "block_folds",
     "cross_fit_density_ratio",
-    "cross_fit_predict",
     "doubly_robust_scores",
     "likelihood_ratio_statistic",
     "maximize_score",
@@ -52,6 +49,4 @@ __all__ = [
     "ppi_mean",
     "ppi_quantile",
     "profile_interval",
-    "project_monotone_cdf",
-    "project_simplex",
 ]

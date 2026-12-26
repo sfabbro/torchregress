@@ -17,7 +17,7 @@ x = torch.randn(1000)
 y = x + (0.5 + 0.5 * x.abs()) * torch.randn(1000)        # noisier away from zero
 pred = Normal(x, 1.0)                                    # one spread for every row
 
-print(rmse(pred.mean, y), crps(pred, y), coverage(pred, y, alpha=0.1))
+print(rmse(pred, y), crps(pred, y), coverage(pred, y, alpha=0.1))
 for name, value in report(pred, y).items():
     print(f"{name:18} {value:.3f}")
 ```
@@ -28,15 +28,14 @@ for name, value in report(pred, y).items():
 |:--|:--|
 | How good is the whole distribution? | [`crps`][torchregress.metrics.crps], [`nll`][torchregress.metrics.nll]; from quantiles [`pinball`][torchregress.metrics.pinball], from a histogram [`cde_loss`][torchregress.metrics.cde_loss], from a mean and covariance alone [`dawid_sebastiani`][torchregress.metrics.dawid_sebastiani] |
 | How good is the interval? | [`interval_score`][torchregress.metrics.interval_score]; its two sides are [`coverage`][torchregress.metrics.coverage] and [`interval_width`][torchregress.metrics.interval_width] |
-| How far off is the point prediction? | [`rmse`][torchregress.metrics.rmse], [`mse`][torchregress.metrics.mse], [`mae`][torchregress.metrics.mae], [`r2`][torchregress.metrics.r2], [`bias`][torchregress.metrics.bias]; with outliers [`nmad`][torchregress.metrics.nmad], [`outlier_fraction`][torchregress.metrics.outlier_fraction]; range compressed by noise [`attenuation_factor`][torchregress.metrics.attenuation_factor] |
-| Several targets together? | [`energy_score`][torchregress.metrics.energy_score] with [`variogram_score`][torchregress.metrics.variogram_score]; correlations [`dependence_error`][torchregress.metrics.dependence_error], [`task_agnostic_correlations`][torchregress.metrics.task_agnostic_correlations] |
-| Is it calibrated? | [`pit`][torchregress.metrics.pit] with [`pit_ks`][torchregress.metrics.pit_ks] or [`pit_cvm`][torchregress.metrics.pit_cvm], [`calibration_error`][torchregress.metrics.calibration_error]; several targets [`hpd_coverage`][torchregress.metrics.hpd_coverage], [`reduced_chi2`][torchregress.metrics.reduced_chi2]; averaged over the sample [`marginal_calibration_error`][torchregress.metrics.marginal_calibration_error] |
+| How far off is the point prediction? | The mean of a distribution: [`rmse`][torchregress.metrics.rmse], [`mse`][torchregress.metrics.mse], [`r2`][torchregress.metrics.r2], [`bias`][torchregress.metrics.bias]; its median: [`mae`][torchregress.metrics.mae], and with outliers [`nmad`][torchregress.metrics.nmad], [`outlier_fraction`][torchregress.metrics.outlier_fraction] |
+| Several targets together? | [`energy_score`][torchregress.metrics.energy_score] with [`variogram_score`][torchregress.metrics.variogram_score]; correlations [`dependence_error`][torchregress.metrics.dependence_error] |
+| Is it calibrated? | [`pit`][torchregress.metrics.pit] with [`pit_ks`][torchregress.metrics.pit_ks], [`calibration_error`][torchregress.metrics.calibration_error]; several targets [`hpd_coverage`][torchregress.metrics.hpd_coverage], [`reduced_chi2`][torchregress.metrics.reduced_chi2] |
 | Where does the coverage fail? | [`coverage_by_group`][torchregress.metrics.coverage_by_group], [`conditional_coverage`][torchregress.metrics.conditional_coverage], [`conditional_coverage_gap`][torchregress.metrics.conditional_coverage_gap], [`worst_slab_coverage`][torchregress.metrics.worst_slab_coverage] |
-| Does the uncertainty find the bad rows? | [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve]; where it comes from [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition]; rows unlike the training data [`mahalanobis_distance`][torchregress.metrics.mahalanobis_distance] |
+| Does the uncertainty find the bad rows? | [`risk_coverage_curve`][torchregress.metrics.risk_coverage_curve]; where it comes from [`uncertainty_decomposition`][torchregress.metrics.uncertainty_decomposition] |
 | Are the posteriors of a simulator right? | [`sbc_ranks`][torchregress.metrics.sbc_ranks], [`multivariate_ranks`][torchregress.metrics.multivariate_ranks] with [`rank_pvalues`][torchregress.metrics.rank_pvalues]; [`tarp_level`][torchregress.metrics.tarp_level] |
-| Ordered classes, censored targets? | [`quadratic_weighted_kappa`][torchregress.metrics.quadratic_weighted_kappa]; [`concordance_index`][torchregress.metrics.concordance_index] |
-| Do frozen features carry the target? | [`representation_geometry_report`][torchregress.metrics.representation_geometry_report]: [`neighbour_target_gap`][torchregress.metrics.neighbour_target_gap], [`target_ordering`][torchregress.metrics.target_ordering], [`frozen_readout_metrics`][torchregress.metrics.frozen_readout_metrics] |
-| Is the difference real? | [`block_bootstrap_ci`][torchregress.metrics.block_bootstrap_ci], [`block_bootstrap_indices`][torchregress.metrics.block_bootstrap_indices] |
+| Is the order of waiting times right? | [`concordance_index`][torchregress.metrics.concordance_index], also when some are not over |
+| Is the difference real? | [`block_bootstrap_ci`][torchregress.metrics.block_bootstrap_ci] |
 
 - **Compare models with a proper score:** the CRPS (in the units of the target, calm about a few bad
   rows) or the likelihood (hard on confident mistakes). The others say *why* one is better.
@@ -47,9 +46,9 @@ for name, value in report(pred, y).items():
 ## Part of the rows
 
 ```python
-from torchregress.metrics import coverage_by_group, tail_mask
+from torchregress.metrics import coverage_by_group
 
-print(rmse(pred.mean, y, mask=tail_mask(y, quantile=0.9)))   # the largest 10% of the targets
+print(rmse(pred, y, mask=y > y.quantile(0.9)))               # the largest 10% of the targets
 inside = coverage(pred, y, alpha=0.1, reduction="none")
 bins = coverage_by_group(inside, torch.bucketize(x.abs(), torch.tensor([0.5, 1.0, 1.5])))
 print(bins["coverage"])                                      # near zero to far from it
@@ -69,7 +68,7 @@ from torchregress.metrics import block_bootstrap_ci
 field = torch.arange(1000) // 25                         # 40 fields of 25 rows
 better = Normal(x, 0.5 + 0.5 * x.abs())                  # the right spread for each row
 gain = crps(pred, y, reduction="none") - crps(better, y, reduction="none")
-out = block_bootstrap_ci(lambda rows: gain[rows].mean(), field, alpha=0.05, n_boot=500, seed=0)
+out = block_bootstrap_ci(lambda rows: gain[rows].mean(), field)
 print(out["value"], out["lower"], out["upper"])
 ```
 
@@ -98,8 +97,12 @@ the simulator, not that the simulator is right.
 
 - `reduction="none"` gives one score per row. Average those over batches with any running mean.
 - `alpha` is the miscoverage: 0.1 is a 90% interval.
-- Scores are exact where a closed form exists, and use `n_samples=256` draws otherwise.
-  [`register_crps`][torchregress.distributions.register_crps] adds the closed form of your own family.
+- The `nll` of `Independent(Normal(...), 1)`, one law per row, adds up its `d` targets: it is `d` times
+  that of the `Normal` of shape `[n, d]`, which counts each value. Compare models in the same form.
+- Scores are exact where a formula exists. [`crps`][torchregress.metrics.crps] integrates the CDF of
+  any other distribution, [one of your own](your-own-loss.md#a-distribution-of-your-own) included, with
+  an error near 1e-5 of the score. The scores of several targets, and distributions without a CDF, use
+  `n_samples=256` draws.
 - `relative=True` divides residuals by \(1 + y\), the convention for photometric redshifts.
 - Arrays, lists and tensors all work; `[n]` and `[n, 1]` match, nothing else broadcasts.
 

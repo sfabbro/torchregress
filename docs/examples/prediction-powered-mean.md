@@ -60,6 +60,6 @@ ax.legend()
 ![Standard error of the mean against the number of labels, with and without predictions](../assets/gallery/prediction-powered-mean.png)
 
 - With 15 labels, the predictions cut the error bar from 20 to 15, as if there were 25 labels. The gain shrinks when the labels are many or the predictions poor.
-- The interval stays valid whatever the predictions: with 15 labels it holds the mean in 96% of the draws.
+- The interval stays valid whatever the predictions: with 15 labels, the 95% interval holds the mean in 95% of the draws.
 
 **Used here:** [`ppi_mean`][torchregress.inference.ppi_mean], [averages and effects](../guide/inference.md), [prediction-powered inference](../math/inference.md).

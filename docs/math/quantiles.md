@@ -78,7 +78,6 @@ loss is smooth, which makes it easier to optimise than (Q1).
 
 - Koenker, R. and Bassett, G. (1978). Regression quantiles. *Econometrica* 46,
   33-50. [doi:10.2307/1913643](https://doi.org/10.2307/1913643)
-- Koenker, R. (2005). *Quantile Regression*. Cambridge University Press.
 - Newey, W. K. and Powell, J. L. (1987). Asymmetric least squares estimation and
   testing. *Econometrica* 55, 819-847.
   [doi:10.2307/1911031](https://doi.org/10.2307/1911031)

@@ -4,7 +4,7 @@ icon: lucide/images
 
 # Examples
 
-Fifteen figures with the code that draws them, most of them on real data. Each runs as it is in a
+Figures with the code that draws them, most of them on real data. Each runs as it is in a
 few seconds on a laptop: open one, copy the code, change the data.
 
 <!-- generated below: tools/render_figures.py -->
@@ -71,6 +71,12 @@ few seconds on a laptop: open one, copy the code, change the data.
 
     An instrument that stops at 200 records 200 for every larger value; taking those readings as exact biases the fit near the limit.
 
+-   [![See through noise and limits](../assets/gallery/measurement-model.png)](measurement-model.md)
+
+    :lucide-telescope: **[See through noise and limits](measurement-model.md)**
+
+    The labels of an instrument carry its errors and stop at its detection limit; two operators put both into the likelihood, and the network learns what lies behind.
+
 -   [![Predict several targets together](../assets/gallery/joint-targets.png)](joint-targets.md)
 
     :lucide-scatter-chart: **[Predict several targets together](joint-targets.md)**
@@ -82,6 +88,12 @@ few seconds on a laptop: open one, copy the code, change the data.
     :lucide-move-right: **[Intervals for patients of another kind](covariate-shift.md)**
 
     When the new patients differ from those used for calibration, conformal intervals lose their coverage; weights restore most of it.
+
+-   [![Intervals that follow a time series](../assets/gallery/time-series.png)](time-series.md)
+
+    :lucide-activity: **[Intervals that follow a time series](time-series.md)**
+
+    The rows that calibrated an interval stop standing for the new ones when the world changes; one line per new label keeps the coverage.
 
 -   [![Leave the hardest cases to a person](../assets/gallery/selective-prediction.png)](selective-prediction.md)
 

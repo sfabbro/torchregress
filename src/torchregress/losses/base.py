@@ -16,14 +16,22 @@ Every loss is a module called as ``loss(y_pred, target, mask=None, weights=None)
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
-from torch.distributions import Distribution, Independent, constraints, transform_to
+from torch.distributions import (
+    Distribution,
+    Independent,
+    StudentT,
+    constraints,
+    transform_to,
+)
 
+from ..distributions._support import is_a
+from ..distributions.families import GEV, SkewT
 from ..distributions.masking import observed_log_prob
 from ..utils.numerics import full_precision, not_half
 from ..utils.reduction import effective_weights, reduce_values
@@ -220,7 +228,7 @@ class DistributionLoss(BaseLoss):
     def _resolve(self, pred: Any) -> Distribution:
         if not isinstance(pred, Distribution):
             return self.distribution(pred)
-        base = pred.base_dist if isinstance(pred, Independent) else pred
+        base = pred.base_dist if is_a(pred, Independent) else pred
         if self.accepts and not isinstance(base, self.accepts):
             names = ", ".join(t.__name__ for t in self.accepts)
             raise TypeError(
@@ -262,6 +270,23 @@ class DistributionLoss(BaseLoss):
         return self._nll(self._resolve(y_pred), target, mask, weights)
 
 
+def _df_link(raw: Tensor, eps: float) -> Tensor:
+    """Degrees of freedom above 2, and 7 where the network starts."""
+    return 2.0 + F.softplus(raw + 5.0) + eps
+
+
+def _shape_link(raw: Tensor, eps: float) -> Tensor:
+    return (0.5 - eps) * torch.tanh(2.0 * raw)
+
+
+# Tail parameters that a link keeps where the distribution has a mean and a variance.
+_LINKS: dict[tuple[type, str], Callable[[Tensor, float], Tensor]] = {
+    (StudentT, "df"): _df_link,
+    (SkewT, "df"): _df_link,
+    (GEV, "shape"): _shape_link,
+}
+
+
 def _constrain(raw: Tensor, constraint: constraints.Constraint, eps: float) -> Tensor:
     """Map a raw network output to a parameter that satisfies ``constraint``."""
     if isinstance(constraint, type(constraints.real)):
@@ -284,6 +309,11 @@ class DistributionNLLLoss(DistributionLoss):
     count rate), a sigmoid for a bounded one. Without a ``family``, ``y_pred`` is the
     distribution itself.
 
+    Two links are narrower, so that every prediction has a mean and a variance: the degrees
+    of freedom of a ``StudentT`` or ``SkewT`` are :math:`2 + \mathrm{softplus}(z + 5)`, 7 for
+    an output :math:`z = 0`, and the shape of a ``GEV`` is :math:`\tanh(2z) / 2`, where its
+    likelihood is regular too (Smith 1985). ``partial`` fixes any other value.
+
     The families of :mod:`torch.distributions` and :mod:`torchregress.distributions` with
     scalar parameters all work: ``Gamma``, ``Weibull``, ``Beta``, ``Poisson``,
     ``NegativeBinomial``, ``SkewNormal``, ``SkewT``, ``JohnsonSU``, ``SinhArcsinh``, ``GEV``,
@@ -292,7 +322,8 @@ class DistributionNLLLoss(DistributionLoss):
     Args:
         family: Distribution class, or ``functools.partial`` of one to fix some of its
             parameters (``partial(StudentT, df=4.0)``). ``None`` scores distributions.
-        eps: Smallest value of a positive parameter.
+        eps: Smallest value of a positive parameter, and smallest distance of a tail
+            parameter from the ends of its range.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Example:
@@ -308,6 +339,13 @@ class DistributionNLLLoss(DistributionLoss):
         (torch.Size([]), torch.Size([8]))
         >>> DistributionNLLLoss()(torch.distributions.Laplace(torch.zeros(8), 1.0), y).shape
         torch.Size([])
+
+    Reference:
+        Smith (1985), "Maximum likelihood estimation in a class of nonregular cases",
+        Biometrika 72, 67-90, doi:10.1093/biomet/72.1.67. Cannon (2010), "A flexible
+        nonlinear modelling framework for nonstationary generalized extreme value analysis in
+        hydroclimatology", Hydrological Processes 24, 673-685, doi:10.1002/hyp.7506 (the
+        range of the shape).
     """
 
     proper = True
@@ -356,11 +394,13 @@ class DistributionNLLLoss(DistributionLoss):
                 "pass family= to build one from network outputs"
             )
         y_pred = self._outputs(y_pred)
-        named = self._constraints()
-        values = {
-            name: _constrain(column, constraint, self.eps)
-            for (name, constraint), column in zip(named.items(), y_pred.unbind(-1), strict=True)
-        }
+        cls = self.family.func if isinstance(self.family, partial) else self.family
+        values = {}
+        for (name, constraint), raw in zip(
+            self._constraints().items(), y_pred.unbind(-1), strict=True
+        ):
+            link = _LINKS.get((cls, name))
+            values[name] = link(raw, self.eps) if link else _constrain(raw, constraint, self.eps)
         return self.family(**values, validate_args=False)
 
     def extra_repr(self) -> str:

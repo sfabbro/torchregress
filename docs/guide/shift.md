@@ -10,10 +10,11 @@ The new data differ from the training data. What to do depends on what moved:
 | --- | --- | --- |
 | The inputs, not the relation | a deeper survey, other customers | [`DensityRatio`][torchregress.test_time.DensityRatio] |
 | How often each target occurs | more ill patients, with the same symptoms | [`LabelShift`][torchregress.test_time.LabelShift] |
-| The relation, and labels keep coming | an instrument that ages | [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] |
+| The relation, and labels keep coming | an instrument that ages | [`BayesianLinearHead`][torchregress.test_time.BayesianLinearHead] for the prediction, [`update`][torchregress.conformal.SplitConformal.update] for the intervals |
 
 The first two need no labels in the new data. Nothing without labels can follow a change of the
-relation itself.
+relation itself; [`experimental.drift`](experimental.md#intervals-for-a-relation-that-drifts) keeps
+intervals valid for any change up to an amount that you state.
 
 ## The inputs moved
 
@@ -99,8 +100,31 @@ for values in (before, after, inside):
     print(torch.stack(values).mean())
 ```
 
-Conformal thresholds that follow a drift, with and without a stream of labels, are in
-[Experimental methods](experimental.md).
+## Intervals for a stream
+
+A conformal predictor promises its coverage for rows like those that calibrated it. With `update` it
+keeps learning: a new target outside its interval widens the intervals that follow, and one inside
+narrows them a little. The share outside then returns to `alpha`, whatever happens to the data
+([C9](../math/conformal.md#eq-conformal-stream)), here for the frozen model of the last example:
+
+```python
+cp = SplitConformal(alpha=0.1).fit(old_pred[:200], labels[:200])
+print(coverage(cp(old_pred[200:]), labels[200:]))            # as calibrated on the first rows
+
+inside = []
+for pred, y in zip(old_pred[200:].split(1), labels[200:].split(1)):
+    inside.append(coverage(cp(pred), y))                     # predict first, then learn
+    cp.update(pred, y)
+print(torch.stack(inside).mean())
+```
+
+As calibrated, the intervals cover 32% of the targets, and 85% with `update`: it runs behind errors
+that never stop growing, less so with a larger `rate=`. These intervals are wide, because `update`
+leaves the prediction alone. Calibrate and update on `head.distribution(features)` instead, and they
+cover 90% with a quarter of the width. Every predictor with one threshold has `update` (not
+[`CVPlus`][torchregress.conformal.CVPlus]), and so has
+[`ConformalRegressor`][torchregress.estimators.ConformalRegressor]. Example:
+[a time series](../examples/time-series.md).
 
 Definitions: [shift](../math/calibration.md#covariate-shift). API:
 [test_time](../api/test_time.md), [conformal](../api/conformal.md).

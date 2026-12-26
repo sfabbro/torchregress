@@ -1,4 +1,5 @@
-"""No operator, metric or post-hoc step needs memory that grows faster than the rows."""
+"""No operator, metric or post-hoc step needs memory that grows faster than the rows, and the draws
+of joint distributions need none that grows faster than the targets."""
 
 from __future__ import annotations
 
@@ -9,10 +10,18 @@ from typing import Any
 import pytest
 import torch
 from torch import Tensor
+from torch.distributions import Categorical, Distribution, MixtureSameFamily, MultivariateNormal
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
-from tests.cases import METRICS, OPERATORS, STEPS, rows
+from tests.cases import METRICS, OPERATORS, STEPS, UNITS, rows
+from torchregress.distributions import QuantileDistribution, StudentTMixture, mixture, propagate
+from torchregress.joint import HPDScore, JointConformal, SklarJoint, as_joint
+from torchregress.losses import FlowMatchingLoss
+from torchregress.metrics import energy_score, hpd_level
+from torchregress.models import FlowMatchingMLP
+
+BLOCK = 1 << 16  # numbers
 
 
 class _Peak(TorchDispatchMode):
@@ -36,7 +45,7 @@ class _Peak(TorchDispatchMode):
 
 @pytest.fixture(autouse=True)
 def _small_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 1 << 16)
+    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", BLOCK)
 
 
 def _peak(call: Callable[..., Any], *args: Tensor) -> int:
@@ -61,3 +70,58 @@ def test_post_hoc_steps(name: str) -> None:
     few, many = rows(1000, 1), rows(4000, 1)
     assert _peak(fit, *many) < 5 * _peak(fit, *few)
     assert _peak(call, fit(*many), *many) < 5 * _peak(call, fit(*few), *few)
+
+
+D = 32
+
+
+def _normal(*k: int) -> MultivariateNormal:
+    return MultivariateNormal(torch.zeros(8, *k, D), scale_tril=torch.eye(D).repeat(8, *k, 1, 1))
+
+
+def _bumps(form: str) -> StudentTMixture:
+    factor = {form: torch.eye(D).repeat(8, 3, 1, 1)}
+    return StudentTMixture(torch.zeros(8, 3), torch.zeros(8, 3, D), df=5.0, **factor)
+
+
+def _copula() -> SklarJoint:
+    levels = torch.linspace(0.05, 0.95, 19)
+    return SklarJoint(QuantileDistribution(levels, levels.logit().expand(8, D, -1)), _normal())
+
+
+# Eight rows of ``D`` targets, with a matrix ``[D, D]`` for each row.
+JOINT_LAWS: dict[str, Callable[[], Distribution]] = {
+    "normal": _normal,
+    "normal in other units": lambda: propagate(UNITS, _normal()),
+    "mixture of torch": lambda: MixtureSameFamily(Categorical(torch.ones(8, 3)), _normal(3)),
+    "mixture of two families": lambda: mixture([_normal(), _bumps("scale_tril")]),
+    "mixture, scale": lambda: _bumps("scale_tril"),
+    "mixture, precision": lambda: _bumps("precision_tril"),
+    "copula": _copula,
+}
+
+
+@pytest.mark.parametrize("name", JOINT_LAWS)
+def test_draws_of_many_targets(name: str) -> None:
+    """They stay within a few blocks: a matrix for each of the 64 draws would fill eight."""
+    law = JOINT_LAWS[name]()
+    y = as_joint(law).sample()
+    region = JointConformal(0.5, HPDScore(64)).fit(law, y).region(law)
+    calls = [
+        lambda: as_joint(law).sample((64,)),
+        lambda: energy_score(law, y, n_samples=64),
+        lambda: hpd_level(law, y, n_samples=64),
+        lambda: region.log_volume(64),
+        lambda: region.sample((32,)),
+    ]
+    assert max(_peak(call) for call in calls) < 3 * BLOCK * 4  # bytes
+
+
+def test_flow_matching() -> None:
+    """Its network holds hundreds of numbers for each draw: at once, these rows would fill ten
+    blocks."""
+    dist = FlowMatchingLoss(FlowMatchingMLP(2, 4), 2, n_steps=2).distribution(torch.zeros(1000, 4))
+    y = dist.sample()
+    with torch.no_grad():
+        assert _peak(dist.sample) < 3 * BLOCK * 4  # bytes
+        assert _peak(dist.log_prob, y) < 3 * BLOCK * 4

@@ -13,15 +13,16 @@ from torch.distributions import Distribution, Independent, constraints
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
 from ..utils.numerics import normal_cdf, normal_icdf, row_blocks
+from ._support import Integrated, is_a
 from ._univariate import _from_normal_scores, _normal_scores
-from .operators import _no_marginals, _register_marginal
-from .pytree import _register
+from .operators import _register_marginal
+from .pytree import _register, _widest
 
 __all__ = ["FlowDistribution"]
 
 # Sets the size of a block: a spline flow holds dozens of numbers for each that goes through it.
 # Much of what its inverse builds is garbage that is only freed when a block ends, and on a CPU
-# larger blocks are slower too.
+# larger blocks are slower too. A flow may have a number of its own, ``held``.
 _HELD = 16
 
 
@@ -49,7 +50,7 @@ def _collect_transform_cycles() -> Generator[None]:
         gc.collect(0)
 
 
-class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
+class FlowDistribution(Integrated, NormalizingFlow):  # type: ignore[misc]
     r"""The distribution over ``D`` targets that a flow gives for each row of its context.
 
     .. math::
@@ -58,9 +59,9 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
             + \log \left| \det \frac{\partial f_c(y)}{\partial y} \right|
 
     ``sample``, and ``log_prob`` under ``torch.no_grad()``, work in blocks, so their memory does
-    not grow with the number of draws or rows. With one target the CDF and the quantiles are
-    exact, and :func:`~torchregress.distributions.interval` uses them; with several, take the
-    intervals of draws, ``Empirical(dist.sample((1000,)), event_dims=1)``.
+    not grow with the number of draws or rows. With one target the CDF, the quantiles and the
+    moments are exact. With several, the ``mean`` and the ``covariance_matrix`` are those of 512
+    draws, and the marginals those of 1,000 (:func:`~torchregress.distributions.marginal`).
 
     Args:
         flow: A conditional flow such as
@@ -85,9 +86,11 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
     support = constraints.real_vector
 
     def __init__(self, flow: nn.Module, context: Tensor) -> None:
-        self.flow, self.context = flow, context
+        weight = _widest(flow.parameters())
+        self._dtype = context.dtype if weight is None else weight.dtype
+        self.flow, self.context = flow, context.to(self._dtype)
         # create_flow_model records the size of the context; an unconditional flow reads none.
-        given = context[..., :0] if getattr(flow, "context", None) == 0 else context
+        given = self.context[..., :0] if getattr(flow, "context", None) == 0 else self.context
         law = cast(Any, flow)(given)
         super().__init__(law.transform, law.base)
 
@@ -95,14 +98,18 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
         shape = torch.Size(batch_shape)
         return FlowDistribution(self.flow, self.context.expand(shape + self.context.shape[-1:]))
 
+    @property
+    def _held(self) -> int:
+        """About how many numbers the flow holds for each vector of targets."""
+        return int(getattr(self.flow, "held", _HELD * self.event_shape.numel()))
+
     def _in_blocks(self, n: int, fn: Callable[[FlowDistribution, slice, slice], Tensor]) -> Tensor:
         """``fn(law, draws, rows)`` for blocks of ``n`` draws and of rows, put together."""
         context = self.context.flatten(0, -2) if self.batch_shape else self.context[None]
-        size = _HELD * self.event_shape.numel()
         parts = []
-        for rows in row_blocks(len(context), n * size):
+        for rows in row_blocks(len(context), n * self._held):
             out = []
-            for draws in row_blocks(n, size):
+            for draws in row_blocks(n, self._held):
                 with _collect_transform_cycles():
                     law = FlowDistribution(self.flow, context[rows])
                     out.append(fn(law, draws, rows))
@@ -112,8 +119,9 @@ class FlowDistribution(NormalizingFlow):  # type: ignore[misc]
 
     def _through(self, fn: Callable[[NormalizingFlow, Tensor], Tensor], value: Tensor) -> Tensor:
         """``fn(self, value)``, in blocks if no gradient is recorded."""
+        value = value.to(self._dtype)
         shape = torch.broadcast_shapes(value.shape[:-1], self.batch_shape)
-        blocks = row_blocks(shape.numel(), _HELD * self.event_shape.numel())
+        blocks = row_blocks(shape.numel(), self._held)
         if torch.is_grad_enabled() or len(blocks) < 2:
             return fn(self, value)
         value = value.expand(*shape, -1).reshape(-1, self.batch_shape.numel(), value.shape[-1])
@@ -145,7 +153,7 @@ _register(
 )
 
 
-class _FlowMarginal(Distribution):
+class _FlowMarginal(Integrated):
     """The one target of a flow, with its exact CDF and quantiles (private)."""
 
     arg_constraints: dict[str, constraints.Constraint] = {}
@@ -154,7 +162,7 @@ class _FlowMarginal(Distribution):
     def __init__(self, joint: FlowDistribution) -> None:
         self.joint = joint
         base = joint.base
-        while isinstance(base, Independent):
+        while is_a(base, Independent):
             base = base.base_dist
         self._base = base
         super().__init__(joint.batch_shape, torch.Size(), validate_args=False)
@@ -198,7 +206,7 @@ _register(
 
 
 @_register_marginal(FlowDistribution)
-def _marginal_flow(d: FlowDistribution, idx: list[int], squeeze: bool) -> Distribution:
+def _marginal_flow(d: FlowDistribution, idx: list[int], squeeze: bool) -> Distribution | None:
     if d.event_shape != (1,):
-        raise _no_marginals(d)
+        return None
     return _FlowMarginal(d) if squeeze else d

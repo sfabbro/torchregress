@@ -24,20 +24,38 @@ from ..utils.numerics import (
     normal_cdf,
     normal_icdf,
     normal_log_cdf,
-    row_blocks,
     to_f64,
+    traced,
     work_dtype,
 )
-from ._special import _traced
-from ._support import Density, density, log_density, within
-from ._univariate import _from_normal_scores, _ndtri_exp, _normal_scores
+from ._quadrature import moments
+from ._support import (
+    Density,
+    Integrated,
+    atoms,
+    density,
+    jumps,
+    log_density,
+    nearest,
+    shown,
+    within,
+)
+from ._univariate import (
+    _distinct,
+    _from_normal_scores,
+    _nearer_tail,
+    _normal_scores,
+    _score,
+    _score_ends,
+    _standardized,
+)
 from .masking import _observed, exact_marginals
 from .operators import _log_interval_mass, _register_marginal, marginal
-from .pytree import _map_params, _reference_tensor, _register
+from .pytree import _expanded, _lean, _map_params, _reference_tensor, _register
 
-_NODES = 256  # quadrature nodes of the moments, over normal scores
-_SPAN = 8.0  # normal scores within which they lie
 _END = 8.2  # where the density at an end of the support is taken: the last level that is not 1
+_ROUNDS = 30  # of EM for targets of which only a range of scores is known
+_MORE = 0.003  # share of further targets in that EM, spread as the random scores are
 
 
 class _Spline:
@@ -102,8 +120,10 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     r"""The map :math:`\tilde G` fitted on the normal scores ``w`` of ``m`` held-out targets.
 
     A :class:`_Spline` through :math:`(w_{(k)}, \Phi^{-1}(k / (m + 1)))` at ``n_knots`` ranks
-    :math:`k`, evenly spaced from 1 to ``m`` and symmetric about the middle one. Tied scores
-    share one knot at their mean rank, and a single distinct score gives a shift.
+    :math:`k` from 1 to ``m``, those whose :math:`\Phi^{-1}(k / (m + 1))` come closest to an even
+    spacing. Even ranks would leave one interval of the spline for all levels below 0.07 at
+    ``m`` = 1000. Tied scores share one knot at their mean rank, and a single distinct score
+    gives a shift.
     """
     w = to_f64(scores.detach().reshape(-1)).cpu().sort().values
     m = w.numel()
@@ -114,7 +134,9 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     if n_knots is None:
         n_knots = 2 * min(50, max(5, round(0.25 * math.sqrt(m))))
     if n_knots != "all" and n_knots < value.numel():
-        near = torch.linspace(1, m, n_knots, dtype=torch.float64).floor()
+        end = normal_icdf(torch.tensor(m / (m + 1), dtype=torch.float64)).item()
+        near = torch.linspace(-end, end, n_knots, dtype=torch.float64)
+        near = ((m + 1) * normal_cdf(near)).round()
         half = near[: n_knots // 2]
         low = torch.searchsorted(rank, near[: (n_knots + 1) // 2])
         high = value.numel() - 1 - torch.searchsorted((m + 1 - rank).flip(0), half)
@@ -126,16 +148,80 @@ def score_map(scores: Tensor, n_knots: Union[int, None, Literal["all"]] = None) 
     return _Spline(value, level, tail_span=round(math.sqrt(value.numel())))
 
 
-class Recalibrated(Distribution):
+def _standard_mass(low: Tensor, high: Tensor) -> Tensor:
+    """The log probability of a standard normal between ``low`` and ``high``."""
+    return _log_interval_mass(Normal(low.new_zeros(()), 1.0, validate_args=False), low, high)
+
+
+def _apart(low: Tensor, high: Tensor) -> Tensor:
+    """Whether two scores differ by more than rounding. A smaller step is as good as a density."""
+    tol = math.sqrt(torch.finfo(low.dtype).eps)
+    return (high - low) > tol * (1.0 + torch.minimum(low.abs(), high.abs()).clamp(max=1e3))
+
+
+def range_map(
+    low: Tensor, high: Tensor, n_knots: Union[int, None, Literal["all"]] = None
+) -> _Spline:
+    r""":func:`score_map` for targets of which only a range ``low < w <= high`` of scores is known,
+    as for counts and at the limit of a censored prediction; ``low = high`` elsewhere.
+
+    The knots come from a random score within each range, leaving out the ranges without an end on
+    one side unless hardly any other is there. The shares of the bins between them have the largest
+    likelihood, by EM: each round spreads a target over its range as the map of the last one does
+    (Turnbull 1976). So the recalibrated prediction hardly depends on how wrong the spread of the
+    first one was. A few targets more, spread as the random scores are, keep the map increasing.
+    """
+    low, high = (to_f64(t.detach().reshape(-1)).cpu() for t in (low, high))
+    m, wide = high.numel(), _apart(low, high)
+    if not bool(wide.any()):
+        return score_map(high, n_knots)
+    low = torch.where(wide, low, high)
+    u = (torch.randperm(m, generator=torch.Generator().manual_seed(0)).double() + 0.5) / m
+    log_mass = _standard_mass(low, high)
+    below = torch.logaddexp(normal_log_cdf(low), u.log() + log_mass)
+    above = torch.logaddexp(normal_log_cdf(-high), torch.log1p(-u) + log_mass)
+    drawn = torch.where(wide, _nearer_tail(below, above), high)
+    closed = drawn[low.isfinite() & high.isfinite()]
+    spline = score_map(closed if closed.numel() >= 10 else drawn, n_knots)
+
+    knots = spline.x  # bin j is (knots[j - 1], knots[j]], and the last one has no end
+    first, last = torch.searchsorted(knots, low, right=True), torch.searchsorted(knots, high)
+    inner = first >= last  # the range lies in one bin
+    n_bins = len(knots) + 1
+    share = torch.bincount(torch.searchsorted(knots, drawn), minlength=n_bins) + 0.5
+    share = share.double() / share.sum()
+    counts = torch.bincount(last[inner], minlength=n_bins) + _MORE * m * share
+    first, last, low, high = (t[~inner] for t in (first, last, low, high))
+    for _ in range(_ROUNDS):
+        ends = F.pad(normal_cdf(spline.y), (1, 1))
+        ends[-1] = 1.0
+        part, before = share / ends.diff(), F.pad(share.cumsum(0), (1, 0))
+        a = part[first] * (ends[first + 1] - normal_cdf(spline(low)[0])).clamp_min(0.0)
+        b = part[last] * (normal_cdf(spline(high)[0]) - ends[last]).clamp_min(0.0)
+        weight = 1.0 / (a + b + before[last] - before[first + 1])
+        between = torch.zeros_like(share)
+        between = between.index_add(0, first + 1, weight).index_add(0, last, -weight).cumsum(0)
+        share = (counts + share * between).index_add(0, first, a * weight)
+        share = share.index_add(0, last, b * weight)
+        share[0].clamp_(min=1.0)  # the target at the first knot
+        share = share / share.sum()
+        level = share.cumsum(0)[:-1] * (m / (m + 1))  # k / (m + 1) at rank k, as in score_map
+        spline = _Spline(knots, normal_icdf(level), spline.args[2])
+    return spline
+
+
+class Recalibrated(Integrated):
     r"""The univariate distribution with CDF :math:`\Phi(\tilde G(\Phi^{-1}(F(y))))`.
 
     :math:`F` is the CDF of ``base``. ``maps`` holds the fitted :math:`\tilde G`, and ``cell``
     (an integer per element of the batch) says which one an element uses: a single map for all
-    of them, one per target or one per covariate cell. ``mean`` and ``variance`` are quadratures
-    over normal scores between -8 and 8.
+    of them, one per target or one per covariate cell. ``mean`` and ``variance`` are integrals of
+    the new CDF, between the normal scores -8 and 8. A value to which ``base`` gives a probability
+    gets the step of the new CDF there.
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     has_rsample = False
 
     def __init__(
@@ -161,7 +247,8 @@ class Recalibrated(Distribution):
 
     def expand(self, batch_shape: _size, _instance: Any = None) -> Recalibrated:
         batch_shape = torch.Size(batch_shape)
-        return Recalibrated(self.base.expand(batch_shape), self.maps, self.cell.expand(batch_shape))
+        base = _expanded(self.base, batch_shape)
+        return Recalibrated(base, self.maps, self.cell.expand(batch_shape))
 
     def _work(self, value: Any) -> Tensor:
         return torch.as_tensor(value, dtype=work_dtype(self._device), device=self._device)
@@ -180,22 +267,38 @@ class Recalibrated(Distribution):
     def _cells(self) -> Sequence[Tensor]:
         """Which elements of the flat batch each map is for."""
         cell, n = self.cell.reshape(-1), len(self.maps)
-        if _traced():  # a list of sizes would depend on the values
+        if traced():  # a list of sizes would depend on the values
             return [(cell == c).nonzero()[:, 0] for c in range(n)]
         return cell.argsort(stable=True).split(torch.bincount(cell, minlength=n).tolist())
 
-    def _to_normal(self, y: Tensor) -> Tensor:
-        """The normal scores of ``y``."""
-        return self._map(_normal_scores(self.base, self._work(y)))[0]
+    @property
+    def _atoms(self) -> int:
+        return atoms(self.base)
+
+    @property
+    def _jumps(self) -> bool:
+        return jumps(self.base)
+
+    def _nearest(self, x: Tensor, masses: int) -> Tensor:
+        return nearest(self.base, x, masses)
+
+    def _cdf_ends(self, y: Tensor, wide: bool) -> tuple[Tensor, Tensor]:
+        """``P(Y < y)`` and ``P(Y <= y)``."""
+        ends = _score_ends(self.base, self._work(y), wide)
+        upto = normal_cdf(self._map(ends[1])[0]).to(self._dtype)
+        if ends[0] is ends[1]:
+            return upto, upto
+        return normal_cdf(self._map(ends[0])[0]).to(self._dtype), upto
+
+    def _to_normal(self, y: Tensor, before: bool = False) -> Tensor:
+        """The normal scores of ``y``, or those of what lies ``before`` it."""
+        y = self._work(y)
+        w = _score(self.base, y, before) if jumps(self.base) else _normal_scores(self.base, y)
+        return self._map(w)[0]
 
     def _from_normal(self, z: Tensor) -> Tensor:
-        """The values with normal scores ``z``, in blocks of draws or of levels."""
-        z, batch = self._work(z), self.batch_shape
-        if z.dim() > len(batch):
-            blocks = row_blocks(len(z), 16 * z[:1].numel())
-            if len(blocks) > 1:
-                return torch.cat([self._from_normal(z[b]) for b in blocks])
-        w = self._map(z, inverse=True)[0]
+        """The values with normal scores ``z``."""
+        w = self._map(self._work(z), inverse=True)[0]
         return _from_normal_scores(self.base, w).to(self._dtype)
 
     def _scored(self, y: Tensor) -> tuple[Tensor, Density]:
@@ -216,16 +319,21 @@ class Recalibrated(Distribution):
 
     def push(self, v: Tensor) -> Tensor:
         """The value here at the level that ``v`` has under ``base``: the inverse of ``pull``."""
-        return self._from_normal(_normal_scores(self.base, self._work(v)))
+        return _from_normal_scores(self, _normal_scores(self.base, self._work(v)))
 
     def cdf(self, value: Tensor) -> Tensor:
         return normal_cdf(self._to_normal(value)).to(self._dtype)
 
     def icdf(self, value: Tensor) -> Tensor:
-        return self._from_normal(normal_icdf(self._work(value)))
+        return _from_normal_scores(self, normal_icdf(self._work(value)))
 
     def _density(self, value: Tensor) -> Density:
-        _, (lp, inside) = self._scored(self._work(value))
+        y = self._work(value)
+        _, (lp, inside) = self._scored(y)
+        if atoms(self.base):
+            low, high = _score_ends(self.base, nearest(self.base, y.detach()))
+            mass = _standard_mass(self._map(low)[0], self._map(high)[0])
+            lp = torch.where(_apart(low, high), mass, lp)
         return lp.to(self._dtype), inside
 
     def log_prob(self, value: Tensor) -> Tensor:
@@ -234,24 +342,20 @@ class Recalibrated(Distribution):
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         shape = torch.Size(sample_shape) + self.batch_shape
         with torch.no_grad():
-            return self._from_normal(torch.randn(shape, device=self._device))
+            return _from_normal_scores(self, torch.randn(shape, device=self._device))
 
     def _moments(self) -> tuple[Tensor, Tensor]:
-        z = self._work(torch.linspace(-_SPAN, _SPAN, _NODES))
-        z = z.reshape((-1,) + (1,) * len(self.batch_shape))
-        weight = torch.exp(-0.5 * z.square())
-        weight = weight / weight.sum()
-        x = self._from_normal(z.expand((-1,) + self.batch_shape)).to(z.dtype)
-        mean = (weight * x).sum(0)
-        return mean.to(self._dtype), (weight * (x - mean).square()).sum(0).to(self._dtype)
-
-    @property
-    def mean(self) -> Tensor:
-        return self._moments()[0]
-
-    @property
-    def variance(self) -> Tensor:
-        return self._moments()[1]
+        law, loc, scale, back = self, 0.0, 1.0, ...
+        parts = None if traced() or type(self) is not Recalibrated else _standardized(self.base)
+        if parts is not None and not any(shape.requires_grad for shape in parts[3]):
+            # loc + scale * Z: once for all the rows with the same shape and map
+            loc, scale, family, shapes = parts
+            cell, *own = (t.expand(self.batch_shape).reshape(-1) for t in (self.cell, *shapes))
+            one, back = _distinct([cell, *own])
+            rows = family(*(shape[one] for shape in own), validate_args=False).expand((len(one),))
+            law = Recalibrated(rows, self.maps, cell[one])
+        mean, variance = (t[back].reshape(self.batch_shape).to(self._dtype) for t in moments(law))
+        return loc + scale * mean, scale * scale * variance
 
 
 def _values(edges: Tensor, base: Distribution) -> Tensor:
@@ -265,13 +369,8 @@ def log_bin_masses(base: Distribution, edges: Tensor) -> Tensor:
     """The log probability ``[*batch, K]`` of each bin between the inner ``edges [K - 1]``."""
     at = _values(edges, base)
     end = torch.full_like(at[:1], math.inf)
-    return _log_interval_mass(base, torch.cat([-end, at]), torch.cat([at, end])).movedim(0, -1)
-
-
-def _nearer_tail(below: Tensor, above: Tensor) -> Tensor:
-    """The normal score with the log probabilities ``below`` and ``above`` it."""
-    z = _ndtri_exp(torch.minimum(below, above))
-    return torch.where(above < below, -z, z)
+    low, high = torch.cat([-end, at]), torch.cat([at, end])  # each bin holds its upper edge
+    return _log_interval_mass(base, low, high, (False, False)).movedim(0, -1)
 
 
 class Reweighted(Recalibrated):
@@ -308,7 +407,7 @@ class Reweighted(Recalibrated):
     def expand(self, batch_shape: _size, _instance: Any = None) -> Reweighted:
         batch_shape = torch.Size(batch_shape)
         rows = (t.expand(batch_shape + t.shape[-1:]) for t in (self.old, self.new, self.log_factor))
-        return Reweighted(self.base.expand(batch_shape), *rows)
+        return Reweighted(_expanded(self.base, batch_shape), *rows)
 
     def _map(self, w: Tensor, inverse: bool = False) -> tuple[Tensor, Tensor]:
         batch, shape = self.batch_shape, torch.broadcast_shapes(w.shape, self.batch_shape)
@@ -331,7 +430,7 @@ class Reweighted(Recalibrated):
         return out.movedim(-1, 0).reshape(shape), log_slope.movedim(-1, 0).reshape(shape)
 
 
-class RecalibratedJoint(Distribution):
+class RecalibratedJoint(Integrated):
     r"""A joint distribution with ``marginals`` for those of ``base``, and the copula of ``base``.
 
     With :math:`F_j` the marginal CDFs of ``base`` and :math:`F'_j` the new ones, it is the law
@@ -345,6 +444,7 @@ class RecalibratedJoint(Distribution):
     """
 
     arg_constraints: dict = {}
+    __repr__ = shown
     has_rsample = False
 
     def __init__(
@@ -371,7 +471,7 @@ class RecalibratedJoint(Distribution):
     def expand(self, batch_shape: _size, _instance: Any = None) -> RecalibratedJoint:
         batch_shape = torch.Size(batch_shape)
         marginals = self.marginals.expand(batch_shape + self.event_shape)
-        return RecalibratedJoint(self.base.expand(batch_shape), marginals)
+        return RecalibratedJoint(_expanded(self.base, batch_shape), marginals)
 
     def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
         dtype = self.marginals._dtype
@@ -389,15 +489,7 @@ class RecalibratedJoint(Distribution):
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
         with torch.no_grad():
-            return self.marginals.push(self.base.sample(torch.Size(sample_shape)))
-
-    @property
-    def mean(self) -> Tensor:
-        return self.marginals.mean
-
-    @property
-    def variance(self) -> Tensor:
-        return self.marginals.variance
+            return self.marginals.push(_lean(self.base).sample(torch.Size(sample_shape)))
 
 
 @_register_marginal(RecalibratedJoint)

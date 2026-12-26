@@ -26,7 +26,7 @@ balance = DensityWeights(strength=1.0).fit(y)           # weights that rise wher
 losses = {
     "plain": WeightedMSELoss(),
     "DensityWeights": lambda pred, y: WeightedMSELoss()(pred, y, weights=balance(y)),
-    "BalancedMSELoss": BalancedMSELoss(sigma=1.0),
+    "BalancedMSELoss": BalancedMSELoss(),
 }
 for name, loss_fn in losses.items():
     torch.manual_seed(0)
@@ -47,25 +47,26 @@ for name, loss_fn in losses.items():
 | --- | --- | --- |
 | Plain | −0.37 | −0.83 |
 | [`DensityWeights`][torchregress.losses.DensityWeights] | 0.10 | −0.40 |
-| [`BalancedMSELoss`][torchregress.losses.BalancedMSELoss] | −0.07 | −0.17 |
+| [`BalancedMSELoss`][torchregress.losses.BalancedMSELoss] | −0.08 | −0.17 |
 
 `DensityWeights` gives weights for any loss, a likelihood or quantiles included. `strength` goes from
 0, no correction, to 1, full. Weights only move a network that cannot fit every row anyway: one that
 interpolates its training data hardly feels them.
 
-`BalancedMSELoss` is for point predictions: `sigma` is the error of the prediction, and
-`learn_sigma=True` fits it. It corrects as if the targets went on beyond both ends. Where they stop,
-take the mean of the law cut there:
+`BalancedMSELoss` is for point predictions, and finds their error by itself in every batch. It
+corrects as if the targets went on beyond both ends. Where they stop, take the mean of the
+distribution cut there:
 
 ```python
 from torch.distributions import Normal
 from torchregress.distributions import truncate
 
-balanced = truncate(Normal(pred, 1.0), 0.0, 10.0).mean  # the same sigma, and the range of the targets
+sigma = losses["BalancedMSELoss"].noise(net(x[:1000]), y[:1000]).detach()  # 0.94, and 1 is right
+balanced = truncate(Normal(pred, sigma), 0.0, 10.0).mean                   # the range of the targets
 ```
 
-With an error of 2 instead of 1 in this example, that lowers the RMSE from 1.95 to 1.60, and the best
-possible is 1.59.
+With an error of 2 instead of 1 in this example, that lowers the RMSE from 1.95 to 1.58, the best
+possible.
 
 A distribution trained with weights describes the balanced world. For new data with the frequencies
 of the training set, [recalibrate it](calibration.md) on rows without weights.

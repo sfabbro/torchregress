@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import torch
 from torch import Tensor
 
-from ..utils.numerics import row_blocks, work_dtype
-from ..utils.validation import _values_checked, to_tensor
+from ..utils.numerics import row_blocks, traced, work_dtype
+from ..utils.validation import to_tensor
 
 __all__ = ["Calibration", "finite_sample_quantile", "rank", "rows_needed"]
 
@@ -42,7 +42,7 @@ def finite_sample_quantile(
     alpha: float,
     *,
     weights: Optional[Tensor] = None,
-    test_weights: Optional[Tensor] = None,
+    test_weights: Union[Tensor, float, None] = None,
 ) -> Tensor:
     r"""The threshold of split conformal prediction, for a score of your own.
 
@@ -62,11 +62,11 @@ def finite_sample_quantile(
         scores: ``[n]``, or ``[n, ...]`` for one threshold per column.
         alpha: Miscoverage rate.
         weights: ``[n]`` non-negative weights of the rows, on any scale.
-        test_weights: ``[m]`` weights :math:`w_{n+1}` of new rows, on the scale of ``weights``
-            (1 without them), for one threshold per new row. Default: the mean weight.
+        test_weights: The weight :math:`w_{n+1}` of a new row, on the scale of ``weights``, with
+            which it is needed (1 without them), or ``[m]`` for one threshold per new row.
 
     Returns:
-        ``[...]``, or ``[m, ...]`` with ``test_weights``.
+        ``[...]``, or ``[m, ...]`` with ``test_weights [m]``.
 
     Example:
         >>> import torch
@@ -91,11 +91,10 @@ def finite_sample_quantile(
     if not scores.is_floating_point():
         scores = scores.to(torch.get_default_dtype())
     cal = Calibration(scores, (alpha,), "finite_sample_quantile", weights=weights)
-    shape = scores.shape[1:]
-    if test_weights is None:
-        return cal.table[0, 0].reshape(shape)
-    m = to_tensor(test_weights).numel()
-    return cal.at(m, test_weights=test_weights)[:, 0].reshape((m,) + shape)
+    own = None if test_weights is None else to_tensor(test_weights)
+    m = 1 if own is None else own.numel()
+    out = cal.at(m, test_weights=own)[:, 0].reshape((m,) + scores.shape[1:])
+    return out if own is not None and own.dim() else out[0]
 
 
 def _order_statistics(scores: Tensor, alphas: Sequence[float]) -> Tensor:
@@ -122,6 +121,29 @@ def _weighted(scores: Tensor, alphas: Sequence[float], weights: Tensor, own: Ten
     return torch.stack(columns, dim=-1)
 
 
+def _bandwidth(n: int, p: int, alpha: float) -> float:
+    r"""Scott's rule :math:`n^{-1 / (p + 4)}` for the kernel width :math:`h`, or, where that is
+    wider, the one that leaves :math:`10 / \alpha` effective rows of ``n`` around a new row, for
+    ``p`` features that are independent standard normal variables.
+
+    With the weights :math:`\mathcal N(x_i; c, h^2)` around a typical centre,
+    :math:`\|c\|^2 = p (1 + h^2)`, the effective number of rows (Kish) is
+
+    .. math::
+        n \left(\frac{h^2 (2 + h^2)}{(1 + h^2)^2}\right)^{p / 2} e^{-p / (2 + h^2)} .
+
+    Dependent features leave more rows. A width that depends on the values of the features would
+    cost the exact coverage.
+    """
+    goal = math.log(min(10.0 / (alpha * n), 0.95)) / p
+    low, high = 1e-9, 1e9  # of h^2
+    for _ in range(60):
+        h2 = math.sqrt(low * high)
+        log_share = 0.5 * math.log(h2 * (2.0 + h2)) - math.log1p(h2) - 1.0 / (2.0 + h2)
+        low, high = (h2, high) if log_share < goal else (low, h2)
+    return max(n ** (-1.0 / (p + 4)), math.sqrt(high))
+
+
 class _LocalWeights:
     r"""Random weights that favour the calibration rows near a new row (Hore & Barber 2025).
 
@@ -129,13 +151,16 @@ class _LocalWeights:
     the new row, and row :math:`i` gets the weight :math:`\mathcal N(x_i; \tilde x, h^2 D^2)`:
     given the centre and the set of the ``n + 1`` rows, these are the odds that row :math:`i` is
     the new one, so the weighted quantile keeps its exact coverage. The scales :math:`D` are the
-    standard deviations of the features over the same ``n + 1`` rows.
+    standard deviations of the features over the same ``n + 1`` rows. ``size`` is the number of
+    rows that a new row is compared with, the smallest group.
     """
 
-    def __init__(self, x: Tensor, bandwidth: Optional[float], n: int, who: str) -> None:
+    def __init__(
+        self, x: Tensor, bandwidth: Optional[float], n: int, who: str, *, size: int, alpha: float
+    ) -> None:
         x = self._features(x, n, who)
         if bandwidth is None:
-            bandwidth = n ** (-1.0 / (x.shape[1] + 4))
+            bandwidth = _bandwidth(size, x.shape[1], alpha)
         elif not bandwidth > 0:
             raise ValueError(f"{who}: bandwidth must be positive, got {bandwidth}")
         self.bandwidth = float(bandwidth)
@@ -198,8 +223,11 @@ class Calibration:
             self.group_ids, self.group = torch.unique(self._groups(groups, n), return_inverse=True)
         if bandwidth is not None and x is None:
             raise ValueError(f"{who}: bandwidth= is for local weights: pass x= too")
-        self.local = None if x is None else _LocalWeights(x, bandwidth, n, who)
-        table, mean = [], []
+        self.local = None
+        if x is not None:
+            size = n if self.group is None else int(self.group.bincount().min())
+            self.local = _LocalWeights(x, bandwidth, n, who, size=size, alpha=min(self.alphas))
+        table = []
         for rows in self._members():
             s = self.scores[rows]
             if self.weights is None:
@@ -208,10 +236,8 @@ class Calibration:
             w = self.weights[rows]
             if not float(w.sum()) > 0:
                 raise ValueError(f"{who}: the weights of the calibration rows sum to zero")
-            mean.append(w.mean())
             table.append(_weighted(s, self.alphas, w, w.mean().unsqueeze(0))[0])
         self.table = torch.stack(table)
-        self.mean_weight = torch.stack(mean) if mean else None
 
     def _members(self) -> list[Any]:
         """The calibration rows of each group."""
@@ -221,10 +247,12 @@ class Calibration:
 
     def _weights(self, weights: Any, n: int, name: str) -> Tensor:
         w = to_tensor(weights)
+        if name == "test_weights" and not w.dim():  # one number for all rows
+            w = w.expand(n)
         if w.numel() != n:
             raise ValueError(f"{self.who}: {name} must be [{n}], got {tuple(w.shape)}")
         w = w.detach().reshape(-1).to(self.scores.device).to(work_dtype(self.scores.device))
-        if _values_checked() and not bool((w >= 0).all()):  # NaN fails too
+        if not traced() and not bool((w >= 0).all()):  # NaN fails too
             raise ValueError(f"{self.who}: {name} must be non-negative numbers")
         return w
 
@@ -259,15 +287,14 @@ class Calibration:
         for name, given, fitted in (("groups", groups, self.group_ids), ("x", x, self.local)):
             if (given is None) != (fitted is None):
                 raise ValueError(f"{self.who}: pass {name}= to fit and to the call, or to neither")
+        if self.weights is not None and test_weights is None:
+            raise ValueError(
+                f"{self.who}: weights= in the fit needs test_weights=, the weights of the new rows"
+            )
         index = None if groups is None else self._index(groups, n)
         if test_weights is None and self.local is None:
             return self.table.expand(n, -1, -1) if index is None else self.table[index]
-        if test_weights is not None:
-            own = self._weights(test_weights, n, "test_weights")
-        elif self.mean_weight is None:
-            own = torch.ones(n, device=self.scores.device, dtype=work_dtype(self.scores.device))
-        else:
-            own = self.mean_weight.expand(n) if index is None else self.mean_weight[index]
+        own = self._weights(1.0 if test_weights is None else test_weights, n, "test_weights")
         if self.local is not None:
             x = self.local._features(x, n, self.who).to(self.scores.device)
         if index is None and self.local is None:
@@ -289,12 +316,32 @@ class Calibration:
                 out[part] = _weighted(self.scores[rows], self.alphas, near[..., rows], weight)
         return out
 
+    def spread(self) -> Tensor:
+        """Distance ``[G, K]`` between two quantiles of the scores, one on each side of the
+        threshold (of all, where these are equal), in double precision on the CPU."""
+        alpha, out = self.alphas[0], []
+        for rows in self._members():
+            s = self.scores[rows]
+            s = s[torch.isfinite(s).all(-1)].cpu().double().sort(0).values
+            low, high = (s[int(p * len(s))] for p in (0.5 - 0.5 * alpha, 1.0 - 0.5 * alpha))
+            out.append(torch.where(high > low, high - low, s[-1] - s[0]))
+        width = torch.stack(out)
+        if not bool((width > 0).all()):
+            raise ValueError(f"{self.who}: the calibration rows all have the same score")
+        return width
+
+    def position(self, groups: Any, n: int) -> Tensor:
+        """Position ``[n]`` of the group of each new row in ``table``."""
+        if groups is None:
+            return torch.zeros(n, dtype=torch.long)
+        return self._index(groups, n).cpu()
+
     def _index(self, groups: Any, n: int) -> Tensor:
         """Position of the group of each new row among ``group_ids``."""
         assert self.group_ids is not None
         g = self._groups(groups, n)
         index = torch.searchsorted(self.group_ids, g).clamp(max=len(self.group_ids) - 1)
-        if _values_checked():
+        if not traced():
             unseen = g[self.group_ids[index] != g].unique().tolist()
             if unseen:
                 raise ValueError(f"{self.who}: group(s) {unseen} had no calibration rows")

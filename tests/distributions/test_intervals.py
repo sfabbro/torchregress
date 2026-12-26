@@ -1,13 +1,17 @@
-"""``interval(dist, alpha)``: central prediction intervals of any distribution.
+"""``cdf(dist, x)``, ``quantile(dist, q)`` and ``interval(dist, alpha=)`` of any distribution.
 
-Closed-form quantiles against scipy, bisected ones against the CDF they invert,
-gradients of bisected quantiles against finite differences, per-target intervals of
-vector events from their marginals, and the rule registry that lets calibrated
-outputs return their own prediction set.
+Closed-form quantiles against scipy, solved ones against scipy or the CDF they invert,
+gradients of solved quantiles against finite differences, per-target intervals of
+vector events from their marginals, and the calibrated sets of conformal outputs, which
+have one level.
 """
 
 from __future__ import annotations
 
+import math
+from functools import partial
+
+import numpy as np
 import pytest
 import torch
 import torch.distributions as D
@@ -19,13 +23,17 @@ from torchregress.distributions import (
     SkewNormal,
     SkewT,
     _univariate,
+    cdf,
     censor,
     contains,
+    convolve,
     interval,
     marginal,
     mixture,
+    quantile,
     truncate,
 )
+from torchregress.distributions._univariate import _quantile
 from torchregress.distributions.pytree import _SET
 from torchregress.losses import MixtureDensityLoss
 
@@ -36,6 +44,10 @@ def _r(*shape: int, seed: int = 0) -> torch.Tensor:
     return torch.randn(*shape, generator=torch.Generator().manual_seed(seed), dtype=F64)
 
 
+def _of_draws(draws: torch.Tensor, level: float) -> torch.Tensor:
+    return torch.from_numpy(np.quantile(draws.numpy(), level, axis=0, method="weibull"))
+
+
 def _mixture(loc: torch.Tensor, log_scale: torch.Tensor, logits: torch.Tensor) -> D.Distribution:
     return D.MixtureSameFamily(D.Categorical(logits=logits), D.Normal(loc, log_scale.exp()))
 
@@ -43,18 +55,127 @@ def _mixture(loc: torch.Tensor, log_scale: torch.Tensor, logits: torch.Tensor) -
 @pytest.mark.parametrize("alpha", [0.05, 0.1, 0.32])
 def test_normal_matches_scipy(alpha: float) -> None:
     loc, scale = _r(4), _r(4, seed=1).exp()
-    lo, hi = interval(D.Normal(loc, scale), alpha)
+    lo, hi = interval(D.Normal(loc, scale), alpha=alpha)
     torch.testing.assert_close(lo, torch.as_tensor(stats.norm.ppf(alpha / 2, loc, scale)))
     torch.testing.assert_close(hi, torch.as_tensor(stats.norm.ppf(1 - alpha / 2, loc, scale)))
 
 
-def test_student_t_by_bisection_matches_scipy() -> None:
+@pytest.mark.parametrize(
+    "pred",
+    [
+        lambda p: D.Gamma(p, 1.0, validate_args=False),
+        lambda p: D.Poisson(p, validate_args=False),
+        lambda p: D.NegativeBinomial(p, 0.5, validate_args=False),
+        lambda p: D.InverseGamma(p, torch.ones(2), validate_args=False),
+        lambda p: SkewT(p, 1.0, 2.0, 5.0, validate_args=False),
+        lambda p: convolve(D.Gamma(p, 1.0, validate_args=False), D.Normal(0.0, 1.0)),
+        lambda p: convolve(D.Poisson(p, validate_args=False), D.Normal(0.0, 1.0)),
+        lambda p: Empirical(p + torch.arange(1.0, 20.0)[:, None]),
+    ],
+)
+def test_a_parameter_that_is_nan_gives_no_interval(pred) -> None:
+    """A network that has diverged must not look like a sharp prediction."""
+    d, y = pred(torch.tensor([math.nan, 2.0])), torch.ones(2)
+    for out in (*interval(d, alpha=0.2), M.pit(d, y), M.crps(d, y, reduction="none")):
+        assert out[0].isnan() and out[1].isfinite()
+
+
+def test_student_t_matches_scipy() -> None:
     df = torch.tensor([2.5, 4.0, 30.0], dtype=F64)
     loc, scale = _r(3), _r(3, seed=1).exp()
     lo, hi = interval(D.StudentT(df, loc, scale), alpha=0.1)
     ref = stats.t(df.numpy(), loc.numpy(), scale.numpy())
     torch.testing.assert_close(lo, torch.as_tensor(ref.ppf(0.05)), rtol=1e-9, atol=1e-9)
     torch.testing.assert_close(hi, torch.as_tensor(ref.ppf(0.95)), rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("family", ["gamma", "beta", "inverse gamma"])
+def test_quantiles_without_a_formula_match_scipy(family: str, dtype: torch.dtype) -> None:
+    a = torch.tensor([0.1, 0.5, 3.0, 4e4], dtype=dtype)
+    b = torch.tensor([0.3, 0.4, 7.0, 40.0], dtype=dtype)
+    dist, ref = {
+        "gamma": (D.Gamma(a, b), stats.gamma(a, 0, 1 / b.double())),
+        "beta": (D.Beta(a, b), stats.beta(a, b.double())),
+        "inverse gamma": (D.InverseGamma(a, b), stats.invgamma(a, 0, b.double())),
+    }[family]
+    level = torch.tensor([1e-3, 0.05, 0.5, 0.95, 0.999], dtype=dtype)[:, None].expand(-1, 4)
+    want = torch.as_tensor(ref.ppf(level.double()))
+    rtol = 2e-5 if dtype == torch.float32 else 1e-9
+    torch.testing.assert_close(_quantile(dist, level).double(), want, rtol=rtol, atol=0)
+
+
+def test_quantiles_of_two_kinds_of_counts() -> None:
+    rate, n = torch.tensor(2.0, dtype=F64), torch.tensor(5.0, dtype=F64)
+    dist = mixture([D.Poisson(rate), D.NegativeBinomial(n, probs=0 * n + 0.5)])
+    k = torch.arange(60.0, dtype=F64)
+    cdf = 0.5 * torch.as_tensor(stats.poisson.cdf(k, 2.0) + stats.nbinom.cdf(k, 5, 0.5))
+    torch.testing.assert_close(dist.cdf(k), cdf)
+    # The smallest count whose CDF reaches the level, also where it does so exactly.
+    assert torch.equal(_quantile(dist, dist.cdf(k[:12])), k[:12])
+    level = torch.tensor([0.0, 1e-9, 0.05, 0.3, 0.5, 0.95, 1 - 1e-9], dtype=F64)
+    want = (dist.cdf(k)[:, None] < level).sum(0).double()
+    assert torch.equal(_quantile(dist, level), want)
+    low, high = interval(dist, alpha=0.1)
+    assert low == 0 and contains(dist, 0 * n, alpha=0.1) and dist.cdf(high) >= 0.95
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_far_tails_of_mixtures_and_noisy_targets(upper: bool, dtype: torch.dtype) -> None:
+    loc, scale = torch.tensor([-1.0, 0.5], dtype=dtype), torch.tensor([0.7, 2.0], dtype=dtype)
+    level = torch.full((2,), 1e-7, dtype=dtype)
+
+    def standardized(dist: D.Distribution) -> torch.Tensor:
+        return (_quantile(dist, level, torch.full((2,), upper)).double() - loc) / scale.double()
+
+    z = standardized(mixture([D.Normal(loc, scale), D.Gumbel(loc, scale)]))
+    tail = [getattr(ref, "sf" if upper else "cdf")(z) for ref in (stats.norm, stats.gumbel_r)]
+    torch.testing.assert_close(torch.as_tensor(sum(tail) / 2), level.double(), rtol=1e-5, atol=0)
+    # Normal noise multiplies the exponential tail of a Laplace by its moment generating function.
+    z = standardized(convolve(D.Laplace(loc, scale), D.Normal(0 * loc, 0.3 * scale)))
+    tail = 0.5 * torch.exp(0.5 * 0.3**2 - z.abs())
+    torch.testing.assert_close(tail, level.double(), rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_far_quantiles_of_a_censored_law_are_those_of_the_law(dtype: torch.dtype) -> None:
+    """In single precision ``1 - F`` has no digits left there."""
+    law = D.Laplace(torch.zeros(2, dtype=dtype), 1.0)
+    low, high = interval(censor(law, low=-1.0), alpha=1e-12)
+    assert (low == -1.0).all()
+    torch.testing.assert_close(high, interval(law, alpha=1e-12)[1])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_an_interval_holds_the_point_masses_at_its_ends(dtype: torch.dtype) -> None:
+    share = torch.linspace(0.06, 0.6, 500, dtype=dtype)
+    at = _r(500).to(dtype)
+    rest = D.Gamma(1.0 + share, 1.0)
+    logits = torch.stack([share, 1.0 - share], -1).log()
+    dist = mixture([Empirical(at[None]), rest], logits)
+    low, high = interval(dist, alpha=0.1)
+    assert contains(dist, at, alpha=0.1).all() and (low < high).all()
+    assert (dist.cdf(low.nextafter(at - 1.0)) <= 0.05 + 1e-6).all()
+    # Draws that are all the same, in members with different weights.
+    same = Empirical(torch.zeros(20, 4, 3, dtype=dtype))
+    mixed = mixture(same, torch.tensor([0.2, 0.3, 0.5], dtype=dtype), dim=-1)
+    low, high = interval(mixed, alpha=0.1)
+    assert (low <= 0).all() and (high >= 0).all() and (high - low < 1e-6).all()
+
+
+def test_draws_with_equal_weights_are_pooled() -> None:
+    draws = _r(3, 50, 4)
+    pooled = mixture([Empirical(x) for x in draws])
+    assert isinstance(pooled, Empirical) and pooled.batch_shape == (4,)
+    torch.testing.assert_close(pooled.icdf(torch.tensor(0.3)), _of_draws(draws.flatten(0, 1), 0.3))
+    stacked = Empirical(draws.movedim(0, -1))  # the members along the last axis
+    assert torch.equal(mixture(stacked, dim=-1).samples.sort(0)[0], pooled.samples.sort(0)[0])
+    joint = mixture([Empirical(x, event_dims=1) for x in draws])
+    assert joint.event_shape == (4,) and joint.n_samples == 150
+    weighted = mixture([Empirical(x) for x in draws], torch.zeros(3, dtype=F64))
+    y = _r(4, seed=1)
+    torch.testing.assert_close(weighted.cdf(y), pooled.cdf(y))
 
 
 def test_mixture_bounds_invert_its_cdf() -> None:
@@ -104,8 +225,8 @@ def test_vector_events_give_marginal_intervals() -> None:
     draws = _r(400, 4, 2, seed=3)  # Empirical draws of two targets: sample quantiles
     for d in (Empirical(draws, event_dims=1), Empirical(draws[:, None], event_dims=2)):
         lo, hi = interval(d, alpha=0.2)
-        torch.testing.assert_close(lo.reshape(4, 2), torch.quantile(draws, 0.1, dim=0))
-        torch.testing.assert_close(hi.reshape(4, 2), torch.quantile(draws, 0.9, dim=0))
+        torch.testing.assert_close(lo.reshape(4, 2), _of_draws(draws, 0.1))
+        torch.testing.assert_close(hi.reshape(4, 2), _of_draws(draws, 0.9))
 
 
 def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
@@ -118,8 +239,10 @@ def test_student_t_mixture_marginals_are_exact_and_differentiable() -> None:
 
     mix = loss.distribution(out)
     lo, hi = interval(mix, alpha=0.1)
-    exact = mix.marginal_quantile([0.05, 0.95])
-    torch.testing.assert_close(torch.stack([lo, hi], -1), exact, rtol=1e-9, atol=1e-9)
+    for bound, level in ((lo, 0.05), (hi, 0.95)):
+        torch.testing.assert_close(
+            cdf(mix, bound), torch.full_like(bound, level), atol=1e-10, rtol=0
+        )
 
     leaf = out.clone().requires_grad_()
     objective(leaf).backward()
@@ -145,7 +268,7 @@ def test_gaussian_mixture_head_marginals_use_normal_components() -> None:
     torch.testing.assert_close(part.cdf(hi[:, 1]), torch.full((4,), 0.95, dtype=F64))
 
 
-def test_student_t_component_mixture_by_bisection_matches_scipy() -> None:
+def test_a_mixture_of_student_t_matches_scipy() -> None:
     """Univariate Student-t components have no cdf in torch; the mixture still has one."""
     w = torch.tensor([0.3, 0.7], dtype=F64)
     df, loc = torch.tensor([3.0, 8.0], dtype=F64), torch.tensor([-1.0, 2.0], dtype=F64)
@@ -167,15 +290,15 @@ def test_student_t_component_mixture_by_bisection_matches_scipy() -> None:
 @pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 1.5])
 def test_alpha_outside_the_unit_interval_raises(alpha: float) -> None:
     with pytest.raises(ValueError, match="alpha"):
-        interval(D.Normal(0.0, 1.0), alpha)
+        interval(D.Normal(0.0, 1.0), alpha=alpha)
 
 
 def test_a_distribution_without_a_cdf_raises() -> None:
     with pytest.raises(NotImplementedError, match="VonMises has no cdf"):
-        interval(D.VonMises(torch.zeros(2), torch.ones(2)))
+        interval(D.VonMises(torch.zeros(2), torch.ones(2)), alpha=0.1)
 
 
-def test_bisected_bounds_carry_the_implicit_gradient() -> None:
+def test_solved_bounds_carry_the_implicit_gradient() -> None:
     params = [
         torch.tensor([[-1.0, 2.0], [0.5, 0.7]], dtype=F64),
         torch.tensor([[0.1, -0.3], [0.0, 0.2]], dtype=F64),
@@ -213,14 +336,13 @@ def test_bisected_bounds_carry_the_implicit_gradient() -> None:
     ids=["StudentT", "SkewNormal", "SkewT", "Gamma"],
 )
 def test_rows_that_share_a_shape_share_one_solved_quantile(family, monkeypatch) -> None:
-    solved = []
-    for name, level in (("_icdf_by_bisection", 1), ("_mixture_tail_quantile", 0)):
+    solved, run = [], _univariate._solved_quantile
 
-        def solve(*args, _run=getattr(_univariate, name), _level=level, **kwargs):
-            solved.append(args[_level].numel())
-            return _run(*args, **kwargs)
+    def solve(d, q, *args):
+        solved.append(q.numel())
+        return run(d, q, *args)
 
-        monkeypatch.setattr(_univariate, name, solve)
+    monkeypatch.setattr(_univariate, "_solved_quantile", solve)
     params = [_r(30), _r(30, seed=1).exp(), torch.tensor([3.0, 5.0], dtype=F64).repeat(15)]
     dist = family(*params)
     lo, hi = interval(dist, alpha=0.2)
@@ -274,6 +396,60 @@ class _Band:
         return y.abs() <= alpha
 
 
+def test_cdf_of_any_distribution() -> None:
+    loc, scale, x = _r(4), _r(4, seed=1).exp(), _r(4, seed=2)
+    a, b = scale + 0.5, scale + 2.0
+    k = torch.tensor([0.0, 2.0, 2.5, 7.0], dtype=F64)
+    for law, at, want in (
+        (D.StudentT(3.0, loc, scale), x, stats.t.cdf(x, 3.0, loc, scale)),
+        (D.Beta(a, b), x.sigmoid(), stats.beta.cdf(x.sigmoid(), a, b)),
+        (D.Poisson(b), k, stats.poisson.cdf(k, b)),
+        (D.NegativeBinomial(b, probs=x.sigmoid()), k, stats.nbinom.cdf(k, b, (-x).sigmoid())),
+        (Empirical(_r(50, 4)), x, (_r(50, 4) <= x).double().mean(0)),
+    ):
+        np.testing.assert_allclose(cdf(law, at).numpy(), want, rtol=1e-10, atol=1e-14)
+        # one number for every row, and [K, 1] values that the rows share
+        grid = torch.tensor([[0.5], [1.0]], dtype=F64)
+        assert cdf(law, 0.5).shape == (4,) and cdf(law, grid).shape == (2, 4)
+        torch.testing.assert_close(cdf(law, grid)[0], cdf(law, 0.5))
+    # several targets: the CDF of each marginal
+    joint = D.MultivariateNormal(_r(5, 2), torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=F64))
+    for j in range(2):
+        torch.testing.assert_close(cdf(joint, 0.3)[..., j], cdf(marginal(joint, j), 0.3))
+
+
+def test_quantile_is_the_inverse_of_the_cdf() -> None:
+    t = D.StudentT(torch.full((4,), 3.0, dtype=F64), _r(4), _r(4, seed=1).exp())
+    q = torch.tensor([1e-9, 0.05, 0.5, 0.95, 1 - 1e-9], dtype=F64)
+    want = stats.t.ppf(q.numpy()[:, None], 3.0, t.loc.numpy(), t.scale.numpy())
+    np.testing.assert_allclose(quantile(t, q).numpy(), want, rtol=1e-6)
+    assert quantile(t, 0.3).shape == (4,) and quantile(t, [0.3]).shape == (1, 4)
+    assert quantile(t, torch.full((2, 3), 0.3)).shape == (2, 3, 4)
+    # the bounds of an interval are quantiles, for counts and noisy counts too
+    for law in (t, D.Poisson(t.scale + 1), convolve(D.Poisson(t.scale + 1), D.Normal(0.0, 0.3))):
+        torch.testing.assert_close(tuple(quantile(law, [0.05, 0.95])), interval(law, alpha=0.1))
+    n = quantile(D.Poisson(torch.tensor(3.0, dtype=F64)), [0.2, 0.7])
+    assert n.tolist() == stats.poisson.ppf([0.2, 0.7], 3.0).tolist()
+    for bad in (0.0, 1.0, [0.5, math.nan]):
+        with pytest.raises(ValueError, match=r"q must lie in \(0, 1\)"):
+            quantile(t, bad)
+
+
+def test_quantiles_of_several_targets_are_those_of_each_marginal() -> None:
+    joint = D.MultivariateNormal(_r(5, 2), torch.tensor([[1.0, 0.8], [0.8, 4.0]], dtype=F64))
+    got = quantile(joint, [0.1, 0.9])
+    assert got.shape == (2, 5, 2)
+    for j in range(2):
+        torch.testing.assert_close(got[..., j], quantile(marginal(joint, j), [0.1, 0.9]))
+
+
+def test_a_level_is_needed() -> None:
+    dist = D.Normal(torch.zeros(3), 1.0)
+    for call in (lambda: interval(dist), lambda: contains(dist, torch.zeros(3))):
+        with pytest.raises(ValueError, match="needs a level, such as alpha=0.1"):
+            call()
+
+
 def test_a_carried_set_takes_precedence() -> None:
     dist = D.Normal(torch.zeros(2), torch.ones(2))
     setattr(dist, _SET, _Band())
@@ -283,9 +459,10 @@ def test_a_carried_set_takes_precedence() -> None:
     assert contains(dist, torch.tensor([0.2, 0.3]), alpha=0.25).tolist() == [True, False]
     with pytest.raises(ValueError, match="several levels"):
         interval(dist)
-    # Another level is an interval of the distribution itself.
-    _, hi = interval(dist, alpha=0.5)
-    torch.testing.assert_close(hi, torch.full((2,), 0.6745), atol=1e-4, rtol=0)
+    # Another level has no set; the quantiles of the distribution have every level.
+    with pytest.raises(ValueError, match=r"calibrated at alpha=0.1, 0.25, not at 0.5.*quantile"):
+        interval(dist, alpha=0.5)
+    torch.testing.assert_close(quantile(dist, 0.75), torch.full((2,), 0.6745), atol=1e-4, rtol=0)
     # Plain Normals are untouched.
     _, hi = interval(D.Normal(torch.zeros(2), torch.ones(2)), alpha=0.25)
     assert float(hi[0]) > 1.0
@@ -294,12 +471,13 @@ def test_a_carried_set_takes_precedence() -> None:
 def test_contains_is_membership_in_the_closed_central_interval() -> None:
     dist = D.Normal(torch.zeros(3), torch.ones(3))
     lo, hi = interval(dist, alpha=0.1)
-    assert contains(dist, lo).all() and contains(dist, hi).all()
+    inside = partial(contains, dist, alpha=0.1)
+    assert inside(lo).all() and inside(hi).all()
     y = torch.tensor([[0.0, 1.0, 2.0], [-2.0, 0.0, 1.7]])  # [S, n]
-    assert contains(dist, y).tolist() == [[True, True, False], [False, True, False]]
-    assert contains(dist, y[0].unsqueeze(-1)).tolist() == [True, True, False]  # [n, 1]
+    assert inside(y).tolist() == [[True, True, False], [False, True, False]]
+    assert inside(y[0].unsqueeze(-1)).tolist() == [True, True, False]  # [n, 1]
     with pytest.raises(ValueError, match="y has shape"):
-        contains(dist, torch.zeros(4))
+        inside(torch.zeros(4))
 
 
 def test_interval_metrics_use_it() -> None:

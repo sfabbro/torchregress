@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Self
 
+from ._parameters import Shown
 from ._rows import _FIT
 from .distributions._recalibrated import _Spline
 
 
-class _Saved:
+class _Saved(Shown):
     """A calibrator whose public attributes are its options and its fitted numbers."""
 
     def state_dict(self) -> dict[str, Any]:

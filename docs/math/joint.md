@@ -24,6 +24,9 @@ y_A \given y_B \sim \N\big( \mu_A + \Sigma_{AB} \Sigma_{BB}^{-1} (y_B - \mu_B),\
 \tag{J1}
 $$
 
+With \(\Sigma = L L^\top\), a QR decomposition of the rows of \(L\) gives the factors of both,
+without the products that square the condition number.
+
 **Missing targets.** A row where only the targets \(O\) were observed is scored by the
 marginal \(-\log p(y_O \given x)\), which is exact for Gaussians and their mixtures. It is
 the right likelihood when the values are missing at random.
@@ -48,11 +51,11 @@ of \(q\):
 | Model | \(q(z \given x)\) |
 |:--|:--|
 | [`IndependenceDependence`][torchregress.joint.IndependenceDependence] | \(\N(0, I)\) |
-| [`GaussianCopula`][torchregress.joint.GaussianCopula] | \(\N(0, R)\), \(R = (1 - \lambda) S + \lambda I\) with \(S\) the correlation of the scores and \(\lambda\) its Ledoit-Wolf shrinkage |
+| [`GaussianCopula`][torchregress.joint.GaussianCopula] | \(\N(0, R)\), \(R = (1 - \lambda) S + \lambda I\) with \(S\) the correlation of the scores and \(\lambda\) its shrinkage ([Ledoit and Wolf 2004](https://doi.org/10.1016/S0047-259X(03)00096-4)) |
 | [`ConditionalGaussianCopula`][torchregress.joint.ConditionalGaussianCopula] | \(\N(0, \Sigma(x))\) from a network |
 | [`MixtureDependence`][torchregress.joint.MixtureDependence] | a Gaussian mixture from a network |
 | [`FlowDependence`][torchregress.joint.FlowDependence] | a conditional spline flow |
-| [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | the ranks of the training scores; draws only |
+| [`SchaakeShuffle`][torchregress.joint.SchaakeShuffle] | the ranks of the training scores ([Clark et al. 2004](https://doi.org/10.1175/1525-7541(2004)005%3C0243:TSSAMF%3E2.0.CO;2)); draws only |
 
 ## Regions
 
@@ -69,40 +72,54 @@ R(x) = \{ y : s(x, y) \le \hat q \},
 \tag{J3}
 $$
 
+[Dheur et al. 2025](https://arxiv.org/abs/2501.10533) compare such scores. Every one below gives
+(J3); they differ in the size and the shape of the region:
+
 | Score | \(s(x, y)\) | Region |
 |:--|:--|:--|
-| [`MahalanobisScore`][torchregress.joint.MahalanobisScore] | \(\sqrt{(y - \mu)^\top \Sigma^{-1} (y - \mu)}\) | ellipsoid |
-| [`HPDScore`][torchregress.joint.HPDScore] | \(\Prob_{y' \sim p(\cdot \given x)}\big( p(y' \given x) > p(y \given x) \big)\) | highest density, the same mass for every row |
+| [`MahalanobisScore`][torchregress.joint.MahalanobisScore] | \(\sqrt{(y - \mu)^\top \Sigma^{-1} (y - \mu)}\) | ellipsoid ([Braun et al. 2025](https://arxiv.org/abs/2507.20941)) |
+| [`HPDScore`][torchregress.joint.HPDScore] | \(\Prob_{y' \sim p(\cdot \given x)}\big( p(y' \given x) > p(y \given x) \big)\) | highest density, the same mass for every row ([Izbicki et al. 2022](https://arxiv.org/abs/2007.12778)) |
 | [`DensityScore`][torchregress.joint.DensityScore] | \(-\log p(y \given x)\) | highest density, the same level for every row |
 | [`LatentScore`][torchregress.joint.LatentScore] | \(\lVert T(y; x) \rVert\), with \(T\) the map to a standard normal | image of a ball |
 | [`MaxResidualScore`][torchregress.joint.MaxResidualScore] | \(\max_j \lvert y_j - \mu_j \rvert / \sigma_j\) | box |
-| [`SampleBallScore`][torchregress.joint.SampleBallScore] | \(\min_k \lVert y - y^{(k)} \rVert\), \(y^{(k)} \sim p(\cdot \given x)\) | union of balls |
 
 With missing targets, the Mahalanobis score of the observed ones is put on one scale by
 their number, \(-\log\big(1 - F_{\chi^2_{\lvert O \rvert}}(s^2)\big)\).
 
-**Super-level sets.** [`SLSLoss`][torchregress.losses.SLSLoss] learns the region of smallest
-volume directly, without a density, and
-[`SLSConformal`][torchregress.joint.SLSConformal] scales it to its coverage.
+**Draws.** A prediction that is only a set of draws \(y^{(1)}, \dots, y^{(K)}\) has no density.
+The scores that need one read that of normal kernels around them, with the width that is best for
+a normal distribution (Scott 1992):
+
+<a id="eq-draw-density"></a>
+
+$$
+\hat p(y \given x) = \frac1K \sum_{k=1}^K \prod_{j=1}^d \frac{1}{h_j}\,
+\varphi\Big( \frac{y_j - y^{(k)}_j}{h_j} \Big),
+\qquad h_j = \operatorname{sd}_k\big( y^{(k)}_j \big) \Big( \frac{4}{(d + 2) K} \Big)^{1 / (d + 4)} .
+\tag{J4}
+$$
+
+**Volumes.** A region without a closed form gets its volume from points \(y_i\) of a density
+\(q\), as the mean of \(1 / q(y_i)\) over those inside and 0 for the others. The points of the
+prediction itself miss most of the region of a model that is too confident, so \(q\) averages it
+with copies that are 2, 4 and 8 times as wide
+([`JointRegion.log_volume`][torchregress.joint.JointRegion]).
 
 ## Calibration of the whole vector
 
 For a prediction with a map \(T\) to a standard normal, the norm
 \(L = \lVert T(y; x) \rVert\) follows a \(\chi_d\) distribution if the prediction is right
-([`latent_calibration_error`][torchregress.joint.latent_calibration_error];
-[Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
+([Dheur and Ben Taieb 2025](https://arxiv.org/abs/2505.16636)):
 
 <a id="eq-latent-calibration"></a>
 
 $$
-u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1),
-\qquad
-\operatorname{LCE} = \int_0^1 \big| \hat F_u(a) - a \big|\, da .
-\tag{J4}
+u = F_{\chi_d}(L) \sim \operatorname{Uniform}(0, 1) .
+\tag{J5}
 $$
 
 [`LatentRecalibrator`][torchregress.joint.LatentRecalibrator] moves each latent point
-radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J4) vanishes on the
+radially, \(l \mapsto \hat F_L^{-1}(F_{\chi_d}(l))\), so that (J5) holds on the
 calibration rows. Levels for predictions without such a map are in
 [Calibration and coverage](checks.md#several-targets).
 
@@ -120,8 +137,8 @@ calibration rows. Levels for predictions without such a map are in
 - Izbicki, R., Shimizu, G. and Stern, R. B. (2022). CD-split and HPD-split: efficient
   conformal regions in high dimensions. *JMLR* 23(87), 1-32.
   [arXiv:2007.12778](https://arxiv.org/abs/2007.12778)
-- Wang, Z. et al. (2023). Probabilistic conformal prediction using conditional random
-  samples. *AISTATS*. [arXiv:2206.06584](https://arxiv.org/abs/2206.06584)
+- Scott, D. W. (1992). *Multivariate Density Estimation*. Wiley.
+  [doi:10.1002/9780470316849](https://doi.org/10.1002/9780470316849)
 - Dheur, V. et al. (2025). A unified comparative study with generalized conformity scores
   for multi-output conformal regression. *ICML*.
   [arXiv:2501.10533](https://arxiv.org/abs/2501.10533)

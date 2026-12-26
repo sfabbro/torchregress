@@ -14,7 +14,7 @@ galaxies of z 1.1 at 0.65 up to five times too often. There, with 16,000 to
 to 1.78, 1.70 (DEEP2-3). Checked against Bayes' rule and scikit-learn. A sum over
 all pairs of bins needs rows: about 2 K^2 for K bins, or several penalties.
 
-- Checks: ruff check and format, `ty check src` as before (132), the tests of
+- Checks: ruff check and format, `ty check src` as before, the tests of
   calibration, and of compile, memory, devices, docstrings, API pages and docs
   text for the new step. Others not run: no change touches them.
 

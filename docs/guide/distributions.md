@@ -19,10 +19,8 @@ metric, interval and post-hoc step takes.
 | is skewed, heavy-tailed, positive, bounded or a count | [`DistributionNLLLoss`][torchregress.losses.DistributionNLLLoss] with a family |
 | has several modes | [`MixtureDensityLoss`][torchregress.losses.MixtureDensityLoss] |
 | has any shape, in one dimension | [`BinnedDensityLoss`][torchregress.losses.BinnedDensityLoss] |
-| has any shape, in several dimensions | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss] |
-| is needed as draws only | [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] |
-| is needed as one small 90% region only | [`SLSLoss`][torchregress.losses.SLSLoss] |
-| is itself a distribution | [`GaussianWassersteinBoundLoss`][torchregress.losses.GaussianWassersteinBoundLoss], [`DiscreteWasserstein1Loss`][torchregress.losses.DiscreteWasserstein1Loss] |
+| has any shape, in several dimensions | [`NormalizingFlowLoss`][torchregress.losses.NormalizingFlowLoss], [`FlowMatchingLoss`][torchregress.losses.FlowMatchingLoss] |
+| is itself a distribution | [Labels that are distributions](noise.md#labels-that-are-distributions) |
 
 Start with a Gaussian. Move on when the PIT histogram ([calibration](calibration.md)) or the
 likelihood of held-out rows says so. For a covariance between targets, see
@@ -62,7 +60,7 @@ Some losses hold parameters of their own (a flow, a learned scale), so the optim
 
 ```python
 from torchregress import losses
-from torchregress.distributions import SinhArcsinh, interval
+from torchregress.distributions import SinhArcsinh, interval, quantile
 from torchregress.metrics import report
 from torchregress.models import create_flow_model
 
@@ -78,15 +76,16 @@ for name, pred in preds.items():
     print(f"{name:13s} NLL {scores['nll']:.3f}  CRPS {scores['crps']:.3f}")
 
 low, high = interval(preds["mixture of 3"], alpha=0.1)  # its central 90% interval
+median = quantile(preds["mixture of 3"], 0.5)           # or any other quantiles: [0.16, 0.84]
 ```
 
 On this run:
 
 | Head | NLL | CRPS |
 |:--|--:|--:|
-| Gaussian | 0.673 | 0.270 |
-| sinh-arcsinh | 0.593 | 0.269 |
-| mixture of 3 | 0.591 | 0.269 |
+| Gaussian | 0.672 | 0.270 |
+| sinh-arcsinh | 0.595 | 0.268 |
+| mixture of 3 | 0.614 | 0.270 |
 | spline flow | 0.614 | 0.271 |
 
 The heads that can be skewed win. The CRPS barely sees the difference, since it scores the
@@ -96,7 +95,8 @@ bulk of the distribution; the likelihood sees the tails.
 
 `DistributionNLLLoss(family)` builds a head for any class with scalar parameters, from
 `torch.distributions` or here. `loss_fn.columns` names the outputs in order, and
-`functools.partial` fixes a parameter, as in `partial(StudentT, df=4.0)`.
+`functools.partial` fixes a parameter, as in `partial(StudentT, df=4.0)`. The tails of
+`StudentT`, `SkewT` and `GEV` are kept light enough for a mean and a variance.
 
 | Shape | Family |
 |:--|:--|
@@ -143,9 +143,9 @@ print(report(tree_map(lambda t: t[far], pred), y_test[far])["crps"])
 - **Missing targets.** Every loss takes `mask=` (`True` for observed) and `weights=`. A row of a
   multivariate target with some entries missing is scored by the exact marginal of the others;
   a flow has no closed form for it and drops the row.
-- **Flows** need standardised targets: beyond their bound (5 by default) a spline flow is the
-  identity. [`recommended_tail_bound(y)`][torchregress.models.recommended_tail_bound] gives a bound
-  that covers the training targets. In one dimension a family or a histogram is cheaper.
+- **Flows** need standardised targets. A spline flow learns the centre and the spread of each
+  target, has its splines there and heavy tails beyond. In one dimension a family or a histogram
+  is cheaper.
 - **[`EvidentialRegressionLoss`][torchregress.losses.EvidentialRegressionLoss]** returns an
   uncertainty of the mean from one network. The data do not identify it, so use it to rank
   predictions, not as a variance. An [ensemble](ensembles.md) measures it.

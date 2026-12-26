@@ -8,15 +8,16 @@ import pytest
 import torch
 from scipy import stats
 from torch.distributions import Independent, MultivariateNormal, Normal
-from torch.nn.functional import softplus
+from torch.nn.functional import elu
 
 from torchregress.losses import (
     BetaNLLLoss,
     FaithfulGaussianLoss,
+    GaussianCopulaSplineLoss,
     GaussianCRPSLoss,
     GaussianNLLLoss,
-    GaussianWassersteinBoundLoss,
     LowRankGaussianLoss,
+    MixtureDensityLoss,
     MultivariateGaussianLoss,
     WeightedMSELoss,
 )
@@ -27,24 +28,37 @@ F64 = torch.float64
 @pytest.fixture
 def data() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     torch.manual_seed(0)
-    mean, log_var = torch.randn(2, 6, 3, dtype=F64)
-    return mean, log_var, torch.randn(6, 3, dtype=F64)
+    mean, raw = torch.randn(2, 6, 3, dtype=F64)
+    return mean, raw, torch.randn(6, 3, dtype=F64)
+
+
+def _spread(raw: torch.Tensor) -> torch.Tensor:
+    return elu(0.5 * raw) + 1
 
 
 def test_nll_and_crps_are_the_closed_forms(data) -> None:
-    mean, log_var, y = data
-    sd = (0.5 * log_var).exp()
+    mean, raw, y = data
+    sd = _spread(raw)
     z = (y - mean) / sd
-    nll = 0.5 * (math.log(2 * math.pi) + log_var + z.square())
+    nll = 0.5 * (math.log(2 * math.pi) + 2 * sd.log() + z.square())
     phi, cdf = torch.tensor(stats.norm.pdf(z)), torch.tensor(stats.norm.cdf(z))
     crps = sd * (z * (2 * cdf - 1) + 2 * phi - 1 / math.sqrt(math.pi))
-    packed = torch.cat([mean, log_var], -1)
+    packed = torch.cat([mean, raw], -1)
     for loss, want in ((GaussianNLLLoss, nll), (GaussianCRPSLoss, crps)):
-        for y_pred in (packed, (mean, log_var), Normal(mean, sd)):
+        for y_pred in (packed, (mean, raw), Normal(mean, sd)):
             torch.testing.assert_close(loss()(y_pred, y), want.mean())
         torch.testing.assert_close(loss(reduction="none")(packed, y), want)
     joint = GaussianNLLLoss(reduction="none")(Independent(Normal(mean, sd), 1), y)
     torch.testing.assert_close(joint, nll.sum(-1))
+
+
+def test_the_spread_is_exponential_up_to_one_and_linear_beyond() -> None:
+    raw = torch.tensor([-1e3, -8.0, 0.0, 6.0, 1e3], dtype=F64, requires_grad=True)
+    std = GaussianNLLLoss(min_variance=1e-4).distribution((raw, raw)).stddev
+    want = torch.tensor([0.01, math.exp(-4), 1.0, 4.0, 501.0], dtype=F64)
+    torch.testing.assert_close(std, want)
+    (slope,) = torch.autograd.grad(std.sum(), raw)  # 1/2 at 0, where a new network starts
+    torch.testing.assert_close(slope, torch.tensor([0, math.exp(-4) / 2, 0.5, 0.5, 0.5], dtype=F64))
 
 
 @pytest.mark.parametrize("loss", [GaussianNLLLoss, GaussianCRPSLoss, BetaNLLLoss])
@@ -62,11 +76,11 @@ def test_crps_gradients_hold_far_in_the_tails() -> None:
 
 
 def test_beta_scales_the_gradient_by_a_power_of_the_variance(data) -> None:
-    mean, log_var, y = data
-    raw = torch.cat([mean, log_var], -1).requires_grad_()
+    mean, spread, y = data
+    raw = torch.cat([mean, spread], -1).requires_grad_()
     (nll_grad,) = torch.autograd.grad(GaussianNLLLoss(reduction="sum")(raw, y), raw)
     (beta_grad,) = torch.autograd.grad(BetaNLLLoss(0.7, reduction="sum")(raw, y), raw)
-    scale = (0.7 * log_var).exp()
+    scale = _spread(spread) ** 1.4
     torch.testing.assert_close(beta_grad, nll_grad * torch.cat([scale, scale], -1))
     torch.testing.assert_close(BetaNLLLoss(0.0)(raw, y), GaussianNLLLoss()(raw, y))
     with pytest.raises(ValueError, match="beta"):
@@ -74,14 +88,14 @@ def test_beta_scales_the_gradient_by_a_power_of_the_variance(data) -> None:
 
 
 def test_faithful_loss_trains_the_mean_as_squared_error_does(data) -> None:
-    mean, log_var, y = data
-    mean, log_var = mean.requires_grad_(), log_var.requires_grad_()
+    mean, raw, y = data
+    mean, raw = mean.requires_grad_(), raw.requires_grad_()
     weight = torch.tensor([1.0, 0.0, 2.0])
     loss = FaithfulGaussianLoss(weight, reduction="sum")
-    got = torch.autograd.grad(loss((mean, log_var), y), (mean, log_var))
+    got = torch.autograd.grad(loss((mean, raw), y), (mean, raw))
     (by_mse,) = torch.autograd.grad((weight * (mean - y).square()).sum(), mean)
-    nll = GaussianNLLLoss(reduction="sum")((mean.detach(), log_var), y)
-    (by_nll,) = torch.autograd.grad(nll, log_var)
+    nll = GaussianNLLLoss(reduction="sum")((mean.detach(), raw), y)
+    (by_nll,) = torch.autograd.grad(nll, raw)
     torch.testing.assert_close(got[0], by_mse)
     torch.testing.assert_close(got[1], by_nll)
 
@@ -98,14 +112,18 @@ def test_faithful_loss_with_huber_is_linear_for_outliers() -> None:
 
 
 def _dense(raw: torch.Tensor, d: int, min_std: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """The documented layout: means, then the rows of the Cholesky factor."""
-    factor = torch.zeros(len(raw), d, d, dtype=raw.dtype)
-    k = d
-    for i in range(d):
-        for j in range(i + 1):
-            factor[:, i, j] = softplus(raw[:, k]) + min_std if i == j else raw[:, k]
-            k += 1
-    return raw[:, :d], factor @ factor.mT
+    """The documented layout: means, then each regression's slopes times ``d`` and spread.
+
+    The covariance grows target by target: ``y_j`` is its regression plus ``std_j`` times noise.
+    """
+    cov, k = raw.new_zeros(len(raw), 0, 0), d
+    for j in range(d):
+        slopes, s = raw[:, None, k : k + j] / d, raw[:, k + j]
+        k += j + 1
+        cross = slopes @ cov
+        own = cross @ slopes.mT + (_spread(s) + min_std).square()[:, None, None]
+        cov = torch.cat([torch.cat([cov, cross.mT], 2), torch.cat([cross, own], 2)], 1)
+    return raw[:, :d], cov
 
 
 @pytest.mark.parametrize("kind", ["full", "low rank"])
@@ -119,8 +137,8 @@ def test_missing_targets_are_integrated_out(kind) -> None:
     else:
         loss = LowRankGaussianLoss(d, 2, min_std=0.1, reduction="none")
         raw = torch.randn(8, loss.n_outputs, dtype=F64, requires_grad=True)
-        mean, factor = raw[:, :d], raw[:, d : 3 * d].reshape(8, d, 2)
-        cov = factor @ factor.mT + torch.diag_embed((softplus(raw[:, 3 * d :]) + 0.1).square())
+        mean, factor = raw[:, :d], raw[:, d : 3 * d].reshape(8, d, 2) / math.sqrt(d)
+        cov = factor @ factor.mT + torch.diag_embed((_spread(raw[:, 3 * d :]) + 0.1).square())
     mask = torch.rand(8, d) < 0.6
     mask[0], mask[1] = True, False
     want = torch.stack(
@@ -139,6 +157,37 @@ def test_missing_targets_are_integrated_out(kind) -> None:
     torch.testing.assert_close(grad, want_grad)
 
 
+def test_a_full_covariance_is_a_regression_on_the_targets_before() -> None:
+    torch.manual_seed(0)
+    loss, y = MultivariateGaussianLoss(4, min_std=0.1), torch.randn(5, 4, dtype=F64)
+    raw = torch.randn(5, loss.n_outputs, dtype=F64)
+    dist, (mean, cov) = loss.distribution(raw), _dense(raw, 4, 0.1)
+    torch.testing.assert_close(dist.covariance_matrix, cov)
+    torch.testing.assert_close(loss(raw, y), -MultivariateNormal(mean, cov).log_prob(y).mean())
+    # The covariance of 64 regressions has few correct digits in float32: the loss needs none.
+    loss = MultivariateGaussianLoss(64, reduction="none")
+    raw, y = torch.randn(4, loss.n_outputs), torch.randn(4, 64)
+    for mask, rtol in ((None, 1e-5), (torch.rand(4, 64) < 0.8, 0.01)):
+        want = loss(raw.double(), y.double(), mask=mask).float()
+        torch.testing.assert_close(loss(raw, y, mask=mask), want, rtol=rtol, atol=0)
+
+
+def test_an_untrained_network_starts_near_independent_targets() -> None:
+    """The outputs of a plain layer are random. Per target, many of them cost no more than few."""
+    torch.manual_seed(0)
+    for build in (
+        MultivariateGaussianLoss,
+        lambda d: LowRankGaussianLoss(d, 2),
+        lambda d: MixtureDensityLoss(3, d, "full"),
+        GaussianCopulaSplineLoss,
+    ):
+        start = {}
+        for d in (2, 8, 64):
+            loss, y = build(d), torch.randn(4000, d)
+            start[d] = loss(0.5 * torch.randn(4000, loss.n_outputs), y).item() / d
+        assert max(start.values()) < 1.1 * min(start.values()), start
+
+
 def test_nearly_singular_covariance_stays_finite() -> None:
     loss = MultivariateGaussianLoss(3)
     raw = torch.zeros(1, loss.n_outputs).index_fill(1, torch.tensor([3, 5, 8]), -60.0)
@@ -146,50 +195,6 @@ def test_nearly_singular_covariance_stays_finite() -> None:
     value = loss(raw, torch.zeros(1, 3))
     value.backward()
     assert value.isfinite() and raw.grad.isfinite().all()
-
-
-def test_wasserstein_bound_is_exact_when_the_covariances_commute() -> None:
-    """The squared 2-Wasserstein distance, with equality for commuting covariances."""
-    torch.manual_seed(2)
-    mean = torch.randn(2, 3, dtype=F64)
-    q = torch.linalg.qr(torch.randn(3, 3, dtype=F64)).Q
-    a, b = torch.tensor([[1.0, 4.0, 0.25], [2.0, 1.0, 9.0]], dtype=F64)
-    given = [MultivariateNormal(m, (q * v) @ q.T) for m, v in zip(mean, (a, b), strict=True)]
-    want = (mean[0] - mean[1]).square().sum() + (a.sqrt() - b.sqrt()).square().sum()
-    torch.testing.assert_close(GaussianWassersteinBoundLoss()(*given), want)
-    assert GaussianWassersteinBoundLoss()(given[0], given[0]).abs() < 1e-12
-
-    x, z = torch.randn(2, 3, 3, dtype=F64)
-    one, two = x @ x.T + torch.eye(3), z @ z.T + torch.eye(3)
-    values, vectors = torch.linalg.eigh(one)
-    root = (vectors * values.sqrt()) @ vectors.T
-    cross = torch.linalg.eigvalsh(root @ two @ root).sqrt().sum()
-    exact = one.trace() + two.trace() - 2 * cross
-    zero = torch.zeros(3, dtype=F64)
-    bound = GaussianWassersteinBoundLoss()(
-        MultivariateNormal(zero, one), MultivariateNormal(zero, two)
-    )
-    assert exact < bound < 2 * exact + 1e-9
-
-
-def test_wasserstein_bound_masks_weights_and_repeated_eigenvalues() -> None:
-    torch.manual_seed(3)
-    loss, (m, s), w = GaussianWassersteinBoundLoss(), torch.randn(2, 5, 2), torch.rand(5)
-    pred, target = Normal(m, s.exp()), Normal(torch.zeros(5, 2), 1.0)
-    each = m.square() + (s.exp() - 1).square()
-    torch.testing.assert_close(loss(pred, target), each.mean())
-    keep = torch.arange(5) != 1
-    got = loss(Independent(pred, 1), Independent(target, 1), mask=keep, weights=w)
-    torch.testing.assert_close(got, (w * each.sum(-1))[keep].sum() / w[keep].sum())
-    cov = torch.eye(2, dtype=F64).expand(4, 2, 2).clone().requires_grad_()  # repeated eigenvalues
-    zero = torch.zeros(4, 2, dtype=F64)
-    given = MultivariateNormal(zero, 4 * torch.eye(2, dtype=F64))
-    (grad,) = torch.autograd.grad(loss(MultivariateNormal(zero, cov), given), cov)
-    torch.testing.assert_close(grad, (1 - 2.0) / 4 * torch.eye(2, dtype=F64).expand(4, 2, 2))
-    with pytest.raises(TypeError, match="expected Gaussian"):
-        loss(pred, torch.distributions.Laplace(0.0, 1.0))
-    with pytest.raises(ValueError, match="event shapes differ"):
-        loss(pred, Independent(target, 1))
 
 
 def test_huge_mean_weight_recovers_squared_error() -> None:

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 
+import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import MultivariateNormal, TransformedDistribution
 from zuko.transforms import MonotonicRQSTransform  # type: ignore[import-untyped]
 
 from ..utils.validation import validate_positive
 from .base import DistributionLoss
-from .gaussian import lower_triangular
+from .gaussian import regression_factor
 
 __all__ = ["GaussianCopulaSplineLoss"]
 
@@ -20,8 +21,8 @@ class GaussianCopulaSplineLoss(DistributionLoss):
 
     .. math::
 
-        y_j = T_j(u_j), \quad u \sim \mathcal N(\mu, L L^\top), \qquad
-        \ell = -\log \mathcal N\bigl(u; \mu, L L^\top\bigr) + \sum_j \log T_j'(u_j)
+        y_j = T_j(u_j), \quad u \sim \mathcal N(\mu, \Sigma), \qquad
+        \ell = -\log \mathcal N\bigl(u; \mu, \Sigma\bigr) + \sum_j \log T_j'(u_j)
 
     The marginals can take any shape and the dependence is that of a Gaussian: no tail
     dependence, and no curved or multimodal dependence, for which use
@@ -33,13 +34,14 @@ class GaussianCopulaSplineLoss(DistributionLoss):
         bins: Bins ``K`` of each rational-quadratic spline.
         bound: The splines act on ``[-bound, bound]`` and are the identity beyond:
             standardize the targets.
-        min_scale: Smallest diagonal entry of ``L``.
+        min_scale: Smallest spread of a regression in :math:`\Sigma`.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Shapes:
         ``y_pred`` is ``[..., n_outputs]`` with
-        ``n_outputs = D + D (D + 1) / 2 + D (3 K - 1)``: the means, the entries of ``L`` row
-        by row, then the splines. ``target`` and ``mask`` are ``[..., D]``.
+        ``n_outputs = D + D (D + 1) / 2 + D (3 K - 1)``: :math:`\mu` and :math:`\Sigma` in the
+        layout of :class:`MultivariateGaussianLoss`, but with spreads before softplus, then the
+        splines. ``target`` and ``mask`` are ``[..., D]``.
 
     Example:
         >>> import torch
@@ -94,7 +96,7 @@ class GaussianCopulaSplineLoss(DistributionLoss):
         widths, heights, slopes = splines.split((self.bins, self.bins, self.bins - 1), -1)
         base = MultivariateNormal(
             mean,
-            scale_tril=lower_triangular(factor, self.n_targets, self.min_scale),
+            scale_tril=regression_factor(factor, self.n_targets, self.min_scale, F.softplus),
             validate_args=False,
         )
         spline = MonotonicRQSTransform(widths, heights, slopes, bound=self.bound)

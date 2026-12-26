@@ -7,7 +7,7 @@ from typing import Optional
 import torch
 from torch import Tensor
 
-from ..utils.validation import _values_checked
+from ..utils.numerics import traced
 from .base import BaseLoss
 
 __all__ = ["TweedieLoss"]
@@ -93,7 +93,7 @@ class TweedieLoss(BaseLoss):
     ) -> Tensor:
         y_pred = self._outputs(y_pred)
         y = self._observed_target(y_pred, target, mask)
-        if self.p and _values_checked():
+        if self.p and not traced():
             if bool((y <= 0).any() if self.p >= 2 else (y < 0).any()):
                 sign = "positive" if self.p >= 2 else "nonnegative"
                 raise ValueError(f"TweedieLoss(p={self.p:g}) needs {sign} targets")

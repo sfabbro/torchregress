@@ -1,11 +1,14 @@
-"""The training loop shared by ``torchregress.joint``: early stopping, skipped batches, and
-the accelerator path that takes a step without a host sync."""
+"""The training loop shared by ``torchregress.joint``: early stopping, averaged weights,
+skipped batches and CUDA graphs."""
 
 from __future__ import annotations
+
+from typing import Any, Optional
 
 import pytest
 import torch
 from torch import Tensor, nn
+from torch.optim.optimizer import register_optimizer_step_post_hook
 
 import torchregress.joint._common as common
 from tests.accelerator import DEVICE
@@ -19,60 +22,108 @@ def _problem(seed: int = 0) -> tuple[Tensor, Tensor]:
     return x, y
 
 
-def _fit(skip_every: int, deferred: bool, monkeypatch: pytest.MonkeyPatch, **kw: object):
-    """Train a linear model; every batch whose first position is a multiple of
-    ``skip_every`` returns a NaN loss."""
-    devices = ("cuda", "mps", "cpu") if deferred else ("cuda", "mps")
-    monkeypatch.setattr(common, "_DEFERRED_DEVICES", devices)
+def test_the_model_is_a_weighted_mean_of_all_steps() -> None:
+    """Step ``t`` of ``T`` has a weight proportional to ``t (t + 1) ... (t + k - 2)``, the
+    polynomial averaging of Shamir and Zhang (2013); the validation sees that mean."""
+    x, y = _problem()
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(3, 4), nn.BatchNorm1d(4), nn.Linear(4, 1))
+    steps: list[list[Tensor]] = []
+    hook = register_optimizer_step_post_hook(
+        lambda *_: steps.append([t.detach().clone() for t in model.state_dict().values()])
+    )
+    seen: list[Tensor] = []
+
+    def val_loss() -> Tensor:
+        seen.append(model[0].weight.detach().clone())
+        return -torch.tensor(float(len(seen)))  # the last epoch is the best
+
+    try:
+        train(
+            model,
+            lambda idx: (model(x[idx]) - y[idx]).square().mean(),
+            300,
+            val_loss,
+            max_epochs=3,
+            patience=5,
+            batch_size=32,
+            lr=1e-1,
+            generator=torch.Generator().manual_seed(1),
+        )
+    finally:
+        hook.remove()
+    t = torch.arange(1.0, len(steps) + 1, dtype=torch.float64)
+    share = torch.stack([t + i for i in range(common._RECENT - 1)]).log().sum(0).softmax(0)
+    for name, got, *all_steps in zip(
+        model.state_dict(), model.state_dict().values(), *steps, strict=True
+    ):
+        if got.is_floating_point():  # the parameters and the statistics of the batches
+            want = torch.einsum("t,t...->...", share, torch.stack(all_steps).double())
+            torch.testing.assert_close(got.double(), want, rtol=1e-5, atol=1e-6, msg=name)
+    assert len(steps) == 30 and torch.equal(seen[-1], model[0].weight)
+
+
+def _fit(skip_every: int, **kw: Any) -> tuple[Any, nn.Linear, list[Tensor], list[Tensor]]:
+    """Train a linear model with a NaN loss on every batch whose first position is a multiple
+    of ``skip_every``; also returns the batches and the weights after each step."""
     x, y = _problem()
     torch.manual_seed(0)
     model = nn.Linear(3, 1)
-    calls: list[int] = []
+    batches: list[Tensor] = []
+    weights: list[Tensor] = []
 
     def batch_loss(idx: Tensor) -> Tensor:
-        calls.append(int(idx[0]))
+        batches.append(idx)
         loss = (model(x[idx]) - y[idx]).square().mean()
-        if skip_every and int(idx[0]) % skip_every == 0:
-            return loss * float("nan")
-        return loss
+        return loss * float("nan") if int(idx[0]) % skip_every == 0 else loss
 
-    result = train(
-        model,
-        batch_loss,
-        300,
-        lambda: (model(x[300:]) - y[300:]).square().mean(),
-        max_epochs=20,
-        patience=50,
-        batch_size=32,
-        lr=1e-2,
-        generator=torch.Generator().manual_seed(1),
-        skip_nonfinite=True,
-        **kw,  # type: ignore[arg-type]
+    hook = register_optimizer_step_post_hook(
+        lambda *_: weights.append(model.weight.detach().clone())
     )
-    return model, result, calls
+    try:
+        result = train(
+            model,
+            batch_loss,
+            300,
+            lambda: (model(x[300:]) - y[300:]).square().mean(),
+            max_epochs=20,
+            patience=50,
+            batch_size=32,
+            lr=1e-2,
+            generator=torch.Generator().manual_seed(1),
+            skip_nonfinite=True,
+            **kw,
+        )
+    finally:
+        hook.remove()
+    return result, model, batches, weights
 
 
-def test_deferred_path_skips_the_same_batches_and_trains_the_same_model(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("clip_norm", [None, 0.5])
+def test_the_steps_are_those_of_a_plain_loop_without_the_skipped_batches(
+    clip_norm: Optional[float],
 ) -> None:
     with pytest.warns(RuntimeWarning, match="skipped"):
-        plain, r_plain, c_plain = _fit(5, False, monkeypatch, weight_decay=1e-3)
-    with pytest.warns(RuntimeWarning, match="skipped"):
-        fused, r_fused, c_fused = _fit(5, True, monkeypatch, weight_decay=1e-3)
-    assert c_plain == c_fused  # same permutations, same batches
-    assert r_plain.n_skipped == r_fused.n_skipped > 0
-    assert r_plain.n_steps == r_fused.n_steps
-    assert r_plain.best_epoch == r_fused.best_epoch
-    for a, b in zip(plain.parameters(), fused.parameters(), strict=True):
-        torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-6)
+        result, _, batches, weights = _fit(5, weight_decay=1e-3, clip_norm=clip_norm)
+    x, y = _problem()
+    torch.manual_seed(0)
+    plain = nn.Linear(3, 1)
+    opt = torch.optim.AdamW(plain.parameters(), lr=1e-2, weight_decay=1e-3)
+    for idx, weight in zip(batches, weights, strict=True):
+        if int(idx[0]) % 5:
+            opt.zero_grad()
+            (plain(x[idx]) - y[idx]).square().mean().backward()
+            if clip_norm is not None:
+                nn.utils.clip_grad_norm_(plain.parameters(), clip_norm)
+            opt.step()
+        torch.testing.assert_close(weight, plain.weight, rtol=1e-5, atol=1e-6)
+    skipped = sum(int(idx[0]) % 5 == 0 for idx in batches)
+    assert result.n_skipped == skipped > 0 and result.n_steps == len(batches) - skipped
 
 
-@pytest.mark.parametrize("deferred", [False, True])
-def test_training_raises_when_every_batch_is_skipped(
-    deferred: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_training_raises_when_every_batch_is_skipped() -> None:
     with pytest.raises(RuntimeError, match="not finite on any"):
-        _fit(1, deferred, monkeypatch)
+        _fit(1)
 
 
 def test_training_on_the_accelerator_skips_non_finite_batches() -> None:

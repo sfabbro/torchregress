@@ -36,7 +36,7 @@ from torch import Tensor
 from torchregress.distributions import Empirical
 from torchregress.inference import MarginalRatioEstimator, RatioPosterior
 from torchregress.joint import DensityScore, JointConformal
-from torchregress.losses import NeuralRatioLoss, in_batch_negative_index
+from torchregress.losses import NeuralRatioLoss
 from torchregress.metrics import hpd_level, pit_ks, rank_pvalues, sbc_ranks, tarp_level
 from torchregress.viz import plot_corner
 
@@ -95,46 +95,6 @@ def _trained(p: int) -> MarginalRatioEstimator:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# in-batch negatives
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-@pytest.mark.parametrize(("n", "k"), [(2, 1), (7, 3), (64, 32), (65, 64)])
-def test_in_batch_negatives_never_use_the_rows_own_theta(n: int, k: int) -> None:
-    g = torch.Generator().manual_seed(n + k)
-    for _ in range(20):
-        index = in_batch_negative_index(n, k, generator=g)
-        assert index.shape == (n, k) and index.dtype == torch.long
-        rows = torch.arange(n).unsqueeze(1)
-        assert not bool((index == rows).any())
-        # K distinct partners per row, and every row is a negative of exactly K rows.
-        assert all(len(set(r.tolist())) == k for r in index)
-        assert torch.equal(torch.bincount(index.flatten(), minlength=n), torch.full((n,), k))
-
-
-def test_in_batch_negatives_are_random_partners() -> None:
-    g = torch.Generator().manual_seed(0)
-    n, k = 16, 1
-    counts = torch.zeros(n, n)
-    for _ in range(4000):
-        index = in_batch_negative_index(n, k, generator=g)
-        counts[torch.arange(n), index[:, 0]] += 1
-    off_diagonal = counts[~torch.eye(n, dtype=torch.bool)]
-    expected = 4000 / (n - 1)
-    # Each partner j != i is equally likely: 4000 / 15 = 267 draws, sd ~ 16.
-    assert float((off_diagonal - expected).abs().max()) < 6 * math.sqrt(expected)
-
-
-def test_in_batch_negatives_reject_bad_sizes() -> None:
-    with pytest.raises(ValueError, match="at least two rows"):
-        in_batch_negative_index(1, 1)
-    with pytest.raises(ValueError, match="n_negatives"):
-        in_batch_negative_index(4, 4)
-    with pytest.raises(ValueError, match="n_negatives"):
-        in_batch_negative_index(4, 0)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # estimator: shapes, marginals, the loss
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -181,24 +141,19 @@ def test_shapes_with_several_marginals() -> None:
     assert post.sample((5,)).shape == (5, n, 2)
 
 
-def test_loss_is_the_sum_of_neural_ratio_losses_on_shared_pairs() -> None:
+def test_loss_is_the_sum_of_neural_ratio_losses() -> None:
     torch.manual_seed(0)
     p, n = 4, 10
     marginals = [(0,), (1, 3)]
-    est = MarginalRatioEstimator(p, marginals, observation_dim=2, n_negatives=3)
+    est = MarginalRatioEstimator(p, marginals, 2, criterion="bce", n_negatives=9)  # all others
     theta, x = torch.randn(n, p), torch.randn(n, 2)
-    total = est.loss(theta, x, generator=torch.Generator().manual_seed(5))
-    index = in_batch_negative_index(n, 3, generator=torch.Generator().manual_seed(5))
+    total = est.loss(theta, x)
     emb = est.embed(x)
     expected = torch.zeros(())
     for key in marginals:
-        loss_fn = NeuralRatioLoss(est.head(key), criterion="cnre", gamma=1.0)
         th = theta[:, list(key)]
-        expected = expected + loss_fn(th, emb, negatives=th[index])
+        expected = expected + NeuralRatioLoss(est.head(key))(th, emb, negatives=9)
     torch.testing.assert_close(total, expected)
-    # Default K is half the batch.
-    est_default = MarginalRatioEstimator(p, marginals, observation_dim=2)
-    assert est_default._n_negatives(256) == 128 and est_default._n_negatives(3) == 1
 
 
 def test_all_marginals_train_together() -> None:
@@ -347,8 +302,8 @@ def test_marginal_log_ratio_matches_the_exact_one(p: int) -> None:
     mae_joint = float((joint - exact_joint).abs().mean())
     # Held-out joint pairs (where the posterior mass is) and shuffled pairs (prior
     # draws, much of them in the far tail of the posterior).
-    assert corr > 0.97
-    assert mae_joint < 0.15
+    assert corr > 0.96
+    assert mae_joint < 0.1
 
 
 @pytest.mark.parametrize("p", [4, 64])

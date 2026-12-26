@@ -12,6 +12,7 @@ from torch import Tensor
 
 from torchregress.distributions import interval
 from torchregress.inference import doubly_robust_scores, partially_linear_effect
+from torchregress.inference.orthogonal import _splines
 
 # ------------------------------------------------------- partially linear model
 
@@ -40,6 +41,60 @@ def test_effect_covers_the_truth_where_the_plain_slope_is_biased() -> None:
     assert torch.tensor(errors).std() == pytest.approx(sum(scales) / 300, rel=0.1)
     y, t, _ = _continuous(20_000, 0)
     assert torch.cov(torch.stack([t, y]))[0, 1] / t.var() > 3.0  # the slope that ignores z
+
+
+def test_default_effect_covers_the_truth_with_few_rows_for_each_confounder() -> None:
+    covered = 0
+    for seed in range(300):
+        g = torch.Generator().manual_seed(seed)
+        z = torch.randn(150, 5, generator=g)
+        shared = torch.sin(2.0 * z).sum(1)
+        t = shared + 0.5 * (0.4 + z[:, 0].abs()) * torch.randn(150, generator=g)
+        y = 1.5 * t + shared + 0.5 * (0.4 + z[:, 0].abs()) * torch.randn(150, generator=g)
+        low, high = interval(partially_linear_effect(y, t, z), alpha=0.1)
+        covered += int(low <= 1.5 <= high)
+    assert 0.85 < covered / 300 < 0.95
+
+
+def test_default_effect_is_least_squares_on_splines_with_the_error_hc2() -> None:
+    y, t, z = (v.double() for v in _continuous(80, 5))
+    est = partially_linear_effect(y, t, z)
+    design = torch.cat([_splines(z), t.unsqueeze(-1)], 1)
+    inverse = torch.linalg.inv(design.mT @ design)
+    beta = inverse @ design.mT @ y
+    torch.testing.assert_close(est.mean, beta[-1])
+    rest = torch.eye(80).double() - design @ inverse @ design.mT  # what is left of the targets
+    row = (design @ inverse)[:, -1].square() / rest.diagonal()
+    torch.testing.assert_close(est.scale.square(), (row * (rest @ y).square()).sum())
+    # The square of that error is a quadratic form of the noise, y.mT @ form @ y.
+    form = rest @ row.diag() @ rest
+    torch.testing.assert_close(est.df, form.trace() ** 2 / (form @ form).trace())
+
+
+def test_splines_of_a_confounder_are_natural_cubics() -> None:
+    z = torch.randn(200, 1, generator=torch.Generator().manual_seed(0)).double()
+    basis = _splines(z)
+    assert 35 <= basis.shape[1] <= 40
+    outer, inner = z[:, 0].argsort()[[0, 1, 2]], z[:, 0].argsort()[60:140]
+    x = (z[:, 0] - z[:, 0].mean()) / 2.0
+    for curve in (x, torch.sin(3.0 * x)):  # a line exactly, a smooth curve closely
+        left = curve - basis @ torch.linalg.lstsq(basis, curve.unsqueeze(-1)).solution[:, 0]
+        assert left[inner].abs().max() < 1e-3
+    assert left[outer].abs().max() < 0.02
+
+
+def test_binary_constant_and_rare_confounders() -> None:
+    y, t, z = _continuous(300, 6)
+    group = (z[:, 0] > 0.3).float()
+    rare = torch.zeros(300)
+    rare[7] = 1.0  # a column of its own for this row, which then says nothing about the effect
+    est = partially_linear_effect(y + 3.0 * group, t, torch.column_stack([z, group]))
+    more = torch.column_stack([z, group, torch.full((300,), 2.0)])
+    assert float(partially_linear_effect(y, t, more).mean) == pytest.approx(1.5, abs=0.2)
+    assert float(est.mean) == pytest.approx(1.5, abs=0.2)
+    y[7] = 1e4
+    alone = partially_linear_effect(y, t, torch.column_stack([z, rare]))
+    assert float(alone.mean) == pytest.approx(1.5, abs=0.2) and float(alone.stddev) < 0.2
 
 
 def test_effect_is_the_regression_of_residuals_fitted_on_the_other_folds() -> None:
@@ -167,6 +222,10 @@ def test_wrong_inputs_are_refused() -> None:
         partially_linear_effect(y, t[:10], z)
     with pytest.raises(ValueError, match="finite"):
         partially_linear_effect(y, t, z * torch.nan)
+    with pytest.raises(ValueError, match="those of a model"):
+        partially_linear_effect(y, t, z, folds=5)
+    with pytest.raises(ValueError, match="too few for 2 confounders"):
+        partially_linear_effect(y[:4], t[:4], z[:4])
     with pytest.raises(ValueError, match="few distinct values"):
         doubly_robust_scores(y, torch.randn(40), z, **models)
     with pytest.raises(ValueError, match="min_propensity"):

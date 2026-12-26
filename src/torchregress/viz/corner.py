@@ -28,6 +28,7 @@ from torch import Tensor
 from torch.distributions import Distribution
 
 from torchregress.conformal._crossfit import n_rows, take_rows
+from torchregress.distributions.pytree import _lean
 from torchregress.joint.regions import JointRegion, MahalanobisScore, MaxResidualScore
 
 from ._common import MAIN, PALETTE, as_numpy
@@ -57,7 +58,7 @@ def _draws(obj: Any, row: int, n_samples: int, name: str) -> np.ndarray:
         except TypeError:
             pass
         with torch.no_grad():
-            obj = obj.sample((n_samples,)).reshape(n_samples, -1, *obj.event_shape)
+            obj = _lean(obj).sample((n_samples,)).reshape(n_samples, -1, *obj.event_shape)
     out = as_numpy(obj)
     if out.ndim == 3 or isinstance(obj, Distribution):
         out = out[:, row]
@@ -173,7 +174,7 @@ class _RegionLevel:
         self.style = _REGION_STYLES[index % len(_REGION_STYLES)]
         self.box: Optional[np.ndarray] = None  # [d, 2]
         self.draws: Optional[np.ndarray] = None
-        self.ellipse: Optional[tuple[np.ndarray, np.ndarray]] = None  # centre, scaled covariance
+        self.ellipse: Optional[tuple[np.ndarray, np.ndarray]] = None  # centre, image of a sphere
         score, state = region.score, region._state
         if math.isinf(float(region.threshold[row, level])):
             self.label += " (unbounded, not drawn)"
@@ -182,9 +183,9 @@ class _RegionLevel:
             lower, upper = (b.reshape(b.shape[0], -1, b.shape[-1]) for b in (lower, upper))
             self.box = as_numpy(torch.stack([lower[row, level], upper[row, level]], -1))
             if isinstance(score, MahalanobisScore):
-                mean, cov = as_numpy(state["mean"][row]), as_numpy(state["cov"][row])
-                radius2 = (self.box[0, 1] - mean[0]) ** 2 / cov[0, 0]
-                self.ellipse = mean, cov * radius2
+                mean, factor = as_numpy(state["mean"][row]), as_numpy(state["chol"][row])
+                radius = (self.box[0, 1] - mean[0]) / np.linalg.norm(factor[0])
+                self.ellipse = mean, factor * radius
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
@@ -202,12 +203,11 @@ class _RegionLevel:
             kw = dict(colors=[_REGION], linestyles=[self.style], linewidths=1.4, zorder=5)
             ax.contour(gx, gy, density.T, levels=_thresholds(at_draws, [0.99]), **kw)
         elif self.ellipse is not None:
-            # An ellipsoid projects onto two axes as the ellipse of their covariance block.
-            mean, cov = self.ellipse
-            values, vectors = np.linalg.eigh(cov[np.ix_(pair, pair)])
+            mean, factor = self.ellipse
+            vectors, axes, _ = np.linalg.svd(factor[pair], full_matrices=False)
             angle = np.linspace(0.0, 2.0 * math.pi, 200)
             circle = np.stack([np.cos(angle), np.sin(angle)])
-            pts = mean[pair, None] + vectors * np.sqrt(np.clip(values, 0.0, None)) @ circle
+            pts = mean[pair, None] + vectors * axes @ circle
             ax.plot(*pts, **kw)
         elif self.box is not None:
             (x0, x1), (y0, y1) = self.box[pair]

@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 import torch
 from scipy.stats import norm, rv_histogram
 from torch import Tensor
 from torch.distributions import Normal
 
-from torchregress.distributions import Empirical, Histogram, QuantileDistribution
-from torchregress.distributions._univariate import _normal_scores
+from torchregress.distributions import (
+    Empirical,
+    Histogram,
+    QuantileDistribution,
+    interval,
+    tree_map,
+)
+from torchregress.distributions._univariate import _cdf_ends, _normal_scores
+from torchregress.metrics import pit, pit_ks
 
 F64 = torch.float64
 LEVELS = torch.arange(1, 32, dtype=F64) / 32
@@ -32,7 +40,7 @@ def _integral(density: Tensor, y: Tensor) -> Tensor:
 # ----------------------------------------------------------------------- draws
 
 
-def test_draws_have_the_empirical_cdf_and_linear_quantiles() -> None:
+def test_draws_have_the_empirical_cdf_and_the_quantiles_of_one_more_draw() -> None:
     draws = torch.randn(101, 4, dtype=F64)
     dist = Empirical(draws)
     at = torch.randn(7, 4, dtype=F64)
@@ -40,7 +48,8 @@ def test_draws_have_the_empirical_cdf_and_linear_quantiles() -> None:
     torch.testing.assert_close(dist.cdf(at), expected)
     for level in (0.0, 0.025, 0.37, 1.0):
         q = torch.tensor(level, dtype=F64)
-        torch.testing.assert_close(dist.icdf(q), draws.quantile(q, 0))
+        expected = np.quantile(draws.numpy(), level, axis=0, method="weibull")
+        torch.testing.assert_close(dist.icdf(q), torch.from_numpy(expected))
     torch.testing.assert_close(dist.mean, draws.mean(0))
     torch.testing.assert_close(dist.variance, draws.var(0))
     joint = Empirical(draws, event_dims=1)
@@ -51,6 +60,33 @@ def test_draws_have_the_empirical_cdf_and_linear_quantiles() -> None:
             call(at)
     with pytest.raises(NotImplementedError, match="no density"):
         dist.log_prob(at)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, F64])
+def test_shares_of_draws_count_ties_and_name_the_unknown(dtype: torch.dtype) -> None:
+    draws = torch.randint(0, 4, (30, 5)).to(dtype)
+    draws[3, 1] = math.nan
+    dist = Empirical(draws)
+    at = torch.arange(-1, 5).to(dtype).unsqueeze(-1)  # six values for every row
+    below, upto = _cdf_ends(dist, at)
+    for share, compare in ((below, torch.lt), (upto, torch.le), (dist.cdf(at), torch.le)):
+        expected = compare(draws.unsqueeze(1), at).to(dtype).mean(0)
+        expected[:, 1] = math.nan  # one draw of this row is NaN
+        torch.testing.assert_close(share, expected, equal_nan=True)
+    assert dist.cdf(torch.full((5,), math.nan, dtype=dtype)).isnan().all()
+    one, five = Empirical(draws[:, :1]), at[:5, 0]  # five values widen its single row
+    torch.testing.assert_close(one.cdf(five), one.cdf(at[:5])[:, 0])
+
+
+def test_sorted_draws_are_kept_unless_they_carry_gradients() -> None:
+    dist = Empirical(torch.randn(50, 3))
+    q = torch.tensor(0.3)
+    assert dist._ordered() is dist._ordered()
+    draws = torch.randn(50, 3, requires_grad=True)
+    dist = Empirical(draws)
+    for _ in range(2):  # a kept graph would be gone the second time
+        (grad,) = torch.autograd.grad(dist.icdf(q).sum(), draws)
+        torch.testing.assert_close(grad.sum(0), torch.ones(3))
 
 
 def test_the_axis_of_the_draws_can_be_anywhere() -> None:
@@ -117,14 +153,101 @@ def test_crossed_and_tied_quantiles_become_valid() -> None:
     crossed = QuantileDistribution(levels, torch.tensor([[0.0, 1.0, -1.0]], dtype=F64))
     y = torch.linspace(-3, 3, 13, dtype=F64).unsqueeze(-1)
     torch.testing.assert_close(ordered.cdf(y), crossed.cdf(y))
-    # A point mass: the density is high and finite, and the quantiles increase.
+    # A point mass: the density is high and finite, and the quantiles are its value.
     for dtype in (torch.float32, F64):
         atom = QuantileDistribution(levels, torch.full((1, 3), 1000.0, dtype=dtype))
-        u = torch.linspace(0.01, 0.99, 99, dtype=dtype).unsqueeze(-1)
-        y = atom.icdf(u)
-        assert bool((y.diff(dim=0) > 0).all()) or dtype == torch.float32
+        y = atom.icdf(torch.linspace(0.01, 0.99, 99, dtype=dtype).unsqueeze(-1))
+        assert bool((y[9:-9] == 1000.0).all())
         assert bool(torch.isfinite(atom.log_prob(y)).all())
         torch.testing.assert_close(y, torch.full_like(y, 1000.0), rtol=1e-4, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+@pytest.mark.parametrize("zero", [0.0, 4096.0])
+def test_equal_quantiles_are_a_narrow_peak_around_their_value(
+    zero: float, dtype: torch.dtype
+) -> None:
+    levels = torch.arange(1, 200, dtype=dtype) / 200
+    values = zero + torch.arange(199.0, dtype=dtype).div(50, rounding_mode="floor")  # 0, 1, 2, 3
+    dist = QuantileDistribution(levels, values)
+    assert torch.equal(dist.values, values)
+    apart = 1e-4 if zero == 0.0 or dtype == F64 else 0.03  # neighbouring numbers are 5e-4 apart
+    ends = zero + torch.tensor([-apart, 0.0, apart], dtype=dtype)
+    expected = torch.tensor([0.0, levels[49], levels[49]], dtype=dtype)
+    torch.testing.assert_close(dist.cdf(ends), expected, rtol=0.0, atol=2e-2)
+    assert bool(torch.isfinite(dist.log_prob(values)).all())
+
+
+@pytest.mark.parametrize("limit", [0.0, 2.5])
+def test_the_cdf_rises_through_equal_and_nearly_equal_quantiles(limit: float) -> None:
+    # As from boosted trees at the limit of a target: some equal, others off by rounding.
+    levels = torch.tensor([0.05, 0.25, 0.5, 0.6, 0.75, 0.9, 0.95, 0.975, 0.99], dtype=F64)
+    off = torch.tensor([-3.0, -1.0, -6e-7, -4e-7, -2e-7, -2e-12, 0.0, 0.0, 0.06], dtype=F64)
+    dist = QuantileDistribution(levels, limit + off)
+    u = torch.linspace(0.001, 0.999, 999, dtype=F64)
+    x = dist.icdf(u)
+    assert bool((x.diff() >= 0.0).all())
+    below, upto = _cdf_ends(dist, x)
+    assert bool(((below <= u + 1e-3) & (u <= upto + 1e-3)).all())
+    torch.testing.assert_close(dist.cdf(dist.values[:6]), levels[:6], atol=1e-3, rtol=0.0)
+    torch.testing.assert_close(dist.cdf(dist.values[6]), levels[7])
+    y = torch.cat([x, limit + torch.tensor([-1e-14, 1e-14], dtype=F64)]).sort().values
+    assert bool((dist.cdf(y).diff() >= 0.0).all())
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, F64])
+def test_the_value_of_several_quantiles_is_a_point_mass(dtype: torch.dtype) -> None:
+    # An amount: zero with probability 0.6, else exponential.
+    levels = torch.arange(1, 100, dtype=dtype) / 100
+    units = torch.tensor([[1.0], [1e-17]], dtype=dtype)
+    amounts = torch.where(levels < 0.605, 0.0, -torch.log((1 - levels) / 0.4))
+    dist = QuantileDistribution(levels, amounts * units)
+    zero = torch.zeros(2, dtype=dtype)
+    below, upto = _cdf_ends(dist, zero)
+    torch.testing.assert_close(below, zero + levels[0])
+    torch.testing.assert_close(upto, zero + 0.6)
+    assert torch.equal(dist.cdf(zero), upto) and torch.equal(dist.icdf(zero + 0.3), zero)
+    draws = dist.sample((20_000,))
+    assert abs(float((draws == 0.0).double().mean()) - 0.59) < 0.01  # one level lies below zero
+    # An interval holds zero wherever its end falls among the zeros, and nothing else moves.
+    for alpha in (0.05, 0.5, 0.9, 1.0 - 1e-3):
+        lower, upper = interval(dist, alpha=alpha)
+        assert bool((lower <= 0.0).all() and (upper >= 0.0).all())
+        torch.testing.assert_close(lower / dist.values[:, -1], zero, rtol=0.0, atol=1e-4)
+    # The PIT of zeros is uniform up to 0.6.
+    many = tree_map(lambda t: t[:1].expand((4000,) + t.shape[1:]), dist)
+    u = pit(many, torch.zeros(4000, dtype=dtype))
+    assert 0.0 < float(u.min()) < 0.02 and 0.58 < float(u.max()) < 0.61
+    assert abs(float(u.mean()) - 0.305) < 0.01
+
+
+@pytest.mark.parametrize("n", [19, 20, 100])
+def test_intervals_of_draws_cover_one_more_draw(n: int) -> None:
+    z = torch.randn(n + 1, 40_000, generator=torch.Generator().manual_seed(n))
+    for alpha in (0.1, 0.4):
+        lower, upper = interval(Empirical(z[:n]), alpha=alpha)
+        cover = float(((z[n] >= lower) & (z[n] <= upper)).double().mean())
+        assert cover == pytest.approx(1.0 - alpha, abs=0.006)
+    if n == 19:
+        ends = z[:n].amin(0), z[:n].amax(0)
+        torch.testing.assert_close(interval(Empirical(z[:n]), alpha=0.1), ends)
+
+
+def test_the_pit_among_draws() -> None:
+    draws = Empirical(torch.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 5.0]).unsqueeze(1))
+    y = torch.tensor([0.0, 1.0, 2.0, 4.0, 6.0, -1.0]).unsqueeze(1)
+    below, upto = _cdf_ends(draws, y)
+    torch.testing.assert_close(below[:, 0], torch.tensor([0.0, 3.0, 5.0, 7.0, 8.0, 0.0]) / 8)
+    torch.testing.assert_close(upto[:, 0], torch.tensor([3.0, 5.0, 6.0, 7.0, 8.0, 0.0]) / 8)
+    many = Empirical(draws.samples.expand(8, 5000))
+    for value, first, last in ((0.0, 0, 4), (1.0, 3, 6), (4.0, 7, 8), (6.0, 8, 9), (-1.0, 0, 1)):
+        u = pit(many, torch.full((5000,), value))
+        torch.testing.assert_close(u.min(), torch.tensor(first / 9), rtol=0.0, atol=1e-3)
+        torch.testing.assert_close(u.max(), torch.tensor(last / 9), rtol=0.0, atol=1e-3)
+    # Uniform for one more draw, however few there are and however many are equal.
+    g = torch.Generator().manual_seed(0)
+    for z in (torch.randn(5, 20_000, generator=g), torch.poisson(torch.ones(5, 20_000), g)):
+        assert float(pit_ks(pit(Empirical(z[:4]), z[4]))) < 0.012
 
 
 def test_outer_quantiles_that_coincide_do_not_end_the_density() -> None:

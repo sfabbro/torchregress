@@ -75,7 +75,6 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from torchregress.experimental.drift.budget import selection_weight_box
 from torchregress.inference.ppi_distribution import DistributionEstimate, DistributionPPI
 from torchregress.utils.numerics import row_blocks
 
@@ -145,9 +144,7 @@ def gold_weight_box(
 
     The true selection probability has odds within a factor ``gamma`` of the nominal
     one, so the inverse-probability weight ``1 / pi`` lies in
-    ``[1 + (1/pi0 - 1)/gamma, 1 + gamma (1/pi0 - 1)]``
-    (:func:`~torchregress.experimental.drift.selection_weight_box` with
-    ``target="population"``), times the analysis weight.
+    ``[1 + (1/pi0 - 1)/gamma, 1 + gamma (1/pi0 - 1)]``, times the analysis weight.
 
     Args:
         nominal_probability: Nominal ``pi0`` at each gold row, in ``(0, 1]``.  It may
@@ -160,9 +157,12 @@ def gold_weight_box(
         ``(lower, upper)`` float64 ``[n]`` tensors.
     """
     pi0 = _probability(nominal_probability, "nominal_probability")
-    lo, hi = selection_weight_box(pi0, gamma, target="population")
+    gamma = float(gamma)
+    if not 1.0 <= gamma < math.inf:
+        raise ValueError(f"gamma must be finite and >= 1, got {gamma}")
+    odds = 1.0 / pi0 - 1.0
     a = _analysis(analysis_weights, pi0.numel(), pi0)
-    return a * lo, a * hi
+    return a * (1.0 + odds / gamma), a * (1.0 + odds * gamma)
 
 
 def _check_box(lower: Tensor, upper: Tensor, n: int) -> tuple[Tensor, Tensor]:

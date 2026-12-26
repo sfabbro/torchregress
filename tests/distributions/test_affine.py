@@ -12,11 +12,11 @@ import pytest
 import torch
 import torch.distributions as D
 
-from torchregress.distributions import propagate, tree_map
+from torchregress.distributions import StudentTMixture, interval, propagate, tree_map
 from torchregress.distributions._affine import AffineTransformed, scale_about, shift
 from torchregress.distributions.operators import Censored, Mixture, Truncated, _cdf
 
-from ._cases import CASES, N
+from ._cases import CASES, N, P, _pos, _r, _tril
 
 F64 = torch.float64
 
@@ -144,6 +144,66 @@ def test_moments_move_with_the_map(name: str) -> None:
     out, center, slope, delta = _map(d, "scale_about")
     torch.testing.assert_close(out.mean, _forward(mean, center, slope, delta), rtol=1e-7, atol=1e-7)
     torch.testing.assert_close(out.variance, slope.square() * var, rtol=1e-7, atol=1e-7)
+
+
+SYMMETRIC = {
+    "Normal",
+    "Normal_float_scale",
+    "Laplace",
+    "Cauchy",
+    "StudentT",
+    "Independent",
+    "MixtureSameFamily",
+    "MixtureSameFamily_shared_weights",
+    "Empirical",
+    "Mixture",
+}
+JOINT = {
+    **{
+        name: CASES[name]
+        for name in ("MultivariateNormal", "LowRankMultivariateNormal", "MixtureSameFamily_mvn")
+    },
+    "StudentTMixture": CASES["StudentTMixture"],
+    "StudentTMixture_diag": CASES["StudentTMixture_diag"],
+    "StudentTMixture_precision": lambda: StudentTMixture(
+        _r(N, 2), _r(N, 2, P), precision_tril=_tril(N, 2), df=5.0
+    ),
+}
+
+
+@pytest.mark.parametrize("name", [*CONTINUOUS, *JOINT])
+def test_negative_factors_mirror_the_law(name: str) -> None:
+    """Magnitudes from logarithms of fluxes: ``25 - 2.5 x``, here for every other row."""
+    d = {**ALL, **JOINT}[name]()
+    shape, n = d.batch_shape + d.event_shape, len(d.event_shape)
+    down = torch.arange(shape.numel()).reshape(shape) % 2 == 0
+    units = D.AffineTransform(25.0 + _r(*shape), torch.where(down, -2.5, 1.0) * _pos(*shape))
+    out = propagate(units, d)
+    if name in SYMMETRIC | set(JOINT):
+        assert type(out) is type(d)
+    else:
+        assert isinstance(out, AffineTransformed)
+    torch.manual_seed(0)
+    x = _r(7, *shape) if "shared" in name else d.sample((7,))
+    y = units.loc + units.scale * x.to(F64)
+    tol = {"rtol": 1e-6, "atol": 1e-6} if x.dtype == F64 else {"rtol": 1e-4, "atol": 1e-4}
+    if name != "Empirical":
+        slope = units.scale.abs().log()
+        want = d.log_prob(x).double() - (slope.sum(-1) if n else slope)
+        seen = x != d.low if name == "Censored" else want.isfinite()  # a limit keeps its mass
+        torch.testing.assert_close(out.log_prob(y).double()[seen], want[seen], **tol)
+    if name not in {"FisherSnedecor", "VonMises"} | set(JOINT):  # those two have no CDF
+        low, high = (units(end) for end in interval(d, alpha=0.2))
+        want = torch.minimum(low, high), torch.maximum(low, high)
+        torch.testing.assert_close(interval(out, alpha=0.2), want, **tol, check_dtype=False)
+    if name in SYMMETRIC - {"Cauchy"} | set(JOINT):
+        torch.testing.assert_close(out.mean, units(d.mean), **tol)
+        torch.testing.assert_close(out.variance, units.scale.square() * d.variance, **tol)
+
+
+def test_a_factor_of_zero_is_refused() -> None:
+    with pytest.raises(ValueError, match="cannot be zero"):
+        propagate(D.AffineTransform(0.0, torch.tensor([1.0, 0.0])), D.Normal(torch.zeros(2), 1.0))
 
 
 def test_scalar_maps_and_gradients() -> None:

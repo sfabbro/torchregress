@@ -1,13 +1,14 @@
 """Point metrics against scikit-learn, SciPy and NumPy."""
 
 import math
+from functools import partial
 
 import numpy as np
 import pytest
 import scipy.stats as st
 import sklearn.metrics as skm
 import torch
-from torch.distributions import Normal
+from torch.distributions import Cauchy, Independent, LogNormal
 
 import torchregress.metrics as M
 
@@ -56,7 +57,7 @@ def test_matches_sklearn_with_row_weights_and_masks(metric, reference, shape):
 def test_row_shapes_match_only_up_to_one_trailing_axis():
     """[N, 1] predictions against [N] targets score row by row, not every pair."""
     p, y = (t(v) for v in _data())
-    for metric in (M.mse, M.rmse, M.mae, M.r2, M.bias, M.nmad, M.attenuation_factor):
+    for metric in (M.mse, M.rmse, M.mae, M.r2, M.bias, M.nmad):
         want = metric(p, y)
         assert torch.equal(metric(p[:, None], y), want), metric.__name__
         assert torch.equal(metric(p, y[:, None]), want), metric.__name__
@@ -79,16 +80,30 @@ def test_reductions():
         M.mse(t(p), t(y), reduction="median")
 
 
-@pytest.mark.parametrize("metric", [M.mse, M.mae, M.rmse, M.r2, M.nmad, M.attenuation_factor])
-def test_rejects_distributions_and_non_finite_values(metric):
+@pytest.mark.parametrize("metric", [M.mse, M.mae, M.rmse, M.r2, M.nmad])
+def test_rejects_non_finite_values(metric):
     p, y = (t(v) for v in _data())
-    with pytest.raises(TypeError, match="pred.mean"):
-        metric(Normal(p, 1.0), y)
     with pytest.raises(ValueError, match="NaN"):
         metric(p, torch.where(y > 1, float("nan"), y))
     if metric is not M.nmad:
         with pytest.raises(ValueError, match="non-negative"):
             metric(p, y, weights=-torch.ones_like(y))
+
+
+def test_a_distribution_is_scored_at_its_mean_or_its_median():
+    mu, y = (t(v) for v in _data())
+    skewed = LogNormal(mu, 0.8)
+    mean, median = (mu + 0.32).exp(), mu.exp()
+    for metric in (M.mse, M.rmse, M.r2, M.bias):
+        torch.testing.assert_close(metric(skewed, y), metric(mean, y))
+    for metric in (M.mae, M.nmad, partial(M.outlier_fraction, threshold=0.5), M.concordance_index):
+        torch.testing.assert_close(metric(skewed, y), metric(median, y))
+    pair = Independent(LogNormal(torch.stack([mu, -mu], -1), 0.8), 1)
+    middle, both = torch.stack([median, 1 / median], -1), torch.stack([y, y], -1)
+    torch.testing.assert_close(M.mae(pair, both), M.mae(middle, both))
+    torch.testing.assert_close(M.mae(Cauchy(mu, 1.0), y), M.mae(mu, y))
+    with pytest.raises(ValueError, match="NaN"):  # it has no mean
+        M.rmse(Cauchy(mu, 1.0), y)
 
 
 def test_keeps_the_precision_and_gradient_of_the_inputs():
@@ -134,15 +149,6 @@ def test_outlier_fraction_absolute_and_relative():
     assert float(got) == pytest.approx(np.mean(np.abs(p - y) / (1 + y) > 0.15))
 
 
-def test_attenuation_factor_is_the_least_squares_slope():
-    p, y = _data()
-    want = st.linregress(y, 0.7 * p).slope
-    assert float(M.attenuation_factor(t(0.7 * p), t(y))) == pytest.approx(want, rel=1e-12)
-    w = np.random.default_rng(0).uniform(size=y.size)
-    want = np.polyfit(y, p, 1, w=np.sqrt(w))[0]
-    assert float(M.attenuation_factor(t(p), t(y), weights=t(w))) == pytest.approx(want, rel=1e-10)
-
-
 @pytest.mark.parametrize("tail", ["upper", "lower", "both"])
 def test_tail_mask_selects_the_tail(tail):
     p, y = _data((203,))
@@ -184,15 +190,3 @@ def test_concordance_index_uncensored_and_censored():
     assert float(got) == pytest.approx(right / total, rel=1e-12)
     nothing = M.concordance_index(t([1.0, 5.0]), t([10.0, 3.0]), censoring=[0, -1])
     assert torch.isnan(nothing)  # no comparable pair
-
-
-def test_quadratic_weighted_kappa():
-    rng = np.random.default_rng(20)
-    y = rng.integers(0, 5, 300)
-    p = np.clip(y + rng.integers(-2, 3, 300), 0, 4)
-    want = skm.cohen_kappa_score(y, p, weights="quadratic")
-    assert float(M.quadratic_weighted_kappa(p, y)) == pytest.approx(want, rel=1e-6)
-    assert float(M.quadratic_weighted_kappa(p, y, num_classes=9)) == pytest.approx(want, rel=1e-6)
-    assert float(M.quadratic_weighted_kappa([1, 1], [1, 1])) == 1.0
-    with pytest.raises(ValueError, match="labels"):
-        M.quadratic_weighted_kappa(p, y, num_classes=3)

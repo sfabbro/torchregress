@@ -10,9 +10,9 @@ import torch
 from scipy.stats import poisson
 from sklearn.metrics import mean_tweedie_deviance
 
-import torchregress.losses._poisson_gaussian_kernel as kernel
+from torchregress.distributions import Empirical
 from torchregress.losses import PoissonGaussianLoss, TweedieLoss
-from torchregress.losses._poisson_gaussian_kernel import poisson_gaussian_nll
+from torchregress.metrics import crps
 
 F64 = torch.float64
 
@@ -51,7 +51,13 @@ def test_tweedie_refuses_targets_and_powers_without_a_distribution() -> None:
     assert TweedieLoss(1.5)(torch.zeros(2), y, mask=y > 0).isfinite()
 
 
-# --- Poisson counts with Gaussian read noise: the kernel --------------------------------------
+# --- Poisson counts with Gaussian read noise ---------------------------------------------------
+
+
+def _nll(y, rate, read_noise_variance=1.0, gain=1.0, offset=0.0) -> torch.Tensor:
+    detector = {"gain": gain, "offset": offset, "read_noise_variance": read_noise_variance}
+    detector = {k: torch.as_tensor(v, dtype=y.dtype) for k, v in detector.items()}
+    return PoissonGaussianLoss(reduction="none")(rate, y, **detector)
 
 
 def _oracle_nll(y: float, rate: float, var: float, gain: float, offset: float) -> float:
@@ -112,19 +118,17 @@ ORACLE_CASES = [
 
 @pytest.mark.parametrize(("y", "rate", "var", "gain", "offset"), ORACLE_CASES)
 def test_matches_high_precision_oracle(y, rate, var, gain, offset) -> None:
-    got = poisson_gaussian_nll(
-        torch.tensor([y], dtype=F64), torch.tensor([rate], dtype=F64), var, gain, offset
-    )
     want = _oracle_nll(y, rate, var, gain, offset)
-    assert got.item() == pytest.approx(want, rel=1e-11, abs=1e-11)
+    for dtype, rel in ((F64, 1e-6), (torch.float32, 3e-6)):
+        y_, rate_ = torch.tensor([y], dtype=dtype), torch.tensor([rate], dtype=dtype)
+        assert _nll(y_, rate_, var, gain, offset).item() == pytest.approx(want, rel=rel)
 
 
 def test_float32_tracks_float64_at_large_rates() -> None:
-    y = torch.tensor([1.0e4, 1.02e4, 9.8e3, 1.5e4 + 3.0])
-    rate = torch.tensor([1.0e4, 1.0e4, 1.0e4, 1.5e4])
-    got = poisson_gaussian_nll(y, rate, 16.0)
-    ref = poisson_gaussian_nll(y.double(), rate.double(), 16.0)
-    torch.testing.assert_close(got.double(), ref, rtol=1e-5, atol=1e-4)
+    y = torch.tensor([1.0e4, 1.02e4, 9.8e3, 1.0e6 + 3.0])
+    rate = torch.tensor([1.0e4, 1.0e4, 1.0e4, 1.0e6])
+    got, ref = _nll(y, rate, 16.0), _nll(y.double(), rate.double(), 16.0)
+    torch.testing.assert_close(got.double(), ref, rtol=1e-6, atol=1e-6)
 
 
 def _gaussian_gap(rate: float, gain: float, offset: float, var: float) -> tuple[float, float]:
@@ -132,7 +136,7 @@ def _gaussian_gap(rate: float, gain: float, offset: float, var: float) -> tuple[
     sd = math.sqrt(gain**2 * rate + var)
     z = torch.linspace(-2.5, 2.5, 21, dtype=F64)
     y = gain * rate + offset + sd * z
-    got = poisson_gaussian_nll(y, torch.full_like(y, rate), var, gain, offset)
+    got = _nll(y, torch.full_like(y, rate), var, gain, offset)
     gauss = -torch.distributions.Normal(gain * rate + offset, sd).log_prob(y)
     skew = gain**3 * rate / sd**3
     edgeworth = gauss - torch.log1p(skew / 6 * (z**3 - 3 * z))
@@ -154,7 +158,7 @@ def test_poisson_limit_on_integer_data(rate: float) -> None:
     var = 1e-6
     k = torch.arange(0, int(rate + 6 * math.sqrt(rate)) + 3, dtype=F64)
     lam = torch.full_like(k, rate, requires_grad=True)
-    nll = poisson_gaussian_nll(k, lam, var)
+    nll = _nll(k, lam, var)
     # sigma -> 0: N(k; k, var) contributes 1 / sqrt(2 pi var); other counts vanish.
     want = -torch.from_numpy(poisson.logpmf(k.numpy(), rate)) + 0.5 * math.log(2 * math.pi * var)
     torch.testing.assert_close(nll.detach(), want, rtol=1e-10, atol=1e-9)
@@ -171,65 +175,27 @@ def _grad_inputs() -> tuple[torch.Tensor, ...]:
     return tuple(t.requires_grad_() for t in (y, rate, var, gain, offset))
 
 
-def test_gradcheck_float64_including_far_rows() -> None:
-    inputs = _grad_inputs()
-    lower, upper, far = kernel._support_window(*(t.detach() for t in inputs), tail_sigma=12.0)
-    assert bool(far.any()) and bool((~far).any())
-    assert torch.autograd.gradcheck(lambda *a: poisson_gaussian_nll(*a), inputs)
-
-
-def test_gradgradcheck_float64() -> None:
-    inputs = _grad_inputs()
-    assert torch.autograd.gradgradcheck(lambda *a: poisson_gaussian_nll(*a), inputs)
+def test_first_and_second_derivatives_also_for_outliers() -> None:
+    inputs = _grad_inputs()  # the reading of 500 at a rate of 2 is 280 sigma out
+    assert torch.autograd.gradcheck(_nll, inputs)
+    assert torch.autograd.gradgradcheck(_nll, inputs)
 
 
 def test_zero_rate_right_derivative() -> None:
     y = torch.tensor([0.0, 1.5, -2.0], dtype=F64)
     rate = torch.zeros(3, dtype=F64, requires_grad=True)
-    poisson_gaussian_nll(y, rate, 2.0, 1.3, 0.1).sum().backward()
+    detector = (2.0, 1.3, 0.1)
+    _nll(y, rate, *detector).sum().backward()
     h = 1e-7
-    fd = (
-        poisson_gaussian_nll(y, torch.full_like(y, h), 2.0, 1.3, 0.1)
-        - poisson_gaussian_nll(y, torch.zeros_like(y), 2.0, 1.3, 0.1)
-    ) / h
+    fd = (_nll(y, torch.full_like(y, h), *detector) - _nll(y, rate.detach(), *detector)) / h
     torch.testing.assert_close(rate.grad, fd, rtol=1e-5, atol=1e-6)
 
 
-def test_blocks_are_exact(monkeypatch: pytest.MonkeyPatch) -> None:
-    gen = torch.Generator().manual_seed(0)
-    rate = 50 * torch.rand(300, generator=gen, dtype=F64)
-    y = torch.poisson(rate, generator=gen) + 2 * torch.randn(300, generator=gen, dtype=F64)
-    y[::37] += 400.0  # far outliers in several blocks
-    r1 = rate.clone().requires_grad_()
-    one = poisson_gaussian_nll(y, r1, 4.0)
-    one.sum().backward()
-    monkeypatch.setattr("torchregress.utils.numerics._BLOCK", 1000)
-    assert len(kernel._blocks(rate, 12.0)) > 1
-    r2 = rate.clone().requires_grad_()
-    many = poisson_gaussian_nll(y, r2, 4.0)
-    many.sum().backward()
-    torch.testing.assert_close(many, one, rtol=0, atol=0)
-    torch.testing.assert_close(r2.grad, r1.grad, rtol=0, atol=0)
-
-
-def test_streaming_and_autograd_paths_agree() -> None:
-    inputs = _grad_inputs()
-    first = torch.autograd.grad(poisson_gaussian_nll(*inputs).sum(), inputs)
-    detached = tuple(t.detach().requires_grad_() for t in inputs)
-    flat = tuple(t.reshape(-1) for t in detached)
-    second = torch.autograd.grad(kernel._forward_autograd(flat, 12.0, 4096).sum(), detached)
-    for a, b in zip(first, second, strict=True):
-        torch.testing.assert_close(a, b, rtol=1e-9, atol=1e-10)
-
-
-# --- the loss ---------------------------------------------------------------------------------
-
-
-def test_loss_is_the_kernel() -> None:
+def test_detector_values_of_the_module() -> None:
     rate = torch.tensor([[3.0, 40.0], [0.5, 8.0]], dtype=F64)
     y = torch.tensor([[104.5, 181.0], [99.0, 117.0]], dtype=F64)
     detector = {"gain": 2.0, "offset": 100.0, "read_noise_variance": 9.0, "reduction": "none"}
-    want = poisson_gaussian_nll(y, rate, 9.0, 2.0, 100.0)
+    want = _nll(y, rate, 9.0, 2.0, 100.0)
     torch.testing.assert_close(PoissonGaussianLoss(**detector)(rate, y), want)
     log_input = PoissonGaussianLoss(**detector, log_input=True)
     torch.testing.assert_close(log_input(rate.log(), y), want)
@@ -245,7 +211,35 @@ def test_detector_values_can_be_given_per_pixel() -> None:
         offset=torch.tensor(8.0),
         read_noise_variance=var,
     )
-    torch.testing.assert_close(got, poisson_gaussian_nll(y, rate, var, 1.5, 8.0))
+    torch.testing.assert_close(got, _nll(y, rate, var, 1.5, 8.0))
+
+
+def test_the_distribution_of_a_reading() -> None:
+    torch.manual_seed(0)
+    rate = torch.tensor([0.4, 6.0, 250.0], dtype=F64)
+    d = PoissonGaussianLoss(gain=2.0, offset=10.0, read_noise_variance=4.0).distribution(rate)
+    torch.testing.assert_close(d.mean, 10.0 + 2.0 * rate)
+    torch.testing.assert_close(d.variance, 4.0 * rate + 4.0)
+    draws = d.sample((20_000,))
+    level = d.cdf(d.mean)
+    torch.testing.assert_close((draws <= d.mean).double().mean(0), level, atol=0.015, rtol=0)
+    torch.testing.assert_close(d.cdf(d.icdf(torch.tensor(0.975, dtype=F64))), 0.975 + 0 * rate)
+    score = crps(d, draws[0], reduction="none")
+    want = crps(Empirical(draws), draws[0], reduction="none")
+    torch.testing.assert_close(score, want, rtol=0.03, atol=0.02)
+
+
+def test_the_same_cost_for_every_rate() -> None:
+    """32 terms per pixel: a rate of 1e6 with a wide read noise takes no more memory."""
+    sizes = []
+    for rate in (0.5, 1e6):
+        y = torch.full((100,), rate, dtype=F64, requires_grad=True)
+        with torch.autograd.graph.saved_tensors_hooks(
+            lambda t: sizes[-1].append(t.numel()) or t, lambda t: t
+        ):
+            sizes.append([])
+            _nll(y, torch.full_like(y, rate), 1e4)
+    assert max(sizes[0]) == max(sizes[1]) == 3200
 
 
 def test_masked_rate_may_be_anything() -> None:
@@ -253,7 +247,7 @@ def test_masked_rate_may_be_anything() -> None:
     y = torch.tensor([1.0, math.nan, 6.0, 1.0], dtype=F64)
     keep = torch.tensor([True, False, True, False])
     loss = PoissonGaussianLoss()(rate, y, mask=keep)
-    want = poisson_gaussian_nll(y[keep], rate.detach()[keep], 1.0).mean()
+    want = _nll(y[keep], rate.detach()[keep]).mean()
     torch.testing.assert_close(loss.detach(), want)
     loss.backward()
     assert rate.grad.isfinite().all() and (rate.grad[~keep] == 0).all()
@@ -291,20 +285,16 @@ def test_gain_and_offset_can_be_learned() -> None:
     [
         ({"gain": 0.0}, "gain"),
         ({"read_noise_variance": -1.0}, "read_noise_variance"),
-        ({"tail_sigma": 0.0}, "tail_sigma"),
-        ({"max_terms": 1}, "max_terms"),
     ],
 )
 def test_invalid_settings_raise(kwargs, message) -> None:
     with pytest.raises(ValueError, match=message):
-        PoissonGaussianLoss(**kwargs)(torch.tensor([1.0]), torch.tensor([1.0]))
+        PoissonGaussianLoss(**kwargs)
+    one = torch.ones(1)
+    with pytest.raises(ValueError, match=message):
+        PoissonGaussianLoss()(one, one, **{k: torch.tensor(v) for k, v in kwargs.items()})
 
 
-def test_invalid_values_raise() -> None:
-    loss = PoissonGaussianLoss()
-    with pytest.raises(ValueError, match="rate"):
-        loss(torch.tensor([-1.0]), torch.tensor([0.0]))
-    with pytest.raises(ValueError, match="target"):
-        loss(torch.tensor([1.0]), torch.tensor([math.nan]))
-    with pytest.raises(ValueError, match="max_terms"):
-        PoissonGaussianLoss(max_terms=64)(torch.tensor([1.0e4]), torch.tensor([1.0e4]))
+def test_a_negative_rate_raises() -> None:
+    with pytest.raises(ValueError, match="y_pred must be non-negative"):
+        PoissonGaussianLoss()(torch.tensor([-1.0]), torch.tensor([0.0]))

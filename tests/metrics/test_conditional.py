@@ -107,6 +107,6 @@ def test_errors() -> None:
     with pytest.raises(ValueError, match=r"at must be \[M, 3\]"):
         conditional_coverage(covered, x, x[:, :2])
     with pytest.raises(ValueError, match="n_splits"):
-        conditional_coverage_gap(covered, x, 0.1, n_splits=1)
+        conditional_coverage_gap(covered, x, alpha=0.1, n_splits=1)
     with pytest.raises(ValueError, match="delta"):
         worst_slab_coverage(covered, x, delta=0.0)

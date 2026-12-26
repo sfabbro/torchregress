@@ -2,14 +2,16 @@
 
 Parameters, masks and state-dict keys are zuko's. The changes:
 
-- the inverse of an autoregressive layer evaluates each hidden unit and each spline once
+- an autoregressive layer reads the context once per row, whatever the number of draws, and
+  its inverse evaluates each hidden unit and each spline once
   (:class:`_GroupedAutoregressiveTransform`);
+- the knots of a spline do not need a softmax (:class:`_SplineTransform`);
 - the affine flows bound the log-scale of a layer and what its conditioner sees, so a
   far-tail draw does not blow up through the layers (:class:`StableMAF`,
   :class:`StableRealNVP`);
-- the spline domain of the neural spline flow is a parameter (:class:`SplineFlow`);
-- the Bernstein polynomial flow is exactly the identity outside its domain
-  (:class:`BernsteinFlow`).
+- the domain of the splines and polynomials is a parameter (:class:`SplineFlow`,
+  :class:`BernsteinFlow`), and :func:`centre` puts the targets in it;
+- the Bernstein polynomial flow is exactly the identity outside its domain.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Any, Optional, cast
 
 import torch
 from torch import Tensor, nn
+from torch.distributions import Transform, constraints
 from zuko.distributions import DiagNormal  # type: ignore[import-untyped]
 from zuko.flows import (  # type: ignore[import-untyped]
     BPF,
@@ -30,15 +33,17 @@ from zuko.flows import (  # type: ignore[import-untyped]
     RealNVP,
     UnconditionalDistribution,
 )
+from zuko.lazy import UnconditionalTransform  # type: ignore[import-untyped]
 from zuko.nn import MaskedLinear  # type: ignore[import-untyped]
 from zuko.transforms import (  # type: ignore[import-untyped]
     AutoregressiveTransform,
     BoundedBernsteinTransform,
+    DependentTransform,
     MonotonicAffineTransform,
     MonotonicRQSTransform,
     MonotonicTransform,
 )
-from zuko.utils import broadcast, unpack  # type: ignore[import-untyped]
+from zuko.utils import unpack  # type: ignore[import-untyped]
 
 # Affine layers: soft bound on the log-scale (zuko's default allows a 1000x stretch per
 # layer), and half-width beyond which their conditioners see clipped inputs.
@@ -135,6 +140,7 @@ def _build_plan(layer: Any, modules: list[Any], device: torch.device) -> Optiona
         "hidden_units": units[:-1],
         "groups": groups,
         "rows": [(g.unsqueeze(-1) * total + offsets).reshape(-1) for g in groups],
+        "place": torch.cat(groups).argsort(),
     }
 
 
@@ -160,45 +166,55 @@ class _GroupedAutoregressiveTransform(AutoregressiveTransform):  # type: ignore[
         plan = _conditioner_plan(layer, y.device)
         if plan is None:
             return cast(Tensor, super()._inverse(y))
-        linears, activations = plan["linears"], plan["activations"]
-        last = linears[-1]
-        last_weight = last.mask * last.weight
-        weights = [linear.mask * linear.weight for linear in linears[:-1]]
+        weights = [linear.mask * linear.weight for linear in plan["linears"]]
+        biases = [linear.bias for linear in plan["linears"]]
+        given = None
         if c is not None:  # zuko broadcasts the context against ``y``; so does this inverse
             batch = torch.broadcast_shapes(y.shape[:-1], c.shape[:-1])
             y = y.expand(*batch, y.shape[-1])
-        x = torch.zeros_like(y)
-        hidden: list[Optional[Tensor]] = [None] * len(weights)
+            given = nn.functional.linear(c, weights[0][:, y.shape[-1] :])
+
+        def units(depth: int, rows: Tensor, known: Tensor, below: Tensor) -> Tensor:
+            """The ``rows`` of a layer, from the ``known`` units of the one below."""
+            value = nn.functional.linear(below, weights[depth][rows][:, known], biases[depth][rows])
+            return value if depth or given is None else value + given[..., rows]
+
+        # The solved coordinates, then the units of each hidden layer, sweep by sweep.
+        found: list[list[Tensor]] = [[y[..., :0]] for _ in weights]
+        names: list[list[Tensor]] = [[plan["place"][:0]] for _ in weights]
         for k in range(layer.passes):
-            group = plan["groups"][k]
-            below = layer._conditioner_input(x)
-            if c is not None:
-                below = torch.cat(broadcast(below, c, ignore=1), dim=-1)
-            for index, weight in enumerate(weights):
-                units = plan["hidden_units"][index][k]
-                state = hidden[index]
-                if state is None:
-                    state = below.new_zeros(*below.shape[:-1], weight.shape[0])
-                if units.numel() > 0:
-                    value = nn.functional.linear(below, weight[units], linears[index].bias[units])
-                    state = state.index_copy(-1, units, activations[index](value))
-                hidden[index] = below = state
-            if group.numel() == 0:  # units of this rank are evaluated all the same
-                continue
-            rows = plan["rows"][k]
-            phi = nn.functional.linear(below, last_weight[rows], last.bias[rows])
+            below, known = layer._conditioner_input(torch.cat(found[0], -1)), torch.cat(names[0])
+            for depth, activation in enumerate(plan["activations"]):
+                rows = plan["hidden_units"][depth][k]
+                found[depth + 1].append(activation(units(depth, rows, known, below)))
+                names[depth + 1].append(rows)
+                below, known = torch.cat(found[depth + 1], -1), torch.cat(names[depth + 1])
+            phi = units(len(weights) - 1, plan["rows"][k], known, below)
             phi = unpack(phi.unflatten(-1, (-1, int(layer.total))), layer.shapes)
-            solved = layer.univariate(*phi)._inverse(y[..., group])
-            x = x.index_copy(-1, group, solved)
-        return x
+            group = plan["groups"][k]
+            found[0].append(layer.univariate(*phi)._inverse(y[..., group]))
+            names[0].append(group)
+        return torch.cat(found[0], -1)[..., plan["place"]]
 
 
 class _GroupedInverseAutoregressiveTransform(MaskedAutoregressiveTransform):  # type: ignore[misc]
     """zuko's MADE layer with the inverse of :class:`_GroupedAutoregressiveTransform`."""
 
     def _conditioner_input(self, x: Tensor) -> Tensor:
-        """What the conditioner sees of the autoregressive inputs (``meta`` must agree)."""
+        """What the conditioner sees of the autoregressive inputs."""
         return x
+
+    def meta(self, c: Optional[Tensor], x: Tensor) -> Any:
+        first, *others = self.hyper
+        weight = first.mask * first.weight
+        hidden = self._conditioner_input(x)
+        hidden = nn.functional.linear(hidden, weight[:, : x.shape[-1]], first.bias)
+        if c is not None:  # once per row, whatever the number of draws
+            hidden = hidden + nn.functional.linear(c, weight[:, x.shape[-1] :])
+        for module in others:
+            hidden = module(hidden)
+        phi = unpack(hidden.unflatten(-1, (-1, self.total)), self.shapes)
+        return DependentTransform(self.univariate(*phi), 1)
 
     def forward(self, c: Optional[Tensor] = None) -> Any:
         return _GroupedAutoregressiveTransform(self, c)
@@ -232,9 +248,6 @@ class _SoftClippedAutoregressiveTransform(_GroupedInverseAutoregressiveTransform
     def _conditioner_input(self, x: Tensor) -> Tensor:
         return soft_clip(x, self.conditioner_bound)
 
-    def meta(self, c: Optional[Tensor], x: Tensor) -> Any:
-        return super().meta(c, self._conditioner_input(x))
-
 
 class _SoftClippedCouplingTransform(GeneralCouplingTransform):  # type: ignore[misc]
     """Coupling layer whose conditioner sees soft-clipped inputs, for the same reason."""
@@ -247,12 +260,19 @@ class _SoftClippedCouplingTransform(GeneralCouplingTransform):  # type: ignore[m
         return super().meta(c, soft_clip(x, self.conditioner_bound))
 
 
+class AffineTransform(MonotonicAffineTransform):  # type: ignore[misc]
+    """zuko's affine map, which also takes values with fewer batch axes than its parameters."""
+
+    def log_abs_det_jacobian(self, x: Tensor, y: Tensor) -> Tensor:
+        return cast(Tensor, self.log_scale.expand(y.shape))
+
+
 def _affine(slope: float, kwargs: dict[str, Any]) -> Any:
     if "univariate" in kwargs:
         return kwargs.pop("univariate")
     if not 0.0 < float(slope) < 1.0:
         raise ValueError("slope must lie in (0, 1)")
-    return partial(MonotonicAffineTransform, slope=float(slope))
+    return partial(AffineTransform, slope=float(slope))
 
 
 class StableMAF(MAF):  # type: ignore[misc]
@@ -326,6 +346,54 @@ class StableRealNVP(RealNVP):  # type: ignore[misc]
 # ---------------------------------------------------------------------------
 
 
+class _AsinhTransform(Transform):
+    """``2 asinh(y / 2)``: the identity near 0, a logarithm far from it.
+
+    A bounded range then holds 12 times the values, and what lies beyond has the tails of a
+    log-normal, not of a normal.
+    """
+
+    domain = codomain = constraints.real
+    bijective = True
+    sign = 1
+
+    def _call(self, x: Tensor) -> Tensor:
+        return 2 * (x / 2).asinh()
+
+    def _inverse(self, y: Tensor) -> Tensor:
+        return 2 * (y / 2).sinh()
+
+    def log_abs_det_jacobian(self, x: Tensor, y: Tensor) -> Tensor:
+        half = y.abs() / 2  # -log cosh(y / 2), without a square that overflows
+        return math.log(2.0) - half - nn.functional.softplus(-2 * half)
+
+
+def centre(flow: Flow, features: int, context: int, hidden_features: list[int]) -> None:
+    """Put two layers before the bounded ones of ``flow``: a location and a scale of each
+    target, given the context and the targets before it, and :class:`_AsinhTransform`."""
+    affine = StableMAF(features, context, 1, hidden_features=hidden_features)
+    layers = flow.transform.transforms
+    layers.insert(0, UnconditionalTransform(_AsinhTransform))
+    layers.insert(0, affine.transform.transforms[0])
+
+
+class _SplineTransform(MonotonicRQSTransform):  # type: ignore[misc]
+    """zuko's spline. Its knots are the running sum of the exponentials divided by the last one:
+    a softmax over a few bins is slow, and not needed for the bounded logits."""
+
+    def __init__(
+        self, widths: Tensor, heights: Tensor, derivatives: Tensor, bound: float, slope: float
+    ) -> None:
+        Transform.__init__(self)
+        limit = abs(math.log(slope))
+        logits = torch.stack([widths, heights])
+        edges = (logits / (1.0 + (2.0 / limit) * logits.abs())).exp().cumsum(-1)
+        edges = nn.functional.pad(edges, (1, 0))
+        self.horizontal, self.vertical = bound * (2.0 * edges / edges[..., -1:] - 1.0)
+        derivatives = derivatives / (1.0 + derivatives.abs() / limit)
+        self.derivatives = nn.functional.pad(derivatives, (1, 1)).exp()
+
+
 class SplineFlow(MAF):  # type: ignore[misc]
     """Neural spline flow on ``[-bound, bound]``, the identity outside (zuko fixes 5)."""
 
@@ -341,11 +409,10 @@ class SplineFlow(MAF):  # type: ignore[misc]
         super().__init__(
             features=features,
             context=context,
-            univariate=partial(MonotonicRQSTransform, slope=slope, bound=bound),
+            univariate=partial(_SplineTransform, slope=slope, bound=bound),
             shapes=[(bins,), (bins,), (bins - 1,)],
             **kwargs,
         )
-        self.tail_bound = float(bound)
 
 
 class _IdentityTailBernsteinTransform(BoundedBernsteinTransform):  # type: ignore[misc]
@@ -372,16 +439,23 @@ class _IdentityTailBernsteinTransform(BoundedBernsteinTransform):  # type: ignor
 
 
 class BernsteinFlow(BPF):  # type: ignore[misc]
-    """Bernstein polynomial flow with exact identity tails."""
+    """Bernstein polynomial flow on ``[-bound, bound]``, exactly the identity outside."""
 
-    def __init__(self, features: int, context: int = 0, degree: int = 16, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        features: int,
+        context: int = 0,
+        degree: int = 16,
+        bound: float = 5.0,
+        **kwargs: Any,
+    ) -> None:
         if degree < 1:
             raise ValueError("degree must be at least 1")
         MAF.__init__(
             self,
             features=features,
             context=context,
-            univariate=_IdentityTailBernsteinTransform,
+            univariate=partial(_IdentityTailBernsteinTransform, bound=bound),
             shapes=[(degree + 1,)],
             **kwargs,
         )

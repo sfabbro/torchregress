@@ -1,18 +1,15 @@
 """Checks of arguments shared by the whole library (private)."""
 
 from collections.abc import Sequence
-from typing import Any, Union
+from typing import Any, TypeVar, Union
 
 import numpy as np
 import torch
 from torch.distributions import Distribution
 
+from .numerics import traced
 
-def _values_checked() -> bool:
-    """Whether checks on tensor values run: not while ``torch.compile`` traces, since it
-    cannot branch on the values of a tensor (``torch.distributions`` skips its argument
-    checks there too). Checks on shapes and options always run."""
-    return not torch.compiler.is_compiling()
+_Value = TypeVar("_Value", bound=Union[float, torch.Tensor])
 
 
 def to_tensor(data: Any) -> torch.Tensor:
@@ -37,9 +34,18 @@ def to_tensor(data: Any) -> torch.Tensor:
     return torch.as_tensor(data)
 
 
+def carrier(pred: Any) -> Any:
+    """``pred``, or the prediction that carries it if it is a joint region."""
+    return getattr(pred, "_carrier", pred)
+
+
 def as_dist(pred: Any, what: str) -> Distribution:
-    """``pred``, checked to be a distribution."""
+    """``pred``, checked to be a distribution. A joint region gives the one that carries it."""
+    from ..distributions.pytree import _adopt
+
+    pred = carrier(pred)
     if isinstance(pred, Distribution):
+        _adopt(pred)
         return pred
     raise TypeError(
         f"{what} needs a torch.distributions.Distribution, got {type(pred).__name__}. "
@@ -82,13 +88,11 @@ def validate_reduction(reduction: str) -> str:
     return reduction
 
 
-def validate_positive(
-    value: Union[float, torch.Tensor], name: str, allow_zero: bool = False
-) -> Union[float, torch.Tensor]:
+def validate_positive(value: _Value, name: str, allow_zero: bool = False) -> _Value:
     """``value``, refused with its ``name`` if any of it is NaN, negative, or zero unless
     ``allow_zero``."""
     if isinstance(value, torch.Tensor):
-        if not _values_checked():
+        if traced():  # no checks on values
             return value
         ok = bool(((value >= 0) if allow_zero else (value > 0)).all())
         found = "a tensor with NaN" if value.isnan().any() else f"a minimum of {value.min()}"

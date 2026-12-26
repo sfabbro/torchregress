@@ -76,10 +76,10 @@ for name, p in steps.items():
 
 | | NLL | Calibration error | Coverage at 90% |
 |:--|--:|--:|--:|
-| network | 0.896 | 0.070 | 0.868 |
-| one number | 0.717 | 0.085 | 0.923 |
-| one map | 0.455 | 0.011 | 0.934 |
-| one map per bin of `x` | 0.384 | 0.008 | 0.906 |
+| network | 0.880 | 0.073 | 0.872 |
+| one number | 0.709 | 0.085 | 0.923 |
+| one map | 0.437 | 0.009 | 0.925 |
+| one map per bin of `x` | 0.386 | 0.007 | 0.911 |
 
 The noise is skewed and the head is Gaussian, so a wider Gaussian is not enough here: the map also
 changes the shape.
@@ -100,7 +100,7 @@ The numbers of rows are rough guides.
 
 - **Each step needs its own rows.** The training rows look better than new ones, and so do rows
   that an earlier step was fitted on. A conformal step after a calibrator can share its rows with
-  `cv=5` ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
+  `folds=5` ([Compose predictions](compose.md#post-hoc-steps-in-a-chain)).
 - **Calibration is a repair, not a promise.** For a guaranteed coverage, end the chain with a
   [conformal step](intervals.md).
 - **Calibrated on average is not calibrated everywhere.** A flat histogram can hide a region where
@@ -109,6 +109,12 @@ The numbers of rows are rough guides.
 - **Noisy labels** make good predictions look too narrow. Pass their variances as `target_var=` to
   `VarianceTemperatureScaler`, or compare `convolve(pred, noise)` with the labels
   ([Noisy labels and inputs](noise.md)).
+- **Wrong labels** do the same. `VarianceTemperatureScaler` leaves out single ones that would decide
+  its factor alone, and warns which rows they are. If 1% of the labels may be wrong, give
+  `inlier_prob=0.99`.
+- **Counts, limits and draws.** The two PIT calibrators take them too: a value with a probability
+  of its own, such as a count, gets a new probability, and draws move to new places
+  ([K2](../math/calibration.md#eq-pit-map)). The other calibrators need a continuous prediction.
 - **To keep a fitted calibrator**, save its options and numbers with
   `torch.save(cal.state_dict(), path)`. `PITCalibrator().load_state_dict(torch.load(path))` gives
   it back. A saved state does not say which rows were used, so a conformal step fitted later cannot

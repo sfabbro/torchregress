@@ -50,7 +50,8 @@ def test_too_few_rows_give_an_infinite_threshold() -> None:
 def test_constant_weights_change_nothing(alpha: float) -> None:
     for n in range(1, 200):
         s, w = _scores(n), torch.full((n,), 0.3)
-        assert finite_sample_quantile(s, alpha, weights=w) == finite_sample_quantile(s, alpha)
+        got = finite_sample_quantile(s, alpha, weights=w, test_weights=w[:1])
+        assert got == finite_sample_quantile(s, alpha)
 
 
 def test_weighted_threshold_matches_its_definition() -> None:
@@ -65,8 +66,7 @@ def test_weighted_threshold_matches_its_definition() -> None:
         reached = [v for v in s.sort().values.tolist() if float(w[s <= v].sum()) >= need]
         assert q == (reached[0] if reached else math.inf)
     assert got[-1] == math.inf  # too much weight on the new row
-    mean = finite_sample_quantile(s, alpha, weights=w)
-    assert mean == finite_sample_quantile(s, alpha, weights=w, test_weights=w.mean()[None])[0]
+    assert finite_sample_quantile(s, alpha, weights=w, test_weights=0.3) == got[1]
 
 
 def test_ties_keep_coverage_at_least_nominal() -> None:
@@ -101,6 +101,18 @@ def test_local_thresholds_follow_the_scores_nearby() -> None:
     assert wide.at(1, x=torch.zeros(1)).item() == finite_sample_quantile(s, 0.1).item()
 
 
+@pytest.mark.parametrize(("n", "p"), [(150, 8), (900, 4), (900, 40)])
+def test_the_default_bandwidth_leaves_enough_rows(n: int, p: int) -> None:
+    torch.manual_seed(0)
+    x = torch.randn(n, p, dtype=F64)
+    cal = Calibration(_scores(n)[:, None], (0.1,), "test", x=x)
+    assert cal.local is not None
+    near, own = cal.local.near(torch.randn(400, p, dtype=F64))
+    rows = near.sum(-1).square() / near.square().sum(-1)
+    assert 80 < rows.median() < 150  # 10 / alpha = 100
+    assert (own < 0.1 * (near.sum(-1) + own)).double().mean() > 0.93  # finite thresholds
+
+
 def test_a_constant_feature_says_nothing() -> None:
     s = _scores(100)[:, None]
     cal = Calibration(s, (0.1,), "test", x=torch.ones(100, 2))
@@ -116,6 +128,7 @@ def test_a_constant_feature_says_nothing() -> None:
         (lambda s: finite_sample_quantile(s, 0.1, weights=-s.abs()), "non-negative"),
         (lambda s: finite_sample_quantile(s, 0.1, weights=0 * s), "sum to zero"),
         (lambda s: finite_sample_quantile(s, 0.1, weights=s[:3].abs()), r"must be \[50\]"),
+        (lambda s: finite_sample_quantile(s, 0.1, weights=s.abs()), "needs test_weights="),
         (lambda s: Calibration(s[:, None], (0.1,), "it", groups=s), "integers"),
         (lambda s: Calibration(s[:, None], (0.1,), "it", bandwidth=1.0), "pass x= too"),
         (lambda s: Calibration(s[:, None], (0.1,), "it", x=s, bandwidth=0.0), "positive"),

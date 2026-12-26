@@ -4,10 +4,10 @@ import math
 
 import pytest
 import torch
-from torch.distributions import Categorical, Normal
+from torch.distributions import Categorical, LogNormal, Normal, Poisson
 
 from torchregress.conformal import SplitConformal
-from torchregress.distributions import contains, interval
+from torchregress.distributions import censor, contains, interval, mixture, tree_map
 from torchregress.metrics import nll
 from torchregress.test_time import LabelShift
 from torchregress.test_time.label_shift import _smooth_ratio
@@ -117,7 +117,7 @@ def test_the_corrected_density_is_normalized():
     )
     mean = torch.trapezoid(density * grid[:, None], grid, dim=0)
     torch.testing.assert_close(dist.mean[:, 0], mean, atol=2e-3, rtol=0)
-    low, high = interval(dist, 0.2)
+    low, high = interval(dist, alpha=0.2)
     torch.testing.assert_close(dist.cdf(low), torch.full((3, 1), 0.1, dtype=DT), atol=1e-4, rtol=0)
     torch.testing.assert_close(dist.cdf(high), torch.full((3, 1), 0.9, dtype=DT), atol=1e-4, rtol=0)
     # The density ratio of the correction is the weight of the label, up to a constant.
@@ -126,6 +126,44 @@ def test_the_corrected_density_is_normalized():
     change = shift(pred).log_prob(y) - pred.log_prob(y)
     difference = change - shift.weights(y).log()
     torch.testing.assert_close(difference, difference[:1].expand(3, 1), atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ["counts", "limited", "often zero"])
+def test_a_target_with_probable_values(kind):
+    """Counts, a detection limit and exact zeros, where the target domain has more large values."""
+    torch.manual_seed(3)
+    x, top = 0.7 * torch.randn(12_000, dtype=DT), 3.0
+    if kind == "counts":
+        pred, top = Poisson((x + 1.6).exp()), 12.0
+    elif kind == "limited":
+        pred = censor(Normal(x, 0.8), low=0.0)
+    else:
+        logits = torch.stack([-x, x], -1)
+        pred = mixture([Poisson(torch.zeros_like(x)), LogNormal(x, 0.5)], logits)
+
+    def ratio(y):  # of the priors, up to a factor
+        return (1.8 * y.clamp(max=top) / top - 1.8).exp()
+
+    y = pred.sample()
+    kept = torch.rand(12_000, dtype=DT) < ratio(y)  # the target domain
+    kept[:4000] = False
+    before, y_t = tree_map(lambda t: t[kept], pred), y[kept]
+    shift = LabelShift().fit(tree_map(lambda t: t[:4000], pred), before)
+    after = shift(before)
+    draws = before.sample((2000,))
+    exact = float(
+        (nll(before, y_t, reduction="none") - ratio(y_t).log() + ratio(draws).mean(0).log()).mean()
+    )
+    assert float(nll(after, y_t)) == pytest.approx(exact, abs=0.01)
+    assert float(nll(after, y_t)) < float(nll(before, y_t)) - 0.04
+    if kind == "counts":
+        some = shift(tree_map(lambda t: t[:50], before))
+        total = some.log_prob(torch.arange(200.0, dtype=DT)[:, None]).exp().sum(0)
+        torch.testing.assert_close(total, torch.ones_like(total), rtol=0, atol=1e-9)
+    zero = after.log_prob(torch.zeros_like(y_t)).exp()
+    share = (after.sample((20,)) == 0.0).double().mean()  # of 40,000 or more draws
+    assert float(zero.mean()) == pytest.approx(float(share), abs=0.01)
+    assert float(zero.mean()) == pytest.approx(float((y_t == 0.0).double().mean()), abs=0.02)
 
 
 def test_sharp_predictions_in_single_precision():
@@ -146,8 +184,9 @@ def test_weights_restore_conformal_coverage():
         (x, y), (unlabelled, _), (new, label) = _line(500, 0.0), _line(3000, 1.0), _line(300, 1.0)
         shift = LabelShift().fit(_model(x), _model(unlabelled))
         plain.append(contains(SplitConformal().fit(_model(x), y)(_model(new)), label))
-        cp = SplitConformal().fit(_model(x), y, weights=shift.weights(y))
-        weighted.append(contains(cp(_model(new)), label))
+        weights = shift.weights(y)  # that of a new row depends on its label: the largest is safe
+        cp = SplitConformal().fit(_model(x), y, weights=weights)
+        weighted.append(contains(cp(_model(new), test_weights=weights.max()), label))
     assert float(torch.stack(plain).double().mean()) < 0.83
     assert 0.87 < float(torch.stack(weighted).double().mean()) < 0.92
 

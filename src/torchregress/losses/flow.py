@@ -10,7 +10,7 @@ from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 from zuko.flows import NSF  # type: ignore[import-untyped]
 
 from ..distributions.flow import FlowDistribution
-from ..utils.validation import _values_checked
+from ..utils.numerics import traced
 from .base import DistributionLoss
 
 __all__ = ["NormalizingFlowLoss"]
@@ -41,9 +41,10 @@ class NormalizingFlowLoss(DistributionLoss):
         ``[..., D]``, or ``[...]`` when ``D = 1``. A mask drops whole rows: a flow has no
         closed-form marginal for a row with some of its targets missing.
 
-    Standardize the targets. A spline flow is the identity beyond its bound, 5 by default, so
-    it cannot fit what lies there; the loss warns once about such targets. Widen the bound
-    with :func:`~torchregress.models.recommended_tail_bound`, or use ``flow_type="maf"``.
+    Standardize the targets. A spline flow with a fixed bound, such as :class:`zuko.flows.NSF`,
+    is the identity beyond it and cannot fit what lies there; the loss warns once about such
+    targets. The flows of :func:`~torchregress.models.create_flow_model` have no such bound
+    unless you give one.
 
     Example:
         >>> import torch
@@ -88,14 +89,13 @@ class NormalizingFlowLoss(DistributionLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
     ) -> Tensor:
-        if self._bound is not None and not self._warned and _values_checked():
+        if self._bound is not None and not self._warned and not traced():
             if bool((target.abs() > self._bound).any()):
                 self._warned = True
                 warnings.warn(
                     f"some targets lie beyond {self._bound:g}, the bound of this spline flow, "
-                    "which cannot fit them: standardize the targets, widen the bound with "
-                    "create_flow_model(..., bound=recommended_tail_bound(y)), or use "
-                    "flow_type='maf'",
+                    "which cannot fit them: standardize the targets, or use create_flow_model "
+                    "without a bound",
                     UserWarning,
                     stacklevel=2,
                 )

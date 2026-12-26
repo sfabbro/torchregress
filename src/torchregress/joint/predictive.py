@@ -23,6 +23,7 @@ back to draws).
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Callable, Sequence
 from typing import Any, Optional, Union, cast
@@ -44,37 +45,56 @@ from torch.distributions import (
 from torch.types import _size
 from zuko.distributions import NormalizingFlow  # type: ignore[import-untyped]
 
-from ..distributions import marginal
 from ..distributions._affine import _apply, _Map
+from ..distributions._draws import MARGINALS, MOMENTS, kept_draws
 from ..distributions._recalibrated import RecalibratedJoint
-from ..distributions._support import Density, density, pooled, stacked, within
-from ..distributions._univariate import _from_normal_scores, _normal_scores, is_discrete
+from ..distributions._special import _lower_factor
+from ..distributions._support import (
+    Density,
+    atoms,
+    density,
+    is_a,
+    pooled,
+    stacked,
+    with_moments,
+    within,
+)
+from ..distributions._univariate import _from_normal_scores, _normal_scores
 from ..distributions.empirical import Empirical
 from ..distributions.flow import FlowDistribution
 from ..distributions.masking import (
-    _decoupled_gaussian,
     _observed,
+    _observed_gaussian,
     exact_marginals,
     fill_masked,
 )
 from ..distributions.operators import (
     Mixture,
+    _closed_marginal,
+    _closed_marginals,
     _covariance,
     _diag_normal,
-    _no_marginals,
     _per_target,
     _register_marginal,
     _register_mixture,
+    _root,
     mixture,
+    several_moments,
 )
-from ..distributions.pytree import _PROVENANCE, _map_params, _reference_tensor, _register
-from ..utils.numerics import safe_cholesky, seeded
-from ..utils.validation import _values_checked, to_tensor
+from ..distributions.pytree import (
+    _PROVENANCE,
+    _draw,
+    _lean,
+    _map_params,
+    _Normal,
+    _reference_tensor,
+    _register,
+    _widest,
+)
+from ..utils.numerics import matvec, row_blocks, solve_root, traced
+from ..utils.validation import carrier, to_tensor
 from ._common import (
-    MOMENT_DRAWS,
-    MOMENT_SEED,
     flat_draws,
-    moment_draws,
     sample_shape_of,
     target_index,
 )
@@ -143,15 +163,17 @@ class JointPredictive(Distribution):
         return self._event_shape[0]
 
     def _reference(self) -> Tensor:
-        """A floating tensor that this predictive holds."""
+        """A floating tensor that this predictive holds, of its highest precision."""
+        held: list[Any] = []
         for value in vars(self).values():
             if isinstance(value, nn.Module):
-                value = next((p for p in value.parameters() if p.is_floating_point()), None)
-            elif isinstance(value, Distribution):
-                value = _reference_tensor(value)
-            if isinstance(value, Tensor) and value.is_floating_point():
-                return value
-        raise NotImplementedError(f"define dtype and device of {type(self).__name__}")
+                held += value.parameters()
+            else:
+                held.append(_reference_tensor(value) if isinstance(value, Distribution) else value)
+        found = _widest(held)
+        if found is None:
+            raise NotImplementedError(f"define dtype and device of {type(self).__name__}")
+        return found
 
     @property
     def dtype(self) -> torch.dtype:
@@ -203,62 +225,31 @@ class JointPredictive(Distribution):
         """
         return _MarginalJoint(self, target_index(dims, self.event_dim))
 
+    def _closed_marginals(self) -> Optional[Distribution]:
+        """The marginals as one univariate distribution of batch shape ``[n, d]``, if they have
+        closed forms."""
+        return None
+
     def _per_target(self) -> Distribution:
         """The marginals as one univariate distribution of batch shape ``[n, d]``."""
-        raise _no_marginals(self)
-
-    def _monte_carlo_moments(self, covariance: bool) -> tuple[Tensor, Optional[Tensor]]:
-        """Mean ``[n, d]`` and, if asked, covariance ``[n, d, d]`` from draws.
-
-        The predictive keeps them, so the same object returns the same moments and scores that
-        need them do not draw again. The draws come from the caller's generators, or from a
-        fixed seed inside ``fixed_moment_seed``; ``moment_draws`` changes their number. Moments
-        that carry gradients are never kept, and those first computed under ``no_grad`` are
-        checked once more when gradients are enabled.
-        """
-        n_samples, seed = MOMENT_DRAWS.get(), MOMENT_SEED.get()
-        cache: dict[Any, Any] = self.__dict__.setdefault("_moments", {})
-        kept = cache.get((n_samples, seed))
-        grad = torch.is_grad_enabled()
-        if kept is not None and (kept["grad_checked"] or not grad):
-            if kept["cov"] is not None or not covariance:
-                return kept["mean"], kept["cov"]
-        draw = self.rsample if self.has_rsample else self.sample
-        if seed is None:
-            draws = draw((n_samples,))
-        else:
-            with seeded(seed):
-                draws = draw((n_samples,))
-        mean = draws.mean(dim=0)
-        cov: Optional[Tensor] = None
-        if covariance:
-            centred = (draws - mean).movedim(0, 1)  # [n, S, d]
-            cov = centred.mT @ centred / max(n_samples - 1, 1)
-        if draws.requires_grad:
-            return mean, cov
-        if kept is not None:  # what was returned before stays what is returned
-            mean = kept["mean"]
-            cov = kept["cov"] if kept["cov"] is not None else cov
-        checked = grad or (kept is not None and kept["grad_checked"])
-        cache[(n_samples, seed)] = {"mean": mean, "cov": cov, "grad_checked": checked}
-        return mean, cov
+        closed = self._closed_marginals()
+        return Empirical(kept_draws(self), validate_args=False) if closed is None else closed
 
     @property
     def mean(self) -> Tensor:
-        """Predictive mean ``[n, d]``: in closed form, or from 512 draws that later calls reuse."""
-        return self._monte_carlo_moments(covariance=False)[0].clone()
-
-    @property
-    def covariance_matrix(self) -> Tensor:
-        """Predictive covariance ``[n, d, d]``: in closed form, or from the draws of ``mean``."""
-        cov = self._monte_carlo_moments(covariance=True)[1]
-        assert cov is not None
-        return cov.clone()
+        """Predictive mean ``[n, d]``: in closed form, or from 512 draws."""
+        return several_moments(self)[0]
 
     @property
     def variance(self) -> Tensor:
-        """Predictive variance ``[n, d]``, the diagonal of :attr:`covariance_matrix`."""
-        return self.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+        """Predictive variance ``[n, d]``: in closed form, or from 512 draws."""
+        return several_moments(self)[1]
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        """Predictive covariance ``[n, d, d]``: in closed form, or from 512 draws, whose
+        correlations are kept where the variances have closed forms."""
+        return cast(Tensor, several_moments(self, covariance=True)[2])
 
     @property
     def center(self) -> Tensor:
@@ -273,14 +264,16 @@ class JointPredictive(Distribution):
             return self.from_latent(origin)
         return self.mean
 
-    def as_input(self, y: Any) -> Tensor:
+    def _as_input(self, y: Any) -> Tensor:
         """``y`` (tensor, array, nested list, or a pandas or polars frame) as a tensor in this
         predictive's dtype and on its device."""
         return to_tensor(y).to(device=self.device, dtype=self.dtype)
 
     def _check(self, y: Any) -> Tensor:
-        y = self.as_input(y)
-        if y.dim() < 2 or y.shape[-2:] != self._batch_shape + self._event_shape:
+        y, shape = self._as_input(y), self._batch_shape + self._event_shape
+        if shape[1:] == (1,) and y.shape[-2:] != shape and y.shape[-1:] == shape[:1]:
+            y = y.unsqueeze(-1)  # [n] for one target
+        if y.dim() < 2 or y.shape[-2:] != shape:
             raise ValueError(
                 f"y must be [n, d] or [*S, n, d] with n = {self.batch_size} and "
                 f"d = {self.event_dim}, got {tuple(y.shape)}"
@@ -330,7 +323,8 @@ def as_joint(dist: Distribution) -> JointPredictive:
     An increasing ``AffineTransform`` (a change of units) and
     :class:`~torchregress.calibration.PITCalibrator` keep all of that but the closed-form
     covariance, which the second loses. A mixture of several has what all of them have, except
-    a latent map.
+    a latent map. ``sample`` needs ``d`` times less memory than that of a ``MultivariateNormal``
+    of torch, which copies the covariance factor for each draw.
 
     Args:
         dist: Distribution with batch shape ``[n]`` and event shape ``[d]``.
@@ -349,6 +343,7 @@ def as_joint(dist: Distribution) -> JointPredictive:
         >>> dist.condition([0], torch.ones(3, 1)).mean[0]  # E[y2 | y1 = 1]; Gaussians only
         tensor([0.8000])
     """
+    dist = carrier(dist)
     if isinstance(dist, JointPredictive):
         return dist
     if not isinstance(dist, Distribution):
@@ -376,17 +371,15 @@ def as_joint(dist: Distribution) -> JointPredictive:
 
 
 def _view(dist: Distribution) -> JointPredictive:
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
-        return GaussianJoint(dist.loc, scale_tril=dist.scale_tril, validate_args=False)
-    normal = _diag_normal(dist)
-    if normal is not None:
-        tril = torch.diag_embed(normal.scale)
-        return GaussianJoint(normal.loc, scale_tril=tril, validate_args=False)
+    root = _root(dist)
+    if root is not None:
+        tril = _lower_factor(root) if isinstance(dist, LowRankMultivariateNormal) else root
+        return GaussianJoint(dist.mean, scale_tril=tril, validate_args=False)
     if isinstance(dist, Empirical):
         return SampleJoint(dist.samples)
     if type(dist) is Mixture:
         return MixtureJoint([as_joint(c) for c in dist.components], dist.logits)
-    if isinstance(dist, TransformedDistribution):
+    if is_a(dist, TransformedDistribution) and not atoms(dist):
         units = _affine_map(dist)
         if units is not None:
             return rescale(as_joint(dist.base_dist), *units)
@@ -398,14 +391,16 @@ def _affine_map(dist: TransformedDistribution) -> Optional[tuple[Tensor, Tensor]
     like = _reference_tensor(dist)
     loc, scale = like.new_zeros(()), like.new_ones(())
     for t in dist.transforms:
-        if type(t) is not AffineTransform or not bool((torch.as_tensor(t.scale) > 0).all()):
+        if type(t) is not AffineTransform or traced():
+            return None
+        if not bool((torch.as_tensor(t.scale) > 0).all()):
             return None
         loc, scale = t.loc + t.scale * loc, t.scale * scale
     shape = dist.batch_shape + dist.event_shape
     return loc.expand(shape), scale.expand(shape)
 
 
-class GaussianJoint(MultivariateNormal, JointPredictive):
+class GaussianJoint(_Normal, JointPredictive):
     r"""Multivariate normal predictive :math:`\mathcal N(\mu_i, L_i L_i^\top)`.
 
     Marginals, conditionals, missing targets and the latent map
@@ -414,35 +409,22 @@ class GaussianJoint(MultivariateNormal, JointPredictive):
 
     has_density = has_latent = exact_marginals = True
 
-    def _apply_factor(self, z: Tensor) -> Tensor:
-        """``L z`` for ``z [*S, n, d]``, as one batched product per row."""
-        flat = flat_draws(z).permute(1, 2, 0)  # [n, d, S]
-        return (self.scale_tril @ flat).permute(2, 0, 1).reshape(z.shape)
-
-    def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
-        shape = self._extended_shape(sample_shape)
-        eps = torch.randn(shape, device=self.loc.device, dtype=self.loc.dtype)
-        return self.loc + self._apply_factor(eps)
-
     def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         y = self._check(value)
         if mask is None:
             return super().log_prob(y)
-        return _decoupled_gaussian(self, y, self._check_mask(y, mask))
+        return _observed_gaussian(self, y, self._check_mask(y, mask))
 
     def to_latent(self, y: Tensor) -> Tensor:
-        y = self._check(y)
-        resid = flat_draws(y - self.loc).permute(1, 2, 0)  # [n, d, S]
-        z = torch.linalg.solve_triangular(self.scale_tril, resid, upper=False)
-        return z.permute(2, 0, 1).reshape(y.shape)
+        return solve_root(self.scale_tril, self._check(y) - self.loc)
 
     def from_latent(self, z: Tensor) -> Tensor:
-        return self.loc + self._apply_factor(self._check(z))
+        return self.loc + matvec(self.scale_tril, self._check(z))
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> GaussianJoint:
         idx = target_index(dims, self.event_dim)
-        cov = self.covariance_matrix[:, idx][:, :, idx]
-        return GaussianJoint(self.loc[:, idx], scale_tril=safe_cholesky(cov), validate_args=False)
+        tril = _lower_factor(self.scale_tril[:, idx])
+        return GaussianJoint(self.loc[:, idx], scale_tril=tril, validate_args=False)
 
     def condition(self, dims: Union[int, Sequence[int]], values: Tensor) -> GaussianJoint:
         r"""Predictive of the remaining targets given ``y[dims] = values [n, k]``.
@@ -456,13 +438,12 @@ class GaussianJoint(MultivariateNormal, JointPredictive):
             raise ValueError("conditioning on every target leaves nothing to predict")
         if values.shape != (self.batch_size, len(r)):
             raise ValueError(f"values must be [n, {len(r)}], got {tuple(values.shape)}")
-        cov = self.covariance_matrix
-        cov_hr = cov[:, h][:, :, r]
-        gain = torch.cholesky_solve(cov_hr.mT, safe_cholesky(cov[:, r][:, :, r])).mT
-        resid = (values.to(self.loc) - self.loc[:, r]).unsqueeze(-1)
-        mean = self.loc[:, h] + (gain @ resid).squeeze(-1)
-        tril = safe_cholesky(cov[:, h][:, :, h] - gain @ cov_hr.mT)
-        return GaussianJoint(mean, scale_tril=tril, validate_args=False)
+        # The factor of the targets in the order (r, h) is [[L_rr, 0], [L_hr, L_hh]], with
+        # Sigma_hr Sigma_rr^-1 = L_hr L_rr^-1 and the conditional covariance L_hh L_hh^T.
+        tril, k = _lower_factor(self.scale_tril[:, r + h]), len(r)
+        z = solve_root(tril[:, :k, :k], values.to(self.loc) - self.loc[:, r])
+        mean = self.loc[:, h] + (tril[:, k:, :k] @ z.unsqueeze(-1)).squeeze(-1)
+        return GaussianJoint(mean, scale_tril=tril[:, k:, k:], validate_args=False)
 
     def _per_target(self) -> Distribution:
         return Normal(self.loc, self.stddev, validate_args=False)
@@ -492,22 +473,22 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
     if normal is not None:
         loc, scale = normal.loc, normal.scale
         return (lambda y: (y - loc) / scale), (lambda z: loc + scale * z)
-    if isinstance(dist, (MultivariateNormal, LowRankMultivariateNormal)):
+    if is_a(dist, MultivariateNormal, LowRankMultivariateNormal):
         return _latent_maps(_view(dist))
     forward: Callable[[Tensor], Tensor]
     if isinstance(dist, FlowDistribution):
         forward, inverse, base = dist._to_base, dist._from_base, dist.base
     elif isinstance(dist, NormalizingFlow):
         forward, inverse, base = dist.transform, dist.transform.inv, dist.base
-    elif isinstance(dist, TransformedDistribution):
+    elif is_a(dist, TransformedDistribution):
         inverse, base = ComposeTransform(dist.transforms), dist.base_dist
         forward = inverse.inv
     elif isinstance(dist, RecalibratedJoint):
         marginals, dtype, base = dist.marginals, _reference_tensor(dist).dtype, dist.base
         forward, inverse = (lambda y: marginals.pull(y)[0].to(dtype)), marginals.push
-    elif isinstance(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
+    elif is_a(dist, Independent) and dist.reinterpreted_batch_ndims == 1:
         each = dist.base_dist
-        if isinstance(each, Empirical) or is_discrete(each):
+        if isinstance(each, Empirical) or atoms(each):
             return None
         return (lambda y: _normal_scores(each, y)), (lambda z: _from_normal_scores(each, z))
     else:
@@ -521,9 +502,10 @@ def _latent_maps(dist: Distribution) -> Optional[_Maps]:
 
 def _has_density(dist: Distribution) -> bool:
     """``False`` for draws, also transformed or as the components of a mixture."""
-    while isinstance(dist, (MixtureSameFamily, TransformedDistribution)):
-        mixed = isinstance(dist, MixtureSameFamily)
-        dist = dist.component_distribution if mixed else dist.base_dist
+    if is_a(dist, MixtureSameFamily):
+        return _has_density(dist.component_distribution)
+    if is_a(dist, TransformedDistribution):
+        return _has_density(dist.base_dist)
     return not isinstance(dist, Empirical) and getattr(dist, "has_density", True)
 
 
@@ -534,18 +516,19 @@ class DistributionJoint(JointPredictive):
         self.distribution = distribution
         super().__init__(distribution.batch_shape, distribution.event_shape)
         self.has_density = _has_density(distribution)
-        self.has_rsample = distribution.has_rsample
+        self.has_rsample = _lean(distribution).has_rsample
         self.exact_marginals = exact_marginals(distribution)
         self.has_latent = _latent_maps(distribution) is not None
 
     def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = sample_shape_of(sample_shape)
         with torch.no_grad():
-            return self.distribution.sample(sample_shape_of(sample_shape))
+            return _draw(self.distribution, shape.numel()).reshape(self._extended_shape(shape))
 
     def rsample(self, sample_shape: _size = torch.Size()) -> Tensor:
         if not self.has_rsample:
             return super().rsample(sample_shape)
-        return self.distribution.rsample(sample_shape_of(sample_shape))
+        return _lean(self.distribution).rsample(sample_shape_of(sample_shape))
 
     def _density(self, value: Tensor, mask: Optional[Tensor] = None) -> Density:
         y = self._check(value)
@@ -562,32 +545,33 @@ class DistributionJoint(JointPredictive):
         maps = _latent_maps(self.distribution)
         if maps is None:
             return super().to_latent(y)
-        y = self._check(y)
-        return maps[0](flat_draws(y)).reshape(y.shape)
+        return maps[0](self._check(y))
 
     def from_latent(self, z: Tensor) -> Tensor:
         maps = _latent_maps(self.distribution)
         if maps is None:
             return super().from_latent(z)
-        z = self._check(z)
-        return maps[1](flat_draws(z)).reshape(z.shape)
+        return maps[1](self._check(z))
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> JointPredictive:
         idx = target_index(dims, self.event_dim)
-        try:
-            return as_joint(marginal(self.distribution, idx))
-        except NotImplementedError:
-            return super().marginal(idx)
+        exact = _closed_marginal(self.distribution, idx, False)
+        return super().marginal(idx) if exact is None else as_joint(exact)
 
-    def _per_target(self) -> Distribution:
-        return _per_target(self.distribution)
+    def _closed_marginals(self) -> Optional[Distribution]:
+        return _closed_marginals(self.distribution)
+
+    def _known(self, name: str) -> Optional[Tensor]:
+        """A moment by the formula of the distribution, if it has one."""
+        if with_moments(self.distribution) is self.distribution:
+            with contextlib.suppress(NotImplementedError):
+                return cast(Tensor, getattr(self.distribution, name))
+        return None
 
     @property
     def mean(self) -> Tensor:
-        try:
-            return self.distribution.mean
-        except NotImplementedError:
-            return super().mean
+        known = self._known("mean")
+        return super().mean if known is None else known
 
     @property
     def covariance_matrix(self) -> Tensor:
@@ -596,10 +580,8 @@ class DistributionJoint(JointPredictive):
 
     @property
     def variance(self) -> Tensor:
-        try:
-            return self.distribution.variance
-        except NotImplementedError:
-            return super().variance
+        known = self._known("variance")
+        return super().variance if known is None else known
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -639,9 +621,16 @@ class _MarginalJoint(JointPredictive):
     def marginal(self, dims: Union[int, Sequence[int]]) -> JointPredictive:
         return self.base.marginal([self.dims[i] for i in target_index(dims, self.event_dim)])
 
+    def _per_target(self) -> Distribution:
+        return _map_params(lambda t: t[:, self.dims], _per_target(self.base))
+
     @property
     def mean(self) -> Tensor:
         return self.base.mean[:, self.dims]
+
+    @property
+    def variance(self) -> Tensor:
+        return self.base.variance[:, self.dims]
 
     @property
     def center(self) -> Tensor:
@@ -664,9 +653,10 @@ class AffineJoint(JointPredictive):
     def __init__(self, base: JointPredictive, loc: Tensor, scale: Tensor) -> None:
         shape = base.batch_shape + base.event_shape
         self.base = base
-        self.loc = loc.to(base.device, base.dtype).expand(shape)
-        self.scale = scale.to(base.device, base.dtype).expand(shape)
-        if _values_checked() and not bool((self.scale > 0).all()):
+        dtype = torch.promote_types(base.dtype, torch.promote_types(loc.dtype, scale.dtype))
+        self.loc = loc.to(base.device, dtype).expand(shape)
+        self.scale = scale.to(base.device, dtype).expand(shape)
+        if not traced() and not bool((self.scale > 0).all()):
             raise ValueError("scale must be positive")
         super().__init__(base.batch_shape, base.event_shape)
         self.has_density = base.has_density
@@ -735,6 +725,93 @@ def rescale(base: JointPredictive, loc: Tensor, scale: Tensor) -> JointPredictiv
     return AffineJoint(base, loc, scale)
 
 
+class KernelJoint(JointPredictive):
+    r"""Normal laws of unit spread around ``K`` points, :math:`\frac1K \sum_k N(y; c_k, I)`.
+
+    Args:
+        centres: ``[n, K, d]``.
+    """
+
+    has_density = exact_marginals = True
+
+    def __init__(self, centres: Tensor) -> None:
+        self.centres = centres
+        super().__init__(centres.shape[:1], centres.shape[2:])
+
+    def sample(self, sample_shape: _size = torch.Size()) -> Tensor:
+        shape = self._extended_shape(sample_shape)
+        n, k, d = self.centres.shape
+        pick = torch.randint(k, (n, shape[:-2].numel(), 1), device=self.device)
+        centres = self.centres.gather(1, pick.expand(-1, -1, d)).movedim(1, 0)
+        return (centres + torch.randn_like(centres)).reshape(shape)
+
+    def log_prob(self, value: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        y = self._check(value)
+        seen: Union[int, Tensor] = self.event_dim
+        centres = self.centres
+        if mask is not None:  # a missing target adds no distance
+            mask = self._check_mask(y, mask)
+            y, seen = y.masked_fill(~mask, 0.0), mask.sum(-1).to(y)
+            centres = centres.masked_fill(~mask.unsqueeze(1), 0.0)
+        rows = flat_draws(y).movedim(0, 1)  # [n, S, d]
+        k = centres.shape[1]
+        half = 0.5 * centres.square().sum(-1).unsqueeze(1)
+        parts = []
+        for b in row_blocks(rows.shape[1], centres.shape[:2].numel()):
+            each = torch.baddbmm(-half, rows[:, b], centres.mT)  # [n, S, K]
+            top = each.amax(-1, keepdim=True)
+            # A kernel e^-80 times as high as the highest adds nothing, but a slow subnormal number.
+            total = (each - top).clamp_min(-80.0).exp().sum(-1)
+            parts.append(total.log() + top.squeeze(-1))
+        lp = torch.cat(parts, dim=1) - 0.5 * rows.square().sum(-1)
+        constant = 0.5 * math.log(2 * math.pi) * seen + math.log(k)
+        return lp.mT.reshape(y.shape[:-1]) - constant
+
+    def marginal(self, dims: Union[int, Sequence[int]]) -> KernelJoint:
+        return KernelJoint(self.centres[..., target_index(dims, self.event_dim)])
+
+    @property
+    def mean(self) -> Tensor:
+        return self.centres.mean(1)
+
+    @property
+    def variance(self) -> Tensor:
+        return self.centres.var(1, correction=0) + 1.0
+
+    @property
+    def covariance_matrix(self) -> Tensor:
+        off = self.centres - self.mean.unsqueeze(1)
+        eye = torch.eye(self.event_dim, dtype=off.dtype, device=off.device)
+        return off.mT @ off / off.shape[1] + eye
+
+
+def smoothed(law: JointPredictive, n_draws: int = 256, width: float = 1.0) -> JointPredictive:
+    r"""A density for the draws of ``law``: a normal kernel around each of ``n_draws``.
+
+    The kernel is a product over the targets. Its standard deviations are those of the draws
+    times :math:`(4 / ((d + 2) K))^{1 / (d + 4)}`, the best width for a normal law (Scott 1992,
+    doi 10.1002/9780470316849), and times ``width``. It ignores the correlations on purpose: the
+    draws of a network can lie close to a surface on which the targets do not.
+    """
+    few = isinstance(law, SampleJoint) and len(law.samples) <= n_draws
+    draws = (law.samples if few else law.sample((n_draws,))).movedim(0, 1)  # [n, K, d]
+    k, d = draws.shape[1:]
+    loc, std = draws.mean(1), draws.std(1, correction=int(k > 1))
+    # Draws that coincide leave a spread of the size of their rounding.
+    info = torch.finfo(std.dtype)
+    std = torch.maximum(std, info.eps * loc.abs()).clamp_min(info.tiny**0.5)
+    scale = std * (width * (4 / ((d + 2) * k)) ** (1 / (d + 4)))
+    centres = (draws - loc.unsqueeze(1)) / scale.unsqueeze(1)
+    return rescale(KernelJoint(centres.contiguous()), loc, scale)
+
+
+def kernel_centres(law: JointPredictive) -> Optional[Tensor]:
+    """The draws ``[K, n, d]`` that :func:`smoothed` puts a kernel around."""
+    if isinstance(law, AffineJoint) and isinstance(law.base, KernelJoint):
+        return law._unstandardise(law.base.centres.movedim(1, 0))
+    return None
+
+
 class MixtureJoint(Mixture, JointPredictive):
     r"""Mixture of joint predictives, :math:`p = \sum_k w_k\, p_k` (a stacked ensemble).
 
@@ -782,10 +859,15 @@ class MixtureJoint(Mixture, JointPredictive):
     def _moments_of(self, name: str) -> Tensor:
         """The components' ``name``, ``[n, K, ...]``, each from its share of the draws."""
         out = []
-        for component, k in zip(self.components, self._component_draws(MOMENT_DRAWS.get())):
-            with moment_draws(k):
-                out.append(getattr(component, name))
+        for i, k in enumerate(self._component_draws(MOMENTS.get()[0])):
+            with MOMENTS.of(k, i):
+                out.append(getattr(self.components[i], name))
         return torch.stack(out, dim=1)
+
+    def _means(self) -> Tensor:
+        """The components' means ``[n, K, d]`` around that of the mixture."""
+        means = self._moments_of("mean")
+        return means - (self.probs.unsqueeze(-1) * means).sum(1, keepdim=True)
 
     @property
     def mean(self) -> Tensor:
@@ -796,23 +878,27 @@ class MixtureJoint(Mixture, JointPredictive):
         return (self.probs.unsqueeze(-1) * self._moments_of("center")).sum(1)
 
     @property
-    def covariance_matrix(self) -> Tensor:
-        # Covariances first: a component without closed forms then draws once for both.
-        covs, means = self._moments_of("covariance_matrix"), self._moments_of("mean")
-        centred = means - (self.probs.unsqueeze(-1) * means).sum(1, keepdim=True)
-        spread = centred.unsqueeze(-1) * centred.unsqueeze(-2)
-        return (self.probs[..., None, None] * (covs + spread)).sum(1)
+    def variance(self) -> Tensor:
+        within_each = self._moments_of("variance")
+        return (self.probs.unsqueeze(-1) * (within_each + self._means().square())).sum(1)
 
     @property
-    def variance(self) -> Tensor:
-        return self.covariance_matrix.diagonal(dim1=-2, dim2=-1)
+    def covariance_matrix(self) -> Tensor:
+        # Covariances first: a component without closed forms then draws once for both.
+        covs, off = self._moments_of("covariance_matrix"), self._means()
+        spread = off.unsqueeze(-1) * off.unsqueeze(-2)
+        return (self.probs[..., None, None] * (covs + spread)).sum(1)
 
     def marginal(self, dims: Union[int, Sequence[int]]) -> MixtureJoint:
         idx = target_index(dims, self.event_dim)
         return MixtureJoint([c.marginal(idx) for c in self._joints], self.logits)
 
     def _per_target(self) -> Distribution:
-        return mixture([_per_target(c) for c in self.components], self.logits.unsqueeze(-2))
+        parts = []
+        for i, k in enumerate(self._component_draws(MARGINALS.get()[0])):
+            with MARGINALS.of(k, i):
+                parts.append(_per_target(self.components[i]))
+        return mixture(parts, self.logits.unsqueeze(-2))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -856,6 +942,11 @@ _register(
     AffineJoint,
     lambda d: (("base", "loc", "scale"), [d.base, d.loc, d.scale], None),
     lambda c, _: AffineJoint(*c),
+)
+_register(
+    KernelJoint,
+    lambda d: (("centres",), [d.centres], None),
+    lambda c, _: KernelJoint(c[0]),
 )
 _register(
     MixtureJoint,

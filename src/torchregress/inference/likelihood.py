@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import NamedTuple
 
 import torch
-from scipy.stats import chi2
+from scipy.special import chdtri
 from torch import Tensor
 
 from ..utils.validation import alpha_levels
@@ -709,7 +709,7 @@ def profile_interval(
     s_max = _check_rows("s_max", s_max, (n_rows,), x)
     if threshold is None:
         (level,), _ = alpha_levels(alpha)
-        threshold = float(chi2.isf(level, 1)) / 2.0
+        threshold = float(chdtri(1, level)) / 2.0
     thr = torch.as_tensor(threshold, dtype=x.dtype, device=x.device).detach()
     if thr.dim() > 1 or (thr.dim() == 1 and thr.shape[0] != n_rows):
         raise ValueError(f"threshold must be a scalar or have shape [{n_rows}]")

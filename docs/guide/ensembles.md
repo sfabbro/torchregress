@@ -101,17 +101,18 @@ Five networks cost five trainings. These methods draw the versions from one:
     from torchregress.ensemble import IVON
 
     vnet = make_net(0)
-    ivon = IVON(vnet.parameters(), lr=0.03, n_data=len(x), weight_decay=1e-2)
+    ivon = IVON(vnet.parameters(), n_data=len(x), n_steps=1000)
 
 
     def closure():  # called at a draw of the weights
         ivon.zero_grad()
         loss = loss_fn(vnet(x[rows]), y[rows])
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(vnet.parameters(), 5.0)
         return loss
 
 
-    for _ in range(2000):  # in the place of Adam, from the start
+    for _ in range(1000):  # in the place of Adam, from the start
         rows = torch.randint(len(x), (100,))
         ivon.step(closure)
 
@@ -178,13 +179,13 @@ for name, predict in methods.items():
 
 | On this run | NLL inside | NLL outside | Spread at 2 and 3 |
 |:--|--:|--:|--:|
-| one network | −0.165 | 8.84 | 0.12, 0.09 |
-| deep ensemble | −0.178 | 4.72 | 0.34, 0.62 |
-| Laplace | −0.167 | 1.83 | 0.60, 1.61 |
-| SWAG | −0.182 | 8.22 | 0.12, 0.10 |
-| IVON | −0.124 | 7.18 | 0.25, 0.26 |
-| MC dropout | −0.100 | 25.84 | 0.27, 0.49 |
-| snapshots | −0.184 | 4.11 | 0.22, 0.23 |
+| one network | −0.165 | 8.91 | 0.12, 0.09 |
+| deep ensemble | −0.178 | 4.66 | 0.34, 0.62 |
+| Laplace | −0.167 | 1.84 | 0.60, 1.62 |
+| SWAG | −0.182 | 8.27 | 0.12, 0.09 |
+| IVON | −0.148 | 4.48 | 0.33, 0.43 |
+| MC dropout | −0.100 | 25.04 | 0.27, 0.49 |
+| snapshots | −0.184 | 4.13 | 0.22, 0.22 |
 
 The order changes with the problem, but one thing is general: a single network is the most confident
 where it knows the least.

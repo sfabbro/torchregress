@@ -17,7 +17,8 @@ $$
 and **strictly proper** if equality holds only for \(F = G\). A proper score
 cannot be improved by forecasting something other than what you believe, so it
 rewards calibration and sharpness together
-([Gneiting and Raftery 2007](https://doi.org/10.1198/016214506000001437)).
+([Gneiting and Raftery 2007](https://doi.org/10.1198/016214506000001437); for an introduction,
+[Gneiting and Katzfuss 2014](https://doi.org/10.1146/annurev-statistics-062713-085831)).
 Every score below is negatively oriented and averaged over rows.
 
 ## Log score
@@ -89,7 +90,7 @@ $$
 \tag{S7}
 $$
 
-For a Student-t with \(\nu > 1\) degrees of freedom, location \(\mu\) and scale
+For a Student-t with \(\nu > \tfrac12\) degrees of freedom, location \(\mu\) and scale
 \(\sigma\), with \(F_\nu, f_\nu\) its standard CDF and density and \(B\) the
 beta function:
 
@@ -101,13 +102,50 @@ $$
 \tag{S8}
 $$
 
+At \(\nu = 1\), a Cauchy, the last two terms have the limit \(\big(\log 4 - \log(1 + z^2)\big)/\pi\).
+The score is finite there although the mean is not. For \(\nu \le \tfrac12\) it is infinite.
+
+For a Poisson, a Gamma and a Beta distribution with mean \(m\)
+([Jordan, Krüger and Lerch 2019](https://doi.org/10.18637/jss.v090.i12)), with
+\(R(x) = \Gamma(x + \tfrac12)/\Gamma(x)\) and \(I_0, I_1\) the modified Bessel functions:
+
+<a id="eq-crps-pearson"></a>
+
+$$
+\CRPS = (y - m)\big(2F(y) - 1\big) + 2A(y) - G,
+\tag{S9}
+$$
+
+| \(F\) | \(m\) | \(A(y)\) | \(G = \tfrac12 \E\lvert X - X' \rvert\) |
+|---|---|---|---|
+| \(\operatorname{Poisson}(\lambda)\), mass \(p\) | \(\lambda\) | \(\lambda\, p(\lfloor y \rfloor)\) | \(\lambda e^{-2\lambda}\big(I_0(2\lambda) + I_1(2\lambda)\big)\) |
+| \(\operatorname{Gamma}(k, \beta)\), density \(f\) | \(k/\beta\) | \(y f(y)/\beta\) | \(R(k)\,/\,(\sqrt\pi\, \beta)\) |
+| \(\operatorname{Beta}(a, b)\), density \(f\) | \(a/(a + b)\) | \(y(1 - y) f(y)/(a + b)\) | \(R(a) R(b)\,/\,\big(\sqrt\pi\, (a + b) R(a + b)\big)\) |
+
 For ordered classes \(0, \dots, K - 1\) with cumulative probabilities \(F_k\), it is the ranked
 probability score \(\sum_{k=0}^{K-2} \big( F_k - \1\{y \le k\} \big)^2\)
 ([Murphy 1971](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)).
 
-Censored and truncated Gaussians are exact too: (S14) and (S15) below.
-[`crps`][torchregress.metrics.crps] uses these forms where it can, the exact sum for draws,
-quantiles and histograms, and 256 draws otherwise.
+Censored and truncated Gaussians have (S15) and (S16) below, and mixtures of Gaussians a sum over
+the pairs of components ([Grimit et al. 2006](https://doi.org/10.1256/qj.05.235)). Draws
+([Hersbach 2000](https://doi.org/10.1175/1520-0434(2000)015%3C0559:DOTCRP%3E2.0.CO;2)), quantiles
+and histograms have an exact sum. In other units, \(a + bY\) has the score of \(Y\) at
+\((y - a) / b\), times \(|b|\).
+
+### By quadrature
+
+[`crps`][torchregress.metrics.crps] uses these forms where it can, and integrates the CDF of every
+other distribution: \(F^2\) below \(y\) and \((1 - F)^2\) above. The range between two quantiles,
+with \(10^{-4}\) of the mass beyond each, is cut at \(y\) and at a few values in the bulk. As \(F\)
+never decreases, the error on a panel is at most its length times the change of the integrand on it.
+The panels with the largest such bounds are halved until none is above 1% of the score, and a Lobatto
+rule with four nodes finishes each. In our tests the relative error is about \(10^{-5}\), in single
+precision too, and up to \(10^{-3}\) where a narrow component sits inside a wide mixture. For counts
+the integral is a sum over whole numbers, and for censored values it stops at the bounds.
+
+What lies beyond the two quantiles is left out, which changes nothing for a distribution with a
+mean. The exponential of a Student-t has none: its score is infinite, and the number given is that
+of all but \(2 \cdot 10^{-4}\) of its mass.
 
 ### From samples
 
@@ -118,7 +156,7 @@ From \(S\) draws \(x_1, \dots, x_S\) of \(F\), the fair (unbiased) estimator
 
 $$
 \widehat{\CRPS} = \frac{1}{S} \sum_{s=1}^S |x_s - y| - \frac{1}{2 S (S - 1)} \sum_{s \ne t} |x_s - x_t| ,
-\tag{S9}
+\tag{S10}
 $$
 
 computed in \(O(S \log S)\) after sorting.
@@ -132,7 +170,7 @@ The multivariate generalisation of (S4) for \(y \in \R^d\), with
 
 $$
 \operatorname{ES}_\beta(F, y) = \E_F \lVert X - y \rVert^\beta - \tfrac12 \E_F \lVert X - X' \rVert^\beta .
-\tag{S10}
+\tag{S11}
 $$
 
 Strictly proper for \(\beta \in (0, 2)\); \(\beta = 1\) and \(d = 1\) give the
@@ -147,7 +185,7 @@ dependence structure ([Scheuerer and Hamill 2015](https://doi.org/10.1175/mwr-d-
 
 $$
 \operatorname{VS}_p(F, y) = \sum_{j, k = 1}^d w_{jk} \Big( |y_j - y_k|^p - \E_F |X_j - X_k|^p \Big)^2 .
-\tag{S11}
+\tag{S12}
 $$
 
 Proper, not strictly proper (it cannot see a shift of all targets by the same
@@ -162,7 +200,7 @@ Uses only the predictive mean and covariance
 
 $$
 \operatorname{DS}(F, y) = \log\det\Sigma + (y - \mu)^\top \Sigma^{-1} (y - \mu) .
-\tag{S12}
+\tag{S13}
 $$
 
 Proper for any \(F\) with finite second moments; for a Gaussian it equals
@@ -178,7 +216,7 @@ For a central \((1 - \alpha)\) interval \([l, u]\)
 
 $$
 \operatorname{IS}_\alpha(l, u; y) = (u - l) + \frac{2}{\alpha}(l - y)\,\1\{y < l\} + \frac{2}{\alpha}(y - u)\,\1\{y > u\} .
-\tag{S13}
+\tag{S14}
 $$
 
 The width term rewards sharp intervals, the other two penalise misses in
@@ -204,7 +242,7 @@ masses \(\Phi(a)\) at \(l\) and \(1 - \Phi(b)\) at \(u\)) is
 
 $$
 \CRPS = \sigma \big[ K(z_c) - K(a) + K(-z_c) - K(-b) + |z - z_c| \big],
-\tag{S14}
+\tag{S15}
 $$
 
 and that of the truncated Gaussian
@@ -215,12 +253,34 @@ and that of the truncated Gaussian
 
 $$
 \CRPS = \sigma \left[ \frac{J\big(a, z_c, \Phi(a)\big) + J\big(-b, -z_c, \Phi(-b)\big)}{Z^2} + |z - z_c| \right].
-\tag{S15}
+\tag{S16}
 $$
 
 \(J\) is computed by quadrature: its closed form through \(K\) loses every digit when
 \([l, u]\) lies in a tail. Both scores match those of
 [Jordan, Krüger and Lerch (2019)](https://doi.org/10.18637/jss.v090.i12).
+
+## With Gaussian noise
+
+For \(X + e\) with noise \(e \sim \N(0, \sigma^2)\)
+([`convolve`][torchregress.distributions.convolve]), the noise has an exact average. With
+\(A(d, s) = \E|d + sZ| = d\,\operatorname{erf}\big(d / (s\sqrt2)\big) + s\sqrt{2/\pi}\,
+e^{-d^2/(2s^2)}\) for a standard normal \(Z\),
+
+<a id="eq-crps-noise"></a>
+
+$$
+\CRPS = \E\, A(X - y,\, \sigma) - \tfrac12\, \E\, A\big(X - X',\, \sqrt2\,\sigma\big) .
+\tag{S17}
+$$
+
+Both expectations are sums over the nodes of [(E2)](noise.md#eq-quadrature), a few dozen for each
+row. Where two nodes lie between the same two marks, the second gets back what the sum misses
+at the corner of \(|x - x'|\). A mixture of such sums, or of these and Gaussians, takes its
+pairs across the components, each with its own \(\sigma\). In our tests the relative error is
+below \(5 \cdot 10^{-4}\). Rows for which it may be larger go to the integral of the CDF: much
+probability beyond the last node, a density that is infinite at a bound, or counts with
+\(\sigma < 0.5\).
 
 ## References
 
@@ -230,6 +290,10 @@ $$
 - Murphy, A. H. (1971). A note on the ranked probability score. *Journal of Applied
   Meteorology* 10, 155-156.
   [doi:10.1175/1520-0450(1971)010<0155:ANOTRP>2.0.CO;2](https://doi.org/10.1175/1520-0450(1971)010%3C0155:ANOTRP%3E2.0.CO;2)
+- Grimit, E. P., Gneiting, T., Berrocal, V. J. and Johnson, N. A. (2006). The continuous ranked
+  probability score for circular variables and its application to mesoscale forecast ensemble
+  verification. *QJRMS* 132, 2925-2942.
+  [doi:10.1256/qj.05.235](https://doi.org/10.1256/qj.05.235)
 - Hersbach, H. (2000). Decomposition of the continuous ranked probability score
   for ensemble prediction systems. *Weather and Forecasting* 15, 559-570.
   [doi:10.1175/1520-0434(2000)015<0559:DOTCRP>2.0.CO;2](https://doi.org/10.1175/1520-0434(2000)015%3C0559:DOTCRP%3E2.0.CO;2)

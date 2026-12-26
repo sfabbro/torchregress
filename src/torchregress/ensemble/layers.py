@@ -17,7 +17,7 @@ class BatchEnsembleLinear(nn.Module):
     r"""One linear layer for ``n_members`` networks, which share its weight matrix.
 
     Member :math:`m` scales the inputs and the outputs by vectors of its own (Wen et al.
-    2020), so that ten members cost little more memory than one network:
+    2020), so that sixteen members cost little more memory than one network:
 
     .. math::
         y_m = \bigl(W (x \circ r_m)\bigr) \circ s_m + b_m
@@ -41,8 +41,8 @@ class BatchEnsembleLinear(nn.Module):
         >>> net = nn.Sequential(BatchEnsembleLinear(3, 32), nn.ReLU(), BatchEnsembleLinear(32, 2))
         >>> loss_fn = GaussianNLLLoss()
         >>> x, y = torch.randn(8, 3), torch.randn(8, 1)
-        >>> out = net(x)  # [rows, members, mean and log variance]
-        >>> loss = loss_fn(out, y.unsqueeze(1).expand(-1, 4, -1))  # every member fits y
+        >>> out = net(x)  # [rows, members, mean and spread]
+        >>> loss = loss_fn(out, y.unsqueeze(1).expand(-1, 16, -1))  # every member fits y
         >>> mixture(loss_fn.distribution(out), dim=1).batch_shape
         torch.Size([8, 1])
 
@@ -55,7 +55,7 @@ class BatchEnsembleLinear(nn.Module):
         self,
         in_features: int,
         out_features: int,
-        n_members: int = 4,
+        n_members: int = 16,
         bias: bool = True,
         device: Any = None,
         dtype: Optional[torch.dtype] = None,

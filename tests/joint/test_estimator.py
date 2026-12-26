@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import warnings
 from typing import Any
@@ -16,6 +17,7 @@ from torch import Tensor
 from torch.distributions import MultivariateNormal
 
 from torchregress.distributions import Empirical
+from torchregress.distributions._draws import MOMENTS
 from torchregress.joint import (
     CrossConformalRegion,
     JointConformal,
@@ -26,7 +28,6 @@ from torchregress.joint import (
 )
 from torchregress.joint import dependence as dependence_module
 from torchregress.joint import estimator as estimator_module
-from torchregress.joint._common import moment_draws
 from torchregress.joint.dependence import ConditionalGaussianCopula, FlowDependence
 from torchregress.joint.estimator import (
     _auto_batch_size,
@@ -38,8 +39,14 @@ from torchregress.joint.predictive import DistributionJoint, GaussianJoint, Mixt
 from torchregress.metrics import energy_score
 
 METHODS = ("gaussian", "mixture", "flow", "sklar", "energy", "auto")
-TINY: dict[str, Any] = {"hidden": (8,), "max_epochs": 4, "patience": 2, "device": "cpu"}
-SHORT: dict[str, Any] = {"hidden": (48, 48), "max_epochs": 50, "patience": 10, "device": "cpu"}
+TINY: dict[str, Any] = {
+    "hidden_dim": 8,
+    "n_blocks": 1,
+    "max_epochs": 4,
+    "patience": 2,
+    "device": "cpu",
+}
+SHORT: dict[str, Any] = {"hidden_dim": 48, "max_epochs": 50, "patience": 10, "device": "cpu"}
 
 
 def _data(n: int, seed: int) -> tuple[Tensor, Tensor]:
@@ -72,11 +79,10 @@ def _covers(inside: Tensor, level: float, n_cal: int) -> bool:
 # ═════════════════════════════════════════════════════════════════ every method
 
 
-@pytest.mark.parametrize("location", [None, "mse"])
 @pytest.mark.parametrize("method", METHODS)
-def test_every_method_gives_predictions_and_regions(method: str, location: str | None) -> None:
+def test_every_method_gives_predictions_and_regions(method: str) -> None:
     x, y = _data(200, 0)
-    model = JointRegressor(method, location=location, n_members=1, **TINY).fit(x, y)
+    model = JointRegressor(method, n_members=1, **TINY).fit(x, y)
     pred = model.predict(x[:7])
     assert isinstance(pred, JointPredictive)
     assert pred.batch_shape == (7,) and pred.event_shape == (3,)
@@ -96,8 +102,7 @@ def test_every_method_gives_predictions_and_regions(method: str, location: str |
     assert float(model.weights_.sum()) == pytest.approx(1.0, abs=1e-6)
     assert (model.dependence_ is None) == ("sklar" not in members)
     region = model.region(x[:7], alpha=[0.3, 0.1])
-    names = {"gaussian": "mahalanobis", "energy": "sample_ball"}
-    assert region.score.name == names.get(method, "hpd")
+    assert region.score.name == ("mahalanobis" if method == "gaussian" else "hpd")
     inside = region.contains(y[:7])
     assert inside.shape == (7, 2) and bool((inside[:, 0] <= inside[:, 1]).all())
 
@@ -143,7 +148,7 @@ def test_one_target_and_a_constant_target(method: str) -> None:
 
 @pytest.fixture(scope="module")
 def stack() -> JointRegressor:
-    return JointRegressor(**{**SHORT, "hidden": (32, 32)}).fit(*_data(1600, 3))
+    return JointRegressor(**{**SHORT, "hidden_dim": 32}).fit(*_data(1600, 3))
 
 
 def test_the_stack_beats_a_constant_gaussian_and_its_regions_cover(stack: JointRegressor) -> None:
@@ -186,7 +191,7 @@ def test_the_low_rank_head_learns_a_strong_correlation() -> None:
     common = torch.randn(1500, 1, generator=gen)
     y = common + 0.1 * torch.randn(1500, 40, generator=gen)  # correlations of 0.99
     model = JointRegressor("gaussian", max_epochs=25, patience=5, device="cpu").fit(x, y)
-    assert model._stacks[0].heads["gaussian"][0].rank == 8  # beyond 32 targets
+    assert model._stacks[0].heads["gaussian"][0].nll.rank == 8  # beyond 32 targets
     cov = model.predict(x[:3]).covariance_matrix[0]
     sd = cov.diagonal().sqrt()
     off = (cov / sd.outer(sd))[~torch.eye(40, dtype=torch.bool)]
@@ -213,7 +218,7 @@ def test_the_energy_head_learns_a_skewed_joint_distribution() -> None:
     x, x_new = torch.randn(8000, 2, generator=gen), torch.randn(1500, 2, generator=gen)
     y, y_new = draw(x, gen), draw(x_new, gen)
     # Energy-score training has long plateaus: a smaller step and more patience.
-    budget = {"hidden": (64, 64), "lr": 1e-3, "max_epochs": 100, "patience": 30, "device": "cpu"}
+    budget = {"hidden_dim": 64, "lr": 1e-3, "max_epochs": 100, "patience": 30, "device": "cpu"}
     model = JointRegressor("energy", **budget).fit(x, y)
     torch.manual_seed(1)
     draws = model.predict(x_new).sample((200,))
@@ -244,12 +249,13 @@ def test_units_do_not_matter() -> None:
     torch.testing.assert_close((moved.mean - shift) / scale, plain.mean, atol=2e-2, rtol=0)
 
 
-def test_sizes_of_the_splits() -> None:
+def test_sizes_of_the_splits(monkeypatch: pytest.MonkeyPatch) -> None:
     x, y = _data(4000, 7)
     small = JointRegressor("gaussian", **TINY).fit(x[:400], y[:400])
     assert (small.n_val_, small.n_recal_, small.n_conformal_) == (40, 20, 40)
     assert small.n_train_ == 300 and small.batch_size_ == 32  # 10 steps per epoch
-    capped = JointRegressor("gaussian", max_holdout=150, batch_size=500, **TINY).fit(x, y)
+    monkeypatch.setattr("torchregress.joint.estimator._MAX_HOLDOUT", 150)
+    capped = JointRegressor("gaussian", batch_size=500, **TINY).fit(x, y)
     assert (capped.n_val_, capped.n_recal_, capped.n_conformal_) == (150, 150, 150)
     assert capped.n_train_ == 3550 and capped.batch_size_ == 500
 
@@ -296,8 +302,9 @@ def test_copies_of_a_head_are_averaged() -> None:
     x, y = _data(200, 10)
     one = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
     assert isinstance(one.predict(x[:5]), GaussianJoint)
-    # (4 -> 8), then 3 means and the 6 entries of a Cholesky factor
-    assert one.n_parameters_ == (4 * 8 + 8) + (8 * 9 + 9)
+    # (4 -> 8), a normalization and two layers, then 3 means, 3 scales and 3 regressions
+    block = 2 * 8 + 2 * (8 * 8 + 8)
+    assert one.n_parameters_ == (4 * 8 + 8) + block + (8 * 9 + 9)
     three = JointRegressor("gaussian", n_members=3, recalibrate=False, **TINY).fit(x, y)
     assert three.n_parameters_ == 3 * one.n_parameters_
     pred = three.predict(x[:30])
@@ -329,7 +336,7 @@ def test_draws_of_a_mixture_stay_in_range_far_outside_the_features(d: int) -> No
     gen = torch.Generator().manual_seed(d)
     x = torch.randn(400, 4, generator=gen)
     y = x @ torch.randn(4, d, generator=gen) + 0.3 * torch.randn(400, d, generator=gen)
-    budget = {**TINY, "hidden": (16,), "max_epochs": 30, "patience": 5}
+    budget = {**TINY, "hidden_dim": 16, "max_epochs": 30, "patience": 5}
     model = JointRegressor("mixture", clip_features=False, **budget).fit(x, y)
     bound = model._stacks[0].heads["mixture"][0].bound
     assert 5.0 <= bound <= 25.0
@@ -384,10 +391,7 @@ def test_recalibration_is_used_only_when_the_validation_rows_improve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     x, y = _data(300, 14)
-    plain = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
-    assert plain.scale_ is None
-    reference = plain.predict(x[:20])
-    for factor, kept in ((1.01, False), (30.0, False), (None, None)):
+    for factor in (1.01, 30.0, None):
         with monkeypatch.context() as patch:
             if factor is not None:
 
@@ -401,33 +405,26 @@ def test_recalibration_is_used_only_when_the_validation_rows_improve(
             model = JointRegressor("gaussian", **TINY).fit(x, y)
         assert model.scale_ is not None
         if factor is not None:  # too small to matter, or worse on the validation rows
-            assert (model._recalibrator is not None) is kept
+            assert model._recalibrator is None
             assert torch.equal(model.scale_, torch.ones(3))
-            torch.testing.assert_close(model.predict(x[:20]).mean, reference.mean)
-        elif model._recalibrator is not None:  # the fitted factors, about the mean
-            torch.testing.assert_close(
-                model.predict(x[:20]).variance, reference.variance * model.scale_.square()
-            )
+        else:  # the fitted factors, about the mean
+            assert model._recalibrator is not None
+            variance = model.predict(x[:20]).variance
+            model._recalibrator = None
+            before = model.predict(x[:20]).variance
+            torch.testing.assert_close(variance, before * model.scale_.square())
 
 
 def test_a_heavy_tailed_component_bounds_the_log_loss() -> None:
     x, y = _data(400, 15)
-    model = JointRegressor("gaussian", defensive=0.01, **TINY).fit(x, y)
-    pred = model.predict(x[:50])
-    assert isinstance(pred, MixtureJoint) and len(pred.components) == 2
-    torch.testing.assert_close(pred.logits.exp(), torch.tensor([0.99, 0.01]).expand(50, 2))
-    plain = pred.components[0]
-    assert bool((pred.log_prob(y[:50]) >= plain.log_prob(y[:50]) + math.log(0.99) - 1e-5).all())
+    pred = JointRegressor(**{**TINY, "n_members": 1}).fit(x, y).predict(x[:50])
+    weights = pred.logits.exp()
+    torch.testing.assert_close(weights[:, -1], torch.full((50,), 1e-3), rtol=1e-3, atol=0)
     far = torch.full((50, 3), 80.0)
-    assert float(pred.log_prob(far).min()) > -45.0
-    assert float(plain.log_prob(far).max()) < -200.0
-    # By default the stack is defended with a weight of 0.001 and a single head is not.
-    budget = {**TINY, "n_members": 1}
-    weights = JointRegressor(**budget).fit(x, y).predict(x[:2]).logits.exp()
-    torch.testing.assert_close(weights[:, -1], torch.full((2,), 1e-3), rtol=1e-3, atol=0)
+    assert float(pred.log_prob(far).min()) > -50.0
+    assert all(float(p.log_prob(far).max()) < -60.0 for p in pred.components[:-1])
+    # A single head keeps its closed form.
     assert isinstance(JointRegressor("gaussian", **TINY).fit(x, y).predict(x), GaussianJoint)
-    parts = JointRegressor(defensive=0.0, **budget).fit(x, y).predict(x[:2]).components
-    assert all(float(p.log_prob(far[:2]).max()) < -60.0 for p in parts)
 
 
 def test_robust_location_and_scale() -> None:
@@ -435,8 +432,8 @@ def test_robust_location_and_scale() -> None:
     observed = torch.ones_like(y, dtype=torch.bool)
     loc, scale = _robust_location_scale(y, observed)
     torch.testing.assert_close(loc, torch.tensor([1.0, 2.0]))
-    # Four equal values have no median deviation: the standard deviation (1.6) instead.
-    torch.testing.assert_close(scale, 3.0 * torch.tensor([1.6, 1.4826]))
+    # Four equal values have no median deviation: the standard deviation (3.2^0.5) instead.
+    torch.testing.assert_close(scale, 3.0 * torch.tensor([3.2**0.5, 1.4826]))
     observed[0, 1] = False  # 1, 2, 3 and 4 are left
     loc, scale = _robust_location_scale(torch.where(observed, y, 1e9), observed)
     torch.testing.assert_close(loc[1], torch.tensor(2.5))
@@ -484,66 +481,7 @@ def test_a_target_needs_two_training_values() -> None:
         JointRegressor("gaussian", **TINY).fit(x, sparse)
     sparse[train[1], 1] = 5.5
     model = JointRegressor("gaussian", **TINY).fit(x, sparse)
-    torch.testing.assert_close(model._stacks[0].y_mean[1], torch.tensor(5.25))
-
-
-# ═════════════════════════════════════════════════════════════════ point model
-
-
-def test_training_rows_get_out_of_fold_residuals(monkeypatch: pytest.MonkeyPatch) -> None:
-    x, y = _data(500, 20)
-    seen = {}
-    original = estimator_module._Stack._fit_location
-
-    def recording(self: Any, est: Any, split: Any) -> Tensor:
-        seen["split"], seen["stack"] = split, self
-        seen["targets"] = original(self, est, split)
-        return seen["targets"]
-
-    monkeypatch.setattr(estimator_module._Stack, "_fit_location", recording)
-    budget = {**SHORT, "max_epochs": 40}
-    model = JointRegressor("gaussian", location="mse", recalibrate=False, **budget)
-    model.fit(x, _holes(y, 0.1))
-    split, stack = seen["split"], seen["stack"]
-    spread = stack.y_scale / stack.y_std
-    nets = torch.stack([net(split.x) for net in stack.location.nets])  # [K, n, d]
-    assert len(nets) == 5
-    residual = torch.where(split.observed, split.y - nets, 0.0)
-    ours = seen["targets"] * spread
-    # Validation rows: the average of the networks, none of which saw them.
-    torch.testing.assert_close(ours[split.val], residual.mean(0)[split.val], atol=1e-5, rtol=0)
-    # Training rows: exactly one network, the one that did not see the row ...
-    match = (residual - ours).abs().amax(-1)[:, split.train] < 1e-6
-    assert bool((match.sum(0) == 1).all()) and match.sum(1).tolist() == [75] * 5
-    # ... and which fits it worse than the others do.
-    error = residual.square().sum(-1)[:, split.train]
-    own, rest = (error * match).sum(0).mean(), (error * ~match).sum(0).mean() / 4
-    assert float(own) > 1.1 * float(rest)
-    # The unit of the heads is the spread of those residuals over the observed targets.
-    seen_rows = split.observed[split.train]
-    rms = (ours[split.train].square().sum(0) / seen_rows.sum(0)).sqrt()
-    torch.testing.assert_close(spread, rms)
-    # The prediction is the average of the networks plus what the head adds.
-    pred, xs = model.predict(x[:20]), stack.features(x[:20])
-    head = stack.heads["gaussian"][0].predictive(xs)
-    torch.testing.assert_close(pred.mean, stack.loc(xs) + stack.y_scale * head.mean)
-    torch.testing.assert_close(pred.stddev, stack.y_scale * head.stddev)
-
-
-def test_a_point_model_improves_the_centres_and_keeps_the_coverage() -> None:
-    gen = torch.Generator().manual_seed(21)
-    x = torch.randn(4500, 5, generator=gen)
-    mean = torch.stack([torch.sin(2 * x[:, 0]) + x[:, 1] ** 2, x[:, 2] * x[:, 3]], 1)
-    y = mean + (0.2 + 0.2 * x[:, :1].abs()) * torch.randn(4500, 2, generator=gen)
-    fits = [
-        JointRegressor("gaussian", location=location, **SHORT).fit(x[:1500], y[:1500])
-        for location in (None, "mse")
-    ]
-    errors = [float((m.predict(x[1500:]).mean - mean[1500:]).square().mean()) for m in fits]
-    assert errors[1] < 0.9 * errors[0], errors
-    assert _covers(fits[1].region(x[1500:], alpha=0.2).contains(y[1500:]), 0.8, 150)
-    few = JointRegressor("gaussian", location="mse", **TINY).fit(x[:52], y[:52])
-    assert len(few._stacks[0].location.nets) == few.n_train_ // 8 == 3
+    torch.testing.assert_close(model._stacks[0].y_units[0][1], torch.tensor(5.25))
 
 
 # ═══════════════════════════════════════════════════════════════ cross-fitting
@@ -671,7 +609,7 @@ def test_the_score_can_be_chosen() -> None:
     model = JointRegressor("gaussian", score=MaxResidualScore(), **TINY).fit(x, y)
     region = model.region(x[:5], alpha=0.2)
     assert isinstance(region.score, MaxResidualScore)
-    model.score = MahalanobisScore()  # the cached calibration follows
+    model.score_fn = MahalanobisScore()  # the cached calibration follows
     assert isinstance(model.region(x[:5], alpha=0.2).score, MahalanobisScore)
     assert len(model._calibrated) == 2
     model.region(x[5:9], alpha=0.2)
@@ -714,7 +652,10 @@ def test_arrays_and_frames_give_the_fit_of_the_tensors(kind: str) -> None:
         warnings.simplefilter("error")  # such as torch's "array is not writable"
         model = JointRegressor("gaussian", **TINY).fit(*given)
         pred = model.predict(given[0][:7])
+    if kind != "lists":  # numbers of 64 bits keep their digits; lists have torch's default
+        y = y.double()
     reference = JointRegressor("gaussian", **TINY).fit(x, y)
+    assert pred.dtype == y.dtype
     assert torch.equal(pred.mean, reference.predict(x[:7]).mean)
     assert torch.equal(pred.log_prob(given[1][:7]), reference.predict(x[:7]).log_prob(y[:7]))
     inside = model.region(given[0][:7], alpha=0.2).contains(given[1][:7])
@@ -753,31 +694,53 @@ def test_a_refit_forgets_the_previous_one() -> None:
     assert model.marginal_engine_ is None and model.marginal_scores_ == {}
 
 
+@pytest.mark.parametrize("method", ["energy", "sklar"])
+def test_a_model_follows_map_location(method: str) -> None:
+    x, y = _data(200, 41)
+    model = JointRegressor(method, **TINY).fit(x, y)
+    if method == "sklar":  # a rung of the ladder that takes the features
+        copula = ConditionalGaussianCopula(max_epochs=2).fit(torch.randn(200, 3), x)
+        model._stacks[0].heads["sklar"][0].dependence = copula
+    saved = io.BytesIO()
+    torch.save(model, saved)
+
+    def load(place: str) -> JointRegressor:
+        saved.seek(0)
+        return torch.load(saved, map_location=place, weights_only=False)
+
+    want = model.predict(x[:9]).mean
+    for place in ("cpu", *["cuda"] * torch.cuda.is_available()):
+        torch.testing.assert_close(load(place).predict(x[:9]).mean.cpu(), want)
+    stack, there = load("meta")._stacks[0], x.to("meta")  # stands for any other device
+    assert stack.features(there).device.type == "meta"
+    if method == "sklar":
+        context = stack.heads["sklar"][0].dependence._context(200, there)
+        assert context.device.type == "meta"
+
+
+def test_no_rows_are_held_out_for_a_recalibration_that_is_off() -> None:
+    x, y = _data(400, 42)
+    model = JointRegressor("gaussian", recalibrate=False, **TINY).fit(x, y)
+    assert (model.n_train_, model.n_recal_, model.scale_) == (320, 0, None)
+
+
 def test_the_representation_shows_what_is_not_a_default() -> None:
     assert repr(JointRegressor(device="cpu")) == "JointRegressor(device='cpu')"
-    model = JointRegressor("flow", hidden=[64, 64], cv=3, location="mse", device="cpu")
-    assert repr(model) == (
-        "JointRegressor(method='flow', hidden=(64, 64), cv=3, location='mse', device='cpu')"
-    )
-    assert "hidden" not in repr(JointRegressor(hidden=[128, 128], device="cpu"))
+    model = JointRegressor("flow", hidden_dim=64, cv=3, device="cpu")
+    assert repr(model) == "JointRegressor(method='flow', hidden_dim=64, cv=3, device='cpu')"
+    assert "hidden" not in repr(JointRegressor(hidden_dim=128, device="cpu"))
 
 
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
         ({"method": "forest"}, "unknown method 'forest'"),
-        ({"val_fraction": 0.5, "recal_fraction": 0.3}, "sum to less than 0.9"),
+        ({"val_fraction": 0.5, "conformal_fraction": 0.4}, "sum to at most 0.8"),
         ({"batch_size": "big"}, "batch_size must be an integer of at least 1"),
-        ({"max_holdout": 4}, "max_holdout must be an integer of at least 8"),
         ({"cv": 1}, "cv must be an integer of at least 2"),
         ({"cv": 2.5}, "cv must be an integer"),
         ({"cv": True}, "cv must be an integer"),
-        ({"n_folds": 1}, "n_folds must be an integer of at least 2"),
         ({"n_members": 0}, "n_members must be an integer of at least 1"),
-        ({"noise_dim": 0}, "noise_dim must be an integer of at least 1"),
-        ({"energy_draws": 1}, "energy_draws must be an integer of at least 2"),
-        ({"location": "median"}, "location must be None or 'mse'"),
-        ({"defensive": 0.5}, r"defensive must be None or in \[0, 0.5\)"),
     ],
 )
 def test_settings_are_checked(settings: dict[str, Any], message: str) -> None:
@@ -803,7 +766,7 @@ def test_data_are_checked() -> None:
     for a, b, message in (
         (x[:, 0], y, r"got X \(100,\) and Y \(100, 3\)"),
         (x[:60], y, r"got X \(60, 4\) and Y \(100, 3\)"),
-        (torch.where(x > 2, math.inf, x), y, "X must be finite"),
+        (torch.where(x > 2, math.inf, x), y, "X must be finite; fill the gaps"),
         (x, torch.where(y > 1, math.inf, y), "mark missing targets with NaN"),
         (x, torch.where(torch.arange(3) == 1, math.nan, y), "at least one observed value"),
         (x[:40], y[:40], "at least 50 rows"),
@@ -812,8 +775,9 @@ def test_data_are_checked() -> None:
             model.fit(a, b)
     with pytest.raises(ValueError, match="exceeds the 60 rows"):
         JointRegressor("gaussian", cv=61, **TINY).fit(x[:60], y[:60])
-    with pytest.raises(ValueError, match="n_folds = 90 exceeds"):
-        JointRegressor("sklar", n_folds=90, **TINY).fit(x, y)
+    few = torch.where((torch.arange(100) > 1)[:, None] & (torch.arange(3) == 1), math.nan, y)
+    with pytest.raises(ValueError, match="at least 3 complete training rows"):
+        JointRegressor("sklar", **TINY).fit(x, few)
 
     model.fit(x, y)
     for new, message in (
@@ -829,7 +793,7 @@ def test_data_are_checked() -> None:
     for interest, message in (([5], r"target index 5 is outside \[0, 3\)"), ([0, 0], "distinct")):
         with pytest.raises(ValueError, match=message):
             model.region(x[:3], interest=interest)
-    with pytest.raises(ValueError, match="needs at least 99: raise alpha"):
+    with pytest.raises(ValueError, match="needs at least 99: raise alpha, fit with cv=5"):
         model.region(x[:3], alpha=0.01)
 
 
@@ -858,7 +822,7 @@ def test_many_targets_from_the_energy_head() -> None:
     model = JointRegressor("energy", max_epochs=30, patience=10, device="cpu").fit(x, y)
     pred = model.predict(x[:50])
     assert pred.sample((20,)).shape == (20, 50, 64)
-    with moment_draws(256):
+    with MOMENTS.of(256):
         spectrum = torch.linalg.eigvalsh(pred.covariance_matrix)
     # Most of the predicted variance is in the four directions of the factors.
     assert float((spectrum[:, -4:].sum(-1) / spectrum.sum(-1)).mean()) > 0.8

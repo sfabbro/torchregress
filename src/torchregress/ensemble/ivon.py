@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
@@ -10,6 +11,8 @@ from torch import Tensor
 from torch.distributions import Independent, Normal
 
 __all__ = ["IVON"]
+
+_WINDOW = 1000  # steps that the average of the curvature spans at least
 
 
 class IVON(torch.optim.Optimizer):
@@ -21,38 +24,50 @@ class IVON(torch.optim.Optimizer):
     .. math::
         \mathcal L(m, \sigma) = N\, \mathbb E_{\theta \sim \mathcal N(m, \sigma^2)}
         \bigl[\bar\ell(\theta)\bigr]
-        + \mathrm{KL}\bigl(\mathcal N(m, \sigma^2) \,\|\, \mathcal N(0, (N \delta)^{-1} I)\bigr),
+        + \mathrm{KL}\bigl(\mathcal N(m, \sigma^2) \,\|\, \mathcal N(0, \sigma_p^2)\bigr),
 
-    where :math:`\bar\ell` is the **mean negative log-likelihood per row**, :math:`N` the
-    number of training rows and :math:`\delta` the weight decay. Each step evaluates the
-    gradient :math:`\hat g` at weights :math:`\theta = m + \sigma \epsilon` drawn from the
-    posterior, reads the curvature from the same gradient, and takes a Newton step:
+    where :math:`\bar\ell` is the **mean negative log-likelihood per row** and :math:`N` the
+    number of training rows. At its minimum the precision :math:`\tau = 1 / \sigma^2` of a
+    weight is that of the prior plus the mean curvature of the total loss. Each step evaluates
+    the gradient :math:`\hat g` of :math:`\bar\ell` at weights
+    :math:`\theta = m + \sigma \epsilon` drawn from the posterior, reads the curvature from the
+    same gradient, and takes a Newton step:
 
     .. math::
-        \hat h &= \hat g \, (\theta - m) / \sigma^2 \\
-        g &\leftarrow \beta_1 g + (1 - \beta_1) \hat g \\
-        h &\leftarrow h + (1 - \beta_2) (\hat h - h)
-             + \tfrac12 (1 - \beta_2)^2 (\hat h - h)^2 / (h + \delta) \\
-        m &\leftarrow m - \alpha \, (h_0 + \delta)
-             \frac{g / (1 - \beta_1^t) + \delta m}{h + \delta} \\
-        \sigma^2 &= 1 / \bigl(N (h + \delta)\bigr)
+        \hat\tau &= 1 / \sigma_p^2 + N \hat g \, (\theta - m) / \sigma^2 \\
+        \tau &\leftarrow \tau + \rho (\hat\tau - \tau)
+             + \tfrac12 \rho^2 (\hat\tau - \tau)^2 / \tau,
+             \qquad \sigma^2 \leftarrow 1 / \tau \\
+        g &\leftarrow \beta g + (1 - \beta) \hat g \\
+        m &\leftarrow m - \alpha \cos^2\!\Bigl(\frac{\pi t}{2 T}\Bigr)
+             \frac{\sigma^2}{\sigma_0^2}
+             \Bigl(\frac{g}{1 - \beta^{t + 1}} + \frac{m}{N \sigma_p^2}\Bigr)
 
-    The quadratic term keeps :math:`h + \delta` positive. Between steps the parameters hold the
-    mean :math:`m`.
+    at the steps :math:`t = 0, \dots, T - 1`. The quadratic term keeps :math:`\tau` positive.
+    The estimates :math:`\hat\tau` are noisy, so their average spans a third of the training,
+    or 1,000 steps if that is more: :math:`\rho = 1 / \max(T / 3, 1000)`. A shorter average lets
+    the variances run away. Between steps the parameters hold the mean :math:`m`.
+    In the paper :math:`\tau = \lambda (h + \delta)`, with the effective sample size
+    :math:`\lambda = N`, a curvature :math:`h` per row and a weight decay :math:`\delta`.
+
+    The gradients of a Gaussian likelihood with a learned variance have no bound: clip them
+    inside the closure (``torch.nn.utils.clip_grad_norm_``), at a norm that few batches reach,
+    because clipped gradients understate the curvature.
 
     Args:
         params: Parameters, or parameter groups, as for any torch optimizer.
-        lr: Learning rate :math:`\alpha`, on the scale of the learning rates of SGD.
+        lr: Learning rate :math:`\alpha`. It falls to zero over the training, with no scheduler,
+            so that the mean comes to rest. As with SGD, the steps follow the scale of the loss:
+            standardize the targets.
         n_data: Number of training rows :math:`N`.
-        betas: Decay rates of the averages of the gradient and of the curvature. The second
-            average should span ten epochs or more, since the curvature is noisy (its relative
-            variance is about :math:`(1 - \beta_2) / 2` times the number of steps per epoch),
-            but only a part of the training: 0.999 suits a few thousand steps, 0.99999 suits
-            :math:`10^5`.
-        weight_decay: :math:`\delta`; the prior on each weight has the precision
-            :math:`N \delta`.
-        hess_init: Initial curvature :math:`h_0`. A larger value starts from a narrower
-            posterior.
+        n_steps: Number of steps of the training :math:`T`: epochs times batches per epoch. After
+            them the mean stays.
+        momentum: Decay rate :math:`\beta` of the average of the gradient.
+        prior_std: Standard deviation :math:`\sigma_p` of the prior on each weight.
+        init_std: Standard deviation :math:`\sigma_0` of the posterior at the start. The average
+            starts there, and 5% of the first precision is left at the end, or more after a
+            training of less than 3,000 steps. So the weights on which the data say nothing end
+            at :math:`4.5\, \sigma_0` or less.
         n_samples: Draws of the weights, and so gradients, per step.
 
     Example:
@@ -64,7 +79,7 @@ class IVON(torch.optim.Optimizer):
         >>> x = torch.randn(200, 3)
         >>> y = x.sum(1, keepdim=True) + 0.3 * torch.randn(200, 1)
         >>> net, loss_fn = nn.Linear(3, 2), GaussianNLLLoss()
-        >>> optimizer = IVON(net.parameters(), lr=0.1, n_data=len(x))
+        >>> optimizer = IVON(net.parameters(), n_data=len(x), n_steps=300)
         >>> def closure():  # called once per draw of the weights
         ...     optimizer.zero_grad()
         ...     loss = loss_fn(net(x), y)
@@ -90,35 +105,40 @@ class IVON(torch.optim.Optimizer):
     def __init__(
         self,
         params: Any,
-        lr: float = 0.1,
+        lr: float = 0.2,
         *,
         n_data: int,
-        betas: tuple[float, float] = (0.9, 0.999),
-        weight_decay: float = 1e-4,
-        hess_init: float = 1.0,
+        n_steps: int,
+        momentum: float = 0.9,
+        prior_std: float = 1.0,
+        init_std: float = 0.05,
         n_samples: int = 1,
     ) -> None:
-        for name, value in (("n_data", n_data), ("hess_init", hess_init), ("n_samples", n_samples)):
+        positive = {
+            "n_data": n_data,
+            "n_steps": n_steps,
+            "prior_std": prior_std,
+            "init_std": init_std,
+            "n_samples": n_samples,
+        }
+        for name, value in positive.items():
             if not value > 0:
                 raise ValueError(f"{name} must be positive, got {value}")
-        if not (0 <= betas[0] < 1 and 0 <= betas[1] < 1):
-            raise ValueError(f"betas must be in [0, 1), got {betas}")
-        if not weight_decay > 0:
-            raise ValueError(
-                f"weight_decay must be positive, since it is the prior, got {weight_decay}"
-            )
+        if not 0 <= momentum < 1:
+            raise ValueError(f"momentum must be in [0, 1), got {momentum}")
         self.n_samples = int(n_samples)
         defaults = {
             "lr": lr,
             "n_data": n_data,
-            "betas": betas,
-            "weight_decay": weight_decay,
-            "hess_init": hess_init,
+            "n_steps": n_steps,
+            "momentum": momentum,
+            "prior_std": prior_std,
+            "init_std": init_std,
         }
         super().__init__(params, defaults)
 
     @torch.no_grad()
-    def step(self, closure: Callable[[], Any]) -> Any:  # ty: ignore[invalid-method-override]
+    def step(self, closure: Callable[[], Any]) -> Any:  # ty: ignore[incompatible-method-override]
         """One update of the posterior.
 
         Args:
@@ -138,10 +158,9 @@ class IVON(torch.optim.Optimizer):
                     if not state:
                         state["step"] = 0
                         state["momentum"] = torch.zeros_like(p)
-                        state["hess"] = torch.full_like(p, group["hess_init"])
-                    precision = group["n_data"] * (state["hess"] + group["weight_decay"])
+                        state["precision"] = torch.full_like(p, group["init_std"] ** -2)
                     gradient, curvature = torch.zeros_like(p), torch.zeros_like(p)
-                    slots.append((group, p, p.clone(), precision, gradient, curvature))
+                    slots.append((group, p, p.clone(), state["precision"], gradient, curvature))
         total = 0.0
         for _ in range(self.n_samples):
             for _, p, mean, precision, _, _ in slots:
@@ -152,16 +171,16 @@ class IVON(torch.optim.Optimizer):
                 if p.grad is not None:
                     gradient.add_(p.grad, alpha=1.0 / self.n_samples)
                     curvature.add_(p.grad * (p - mean) * precision, alpha=1.0 / self.n_samples)
-        for group, p, mean, _, gradient, curvature in slots:
-            state, (beta1, beta2) = self.state[p], group["betas"]
-            delta, hess = group["weight_decay"], state["hess"]
+        for group, p, mean, precision, gradient, curvature in slots:
+            state, prior = self.state[p], group["prior_std"] ** -2
+            beta, n_data, n_steps = group["momentum"], group["n_data"], group["n_steps"]
+            decay = math.cos(0.5 * math.pi * min(state["step"] / n_steps, 1.0)) ** 2
             state["step"] += 1
-            state["momentum"].lerp_(gradient, 1.0 - beta1)
-            change = (1.0 - beta2) * (curvature - hess)
-            hess.add_(change + 0.5 * change.square() / (hess + delta))
-            slope = state["momentum"] / (1.0 - beta1 ** state["step"]) + delta * mean
-            rate = group["lr"] * (group["hess_init"] + delta)
-            p.copy_(mean - rate * slope / (hess + delta))
+            state["momentum"].lerp_(gradient, 1.0 - beta)
+            change = (prior + n_data * curvature - precision) / max(n_steps / 3, _WINDOW)
+            precision.add_(change + 0.5 * change.square() / precision)
+            slope = state["momentum"] / (1.0 - beta ** state["step"]) + prior / n_data * mean
+            p.copy_(mean - group["lr"] * decay * slope / (group["init_std"] ** 2 * precision))
         return total
 
     @torch.no_grad()
@@ -176,13 +195,10 @@ class IVON(torch.optim.Optimizer):
             if len(self.param_groups) > 1:
                 raise ValueError("several parameter groups: pass params=net.parameters()")
             params = self.param_groups[0]["params"]
-        groups = {p: group for group in self.param_groups for p in group["params"]}
         loc, scale = [], []
         for p in params:
-            state = self.state[p] if p in self.state else None
-            if state:
-                group = groups[p]
-                std = (group["n_data"] * (state["hess"] + group["weight_decay"])).rsqrt()
+            if p in self.state:
+                std = self.state[p]["precision"].rsqrt()
             else:  # a frozen weight, which no step has changed
                 std = torch.full_like(p, torch.finfo(p.dtype).tiny)
             loc.append(p.detach().reshape(-1).clone())

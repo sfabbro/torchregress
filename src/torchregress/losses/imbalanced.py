@@ -56,9 +56,9 @@ class DensityWeights(nn.Module):
 
     Reference:
         Yang et al. (2021), "Delving into Deep Imbalanced Regression", ICML,
-        arXiv:2102.09554 (label distribution smoothing). Steininger et al. (2021),
-        "Density-based weighting for imbalanced regression", Machine Learning 110,
-        2187-2211.
+        arXiv:2102.09554: the inverse of a smoothed label density, or its root. Steininger et
+        al. (2021), "Density-based weighting for imbalanced regression", Machine Learning 110,
+        2187-2211, take weights that fall linearly with the density instead.
     """
 
     grid: Tensor
@@ -85,8 +85,9 @@ class DensityWeights(nn.Module):
 
     def fit(self, y: Tensor) -> DensityWeights:
         """Estimate the density of the training targets ``y`` and return ``self``."""
-        y = self._scalar(y.detach())
-        y = y[y.isfinite()].to(self.grid)
+        y, device = self._scalar(y.detach()), self.grid.device
+        double = y.dtype == torch.float64 and device.type != "mps"  # the digits of a date
+        y = y[y.isfinite()].to(device, torch.float64 if double else torch.float32)
         if y.numel() < 2 or y.min() == y.max():
             raise ValueError("fit needs at least two different finite targets")
         width = self.bandwidth
@@ -99,7 +100,8 @@ class DensityWeights(nn.Module):
             width = 0.9 * (spread or y.std().item()) * y.numel() ** -0.2
         # Linear binning on a grid, then one 512 x 512 smoothing: the cost does not grow
         # with N^2 as it does for the exact estimate.
-        self.grid = torch.linspace(y.min().item(), y.max().item(), 512).to(self.grid)
+        ends = y.min().item(), y.max().item()
+        self.grid = torch.linspace(*ends, 512, dtype=y.dtype, device=y.device)
         low, fraction = self._cell(y)
         mass = torch.zeros_like(self.grid)
         mass.index_add_(0, low, 1.0 - fraction).index_add_(0, low + 1, fraction)
@@ -142,21 +144,22 @@ class BalancedMSELoss(BaseLoss):
         \ell_i = -2\sigma^2 \log \frac{\exp\left(-\|\hat y_i - y_i\|^2 / 2\sigma^2\right)}
             {\sum_{j \in \mathcal B} \exp\left(-\|\hat y_i - y_j\|^2 / 2\sigma^2\right)} .
 
+    The noise scale :math:`\sigma` is the standard deviation of :math:`y` around the prediction.
+    It is that of the largest likelihood of each batch, so there is nothing to tune or to train.
+
     The prediction is then the mean of :math:`p(y \mid x)` as if every target value from
     :math:`-\infty` to :math:`\infty` were equally common. For targets that stop at known ends
-    :math:`a` and :math:`b`, take the mean of the law cut there,
-    ``truncate(Normal(y_pred, loss_fn.sigma), a, b).mean``: it matters where :math:`\sigma` is
-    not small against :math:`b - a`.
+    :math:`a` and :math:`b`, take the mean of the distribution cut there,
+    ``truncate(Normal(y_pred, sigma), a, b).mean`` with ``sigma = loss_fn.noise(y_pred, y)`` of
+    some rows with targets: it matters where :math:`\sigma` is not small against :math:`b - a`.
 
     Use it when the test targets are balanced; for test data distributed like the training
     data, plain MSE is the right loss. Batches need enough rows to represent the target
     density.
 
     Args:
-        sigma: Noise scale :math:`\sigma` in target units, the standard deviation of
-            :math:`y` around the prediction.
-        learn_sigma: Train :math:`\sigma` with the model, starting from ``sigma``. Give the
-            optimiser ``loss_fn.parameters()`` as well.
+        sigma: Noise scale :math:`\sigma` in target units, if you know it. Default: fitted to each
+            batch.
         reduction: ``"mean"``, ``"sum"`` or ``"none"``.
 
     Shapes:
@@ -169,23 +172,23 @@ class BalancedMSELoss(BaseLoss):
         >>> y = torch.tensor([0.0, 0.1, 0.2, 1.0])  # the last target is rare
         >>> BalancedMSELoss(sigma=0.5, reduction="none")(y, y)
         tensor([0.5557, 0.5750, 0.5787, 0.2385])
+        >>> pred = torch.tensor([0.1, 0.1, 0.3, 0.7])
+        >>> BalancedMSELoss()(pred, y), BalancedMSELoss().noise(pred, y)
+        (tensor(0.0074), tensor(0.0825))
 
     Reference:
         Ren et al. (2022), "Balanced MSE for Imbalanced Visual Regression", CVPR,
-        arXiv:2203.16427 (batch-based Monte Carlo form).
+        arXiv:2203.16427 (batch-based Monte Carlo form, with a trained noise scale).
     """
 
-    def __init__(
-        self, sigma: float = 1.0, learn_sigma: bool = False, reduction: str = "mean"
-    ) -> None:
+    def __init__(self, sigma: Optional[float] = None, reduction: str = "mean") -> None:
         super().__init__(reduction)
-        log_sigma = torch.tensor(math.log(validate_positive(sigma, "sigma")))
-        self.log_sigma = nn.Parameter(log_sigma, requires_grad=learn_sigma)
+        self.sigma = None if sigma is None else float(validate_positive(sigma, "sigma"))
 
-    @property
-    def sigma(self) -> Tensor:
-        """The noise scale, trained or fixed."""
-        return self.log_sigma.exp()
+    def noise(self, y_pred: Tensor, target: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        """The noise scale of these rows, the ``sigma`` of the call with the same arguments."""
+        distance, y, rows = self._pairs(y_pred, target, mask)
+        return (2.0 * self._rate(distance.detach(), y, rows)).rsqrt()
 
     def forward(
         self,
@@ -194,20 +197,59 @@ class BalancedMSELoss(BaseLoss):
         mask: Optional[Tensor] = None,
         weights: Optional[Tensor] = None,
     ) -> Tensor:
-        y_pred = self._outputs(y_pred)
-        target = self._observed_target(y_pred, target, mask)
-        rows = torch.ones(len(target), dtype=torch.bool, device=target.device)
-        if mask is not None:
-            rows = mask.to(rows).reshape(len(target), -1).all(-1)
-        two_var = 2.0 * (2.0 * self.log_sigma).exp().to(y_pred)
-        pred, y = y_pred.reshape(len(target), -1), target.reshape(len(target), -1)
-        logits = -(pred[:, None] - y[None, :]).square().sum(-1) / two_var
-        # A dropped row leaves every sum over the batch, but keeps its own term finite.
-        itself = torch.eye(len(target), dtype=torch.bool, device=target.device)
-        logits = logits.masked_fill(~rows & ~itself, -math.inf)
-        labels = torch.arange(len(target), device=target.device)
-        loss = F.cross_entropy(logits, labels, reduction="none") * two_var.detach()
+        distance, y, rows = self._pairs(y_pred, target, mask)
+        rate = self._rate(distance.detach(), y, rows)
+        labels = torch.arange(len(y), device=y.device)
+        loss = F.cross_entropy(-rate * distance, labels, reduction="none") / rate
         return self._reduce(loss, rows if mask is not None else None, weights)
 
+    def _pairs(
+        self, y_pred: Tensor, target: Tensor, mask: Optional[Tensor]
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Squared distances of each prediction to each target of the batch, the targets, and
+        which rows count."""
+        y_pred = self._outputs(y_pred)
+        target = self._observed_target(y_pred, target, mask)
+        n = len(target)
+        rows = torch.ones(n, dtype=torch.bool, device=target.device)
+        if mask is not None:
+            rows = mask.to(rows).reshape(n, -1).all(-1)
+        y = target.reshape(n, -1)
+        distance = (y_pred.reshape(n, 1, -1) - y).square().sum(-1)
+        # A dropped row leaves every sum over the batch, but keeps its own term finite.
+        itself = torch.eye(n, dtype=torch.bool, device=target.device)
+        return distance.masked_fill(~rows & ~itself, math.inf), y, rows
+
+    def _rate(self, distance: Tensor, y: Tensor, rows: Tensor) -> Tensor:
+        r""":math:`1 / 2\sigma^2`, that of the largest likelihood unless :math:`\sigma` is given.
+
+        There, the squared residuals are as large as the likelihood expects them to be, given the
+        predictions and the targets of the batch. Newton's method in the logarithm of the rate is
+        within 0.1% after two steps. :math:`\sigma` is at most three standard deviations of the
+        targets, that of predictions that explain a tenth of their variance: it is infinite for
+        predictions that say nothing."""
+        if self.sigma is not None:
+            return distance.new_tensor(0.5 / self.sigma**2)
+
+        def mean(value: Tensor) -> Tensor:  # over the rows
+            return torch.where(rows, value, 0.0).sum() / rows.sum().clamp_min(1)
+
+        info = torch.finfo(distance.dtype)
+        centre = torch.where(rows[:, None], y, 0.0).sum(0) / rows.sum().clamp_min(1)
+        spread = mean((y - centre).square().sum(-1))
+        half, own = 0.5 * y.shape[1], distance.diagonal()
+        least = torch.where(spread > 0, half / (9.0 * spread).clamp_min(info.tiny), 0.0)
+        rate = torch.maximum(half / (mean(own) + info.eps**2 * spread).clamp_min(info.tiny), least)
+        for _ in range(2):
+            u = rate * distance
+            share = (-u).softmax(1)
+            u = torch.where(share > 0, u, 0.0)  # not infinity times zero
+            expected = (share * u).sum(1)
+            gap = mean(expected - rate * own)
+            slope = mean((share * u.square()).sum(1) - expected.square())
+            step = (gap / slope.clamp_min(info.tiny)).clamp(-2.0, 2.0)
+            rate = torch.maximum(rate * step.exp(), least)
+        return rate
+
     def extra_repr(self) -> str:
-        return f"sigma={self.sigma.item():.4g}, {super().extra_repr()}"
+        return f"sigma={self.sigma}, {super().extra_repr()}"

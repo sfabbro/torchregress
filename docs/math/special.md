@@ -94,8 +94,8 @@ decrease with \(k\), which the proportional-odds form
 When some ranges of \(y\) are rare, the fit is pulled towards the common ones.
 
 **Weights** that rise where the density \(\hat p\) of the training targets is low
-([`DensityWeights`][torchregress.losses.DensityWeights];
-[Steininger et al. 2021](https://doi.org/10.1007/s10994-021-06023-5)):
+([`DensityWeights`][torchregress.losses.DensityWeights]), with \(s = 1\) the inverse density and
+\(s = \tfrac12\) the milder root of [Yang et al. 2021](https://arxiv.org/abs/2102.09554):
 
 <a id="eq-density-weights"></a>
 
@@ -105,9 +105,10 @@ w(y) = c\, \hat p(y)^{-s},
 \tag{T4}
 $$
 
-A weighted NLL fits \(p_w(y \given x) \propto w(y)\, p(y \given x)\) instead of
-\(p(y \given x)\), so predictive distributions trained this way need
-[recalibration](calibration.md).
+[Steininger et al. 2021](https://doi.org/10.1007/s10994-021-06023-5) take
+\(\max(1 - \alpha \hat p, \epsilon)\) instead, with \(\hat p\) scaled to \([0, 1]\). A weighted NLL
+fits \(p_w(y \given x) \propto w(y)\, p(y \given x)\) instead of \(p(y \given x)\), so predictive
+distributions trained this way need [recalibration](calibration.md).
 
 **Balanced MSE** ([`BalancedMSELoss`][torchregress.losses.BalancedMSELoss];
 [Ren et al. 2022](https://arxiv.org/abs/2203.16427)) divides the density of the training targets
@@ -121,7 +122,18 @@ $$
 \tag{T5}
 $$
 
-Its prediction is the mean of \(y\) given \(x\) if all target values on the real line were equally
+The noise scale \(\sigma\) is that of the largest likelihood of the batch. There
+
+$$
+\sum_{i} \lVert \yhat_i - y_i \rVert^2 = \sum_{i, j} p_{ij}\, \lVert \yhat_i - y_j \rVert^2,
+\qquad p_{ij} \propto \exp\big( -\lVert \yhat_i - y_j \rVert^2 / 2\sigma^2 \big),
+\quad \sum_j p_{ij} = 1 ,
+$$
+
+which has one root. It is infinite for predictions that say nothing, so \(\sigma\) stays below three
+standard deviations of the targets.
+
+The prediction is the mean of \(y\) given \(x\) if all target values on the real line were equally
 common. For targets in a range \([a, b]\) it is the mean of \(\mathcal N(\yhat, \sigma^2)\)
 [cut at its ends](#eq-truncated).
 
@@ -142,11 +154,16 @@ $$
 
 - Tobin, J. (1958). Estimation of relationships for limited dependent
   variables. *Econometrica* 26, 24-36. [doi:10.2307/1907382](https://doi.org/10.2307/1907382)
+- Haider, H., Hoehn, B., Davis, S. and Greiner, R. (2020). Effective ways to build and evaluate
+  individual survival distributions. *JMLR* 21(85), 1-63.
+  [arXiv:1811.11347](https://arxiv.org/abs/1811.11347)
 - McCullagh, P. (1980). Regression models for ordinal data. *JRSS B* 42,
   109-142. [doi:10.1111/j.2517-6161.1980.tb01109.x](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x)
 - Cao, W., Mirjalili, V. and Raschka, S. (2020). Rank consistent ordinal regression for
   neural networks with application to age estimation. *Pattern Recognition Letters* 140,
   325-331. [arXiv:1901.07884](https://arxiv.org/abs/1901.07884)
+- Yang, Y. et al. (2021). Delving into deep imbalanced regression. *ICML*.
+  [arXiv:2102.09554](https://arxiv.org/abs/2102.09554)
 - Steininger, M. et al. (2021). Density-based weighting for imbalanced regression. *Machine
   Learning* 110, 2187-2211.
   [doi:10.1007/s10994-021-06023-5](https://doi.org/10.1007/s10994-021-06023-5)

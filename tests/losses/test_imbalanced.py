@@ -36,39 +36,55 @@ def test_balanced_mse_is_a_softmax_over_the_targets_of_the_batch(n_targets) -> N
         assert got[i].item() == pytest.approx(want.item(), rel=1e-6)
 
 
-def test_balanced_mse_learns_its_noise_only_when_asked() -> None:
-    assert not BalancedMSELoss().log_sigma.requires_grad
-    loss = BalancedMSELoss(3.0, learn_sigma=True)
+@pytest.mark.parametrize("n_targets", [None, 3])
+@pytest.mark.parametrize("noise", [0.05, 0.5, 2.0])
+def test_balanced_mse_finds_the_noise_of_the_largest_likelihood(n_targets, noise) -> None:
     torch.manual_seed(0)
-    y = 5 * torch.rand(2000)
-    noisy = y + 0.5 * torch.randn(2000)
-    optimizer = torch.optim.Adam(loss.parameters(), lr=0.05)
-    for _ in range(150):
-        optimizer.zero_grad()
-        loss(noisy[:500], y[:500]).backward()
-        optimizer.step()
-    assert loss.sigma.item() == pytest.approx(0.5, rel=0.1)
+    shape = (300,) if n_targets is None else (300, n_targets)
+    y = 5 * torch.rand(shape, dtype=F64)
+    pred = y + noise * torch.randn(shape, dtype=F64)
+    loss = BalancedMSELoss()
+    sigma = loss.noise(pred, y).item()
+
+    def nll(s: float) -> float:
+        return (BalancedMSELoss(s)(pred, y) / (2 * s**2)).item()
+
+    assert nll(sigma) < min(nll(0.99 * sigma), nll(1.01 * sigma))
+    assert sigma == pytest.approx(noise, rel=0.15)
+    torch.testing.assert_close(loss(pred, y), BalancedMSELoss(sigma)(pred, y))
+
+
+def test_balanced_mse_stays_finite_where_there_is_nothing_to_fit() -> None:
+    y = torch.tensor([0.0, 1.0, 3.0])
+    for pred, target in ((y, y), (y[:1], y[:1] + 1), (y, torch.ones(3)), (y + 1e6, y)):
+        pred = pred.clone().requires_grad_()
+        loss = BalancedMSELoss()(pred, target)
+        loss.backward()
+        assert loss.isfinite() and pred.grad.isfinite().all()
+    limit = 3 * y.std(correction=0)  # where the predictions say nothing
+    torch.testing.assert_close(BalancedMSELoss().noise(torch.ones(3), y), limit)
 
 
 def test_balanced_mse_cut_at_the_range_is_the_best_balanced_prediction() -> None:
     torch.manual_seed(0)
     y = -2 * torch.log1p(-0.9933 * torch.rand(4000, 1))  # from 0 to 10, 150 times rarer at 10
     x = y + 2 * torch.randn_like(y)
-    loss = BalancedMSELoss(1.0, learn_sigma=True)
+    loss = BalancedMSELoss()
     net = torch.nn.Sequential(torch.nn.Linear(1, 32), torch.nn.SiLU(), torch.nn.Linear(32, 1))
-    optimizer = torch.optim.Adam([*net.parameters(), *loss.parameters()], lr=0.01)
+    optimizer = torch.optim.Adam(net.parameters(), lr=0.01)
     for _ in range(800):
         rows = torch.randint(4000, (256,))
         optimizer.zero_grad()
         loss(net(x[rows]), y[rows]).backward()
         optimizer.step()
-    assert loss.sigma.item() == pytest.approx(2.0, rel=0.1)
+    sigma = loss.noise(net(x[:2000]), y[:2000]).detach()
+    assert sigma.item() == pytest.approx(2.0, rel=0.1)
 
     y = 10 * torch.rand(20_000, 1)  # every value equally common
     x = y + 2 * torch.randn_like(y)
     with torch.no_grad():
         raw, exact = net(x), truncate(Normal(x, 2.0), 0.0, 10.0).mean
-        cut = truncate(Normal(raw, loss.sigma), 0.0, 10.0).mean
+        cut = truncate(Normal(raw, sigma), 0.0, 10.0).mean
     best = rmse(exact, y).item()
     assert rmse(cut, y).item() < 1.03 * best
     assert rmse(raw, y).item() > 1.15 * best
@@ -85,6 +101,17 @@ def test_density_weights_are_the_inverse_kernel_density() -> None:
     assert weights(y[:, None]).shape == (1000, 1)
     # Beyond the training range the weight stays that of the nearest end.
     assert weights(torch.tensor([99.0])) == weights(y.max()[None].float())
+
+
+@pytest.mark.parametrize(
+    "zero, unit, dtype", [(4096.0, 1.0, torch.float32), (2.0**40, 1.0, F64), (0.0, 2.0**80, F64)]
+)
+def test_density_weights_of_targets_far_from_zero_and_in_any_units(zero, unit, dtype) -> None:
+    y = (torch.randn(300, generator=torch.Generator().manual_seed(0)) * 1024).round() / 1024
+    near = y.to(dtype)
+    want = DensityWeights(0.7).fit(near)(near)
+    far = zero + unit * near
+    torch.testing.assert_close(DensityWeights(0.7).fit(far)(far), want, rtol=5e-3, atol=0)
 
 
 def test_density_weights_edge_cases() -> None:
