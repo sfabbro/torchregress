@@ -3,6 +3,22 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-26: several effects at once, and neighbours that are alike
+
+Done: `partially_linear_effect` takes several inputs of interest (`t [n, T]`, one
+`MultivariateNormal`) and `blocks=` of rows with dependent noise (Liang & Zeger
+1986). cosmodist needs both: how far galaxies look in many areas of the sky, or
+along a direction, once the unknown effect of seeing and depth is off, with
+patches that resemble their neighbours. With 60 blocks of ten rows the joint 90%
+region holds the truth in 80 to 95% of 200 simulations, and in less than half of
+them if the blocks are not told.
+
+- Checks: ruff, `ty check src` (89 diagnostics, as before), the tests of effects,
+  units, docstrings, API pages, public API and docs text. Others not run.
+
+Open questions: none. A small number of blocks (under 40) would need the
+correction of Bell and McCaffrey for blocks (CR2), which is not there.
+
 ## 2026-12-26: a histogram with mass in the wrong bins
 
 Done: `calibration.DirichletCalibrator` (Kull et al. 2019) corrects the masses of

@@ -98,7 +98,8 @@ one.
   Their `score(X, y)` is the R² of the predicted means; give `scoring=` a proper score to compare distributions.
 - **Printing**: a composed prediction shows its parts, and a calibrator or a conformal predictor the call that makes it.
 - **Estimates with uncertainty**: `ppi_mean`, `ppi_quantile` and `partially_linear_effect` return the distribution of the
-  estimate, so `interval(estimate, alpha=0.1)` is its confidence interval.
+  estimate, so `interval(estimate, alpha=0.1)` is its confidence interval. `partially_linear_effect` takes several inputs
+  of interest at once (`t [n, T]`, a `MultivariateNormal` of their effects) and rows with dependent noise (`blocks=`).
 - **Estimating equations with predictions**: `EstimatingEquationPPI` takes gold rows without a prediction
   (`labeled_pred_mask`), which count with their label alone, and independent Gaussian measurements that depend on the
   same parameters (`external`). `PPIEstimate` has the effective numbers of rows (`n_eff`) and a test that the gold and

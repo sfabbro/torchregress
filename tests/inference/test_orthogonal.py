@@ -117,6 +117,84 @@ def test_effect_is_the_regression_of_residuals_fitted_on_the_other_folds() -> No
     torch.testing.assert_close(est.stddev, scale)
 
 
+def test_several_effects_are_one_regression_with_one_covariance() -> None:
+    y, t, z = (v.double() for v in _continuous(120, 7))
+    t = torch.stack([t, z[:, 0].sin() + torch.linspace(-1.0, 1.0, 120).double() ** 3], 1)
+    est = partially_linear_effect(y, t, z)
+    design = torch.cat([_splines(z), t], 1)
+    solve = torch.linalg.pinv(design)
+    torch.testing.assert_close(est.mean, solve[-2:] @ y)
+    rest = torch.eye(120).double() - design @ solve
+    row = solve[-2:] * (rest @ y) / rest.diagonal().sqrt()
+    torch.testing.assert_close(est.covariance_matrix, row @ row.T)
+    alone = partially_linear_effect(y, t[:, :1], z)  # one column is one input
+    torch.testing.assert_close(alone.mean, partially_linear_effect(y, t[:, 0], z).mean)
+
+
+def test_effects_with_blocks_sum_the_noise_of_each_block() -> None:
+    y, t, z = (v.double() for v in _continuous(90, 8))
+    t = torch.stack([t, z[:, 1] + torch.arange(90).double().sin()], 1)
+    blocks = torch.arange(90) // 6 + 40  # any labels do
+    folds = (blocks - 40) % 3
+    est = partially_linear_effect(y, t, z, model=LinearRegression(), folds=folds, blocks=blocks)
+    design = torch.cat([torch.ones(90, 1, dtype=torch.float64), z], 1)
+    both = torch.cat([y.unsqueeze(-1), t], 1)
+    left = both.clone()
+    for k in range(3):
+        rest = folds != k
+        left[~rest] -= design[~rest] @ torch.linalg.lstsq(design[rest], both[rest]).solution
+    u, v = left[:, 0], left[:, 1:]
+    inverse = torch.linalg.inv(v.T @ v)
+    theta = inverse @ v.T @ u
+    torch.testing.assert_close(est.mean, theta)
+    parts = torch.zeros(15, 2).double().index_add(0, blocks - 40, v * (u - v @ theta)[:, None])
+    middle = parts.T @ parts * 15 / 14
+    torch.testing.assert_close(est.covariance_matrix, inverse @ middle @ inverse)
+    one = partially_linear_effect(
+        y, t[:, 0], z, model=LinearRegression(), folds=folds, blocks=blocks
+    )
+    assert isinstance(one, torch.distributions.Normal)
+
+
+def test_several_effects_cover_the_truth_under_noise_that_blocks_share() -> None:
+    truth, level = torch.tensor([1.5, -0.7, 0.0]), torch.tensor(6.251)  # chi2 of 3 at 90%
+    inside = {True: 0, False: 0}
+    for seed in range(200):
+        g = torch.Generator().manual_seed(seed)
+        blocks = torch.arange(600) // 10
+        z = torch.randn(600, 1, generator=g)
+        # both the inputs and the noise have a part that ten rows share
+        shared = torch.randn(60, 4, generator=g)[blocks]
+        t = shared[:, :3] + torch.randn(600, 3, generator=g) + z
+        y = t @ truth + 2.0 * z[:, 0] + shared[:, 3] + torch.randn(600, generator=g)
+        for use in inside:
+            est = partially_linear_effect(
+                y, t, z, model=LinearRegression(), blocks=blocks if use else None
+            )
+            off = torch.linalg.solve_triangular(
+                est.scale_tril, (est.mean - truth).unsqueeze(-1), upper=False
+            )
+            inside[use] += int(off.square().sum() < level)
+    assert 0.80 < inside[True] / 200 < 0.95  # standard error 0.02
+    assert inside[False] / 200 < 0.5
+
+
+def test_effects_that_cannot_be_told_apart() -> None:
+    y, t, z = _continuous(200, 9)
+    with pytest.raises(ValueError, match="of each other"):
+        partially_linear_effect(y, torch.stack([t, 2.0 * t - 1.0], 1), z)
+    with pytest.raises(ValueError, match="of z"):
+        partially_linear_effect(y, torch.stack([t, z[:, 0]], 1), z)
+    blocks, model = torch.arange(200) // 5, LinearRegression()
+    with pytest.raises(ValueError, match="those of a model"):
+        partially_linear_effect(y, t, z, blocks=blocks)
+    with pytest.raises(ValueError, match="several folds"):
+        partially_linear_effect(y, t, z, model=model, folds=torch.arange(200) % 4, blocks=blocks)
+    with pytest.raises(ValueError, match="too few"):
+        few = torch.arange(200) // 100
+        partially_linear_effect(y, torch.stack([t, t**2], 1), z, model=model, folds=2, blocks=few)
+
+
 def test_effect_follows_the_units() -> None:
     y, t, z = (v.double() for v in _continuous(200, 2))
     one = partially_linear_effect(y, t, z)

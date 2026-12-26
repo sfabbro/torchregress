@@ -8,7 +8,7 @@ that is *orthogonal*: an error of either regression changes the estimate only th
 of the two errors. The regressions are fitted out of fold, so that no row is predicted by a model
 that has seen it (double machine learning, Chernozhukov et al. 2018).
 
-* :func:`partially_linear_effect`: a continuous :math:`t` with a constant effect.
+* :func:`partially_linear_effect`: a continuous :math:`t`, or several, with a constant effect.
 * :func:`doubly_robust_scores`: a :math:`t` with a few values (treated or not), and an effect that
   may change with :math:`z`.
 
@@ -25,7 +25,7 @@ from typing import Any, Optional, Union
 import numpy as np
 import torch
 from torch import Tensor
-from torch.distributions import Normal, StudentT
+from torch.distributions import MultivariateNormal, Normal, StudentT
 
 from ..conformal._crossfit import fold_ids
 from ..metrics._common import as_float
@@ -53,15 +53,19 @@ def _splines(z: Tensor) -> Tensor:
     return torch.cat(columns, 1)
 
 
-def _rows(y: Tensor, t: Tensor, z: Tensor) -> tuple[Tensor, Tensor, np.ndarray]:
-    """Outcome ``[n]`` in float64, input of interest ``[n]``, and the confounders as an array."""
+def _rows(
+    y: Tensor, t: Tensor, z: Tensor, *, several: bool = False
+) -> tuple[Tensor, Tensor, np.ndarray]:
+    """Outcome ``[n]`` in float64, input of interest ``[n]`` (or ``several``, ``[n, T]``), and the
+    confounders as an array."""
     y, t, z = (to_tensor(v).detach() for v in (y, t, z))
     z = z.unsqueeze(-1) if z.dim() == 1 else z
     y, t = (v.squeeze(-1) if v.dim() == 2 and v.shape[1] == 1 else v for v in (y, t))
-    if y.dim() != 1 or t.shape != y.shape or z.dim() != 2 or len(z) != len(y):
+    fits = t.shape == y.shape or (several and t.dim() == 2 and len(t) == len(y))
+    if y.dim() != 1 or not fits or z.dim() != 2 or len(z) != len(y):
         raise ValueError(
-            f"y and t need shape [n] and z [n] or [n, K], got {tuple(y.shape)}, "
-            f"{tuple(t.shape)} and {tuple(z.shape)}"
+            f"y and t need shape [n]{' (or t [n, T])' if several else ''} and z [n] or [n, K], "
+            f"got {tuple(y.shape)}, {tuple(t.shape)} and {tuple(z.shape)}"
         )
     if not all(bool(v.isfinite().all()) for v in (y, t, z)):
         raise ValueError("y, t and z must be finite")
@@ -101,7 +105,8 @@ def partially_linear_effect(
     *,
     model: Any = None,
     folds: Union[int, Tensor, None] = None,
-) -> Union[Normal, StudentT]:
+    blocks: Optional[Tensor] = None,
+) -> Union[Normal, StudentT, MultivariateNormal]:
     r"""Effect :math:`\theta` of ``t`` in :math:`y = \theta\, t + g(z) + \varepsilon`.
 
     With the residuals :math:`u = y - \hat{\mathbb E}[y \mid z]` and :math:`v = t -
@@ -125,18 +130,35 @@ def partially_linear_effect(
     Confounders that act together, as in :math:`g(z) = z_1 z_2`, need a ``model``, and so do many
     of them with few rows. Its residuals are out of fold, and :math:`h_i = 0`.
 
+    Several inputs of interest :math:`t_i \in \mathbb R^T`, such as the indicators of groups or the
+    components of a direction, share one :math:`g`, and have one covariance:
+
+    .. math::
+
+        \hat\theta = A^{-1} \sum_i v_i u_i, \qquad
+        \widehat{\operatorname{Cov}}(\hat\theta) =
+        A^{-1} \Bigl[\sum_i \frac{v_i v_i^\top (u_i - v_i^\top \hat\theta)^2}{1 - h_i}\Bigr] A^{-1},
+        \qquad A = \sum_i v_i v_i^\top .
+
+    With ``blocks`` of :math:`G` labels the noise of the rows of one block may be correlated in any
+    way: the sum in the middle runs over blocks, of the squares of what their rows add up to, times
+    :math:`G / (G - 1)` (Liang & Zeger 1986). It needs many blocks, 40 or more.
+
     Args:
         y: Outcomes ``[n]``.
-        t: Input of interest ``[n]``.
+        t: Input of interest ``[n]``, or several ``[n, T]``.
         z: Confounders ``[n]`` or ``[n, K]``.
         model: Regressor for :math:`\mathbb E[y \mid z]` and :math:`\mathbb E[t \mid z]`, for
             example ``RandomForestRegressor()``; copied for every fit.
-        folds: Number of folds of ``model`` (5 by default), or one fold label per row to keep
-            dependent rows together.
+        folds: Number of folds of ``model`` (5 by default), or one fold label per row.
+        blocks: One label ``[n]`` per row, the same for rows whose noise is dependent, such as
+            neighbours on a map or the visits of a patient. A fold gets whole blocks. Needs a
+            ``model``.
 
     Returns:
         The distribution of the estimate: a Student-t, or with a ``model`` a Normal. The error of
-        a ``model`` is not in the latter, which is too narrow for few rows.
+        a ``model`` is not in the latter, which is too narrow for few rows. Several inputs have a
+        MultivariateNormal.
 
     Example:
         >>> import torch
@@ -164,10 +186,15 @@ def partially_linear_effect(
 
         Chernozhukov et al. (2018), "Double/debiased machine learning for treatment and
         structural parameters", The Econometrics Journal 21, C1-C68, doi:10.1111/ectj.12097.
+
+        Liang & Zeger (1986), "Longitudinal data analysis using generalized linear models",
+        Biometrika 73, 13-22, doi:10.1093/biomet/73.1.13.
     """
     like = as_float(y)
-    y, t, confounders = _rows(y, t, z)
+    y, t, confounders = _rows(y, t, z, several=True)
     t = to_f64(t)
+    if t.dim() == 2 or blocks is not None:
+        return _effects(like, y, t, confounders, model, folds, blocks)
     spread = (t - t.mean()).square().sum()
     tiny = torch.finfo(like.dtype).tiny
     if model is None:
@@ -200,6 +227,66 @@ def partially_linear_effect(
 
 def _column(w: Tensor) -> Tensor:
     return (w - w.mean()).unsqueeze(-1)
+
+
+def _effects(
+    like: Tensor,
+    y: Tensor,
+    t: Tensor,
+    confounders: np.ndarray,
+    model: Any,
+    folds: Union[int, Tensor, None],
+    blocks: Optional[Tensor],
+) -> Union[Normal, MultivariateNormal]:
+    """:func:`partially_linear_effect` of several inputs, or with blocks of dependent rows."""
+    who = "partially_linear_effect"
+    many, one = len(y), t.dim() == 1
+    t = t.unsqueeze(-1) if one else t
+    spread = (t - t.mean(0)).square().sum(0).sqrt()
+    block = torch.arange(many) if blocks is None else fold_ids(blocks, many, f"{who} (blocks)")
+    count = int(block.max()) + 1
+    if model is None:
+        if folds is not None or blocks is not None:
+            raise ValueError("folds and blocks are those of a model=, and the default has none")
+        terms = _splines(torch.from_numpy(confounders).to(y))
+        if many < terms.shape[1] + t.shape[1] + 1:
+            raise ValueError(f"{many} rows are too few for {confounders.shape[1]} confounders")
+        q, r = torch.linalg.qr(torch.cat([terms, t - t.mean(0), _column(y)], 1))
+        at = slice(terms.shape[1], -1)
+        rows, r_t, r_y = q[:, at], r[at, at], r[at, -1]  # residuals of t: rows @ r_t
+        room = 1.0 - q[:, :-1].square().sum(1)
+        left = torch.where(room > 1e-9, q[:, -1] * r[-1, -1] / room.clamp_min(1e-9).sqrt(), 0.0)
+    else:
+        split = 5 if folds is None else folds
+        if isinstance(split, int):  # whole blocks are dealt to the folds
+            fold = fold_ids(split, count, who)[block]
+        else:
+            fold = fold_ids(split, many, who)
+            if blocks is not None and len(torch.stack([block, fold]).unique(dim=1).T) > count:
+                raise ValueError("a block of dependent rows lies in several folds")
+        u, *v = (
+            (w - _out_of_fold(model, confounders, w, fold.numpy()).squeeze(-1)) for w in (y, *t.T)
+        )
+        rows, r_t = torch.linalg.qr(torch.stack(v, 1))
+        r_y = rows.T @ u
+        left = u - rows @ r_y
+    small = torch.linalg.svdvals(r_t / spread.clamp_min(torch.finfo(y.dtype).tiny))[-1]
+    if not small > 1e-4:
+        raise ValueError("t is a function of z, or its columns of each other: no effect to tell")
+    parts = rows * left.unsqueeze(-1)
+    if blocks is not None:
+        if count <= t.shape[1]:
+            raise ValueError(f"{count} blocks are too few for {t.shape[1]} effects")
+        parts = parts.new_zeros(count, t.shape[1]).index_add(0, block.to(t.device), parts)
+        parts = parts * math.sqrt(count / (count - 1))
+    theta = torch.linalg.solve_triangular(r_t, r_y.unsqueeze(-1), upper=True).squeeze(-1)
+    half = torch.linalg.solve_triangular(r_t, parts.T, upper=True)  # half @ half.T: covariance
+    if one:
+        scale = half.square().sum().sqrt().to(like).clamp_min(torch.finfo(like.dtype).tiny)
+        return Normal(theta[0].to(like), scale)
+    lower = torch.linalg.qr(half.T, mode="r").R.T
+    lower = lower * lower.diagonal().sign().where(lower.diagonal() != 0, torch.ones(()).to(lower))
+    return MultivariateNormal(theta.to(like), scale_tril=lower.to(like))
 
 
 def doubly_robust_scores(
