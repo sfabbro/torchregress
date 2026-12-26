@@ -12,7 +12,7 @@ One entry per public name: its signature, what it computes, its arguments and an
 | :lucide-chart-area: [Distributions](distributions.md) | Predictive distributions, and the operators that combine them. | 24 |
 | :lucide-ruler: [Metrics](metrics.md) | Scores for regression: point predictions, intervals and predictive distributions. | 49 |
 | :lucide-brackets: [Conformal prediction](conformal.md) | Conformal prediction: sets with a guaranteed coverage, for any model. | 6 |
-| :lucide-gauge: [Calibration](calibration.md) | Post-hoc calibration of predictive distributions. | 4 |
+| :lucide-gauge: [Calibration](calibration.md) | Post-hoc calibration of predictive distributions. | 5 |
 | :lucide-layers: [Ensembles](ensemble.md) | Posteriors over the weights of a network, layers that hold several members, and mixture weights. | 7 |
 | :lucide-chart-scatter: [Several targets](joint.md) | Joint predictions of several targets: dependence, recalibration and conformal regions. | 29 |
 | :lucide-sigma: [Inference](inference.md) | Estimates of a parameter with their uncertainty. | 22 |

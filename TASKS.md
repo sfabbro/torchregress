@@ -3,6 +3,23 @@
 Handoff log for work driven from the pixels-to-cosmo project (cosmodist,
 torchsky, torchregress). Newest first.
 
+## 2026-12-26: a histogram with mass in the wrong bins
+
+Done: `calibration.DirichletCalibrator` (Kull et al. 2019) corrects the masses of
+a `Histogram` with the targets of held-out rows, whichever bins it confuses, and
+takes labels that may be wrong (`inlier_prob=`). cosmodist needs it: its networks
+give a galaxy the chances of 40 redshifts, and in fields they never saw these put
+galaxies of z 1.1 at 0.65 up to five times too often. There, with 16,000 to
+130,000 spectra, the log loss on the other half of a field falls from 2.02, 1.93
+to 1.78, 1.70 (DEEP2-3). Checked against Bayes' rule and scikit-learn. A sum over
+all pairs of bins needs rows: about 2 K^2 for K bins, or several penalties.
+
+- Checks: ruff check and format, `ty check src` as before (132), the tests of
+  calibration, and of compile, memory, devices, docstrings, API pages and docs
+  text for the new step. Others not run: no change touches them.
+
+Open questions: none.
+
 ## 2026-12-24: no GitHub tests at a push to main
 
 Done: seb asked for tests on CANFAR or narval first, his Mac if really needed,
